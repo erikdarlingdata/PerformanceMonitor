@@ -1538,14 +1538,6 @@ public sealed partial class DarlingWorker : BackgroundService
     private readonly ConcurrentDictionary<string, DateTime> _lastPgDeadlockAlert = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _activePgDeadlockAlert = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, int> _lastAlertedPgDeadlockCount = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, DateTime> _lastPgBlockingAlert = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, bool> _activePgBlockingAlert = new(StringComparer.Ordinal);
-    /* #7083 part 2: the last HELD Blocking Detected row per server, apart from _lastPgBlockingAlert so it never delays a real page. The observation is the newest capture that row was written for (one burst is one row). */
-    private readonly ConcurrentDictionary<string, DateTime> _lastPgBlockingHold = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, DateTime> _lastPgBlockingHoldObservation = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, int> _lastAlertedPgBlockingCount = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, int> _pagedPgBlockingLongWait = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, int> _pagedPgBlockingCountWait = new(StringComparer.Ordinal);
     /* Long-Running Query is a LIVE-STATE check ("is one running right now"), not a rolling event count like
        Deadlocks/Blocking above — so it needs only a cooldown timestamp and an active flag, the same shape
        AlertEngine itself uses for its own SQL Server Long-Running Query check, not RollingCountAlertGate. */
@@ -1553,14 +1545,11 @@ public sealed partial class DarlingWorker : BackgroundService
     private readonly ConcurrentDictionary<string, bool> _activePgLongRunningQueryAlert = new(StringComparer.Ordinal);
     /* #13785: per server, the time of the newest reading the open alert counted. ResolvePgWhenRecheckedAsync clears only on a collector run after it. */
     private readonly ConcurrentDictionary<string, DateTime> _newestPgLongRunningQueryReading = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, DateTime> _newestPgBlockingReading = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTime> _newestPgDeadlockReading = new(StringComparer.Ordinal);
-    /* #12274: the connection saturation and idle in transaction alerts. The cooldown stamp is per server|metric|subject|severity, and the standing set (server|metric|subject)
-       is what a cleared notice is judged against. Both live in memory, as the Long-Running Query alert's active flag does. */
-    private readonly ConcurrentDictionary<string, DateTime> _lastPgStandingAlert = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, bool> _pgStandingSubjects = new(StringComparer.Ordinal);
-    /// <summary>#12287: the persistence gate's state per standing subject (server, metric, subject) for the families that sit behind <see cref="AlertPersistenceGate"/>, with the sample instant last counted. In memory, like the standing set.</summary>
-    private readonly ConcurrentDictionary<string, (PersistenceState State, DateTime? LastSampleUtc)> _pgStandingGate = new(StringComparer.Ordinal);
+    private readonly PgStandingAlerts _pgStandingAlerts;
+    private readonly PgBlockingAlert _pgBlockingAlert;
+    internal PgBlockingAlert PgBlockingAlertForTests => _pgBlockingAlert;
+    internal PgStandingAlerts PgStandingAlertsForTests => _pgStandingAlerts;
     /* #2711: Poison Wait is an ACCUMULATION check (how much wait time accrued in the read's own window),
        the same shape as AlertEngine.CheckPoisonWaitsAsync for SQL Server — so it carries that method's
        exact state kit rather than RollingCountAlertGate: a cooldown stamp, an active flag for the
@@ -1631,7 +1620,7 @@ public sealed partial class DarlingWorker : BackgroundService
     private readonly ConcurrentDictionary<string, PgCapacityRun> _pgCapacityRun = new(StringComparer.Ordinal);
 
     /* #2716: none of the Postgres alerts' watermarks above survive a restart — AlertEngine seeds its
-       own SQL Server twins of _lastAlertedPgDeadlockCount/_lastAlertedPgBlockingCount from
+       own SQL Server twins of _lastAlertedPgDeadlockCount and PgBlockingAlert's watermark from
        IAlertStateStore on each server's first post-restart sweep (EnsureWatermarksSeededAsync), but
        nothing does the equivalent here, so a restart resets the watermark to 0 and the very next sweep
        re-fires on a deadlock/blocking count still sitting in the rolling window from before the
@@ -1643,7 +1632,6 @@ public sealed partial class DarlingWorker : BackgroundService
     /* #7295: per server, the pairs a seed put back that the agent gate has not been told about yet. The next count tells the gate
        about those it keeps and forgets the rest (the pairs whose reports left the hour while the service was down). */
     private readonly ConcurrentDictionary<string, HashSet<string>> _pgDeadlockRestoredForGate = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, bool> _pgBlockingWatermarkSeeded = new(StringComparer.Ordinal);
     /* #7295 round 3: counts the failed state reads of the PostgreSQL seeds above (CPU persistence record, deadlock watermark, blocking
        watermark) per server and step. The third failed read in a row seeds that step empty, so a state table that stays unreadable
        while the collected data is readable cannot silence the alert for as long as the failure lasts. The deadlock pairs half is not
@@ -1893,6 +1881,19 @@ LIMIT 1";
 
         /* #5592: the retention drain's "is collection behind" read, built from the fleet gate's own counts. */
         _collectionPressure = new CollectionPressure(_fleetGateStats);
+
+        _pgStandingAlerts = new PgStandingAlerts(
+            static () => DateTime.UtcNow,
+            (outcome, ct) => _alertDeliverer!.DeliverAndReportAsync(outcome, ct),
+            r => NotifyPgResolutionAsync(r.ServerKey, r.ServerName, r.MetricName, r.Title, r.Message, r.Subject),
+            JudgeMute, _pgFailedSends, logger);
+
+        _pgBlockingAlert = new PgBlockingAlert(
+            (outcome, ct) => _alertDeliverer!.DeliverAndReportAsync(outcome, ct),
+            (active, newestReading, snapshot, serverId, message, now, ct) => ResolvePgWhenRecheckedAsync(
+                active, newestReading, snapshot, serverId, OpenEngineAlerts.BlockingDetectedMetric, OpenEngineAlerts.BlockingClearedTitle,
+                message, PgBlockingCollector.Instance.Name, AlertEngine.RollingCountWindowHours * 60, now, ct),
+            JudgeMute, _pgFailedSends, logger);
     }
 
     /* #5592: the retention drain's pressure read (see CollectionPressure). */

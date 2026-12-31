@@ -64,7 +64,7 @@ public sealed class QueryStoreComparisonTableLiveTests
     /// deadline family prices, the one existing way to give a read its longest interactive deadline, so a slow machine does not decide
     /// whether the table read ran. What the test asserts is the rows, not how fast the machine is.
     /// </summary>
-    internal static ViewerReadFanOut.Scope LoadedLegDeadline() => ViewerReadFanOut.Of(ViewerReadFanOut.MaxConcurrentReads);
+    internal static WidestReadDeadline LoadedLegDeadline() => new();
 
     [Theory]
     [InlineData(true)]

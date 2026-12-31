@@ -20,9 +20,6 @@ public sealed class AlertSequenceModelTests
     private const int Sequences = 300;
     private const int Steps = 120;
 
-    /* The engine may report the end of an incident that reached nobody. The host sends that to no channel. */
-    private const string UntoldClear = "untold clear";
-
     /* A send that reaches nobody is tried again after 1, 2, 4 ... minutes, never later than the cooldown. */
     private sealed class SendClock(TimeSpan cooldown)
     {
@@ -59,7 +56,7 @@ public sealed class AlertSequenceModelTests
 
     private interface IModel
     {
-        /// <summary>What must be sent for this check, or null.</summary>
+        /// <summary>What must be sent for this check, or null. A clear is due whether the server is silenced or not.</summary>
         string? Check(World w, double? reading, bool fresh);
         void Restart(DateTime now);
         void Arrive(DateTime at, int waitSeconds) { }
@@ -101,7 +98,7 @@ public sealed class AlertSequenceModelTests
                 var told = _told > 0;
                 (_open, _told, _muted, _underSince) = (false, 0, 0, null);
                 _clock.Ready();
-                return w.Suppressed ? null : told ? "clear" : UntoldClear;
+                return told ? "clear" : null;
             }
 
             _underSince = null;
@@ -208,7 +205,7 @@ public sealed class AlertSequenceModelTests
 
             var told = _told;
             (_open, _told, _unknown, _dueSince, _countAtPage, _lastCount) = (false, false, false, null, 0, 0);
-            return w.Suppressed ? null : told ? "clear" : UntoldClear;
+            return told ? "clear" : null;
         }
 
         public void Restart(DateTime now)
@@ -284,6 +281,7 @@ public sealed class AlertSequenceModelTests
         var lastRun = w.Now;
         var sample = w.Now;
         double? reading = null;
+        DateTime? owed = null;
         h.Adapter.CollectorReadsOf = c => new CollectorReads(c, lastRun, 1);
         var rows = new List<BlockedProcessAlertRow>();
 
@@ -335,10 +333,13 @@ public sealed class AlertSequenceModelTests
                 "seq", "seq", true, reading, reading, false, w.Suppressed, sample) with { CpuSampleUtcOnly = sample });
 
             var got = new List<string>();
-            if (h.Resolutions.Count > resolutions)
+            foreach (var clear in h.Resolutions.Skip(resolutions))
             {
                 clears.Add(w.Now);
-                got.Add("clear");
+                if (!clear.ReachedNobody)
+                {
+                    got.Add("clear");
+                }
             }
 
             foreach (var o in h.Deliverer.Outcomes.Skip(outcomes).Where(o => o.Hold is null))
@@ -347,14 +348,31 @@ public sealed class AlertSequenceModelTests
                 got.Add(cpu ? $"{result} {(o.Severity == AlertSeverityLevel.Critical ? 2 : 1)}" : result);
                 if (result == "told")
                 {
-                    fires.Add((w.Now, o.Severity ?? AlertSeverityLevel.Warning));
+                    /* A row after the clear of the same pass, as in the stores. */
+                    fires.Add((w.Now.AddMilliseconds(1), o.Severity ?? AlertSeverityLevel.Warning));
                 }
             }
 
             w.SampleAt = sample;
             var expected = model.Check(w, reading, fresh);
+            if (w.Suppressed)
+            {
+                /* The clear waits for the end of the silence. */
+                owed = expected == "clear" ? owed ?? w.Now : owed;
+                expected = null;
+            }
+            else if (owed is { } ended)
+            {
+                expected = expected is null ? "clear" : $"clear+{expected}";
+                owed = null;
+                if (!h.Resolutions.Skip(resolutions).Any(r => r.Message.Contains(EndedAt(ended), StringComparison.Ordinal)))
+                {
+                    return $"step {i} ({steps[i]}): no clear says {EndedAt(ended)}";
+                }
+            }
+
             var actual = got.Count == 0 ? null : string.Join("+", got);
-            if (expected != actual && !(expected == UntoldClear && (actual is null or "clear")))
+            if (expected != actual)
             {
                 return $"step {i} ({steps[i]}): expected {expected ?? "nothing"}, engine sent {actual ?? "nothing"}";
             }
@@ -362,6 +380,8 @@ public sealed class AlertSequenceModelTests
 
         return null;
     }
+
+    private static string EndedAt(DateTime ended) => $"ended at {ended:yyyy-MM-dd HH:mm} UTC";
 
     private static string Context(AlertSeverityLevel tier) =>
         AlertContextSerializer.Serialize(new AlertContext { SeverityOverride = tier })!;
@@ -427,6 +447,56 @@ public sealed class AlertSequenceModelTests
     [InlineData("read:90 read:90 read:90 read:90 read:90 suppress read:60 pass:15 read:60 restart read:97 read:97 read:97 read:97 read:97 suppress read:90 pass:31 read:90")]
     public async Task Cpu_AnIncidentThatEndedUnderSuppression_DoesNotSwallowTheNextOneAfterARestart(string steps) =>
         Assert.Null(await RunAsync(Parse(steps), cpu: true, cooldownMinutes: 30));
+
+    /* The long passes end the incident: 15 minutes of CPU under the bar, or no waits in the last hour. */
+    private const string CpuAlertThatEndsInSilence = "read:90 read:90 read:90 read:90 read:90 suppress read:60 pass:15 read:60";
+    private const string BlockingAlertThatEndsInSilence = "wait:60 suppress pass:61 pass:5";
+
+    [Theory]
+    [InlineData(true, CpuAlertThatEndsInSilence + " suppress pass:1 pass:1")]
+    [InlineData(true, CpuAlertThatEndsInSilence + " restart suppress restart pass:1 restart")]
+    [InlineData(true, CpuAlertThatEndsInSilence + " read:97 read:97 read:97 read:97 read:97 suppress read:97 pass:1")]
+    [InlineData(false, BlockingAlertThatEndsInSilence + " suppress pass:1 pass:1")]
+    [InlineData(false, BlockingAlertThatEndsInSilence + " restart suppress restart pass:1 restart")]
+    [InlineData(false, BlockingAlertThatEndsInSilence + " wait:60 suppress pass:1 pass:1")]
+    public async Task AnAlertThatEndsWhileTheServerIsSilenced_ClearsOnceAfterwards(bool cpu, string steps) =>
+        Assert.Null(await RunAsync(Parse(steps), cpu, cooldownMinutes: 5));
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DatabasesThatRecoverWhileTheServerIsSilenced_EachClearBeforeANewAlert(bool restarted)
+    {
+        var h = new Harness();
+        h.Settings.DatabaseStateEnabled = true;
+        DatabaseStateInfo Offline(string name) =>
+            new() { DatabaseName = name, StateDesc = "OFFLINE", ExpectedState = "ONLINE", LastAlertedState = "" };
+        h.Adapter.DatabaseStates.AddRange([Offline("Archive"), Offline("Sales")]);
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+
+        h.Now = h.Now.AddMinutes(10);
+        h.Adapter.DatabaseStates.Clear();
+        await engine.EvaluateServerAsync(Harness.Snapshot(suppressed: true));
+        Assert.Empty(h.Resolutions);
+
+        var clearsBeforeTheAlert = 0;
+        h.Deliverer.Report = _ =>
+        {
+            clearsBeforeTheAlert = h.Resolutions.Count;
+            return null;
+        };
+        h.Now = h.Now.AddMinutes(60);
+        h.Adapter.DatabaseStates.Add(Offline("Archive"));
+        engine = restarted ? h.Build() : engine;
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        Assert.Equal(3, h.Deliverer.Outcomes.Count);
+        Assert.Equal(2, clearsBeforeTheAlert);
+        Assert.Equal(["Archive", "Sales"], h.Resolutions.Select(r => r.Subject).Order());
+        Assert.All(h.Resolutions, r => Assert.Contains(EndedAt(h.Now.AddMinutes(-60)), r.Message, StringComparison.Ordinal));
+    }
 
     [Theory]
     [InlineData(true)]

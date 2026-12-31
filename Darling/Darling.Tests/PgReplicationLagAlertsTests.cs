@@ -132,7 +132,7 @@ public sealed class PgReplicationLagAlertsTests
         var subjects = breaching
             ? PostgresAlertEvaluator.EvaluateReplicationLag(Read(Primary(11 * Gb, 400))).Select(f => f.Subject).ToHashSet()
             : new HashSet<string>(s_noSubjects);
-        return DarlingWorker.PgGateObserve(
+        return PgStandingAlerts.PgGateObserve(
             gate, "1|lag|", s_first.AddMinutes(collection), subjects,
             PostgresAlertEvaluator.ReplicationLagBreachSamples, PostgresAlertEvaluator.ReplicationLagClearSamples);
     }

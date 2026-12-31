@@ -352,9 +352,21 @@ AND   metric_name = $2"
     /// #7068: every fire row (newest first, at most <see cref="StandingRowCap"/>) and the resolution rows as new as the oldest of
     /// them. See <see cref="IAlertHistoryStore.GetStandingAsync"/>. A failed read THROWS (no catch here).
     /// </summary>
-    public async Task<AlertHistoryStanding> GetStandingAsync(
+    public Task<AlertHistoryStanding> GetStandingAsync(
         string serverId, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
-        DateTime? sinceUtc, DateTime? untilUtc, bool countMuted = true)
+        DateTime? sinceUtc, DateTime? untilUtc, bool countMuted = true) =>
+        ReadStandingAsync(serverId, metricName, resolutionMetricNames, sinceUtc, untilUtc,
+            AlertHistoryEscalationSeed.KeepUnlessEveryChannelFailedFilter + (countMuted ? "" : AlertHistoryEscalationSeed.ExcludeMutedFilter));
+
+    /// <summary>See <see cref="IAlertHistoryStore.GetReachedStandingAsync"/>.</summary>
+    public Task<AlertHistoryStanding> GetReachedStandingAsync(
+        string serverId, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
+        DateTime? untilUtc) =>
+        ReadStandingAsync(serverId, metricName, resolutionMetricNames, null, untilUtc, AlertHistoryEscalationSeed.ReachedByChannelOrTrayFilter);
+
+    private async Task<AlertHistoryStanding> ReadStandingAsync(
+        string serverId, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
+        DateTime? sinceUtc, DateTime? untilUtc, string fireFilter)
     {
         /* Same identity scope as GetLastEmailSentUtcAsync (#3456). */
         var sid = AlertHistoryServerIdentity.OpenFireScope(serverId, metricName);
@@ -382,9 +394,8 @@ WHERE server_id = $1
 AND   metric_name = $2
 AND   alert_time >= $3
 AND   alert_time < $4"
-            + AlertHistoryEscalationSeed.KeepUnlessEveryChannelFailedFilter
+            + fireFilter
             + AlertHistoryEscalationSeed.ExcludeDigestFilter
-            + (countMuted ? "" : AlertHistoryEscalationSeed.ExcludeMutedFilter)
             + "\nORDER BY alert_time DESC\nLIMIT " + StandingRowCap.ToString(System.Globalization.CultureInfo.InvariantCulture);
         fireCommand.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = sid.Value });
         fireCommand.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = metricName });

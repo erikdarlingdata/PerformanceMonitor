@@ -37,8 +37,10 @@ public sealed record EscalationSeedQuery(
 /// <param name="UntilUtc">EXCLUSIVE upper bound: the engine's start instant.</param>
 /// <param name="CountMuted">False leaves muted fires out, for an alert whose in-process tier is the DELIVERED one (High CPU,
 /// #7085).</param>
+/// <param name="OnlyReached">True reads only the fires that may have reached somebody (<see cref="IAlertHistoryStore.GetReachedStandingAsync"/>).</param>
 public sealed record OpenFireQuery(
-    string ServerKey, string MetricName, IReadOnlyList<string> ResolutionTitles, DateTime UntilUtc, bool CountMuted = true);
+    string ServerKey, string MetricName, IReadOnlyList<string> ResolutionTitles, DateTime UntilUtc, bool CountMuted = true,
+    bool OnlyReached = false);
 
 /// <summary>
 /// The resolution titles of the six alerts that opt into <see cref="TierEscalation"/>, as constants so the engine's
@@ -66,7 +68,9 @@ public static class EscalationSeed
             throw new ArgumentNullException(nameof(store));
         }
 
-        return (query, _) => store.GetStandingAsync(query.ServerKey, query.MetricName, query.ResolutionTitles, null, query.UntilUtc, query.CountMuted);
+        return (query, _) => query.OnlyReached
+            ? store.GetReachedStandingAsync(query.ServerKey, query.MetricName, query.ResolutionTitles, query.UntilUtc)
+            : store.GetStandingAsync(query.ServerKey, query.MetricName, query.ResolutionTitles, null, query.UntilUtc, query.CountMuted);
     }
 
     /// <summary>

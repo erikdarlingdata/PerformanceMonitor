@@ -129,6 +129,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         if (pressure)
         {
             _activeDiskPressure[DiskKey] = true;
+            await SeedStandingDiskPressureAsync(cancellationToken);
 
             /* #2101: a standing breach at an UNCHANGED level must not re-notify every cooldown — a
                store volume parked at 7% free is one condition, not a condition per 15 minutes. The
@@ -186,12 +187,24 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 }
             }
         }
-        else if (_activeDiskPressure.TryRemove(DiskKey, out var was) && was)
+        else if (SawStateClear(DiskPressureMetric, DiskKey) && await EpisodeEndedAsync(
+            _activeDiskPressure, DiskKey, DiskPressureMetric, StoreKey(DiskKey), cancellationToken))
         {
             _lastAlertedDiskPressurePercent.TryRemove(DiskKey, out _);
             await RecordResolutionAsync(new AlertResolution(
                 StoreKey(DiskKey), _storeLabel, DiskPressureMetric,
                 DiskPressureResolvedMetric, "Monitor store volume free space recovered"), cancellationToken);
+        }
+    }
+
+    /// <summary>Takes over a disk alert that an earlier process sent and nothing has resolved: its time for the cooldown, and its
+    /// percent free as the level a new alert must be worse than.</summary>
+    private async Task SeedStandingDiskPressureAsync(CancellationToken cancellationToken)
+    {
+        if (await SeedStandingStateAsync(
+                _lastDiskPressureAlert, DiskKey, DiskKey, StoreKey(DiskKey), DiskPressureMetric, cancellationToken) is { } standing)
+        {
+            _lastAlertedDiskPressurePercent[DiskKey] = standing.CurrentValue;
         }
     }
 
@@ -1049,9 +1062,16 @@ internal sealed partial class DarlingSelfAlertEvaluator
         {
             _activeCustomRuleHealth[CustomRuleHealthKey] = true;
             if (await SeedStandingStateAsync(
-                _lastCustomRuleHealthAlert, CustomRuleHealthKey, CustomRuleHealthKey, StoreKey(CustomRuleHealthKey), CustomRuleHealthMetric, cancellationToken))
+                _lastCustomRuleHealthAlert, CustomRuleHealthKey, CustomRuleHealthKey, StoreKey(CustomRuleHealthKey), CustomRuleHealthMetric, cancellationToken) is { } seededFrom)
             {
                 _customRuleHealthFromHistory = true;
+                /* The rules the open alert named, so one it did not name is news below. */
+                if (AlertContextSerializer.TryReadStandingFor(seededFrom.ContextJson) is { } namedRules)
+                {
+                    _customRuleHealthIds[CustomRuleHealthKey] = namedRules
+                        .Select(id => long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var ruleId) ? ruleId : (long?)null)
+                        .OfType<long>().ToHashSet();
+                }
             }
 
             /* #5493: a state alert (see ApplyCaptureDownAsync): one alert on entry, a repeat only per
@@ -1097,7 +1117,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                        as a count); the healthy bound is 0. */
                     numericCurrentValue: report.TotalIssues,
                     numericThresholdValue: 0,
-                    cancellationToken);
+                    cancellationToken,
+                    context: new AlertContext { StandingFor = currentIds.Order().Select(id => id.ToString(CultureInfo.InvariantCulture)).ToList() });
                 NoteStateSend(CustomRuleHealthMetric, CustomRuleHealthKey, delivery);
             }
         }

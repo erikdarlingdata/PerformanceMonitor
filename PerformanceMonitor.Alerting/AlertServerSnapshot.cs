@@ -31,8 +31,8 @@ namespace PerformanceMonitor.Alerting;
 /// <para>No default, so every host states it. A null makes the gate count SWEEPS, which is weaker but still fires.</para>
 /// </param>
 /// <param name="Suppressed">
-/// Evaluate but don't deliver, like Lite's <c>suppressPopups</c>: edge-trigger watermarks don't advance. Darling passes
-/// false.
+/// Evaluate but don't deliver, like Lite's <c>suppressPopups</c>: edge-trigger watermarks don't advance. The clear
+/// of an alert that was sent earlier waits until this is false. Darling passes false.
 /// </param>
 /// <param name="SeparatelyMonitoredDatabases">
 /// Databases monitored as their own targets, non-empty only for an Azure SQL Database <c>master</c> target, which skips
