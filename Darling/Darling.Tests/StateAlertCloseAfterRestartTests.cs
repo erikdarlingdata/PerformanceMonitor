@@ -302,8 +302,8 @@ public sealed class StateAlertCloseAfterRestartTests
         Assert.Empty(h.History.Records);
 
         await rules.LoadAsync();
-        certificate.MarkStarted();
-        renewed.MarkStarted();
+        certificate.MarkSettled();
+        renewed.MarkSettled();
         await restarted.ApplyStoreSettingsAsync(settings with { ConfWriteRan = true }, Ct);
         await restarted.EvaluateStaleMuteRulesAsync(rules, Ct);
         await restarted.ApplyWebTlsCertificateAsync(DarlingWorker.ReadWebTlsCertReport(certificate), Ct);
