@@ -454,25 +454,38 @@ public static partial class DarlingCliCommands
         return DarlingStoreConnection.EnsureStoreSearchPath(builder.ConnectionString);
     }
 
+    /// <summary>Writes a new owner-only file and renames it over <paramref name="path"/>, so the content never passes through a file
+    /// that was there before, with that file's permissions.</summary>
     internal static void WriteOwnerOnlyFile(string path, string content)
     {
-        var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write, Share = FileShare.None };
-        if (!OperatingSystem.IsWindows())
+        var temporary = path + ".tmp";
+        File.Delete(temporary);
+        try
         {
-            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        }
+            using (var stream = CreateOwnerOnlyFile(temporary))
+            {
+                stream.Write(new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(content));
+            }
 
-        using (var stream = new FileStream(path, options))
-        {
-            var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(content);
-            stream.Write(bytes, 0, bytes.Length);
+            File.Move(temporary, path, overwrite: true);
         }
-
-        if (OperatingSystem.IsLinux())
+        catch
         {
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            File.Delete(temporary);
+            throw;
         }
     }
+
+    private static FileStream CreateOwnerOnlyFile(string path) =>
+        OperatingSystem.IsWindows()
+            ? DarlingFileSecurity.CreateHardenedFile(path, allowInteractiveRead: false)
+            : new FileStream(path, new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                UnixCreateMode = DarlingManagedRoles.OwnerOnlyFile,
+            });
 
     /// <summary>The store said no to the login (an SQLSTATE 28 class error): waiting would not change that.</summary>
     private sealed class ProvisionRolesLoginRefusedException : InvalidOperationException
