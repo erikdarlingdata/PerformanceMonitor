@@ -52,7 +52,7 @@ public sealed class AgAlertSequenceTests
                 var pastEvent = alert.IsResolution || alert.MetricName == AgAlertSequenceModel.Failover;
                 if (_world.Silenced ? pastEvent : alert.IsResolution || !_world.SendFails)
                 {
-                    _world.History.Add(alert.MetricName, _world.Now, AlertContextSerializer.Serialize(alert.Context), alert.DetailText);
+                    _world.History.Add(alert.MetricName, _world.Now, alert.Context, alert.DetailText);
                 }
 
                 if (_world.Silenced)

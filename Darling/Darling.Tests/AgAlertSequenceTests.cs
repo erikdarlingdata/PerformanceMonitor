@@ -49,7 +49,7 @@ public sealed class AgAlertSequenceTests
             _sent.Add(AgAlertSequenceModel.Sent(outcome.MetricName, outcome.DetailText));
             if (!_world.SendFails || outcome.MetricName == AgAlertSequenceModel.Reconnected)
             {
-                _world.History.Add(outcome.MetricName, _world.Now, AlertContextSerializer.Serialize(outcome.Context), outcome.DetailText);
+                _world.History.Add(outcome.MetricName, _world.Now, outcome.Context, outcome.DetailText);
             }
 
             return Task.FromResult(_world.Delivery);

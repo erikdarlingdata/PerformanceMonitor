@@ -72,7 +72,8 @@ internal static class AgAlertSequenceModel
     {
         private readonly List<(string Metric, DateTime At, string? Context, string? Detail)> _rows = [];
 
-        public void Add(string metric, DateTime at, string? contextJson, string? detail) => _rows.Add((metric, at, contextJson, detail));
+        public void Add(string metric, DateTime at, AlertContext? context, string? detail) =>
+            _rows.Add((metric, at, context is null ? null : AlertContextSerializer.Serialize(context), detail));
 
         public Task RecordAlertAsync(AlertHistoryRecord record) => Task.CompletedTask;
         public Task<DateTime?> GetLastEmailSentUtcAsync(string serverId, string metricName, string? dedupKey = null) => Task.FromResult<DateTime?>(null);
