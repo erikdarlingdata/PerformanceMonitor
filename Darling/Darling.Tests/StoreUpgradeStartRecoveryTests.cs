@@ -75,7 +75,8 @@ public sealed class StoreUpgradeStartRecoveryTests : IDisposable
         _postmaster.Dispose();
         _postmaster = null;
 
-        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => start.WaitAsync(TimeSpan.FromSeconds(30)));
+        var failure = await Assert.ThrowsAsync<ManagedStoreStartException>(() => start.WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.False(failure.MayPass);
         Assert.StartsWith("could not start the cluster", failure.Message, StringComparison.Ordinal);
     }
 
