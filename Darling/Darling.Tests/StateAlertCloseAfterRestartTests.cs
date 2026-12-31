@@ -112,6 +112,10 @@ public sealed class StateAlertCloseAfterRestartTests
         DarlingSelfAlertEvaluator.AutovacuumBehindMetric => TwiceWhenBrokenAsync(broken, () => e.ApplyAutovacuumBehindAsync(Autovacuum(broken), true, Ct)),
         DarlingSelfAlertEvaluator.VacuumStalledMetric => TwiceWhenBrokenAsync(broken, () => e.ApplyVacuumStalledAsync(Vacuum(broken), true, Ct)),
         DarlingSelfAlertEvaluator.CheckpointerPressureMetric => CheckpointerLookAsync(e, now, now.AddHours(1), requested: broken ? 2 : 0),
+        DarlingSelfAlertEvaluator.ToastSlackMetric => e.ApplyToastSlackAsync(new[] { Toast(liveGb: broken ? 30 : 95) }, Ct),
+        DarlingSelfAlertEvaluator.PlanContentDefaultRowsMetric => e.ApplyPlanContentDefaultRowsAsync(broken, Ct),
+        DarlingSelfAlertEvaluator.PlanContentExpiryHeldMetric => e.ApplyPlanContentExpiryHeldAsync(broken ? 1 : 0, Ct),
+        DarlingSelfAlertEvaluator.PlanContentDanglingStampsMetric => e.ApplyPlanContentDanglingStampsAsync(broken ? 7 : 0, Ct),
         _ => throw new ArgumentOutOfRangeException(nameof(metric), metric, null),
     };
 
@@ -141,6 +145,12 @@ public sealed class StateAlertCloseAfterRestartTests
             judged ? new CheckpointHarmVerdict(to, Array.Empty<CheckpointSync>(), Array.Empty<CheckpointHarmFinding>()) : null);
 
     private const long Gb = 1024L * 1024 * 1024;
+
+    /// <summary>A plan table whose TOAST file is 100 GB, of which <paramref name="liveGb"/> is live.</summary>
+    private static DarlingStoreMetricsReader.StoreMetricRow Toast(long liveGb) =>
+        new(StoreSelfMetrics.DimensionObjectKind, PayloadDimensions.QueryPlanDimTable, DateTime.SpecifyKind(T0, DateTimeKind.Unspecified),
+            TotalBytes: 1, CompressedBeforeBytes: null, CompressedAfterBytes: null, ChunkCount: null, RowCount: null, EnabledServerCount: null,
+            ToastBytes: 100 * Gb, ToastLiveBytes: liveGb * Gb);
 
     /// <summary>A store on 1 GB a day whose last day grew by <paramref name="lastDayGb"/>, with the days <paramref name="missing"/> names left out.</summary>
     private static StoreGrowthReading Growth(long lastDayGb, Func<int, bool>? missing = null)
@@ -228,6 +238,56 @@ public sealed class StateAlertCloseAfterRestartTests
         await LookAsync(restarted, metric, h.Now, broken: true);
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
         Assert.Empty(h.History.Records);
+    }
+
+    [Theory]
+    [InlineData(DarlingSelfAlertEvaluator.ToastSlackMetric, DarlingSelfAlertEvaluator.ToastSlackClearedMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.PlanContentDefaultRowsMetric, DarlingSelfAlertEvaluator.PlanContentDefaultRowsClearedMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.PlanContentExpiryHeldMetric, DarlingSelfAlertEvaluator.PlanContentExpiryHeldClearedMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.PlanContentDanglingStampsMetric, DarlingSelfAlertEvaluator.PlanContentDanglingStampsClearedMetric)]
+    public async Task ADailyStoreAlertStillBrokenAfterARestart_IsSentAgainAfterADay_AndClosesOnce(string metric, string closing)
+    {
+        var h = NewHarness();
+        await LookAsync(h.Build(), metric, h.Now, broken: true);
+        Assert.Equal(metric, Assert.Single(h.Deliverer.Outcomes).MetricName);
+
+        h.Now = T0.AddHours(1);
+        var restarted = h.Build();
+        await LookAsync(restarted, metric, h.Now, broken: true);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = T0.AddHours(25);
+        await LookAsync(restarted, metric, h.Now, broken: true);
+        await LookAsync(restarted, metric, h.Now, broken: true);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Empty(h.History.Records);
+
+        await LookAsync(restarted, metric, h.Now, broken: false);
+        await LookAsync(restarted, metric, h.Now, broken: false);
+        Assert.Equal(closing, Assert.Single(h.History.Records).MetricName);
+    }
+
+    [Theory]
+    [InlineData(DarlingSelfAlertEvaluator.ToastSlackMetric, DarlingSelfAlertEvaluator.ToastSlackClearedMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.PlanContentDefaultRowsMetric, DarlingSelfAlertEvaluator.PlanContentDefaultRowsClearedMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.PlanContentExpiryHeldMetric, DarlingSelfAlertEvaluator.PlanContentExpiryHeldClearedMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.PlanContentDanglingStampsMetric, DarlingSelfAlertEvaluator.PlanContentDanglingStampsClearedMetric)]
+    public async Task ADailyStoreAlertThatEndedDuringARestart_ClosesOnce_AndTheNextProblemIsSentAtOnce(string metric, string closing)
+    {
+        var h = NewHarness();
+        await LookAsync(h.Build(), metric, h.Now, broken: true);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = T0.AddHours(1);
+        var restarted = h.Build();
+        await LookAsync(restarted, metric, h.Now, broken: false);
+        await LookAsync(restarted, metric, h.Now, broken: false);
+        Assert.Equal(closing, Assert.Single(h.History.Records).MetricName);
+
+        h.Now = T0.AddHours(2);
+        await LookAsync(restarted, metric, h.Now, broken: true);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Single(h.History.Records);
     }
 
     [Theory]
