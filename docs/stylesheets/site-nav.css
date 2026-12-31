@@ -10,7 +10,7 @@
 }
 
 .site-nav,
-.site-nav ul {
+.md-typeset .site-nav ul {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -27,7 +27,7 @@
   list-style: none;
 }
 
-.md-typeset .site-nav li {
+.md-typeset .site-nav ul li {
   margin: 0;
 }
 
