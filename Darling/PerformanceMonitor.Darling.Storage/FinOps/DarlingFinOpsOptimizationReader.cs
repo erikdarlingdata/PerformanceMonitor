@@ -626,6 +626,8 @@ ORDER BY t.cpu DESC, t.database_name, t.sql_handle, t.query_text";
     /// <para>Unlike raw: literal variants sharing a hash are one row, one text with two hashes is two, and CPU ties break on
     /// the hash. Executions, reads and averages also count samples with an unknown CPU delta. CPU, ranking and window are the same.
     /// Text and plan are the newest sample's that has one, not the greatest plan. A NULL query_hash reads no text or plan.</para>
+    /// <para>Text and plan are looked for in the last hour the statement was seen, then before it. The index has no sql_handle, so a
+    /// search from the end of the window would read every newer row of the other statements that share the hash.</para>
     /// </summary>
     public static string ExpensiveQueriesSqlFor(ExpensiveQueriesRoute route)
     {
@@ -633,9 +635,37 @@ ORDER BY t.cpu DESC, t.database_name, t.sql_handle, t.query_text";
         var ceiling = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{route.CeilingHourUtc:yyyy-MM-dd HH:mm:ss.ffffff}'");
         var trailing = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{route.TrailingStartUtc:yyyy-MM-dd HH:mm:ss.ffffff}'");
 
+        const string lastHour = "q.collection_time >= GREATEST($2, t.until_at - interval '1 hour') AND q.collection_time < t.until_at";
+        const string before = " AND q.collection_time >= $2 AND q.collection_time < t.until_at - interval '1 hour'";
+
+        static string TextLookup(string condition) => $@"
+        SELECT COALESCE(q.query_text, d.query_text) AS query_text
+        FROM query_stats AS q
+        LEFT JOIN query_text_dim AS d ON d.digest = q.query_text_digest
+        WHERE q.server_id = $1
+        AND   q.query_hash = t.query_hash
+        AND   q.database_name IS NOT DISTINCT FROM t.database_name
+        AND   q.sql_handle IS NOT DISTINCT FROM t.sql_handle
+        AND   {condition}
+        AND   (q.query_text IS NOT NULL OR d.digest IS NOT NULL)
+        ORDER BY q.collection_time DESC, q.collection_id DESC
+        LIMIT 1";
+
+        static string PlanLookup(string condition) => $@"
+    SELECT COALESCE(q.query_plan_xml, p.query_plan_xml) AS query_plan_xml, p.query_plan_gz
+    FROM query_stats AS q{PayloadDimensions.RoutedPlanContentLateral("ps", "q.query_plan_digest", "p")}
+    WHERE q.server_id = $1
+    AND   q.query_hash = t.query_hash
+    AND   q.database_name IS NOT DISTINCT FROM t.database_name
+    AND   q.sql_handle IS NOT DISTINCT FROM t.sql_handle
+    AND   {condition}
+    AND   (q.query_plan_xml IS NOT NULL OR p.query_plan_xml IS NOT NULL OR p.query_plan_gz IS NOT NULL)
+    ORDER BY q.collection_time DESC, q.collection_id DESC
+    LIMIT 1";
+
         return $@"
 WITH parts AS (
-    SELECT f.database_name, f.sql_handle, f.query_hash, f.bucket AS first_at,
+    SELECT f.database_name, f.sql_handle, f.query_hash, f.bucket AS first_at, f.bucket + interval '1 hour' AS until_at,
            f.worker_time_sum AS cpu, f.logical_reads_sum AS reads, f.execution_count_sum AS execs
     FROM collect.{TimescaleSupport.QueryStatsIoHourlyView} AS f
     WHERE f.server_id = $1
@@ -644,7 +674,7 @@ WITH parts AS (
 
     UNION ALL
 
-    SELECT database_name, sql_handle, query_hash, collection_time, delta_worker_time, delta_logical_reads, delta_execution_count
+    SELECT database_name, sql_handle, query_hash, collection_time, collection_time + interval '1 microsecond', delta_worker_time, delta_logical_reads, delta_execution_count
     FROM query_stats
     WHERE server_id = $1
     AND   collection_time >= $2
@@ -653,7 +683,7 @@ WITH parts AS (
 
     UNION ALL
 
-    SELECT database_name, sql_handle, query_hash, collection_time, delta_worker_time, delta_logical_reads, delta_execution_count
+    SELECT database_name, sql_handle, query_hash, collection_time, collection_time + interval '1 microsecond', delta_worker_time, delta_logical_reads, delta_execution_count
     FROM query_stats
     WHERE server_id = $1
     AND   collection_time >= {trailing}
@@ -662,7 +692,7 @@ WITH parts AS (
 top AS (
     SELECT database_name, sql_handle, query_hash,
            SUM(cpu) AS cpu, SUM(reads) AS reads, SUM(execs) AS executions,
-           SUM(SUM(cpu)) OVER () AS window_cpu, MIN(MIN(first_at)) OVER () AS first_sample
+           SUM(SUM(cpu)) OVER () AS window_cpu, MIN(MIN(first_at)) OVER () AS first_sample, MAX(until_at) AS until_at
     FROM parts
     GROUP BY database_name, sql_handle, query_hash
     HAVING SUM(cpu) > 0
@@ -673,19 +703,11 @@ top AS (
 named AS (
     SELECT t.*, tx.query_text
     FROM top AS t
-    LEFT JOIN LATERAL (
-        SELECT COALESCE(q.query_text, d.query_text) AS query_text
-        FROM query_stats AS q
-        LEFT JOIN query_text_dim AS d ON d.digest = q.query_text_digest
-        WHERE q.server_id = $1
-        AND   q.query_hash = t.query_hash
-        AND   q.database_name IS NOT DISTINCT FROM t.database_name
-        AND   q.sql_handle IS NOT DISTINCT FROM t.sql_handle
-        AND   q.collection_time >= $2
-        AND   (q.query_text IS NOT NULL OR d.digest IS NOT NULL)
-        ORDER BY q.collection_time DESC, q.collection_id DESC
-        LIMIT 1
-    ) AS tx ON TRUE
+    LEFT JOIN LATERAL ({TextLookup(lastHour)}
+    ) AS near ON TRUE
+    LEFT JOIN LATERAL ({TextLookup("near.query_text IS NULL" + before)}
+    ) AS far ON TRUE
+    CROSS JOIN LATERAL (SELECT COALESCE(near.query_text, far.query_text) AS query_text) AS tx
     WHERE tx.query_text IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}tx.query_text{PerformanceMonitor.Common.WaitForText.After}
     ORDER BY t.cpu DESC, t.database_name, t.sql_handle, t.query_hash
     LIMIT $3
@@ -711,18 +733,11 @@ SELECT
               AND   l.status = 'SUCCESS'
               AND   l.collection_time >= $2), t.first_sample) AS read_from
 FROM named AS t
-LEFT JOIN LATERAL (
-    SELECT COALESCE(q.query_plan_xml, p.query_plan_xml) AS query_plan_xml, p.query_plan_gz
-    FROM query_stats AS q{PayloadDimensions.RoutedPlanContentLateral("ps", "q.query_plan_digest", "p")}
-    WHERE q.server_id = $1
-    AND   q.query_hash = t.query_hash
-    AND   q.database_name IS NOT DISTINCT FROM t.database_name
-    AND   q.sql_handle IS NOT DISTINCT FROM t.sql_handle
-    AND   q.collection_time >= $2
-    AND   (q.query_plan_xml IS NOT NULL OR p.query_plan_xml IS NOT NULL OR p.query_plan_gz IS NOT NULL)
-    ORDER BY q.collection_time DESC, q.collection_id DESC
-    LIMIT 1
-) AS pl ON TRUE
+LEFT JOIN LATERAL ({PlanLookup(lastHour)}
+) AS np ON TRUE
+LEFT JOIN LATERAL ({PlanLookup("np.query_plan_xml IS NULL AND np.query_plan_gz IS NULL" + before)}
+) AS fp ON TRUE
+CROSS JOIN LATERAL (SELECT COALESCE(np.query_plan_xml, fp.query_plan_xml) AS query_plan_xml, COALESCE(np.query_plan_gz, fp.query_plan_gz) AS query_plan_gz) AS pl
 ORDER BY t.cpu DESC, t.database_name, t.sql_handle, t.query_hash";
     }
 

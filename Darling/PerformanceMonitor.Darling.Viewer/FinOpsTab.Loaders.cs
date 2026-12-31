@@ -952,13 +952,16 @@ public partial class FinOpsTab
 
     private async Task<List<ServerPropertyRow>> ReadServerInventoryAsync(bool includeRemoved, ViewerLoadTimer? timer)
     {
-        var servers = await ViewerServerTab.Timed(timer, "server inventory read", _dataService.GetServerInventoryAsync(includeRemoved, ViewerReadScope.Current));
+        using var readFanOut = ViewerReadFanOut.Of(2);
+        var serversRead = ViewerServerTab.Timed(timer, "server inventory read", _dataService.GetServerInventoryAsync(includeRemoved, ViewerReadScope.Current));
 
         /* Overlay each server's collected metrics + health score (mirrors Lite's LoadServerInventoryAsync minus the live query).
-           #4227: ONE fleet round trip for every server's metrics, not one per server — the fan-out lanes
-           this loop used to need (#3016) existed only to bound how many PER-SERVER reads ran concurrently,
-           and there is now exactly one read total. */
-        var metrics = await ViewerServerTab.Timed(timer, "server metrics read", _dataService.GetServerMetricsAsync(ViewerReadScope.Current));
+           #4227: one fleet round trip reads every server's metrics. It needs nothing from the list, so the two reads run together. */
+        var metricsRead = ViewerServerTab.Timed(timer, "server metrics read", _dataService.GetServerMetricsAsync(ViewerReadScope.Current));
+        await Task.WhenAll(serversRead, metricsRead);
+
+        var servers = await serversRead;
+        var metrics = await metricsRead;
         foreach (var item in servers)
         {
             if (metrics.TryGetValue(item.ServerId, out var row))
