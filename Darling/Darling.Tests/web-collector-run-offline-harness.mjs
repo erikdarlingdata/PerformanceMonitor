@@ -70,9 +70,24 @@ const CARDS = [
   { server_id: 3, server_name: "srv-up", display_name: "srv-up", band: "Healthy", connect_down_since: null },
   { server_id: 4, server_name: "srv-other", display_name: "srv-twin", band: "Offline", connect_down_since: "2026-11-04T10:00:00", last_connect_error: "no route" },
   { server_id: 5, server_name: "srv-twin", display_name: "srv-twin", band: "Healthy", connect_down_since: null },
+  { server_id: 6, server_name: "srv-six", display_name: "srv-up", band: "Healthy", connect_down_since: null },
 ];
-globalThis.fetch = async (url) => {
+/* The name rule of the log read: a stored name wins over a display name. */
+const LOG_READS = [];
+function logOf(name) {
+  LOG_READS.push(name);
+  const card = CARDS.find((c) => c.server_name === name) || CARDS.find((c) => c.display_name === name);
+  return { server: card.server_name, runs: [{ collector: "rows_of_" + card.server_id, collection_time: "2026-11-04T10:00:00", status: "SUCCESS", rows_collected: 1 }] };
+}
+let ranOn = null;
+globalThis.fetch = async (url, init) => {
   const u = new URL(String(url), "http://viewer.test");
+  if (u.pathname === "/api/collectors/run") {
+    ranOn = JSON.parse(init.body);
+    return { status: 202, ok: true, text: async () => JSON.stringify({ command_id: 7 }) };
+  }
+  if (u.pathname === "/api/collectors/run/7") return { status: 200, ok: true, text: async () => JSON.stringify({ finished: true, status: "completed", result: { collectorsRun: 1, rows: 1 } }) };
+  if (u.pathname === "/api/read/get_collection_log") return { status: 200, ok: true, text: async () => JSON.stringify(logOf(u.searchParams.get("server"))) };
   const body = u.pathname === "/api/session" ? { can_edit: true } : u.pathname === "/api/fleet" ? { cards: CARDS } : {};
   return { status: 200, ok: true, text: async () => JSON.stringify(body) };
 };
@@ -103,6 +118,14 @@ try {
     const button = collect(bar, (n) => n.tag === "button" && n.textContent === "Run all collectors now")[0];
     result[id === null ? server : server + "#" + id] = button ? { disabled: !!button.disabled, title: button.title ?? button.attrs.title ?? null } : null;
   }
+  /* A run on the page of card 6, whose display name is the stored name of card 3. */
+  const runBar = run.collectorRunBar("srv-up", () => 6);
+  await settle();
+  const runButton = collect(runBar, (n) => n.tag === "button" && n.textContent === "Run all collectors now")[0];
+  runButton.handlers.click[0]({ stopPropagation() {} });
+  const tableText = () => collect(runBar, (n) => n.tag === "tbody").map((n) => n.textContent).join("");
+  for (let i = 0; i < 100 && (LOG_READS.length === 0 || !tableText()); i++) await settle();
+  result.afterRun = { ranOn: ranOn && ranOn.server_id, table: tableText() };
   console.log(JSON.stringify(result));
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
