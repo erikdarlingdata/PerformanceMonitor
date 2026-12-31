@@ -47,7 +47,7 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
     internal delegate Task<AlertDelivery?> SendAlertWithTray(
         string metricName, string serverName, string currentValue, string thresholdValue,
         int serverId, AlertContext? context, double? numericCurrentValue, double? numericThresholdValue,
-        bool muted, string? detailText, AlertNotificationMode deliveryMode, bool trayShown, CancellationToken cancellationToken);
+        bool muted, string? detailText, AlertNotificationMode deliveryMode, bool trayShown, string? subject, CancellationToken cancellationToken);
 
     private readonly Func<string, string, BalloonIcon, string, string, int, bool> _showToast;
     private readonly SendAlertWithTray _sendAlert;
@@ -101,12 +101,12 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
         };
 
         _sendAlert = (metricName, serverName, currentValue, thresholdValue, serverId, context,
-                numericCurrentValue, numericThresholdValue, muted, detailText, deliveryMode, trayShown, cancellationToken) =>
+                numericCurrentValue, numericThresholdValue, muted, detailText, deliveryMode, trayShown, subject, cancellationToken) =>
             emailAlertService.TrySendAlertEmailAsync(
                 metricName, serverName, currentValue, thresholdValue, serverId, context,
                 numericCurrentValue: numericCurrentValue, numericThresholdValue: numericThresholdValue,
                 muted: muted, detailText: detailText, deliveryMode: deliveryMode, trayShown: trayShown,
-                cancellationToken: cancellationToken);
+                subject: subject, cancellationToken: cancellationToken);
 
         /* #1236: the per-server delivery-mode override for serverId, or null to inherit the global
            App.AlertDeliveryMode. serverId is the deterministic hash of the storage name (the same mapping
@@ -135,7 +135,7 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
                 return true;
             },
             (metricName, serverName, currentValue, thresholdValue, serverId, context, numericCurrentValue, numericThresholdValue,
-                muted, detailText, deliveryMode, _, cancellationToken) =>
+                muted, detailText, deliveryMode, _, _, cancellationToken) =>
                 sendAlert(metricName, serverName, currentValue, thresholdValue, serverId, context, numericCurrentValue,
                     numericThresholdValue, muted, detailText, deliveryMode, cancellationToken),
             resolveServerDeliveryOverride,
@@ -251,13 +251,13 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
                 return WithToast(await SendPerEventAsync(
                     outcome.MetricName, outcome.ServerName, outcome.ThresholdValue,
                     serverId, outcome.Context, outcome.NumericCurrentValue, outcome.NumericThresholdValue, outcome.Muted,
-                    deliveryMode, trayShown, cancellationToken), trayShown);
+                    deliveryMode, trayShown, outcome.Subject, cancellationToken), trayShown);
             }
 
             return WithToast(await _sendAlert(
                 outcome.MetricName, outcome.ServerName, outcome.CurrentValue, outcome.ThresholdValue,
                 serverId, outcome.Context, outcome.NumericCurrentValue, outcome.NumericThresholdValue,
-                outcome.Muted, detailText, deliveryMode, trayShown, cancellationToken), trayShown);
+                outcome.Muted, detailText, deliveryMode, trayShown, outcome.Subject, cancellationToken), trayShown);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -294,7 +294,7 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
     private async Task<AlertDelivery?> SendPerEventAsync(
         string metricName, string serverName, string thresholdValue,
         int serverId, AlertContext context, double? numericCurrentValue, double? numericThresholdValue,
-        bool isMuted, AlertNotificationMode deliveryMode, bool trayShown, CancellationToken cancellationToken)
+        bool isMuted, AlertNotificationMode deliveryMode, bool trayShown, string? subject, CancellationToken cancellationToken)
     {
         var deliveries = new List<AlertDelivery?>();
         foreach (var msg in PerEventNotification.Split(context, App.AlertPerEventMaxPerCycle))
@@ -309,7 +309,7 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
                 metricName, serverName, msg.CurrentValue, thresholdValue, serverId,
                 msg.Context, numericCurrentValue ?? msg.NumericValue, numericThresholdValue, isMuted,
                 AlertDetailText.WithSampleAge(AlertContextBuilders.ContextToDetailText(msg.Context), msg.Context),
-                deliveryMode, trayShown, cancellationToken));
+                deliveryMode, trayShown, subject, cancellationToken));
         }
 
         /* N sends, N rows: the split reports the one delivery the engine acts on (#4822). */

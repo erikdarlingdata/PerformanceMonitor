@@ -118,10 +118,10 @@ public partial class LiteAlertForwardingTests
                 new AppLoggerAdapter<EmailAlertService>());
             var deliverer = new LiteAlertDeliverer(
                 (_, _, _, _, _) => toastShownAndWebhookFails,
-                (metric, server, value, threshold, serverId, context, numCur, numThr, muted, detail, mode, trayShown, ct) =>
+                (metric, server, value, threshold, serverId, context, numCur, numThr, muted, detail, mode, trayShown, subject, ct) =>
                     email.TrySendAlertEmailAsync(
                         metric, server, value, threshold, serverId, context, numCur, numThr, muted, detail,
-                        deliveryMode: mode, trayShown: trayShown, cancellationToken: ct),
+                        deliveryMode: mode, trayShown: trayShown, subject: subject, cancellationToken: ct),
                 _ => null, recordHeld: null, trayGate: null);
             var toasts = new List<string>();
             var h = new Harness

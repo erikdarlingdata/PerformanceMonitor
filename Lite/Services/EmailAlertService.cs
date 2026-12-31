@@ -101,6 +101,10 @@ public class EmailAlertService : IFindingAlertSender
     /// <param name="recurringAtThisHour">
     /// #6596: the story is labelled "recurring at this hour", so no investigation request is opened.
     /// </param>
+    /// <param name="subject">
+    /// The item an engine alert is about (<see cref="AlertOutcome.Subject"/>). It is stored on the history row, where a restarted
+    /// engine finds the open item by it.
+    /// </param>
     public async Task<AlertDelivery?> TrySendAlertEmailAsync(
         string metricName,
         string serverName,
@@ -117,6 +121,7 @@ public class EmailAlertService : IFindingAlertSender
         bool trayShown = true,
         string? storyPathHash = null,
         bool recurringAtThisHour = false,
+        string? subject = null,
         CancellationToken cancellationToken = default)
     {
         try
@@ -179,6 +184,11 @@ public class EmailAlertService : IFindingAlertSender
                whatever the channels were handed — deliverProse governs delivery only, so the
                column the Alerts tab, the MCP reader and the mute pre-fill read is unaffected. */
             string? contextJson = context is not null ? AlertContextSerializer.Serialize(context) : null;
+            if (subject is not null)
+            {
+                contextJson = AlertResolutionRecords.FireContextJson(contextJson, subject);
+            }
+
             var record = new AlertHistoryRecord(
                 serverId.ToString(), serverName, metricName,
                 currentValue, thresholdValue,
