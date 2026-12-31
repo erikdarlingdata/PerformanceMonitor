@@ -66,12 +66,12 @@ public sealed class WaitPileupSequenceTests
 
     private sealed record Share(int Requests, DateTime JudgedAt);
 
-    private sealed class Model(TimeSpan cooldown)
+    private sealed class Model(TimeSpan cooldown, bool lite)
     {
         private readonly Dictionary<(string Wait, string Db), Share> _held = [];
-        private bool _open, _starting;
+        private bool _open, _starting, _reached;
         private DateTime? _fromBeforeSince;      /* an alert from before the restart that no window judged yet */
-        private DateTime? _toldAt;               /* the last alert of this incident that reached somebody, kept by the store */
+        private DateTime? _toldAt;               /* the last alert of this incident that was sent, kept by the store */
         private DateTime _firedOn, _nextUtc, _lastFailure;
         private int _failures;
 
@@ -132,6 +132,8 @@ public sealed class WaitPileupSequenceTests
             }
 
             var result = w.SendResult;
+            /* Lite shows a toast beside a failed send, so the end of the alert is told too. */
+            _reached |= result == "told" || (lite && result == "failed");
             if (result == "failed")
             {
                 /* A send that reached nobody is tried again after 1, 2, 4 ... minutes, never later than the cooldown. */
@@ -150,10 +152,10 @@ public sealed class WaitPileupSequenceTests
 
         private string? End()
         {
-            var told = _toldAt is not null;
+            var reached = _reached;
             _held.Clear();
-            (_open, _fromBeforeSince, _toldAt) = (false, null, null);
-            return told ? "clear" : null;
+            (_open, _fromBeforeSince, _toldAt, _reached) = (false, null, null, false);
+            return reached ? "clear" : null;
         }
 
         /* Keeps the part of each wait type that sits in a database too few snapshots read, and says whether that part holds the alert open. */
@@ -306,7 +308,7 @@ public sealed class WaitPileupSequenceTests
     }
 
     /// <summary>Runs both and returns the first difference, or null.</summary>
-    private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, int cooldownMinutes)
+    private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, int cooldownMinutes, bool lite)
     {
         var h = new Harness();
         var w = new World { Now = h.Now };
@@ -314,16 +316,12 @@ public sealed class WaitPileupSequenceTests
         h.Settings.WaitPileupEnabled = true;
         (h.Settings.WaitPileupWarningRequests, h.Settings.WaitPileupCriticalRequests) = w.Limit;
         h.IsMuted = _ => w.Muted;
-        h.Deliverer.Report = o => w.Failing && !o.Muted ? Failed : null;
+        h.Deliverer.Report = o => w.Failing && !o.Muted ? Failed with { ReachedSomebody = lite } : null;
 
-        var fires = new List<(DateTime At, string Result)>();
-        var clears = new List<DateTime>();
-        h.OpenFireReader = (q, _) => Task.FromResult(new AlertHistoryStanding(
-            fires.Where(f => f.At < q.UntilUtc && (q.OnlyReached ? f.Result == "told" : q.CountMuted || f.Result != "muted"))
-                .Reverse().Select(f => new AlertHistoryFire(f.At, 12, null)).ToList(),
-            clears.Where(c => c < q.UntilUtc).Reverse().Select(c => new AlertHistoryClear(c, null, null)).ToList()));
+        var history = new SequenceAlertHistory(lite);
+        h.OpenFireReader = (q, _) => Task.FromResult(history.Answer(q));
 
-        var model = new Model(TimeSpan.FromMinutes(cooldownMinutes));
+        var model = new Model(TimeSpan.FromMinutes(cooldownMinutes), lite);
         var engine = h.Build();
         DateTime? owed = null;
 
@@ -375,7 +373,7 @@ public sealed class WaitPileupSequenceTests
             var got = new List<string>();
             foreach (var clear in h.Resolutions.Skip(resolutions))
             {
-                clears.Add(w.Now);
+                history.Clears.Add(w.Now);
                 if (!clear.ReachedNobody)
                 {
                     got.Add("clear");
@@ -387,7 +385,7 @@ public sealed class WaitPileupSequenceTests
                 var result = o.Muted ? "muted" : w.Failing ? "failed" : "told";
                 got.Add($"{result} {(o.Severity == AlertSeverityLevel.Critical ? 2 : 1)}");
                 /* A row after the clear of the same pass, as in the stores. */
-                fires.Add((w.Now.AddMilliseconds(1), result));
+                history.Fire(w.Now.AddMilliseconds(1), result, 12);
             }
 
             var expected = model.Check(w);
@@ -419,7 +417,7 @@ public sealed class WaitPileupSequenceTests
             WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
         muted: false, trayChannelPresent: false);
 
-    private static async Task<string> ShrinkAsync(List<Step> steps, int cooldown)
+    private static async Task<string> ShrinkAsync(List<Step> steps, int cooldown, bool lite)
     {
         for (var size = steps.Count / 2; size > 0;)
         {
@@ -427,7 +425,7 @@ public sealed class WaitPileupSequenceTests
             for (var at = 0; at + size <= steps.Count; at++)
             {
                 var shorter = steps.Take(at).Concat(steps.Skip(at + size)).ToList();
-                if (await RunAsync(shorter, cooldown) is not null)
+                if (await RunAsync(shorter, cooldown, lite) is not null)
                 {
                     (steps, cut) = (shorter, true);
                     at--;
@@ -437,7 +435,7 @@ public sealed class WaitPileupSequenceTests
             size = cut ? Math.Min(size, steps.Count) : size / 2;
         }
 
-        return $"cooldown {cooldown}: {string.Join(' ', steps)} => {await RunAsync(steps, cooldown)}";
+        return $"cooldown {cooldown}: {string.Join(' ', steps)} => {await RunAsync(steps, cooldown, lite)}";
     }
 
     [Fact]
@@ -448,9 +446,12 @@ public sealed class WaitPileupSequenceTests
         {
             var steps = Generate(seed);
             var cooldown = seed % 2 == 0 ? 5 : 30;
-            if (await RunAsync(steps, cooldown) is not null)
+            foreach (var lite in new[] { false, true })
             {
-                differences.Add($"seed {seed}, {await ShrinkAsync(steps, cooldown)}");
+                if (await RunAsync(steps, cooldown, lite) is not null)
+                {
+                    differences.Add($"seed {seed}, lite {lite}, {await ShrinkAsync(steps, cooldown, lite)}");
+                }
             }
         }
 
@@ -466,6 +467,9 @@ public sealed class WaitPileupSequenceTests
     [InlineData("snap:1 snap:1 snap:1 restart snap:10 snap:10 snap:10 snap:10 snap:10 snap:10 snap:0 snap:0 snap:0")]
     [InlineData("snap:1 snap:1 snap:1 restart pass:15 pass:31")]
     [InlineData("snap:1 snap:1 snap:1 suppress snap:0 restart suppress snap:0")]
-    public async Task AnAlertFromBeforeARestart_IsNotSentTwice_AndStillClears(string steps) =>
-        Assert.Null(await RunAsync(Parse(steps), cooldownMinutes: 30));
+    public async Task AnAlertFromBeforeARestart_IsNotSentTwice_AndStillClears(string steps)
+    {
+        Assert.Null(await RunAsync(Parse(steps), cooldownMinutes: 30, lite: false));
+        Assert.Null(await RunAsync(Parse(steps), cooldownMinutes: 30, lite: true));
+    }
 }
