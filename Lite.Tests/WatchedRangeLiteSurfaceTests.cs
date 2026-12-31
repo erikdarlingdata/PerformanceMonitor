@@ -518,6 +518,11 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)", _nextId++, _serverId, ServerName
 
         WithTab(async tab =>
         {
+            if (failing.Length > 0)
+            {
+                Assert.True((await Service().GetLossRunsInWindowAsync(_serverId, failing, Naive(_end.AddHours(-24)), Naive(_end)))!.Value.NotRead);
+            }
+
             var lanes = (CorrelatedTimelineLanesControl)tab.FindName("CorrelatedLanes");
             var clock = (ServerClock)typeof(ServerTab).GetField("_serverClock", Private)!.GetValue(tab)!;
             await lanes.RefreshAsync(24, Naive(_end.AddHours(-24)), Naive(_end), clock, null);

@@ -189,6 +189,25 @@ public sealed class RingBufferLossNoteTests
         Assert.Equal(10L, payload["evicted_events"]);
     }
 
+    /* #14235: one session's loss and another's failed read are both said, and the failed read's window is not a loss time. */
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Combine_ALossAndAFailedRead_KeepsTheCountsAndSaysTheReadFailed(bool lossFirst)
+    {
+        var t = new DateTime(2026, 11, 7, 10, 0, 0, DateTimeKind.Utc);
+        RingBufferLossNote.LossWindow? lost = new RingBufferLossNote.LossWindow(12, 4, 1, t, t, "ring_buffer_evicted=12 ring_buffer_loss_window_s=60 ring_buffer_events_limit=1000");
+        RingBufferLossNote.LossWindow? unread = RingBufferLossNote.LossWindow.Unread(t.AddHours(-24), t.AddHours(1));
+
+        var both = RingBufferLossAnswer.Combine(lossFirst ? lost : unread, lossFirst ? unread : lost)!.Value;
+
+        Assert.Equal(lost!.Value with { NotRead = true }, both);
+        Assert.Equal(12L, both.ToPayload()["evicted_events"]);
+        Assert.Equal(true, both.ToPayload()["read_failed"]);
+        Assert.Null(unread!.Value.ToPayload()["first_loss_utc"]);
+        Assert.False(lost.Value.ToPayload().ContainsKey("read_failed"));
+    }
+
     [Fact]
     public void ToPayload_NoteIsSentenceWithAdviceNotLabels()
     {

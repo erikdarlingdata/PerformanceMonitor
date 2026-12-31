@@ -237,11 +237,14 @@ internal static class DarlingSystemHealthReader
         return RingBufferTruncationNote.TruncatedStretch.FromRuns(runs);
     }
 
-    /// <summary><see cref="CollectorLossReader.ReadAsync"/> with the MCP read deadline: null when no run that read the window logged lost events.</summary>
+    /// <summary><see cref="CollectorLossReader.ReadAsync"/> with the MCP read deadline: null when no run that read the window logged lost events. A failed read is logged.</summary>
     public static Task<RingBufferLossNote.LossWindow?> GetLossRunsInWindowAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, DateTime startUtc, DateTime endUtc,
         CancellationToken cancellationToken = default) =>
-        CollectorLossReader.ReadAsync(postgres, serverId, collectorName, startUtc, endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
+        CollectorLossReader.ReadAsync(
+            postgres, serverId, collectorName, startUtc, endUtc,
+            ex => ReadScope.Warn($"The {collectorName} lost-events read failed for server {serverId}, so the answer says that the loss could not be checked. The cause is logged with this entry.", ex),
+            McpCommandDeadlines.ReadSeconds, cancellationToken);
 
     /// <summary>Runs <see cref="LatestRunNoteSql"/>: null when the collector never ran or its newest run left no note.</summary>
     public static async Task<string?> GetLatestRunNoteAsync(

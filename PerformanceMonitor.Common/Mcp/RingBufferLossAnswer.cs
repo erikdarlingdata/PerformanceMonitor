@@ -29,6 +29,10 @@ public static class RingBufferLossAnswer
     private const string LostEventsClaim =
         "the ring buffer lost events before they were collected, so the window is incomplete and finding nothing does not mean nothing happened";
 
+    /// <summary>The clause of a window whose loss could not be read (#14235). It follows "but ".</summary>
+    private const string NotReadClaim =
+        "whether events were lost could not be checked because that read failed, so the window may be incomplete and finding nothing does not mean nothing happened";
+
     /// <summary>
     /// The clause for <paramref name="loss"/>, which follows "but ". A window with only unknown runs counted no loss, so it says
     /// what those runs know: they met what looks like another capture session than the last good read (#13034). A run that read a cut-off
@@ -41,6 +45,11 @@ public static class RingBufferLossAnswer
         if (loss.Evicted > 0 || loss.Dropped > 0)
         {
             return LostEventsClaim;
+        }
+
+        if (loss.IsOnlyNotRead)
+        {
+            return NotReadClaim;
         }
 
         const string causes = RingBufferLossNote.SessionChangeCauses + ", so events in between could not be counted and some may be missing";
@@ -125,7 +134,8 @@ public static class RingBufferLossAnswer
 
     /// <summary>
     /// The loss of two collectors read for one answer (get_blocking_stats reads the blocked-process reports and the deadlocks), summed:
-    /// counts add, the span widens, and the note is the newer run's. Null when neither lost anything.
+    /// counts add, the span widens, and the note is the newer run's. A side whose read failed adds only
+    /// <c>NotRead</c>. Null when neither lost anything.
     /// </summary>
     public static RingBufferLossNote.LossWindow? Combine(RingBufferLossNote.LossWindow? first, RingBufferLossNote.LossWindow? second)
     {
@@ -139,6 +149,16 @@ public static class RingBufferLossAnswer
             return a;
         }
 
+        if (a.IsOnlyNotRead)
+        {
+            return b with { NotRead = true };
+        }
+
+        if (b.IsOnlyNotRead)
+        {
+            return a with { NotRead = true };
+        }
+
         var newer = b.LastLossUtc > a.LastLossUtc || (b.LastLossUtc == a.LastLossUtc && string.CompareOrdinal(b.NewestNote, a.NewestNote) > 0) ? b : a;
         return new RingBufferLossNote.LossWindow(
             a.Evicted + b.Evicted,
@@ -149,6 +169,7 @@ public static class RingBufferLossAnswer
             newer.NewestNote)
         {
             TruncatedRuns = a.TruncatedRuns + b.TruncatedRuns,
+            NotRead = a.NotRead || b.NotRead,
         };
     }
 

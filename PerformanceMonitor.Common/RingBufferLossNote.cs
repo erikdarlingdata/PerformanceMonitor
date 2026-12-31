@@ -180,6 +180,15 @@ public static class RingBufferLossNote
         /// </summary>
         public int TruncatedRuns { get; init; }
 
+        /// <summary>A read of the window's runs failed (#14235), so events may have been lost that nothing here counts.</summary>
+        public bool NotRead { get; init; }
+
+        /// <summary>The window holds a failed read and no loss that another read found.</summary>
+        internal bool IsOnlyNotRead => NotRead && Evicted == 0 && Dropped == 0 && UnknownRuns == 0 && TruncatedRuns == 0;
+
+        /// <summary>The window whose read failed: it knows of no loss and rules none out.</summary>
+        public static LossWindow Unread(DateTime startUtc, DateTime endUtc) => new(0, 0, 0, startUtc, endUtc, "") { NotRead = true };
+
         /// <summary>The runs whose note <see cref="TryParse"/> calls lossy or <see cref="RingBufferTruncationNote"/> calls truncated, summed, or null when none is. The newest note is the newest run's, a tie on time going to the greater note.</summary>
         public static LossWindow? FromRuns(IEnumerable<(DateTime CollectionTime, string? Note)> runs)
         {
@@ -228,7 +237,8 @@ public static class RingBufferLossNote
 
         /// <summary>
         /// The payload of <c>ring_buffer_loss</c>. A window whose runs all found a different session or a cut-off buffer has nothing countable, so
-        /// both counts are null there, never 0 (REVIEW-TRAPS:20/36). <paramref name="databaseFiltered"/> adds the note
+        /// both counts are null there, never 0 (REVIEW-TRAPS:20/36). A failed read adds <c>read_failed</c>, and with no other loss every
+        /// count and time is null. <paramref name="databaseFiltered"/> adds the note
         /// that a database filter does not narrow the loss.
         /// </summary>
         public IReadOnlyDictionary<string, object?> ToPayload(bool databaseFiltered = false)
@@ -239,12 +249,17 @@ public static class RingBufferLossNote
             {
                 ["evicted_events"] = countable ? Evicted : null,
                 ["dropped_events"] = countable ? Dropped : null,
-                ["unknown_spans"] = UnknownRuns,
-                ["truncated_runs"] = TruncatedRuns,
-                ["first_loss_utc"] = Iso(FirstLossUtc),
-                ["last_loss_utc"] = Iso(LastLossUtc),
+                ["unknown_spans"] = IsOnlyNotRead ? null : UnknownRuns,
+                ["truncated_runs"] = IsOnlyNotRead ? null : TruncatedRuns,
+                ["first_loss_utc"] = IsOnlyNotRead ? null : Iso(FirstLossUtc),
+                ["last_loss_utc"] = IsOnlyNotRead ? null : Iso(LastLossUtc),
                 ["note"] = Sentence(),
             };
+            if (NotRead)
+            {
+                payload["read_failed"] = true;
+            }
+
             if (databaseFiltered)
             {
                 payload["database_filter_note"] = RingBufferLossAnswer.DatabaseFilterNote;
@@ -262,6 +277,11 @@ public static class RingBufferLossNote
         /// </summary>
         private string Sentence()
         {
+            if (IsOnlyNotRead)
+            {
+                return "The read that checks for lost events failed, so events may be missing.";
+            }
+
             var inv = CultureInfo.InvariantCulture;
             var parts = new List<string>();
             if (Evicted > 0)
@@ -294,7 +314,8 @@ public static class RingBufferLossNote
                 : string.Format(inv, ". This was found by the runs between {0} and {1} UTC", first, last);
             var text = string.Join("; ", parts) + found;
             var latest = Describe(NewestNote) ?? (RingBufferTruncationNote.Describe(NewestNote) is { } truncated ? truncated + "." : null);
-            return latest is null ? text : text + ". Latest: " + latest;
+            text = latest is null ? text : text + ". Latest: " + latest;
+            return NotRead ? text.TrimEnd('.') + ". The same check of another capture session failed, so more events may be missing." : text;
         }
     }
 }

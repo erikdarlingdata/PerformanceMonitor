@@ -87,8 +87,8 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// <paramref name="ownText"/> with the loss clause when the collector's runs over the range logged lost events, else null (#13066).
-    /// A failed read is logged and gives null.
+    /// <paramref name="ownText"/> with the loss clause when the collector's runs over the range logged lost events or could not be read
+    /// (#14235), else null (#13066).
     /// </summary>
     internal async Task<string?> LossSentenceAsync(
         int serverId, string collectorName, string ownText, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime) =>
@@ -106,20 +106,11 @@ public sealed partial class ViewerDataService
             ? RingBufferLossAnswer.EmptyText(ownText, window, formatTime)
             : null;
 
-    private async Task<RingBufferLossNote.LossWindow?> LossAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc)
-    {
-        var cancel = ViewerReadScope.Effective(default);
-        try
-        {
-            return await CollectorLossReader.ReadAsync(
-                _dataSource, serverId, collectorName, startUtc, endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancel);
-        }
-        catch (Exception ex) when (!(ex is OperationCanceledException && cancel.IsCancellationRequested))
-        {
-            ViewerLogger.Warn("ViewerDataService", $"The {collectorName} lost-events read failed | {ex.GetType().Name}: {ex.Message}");
-            return null;
-        }
-    }
+    private Task<RingBufferLossNote.LossWindow?> LossAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc) =>
+        CollectorLossReader.ReadAsync(
+            _dataSource, serverId, collectorName, startUtc, endUtc,
+            ex => ViewerLogger.Warn("ViewerDataService", $"The {collectorName} lost-events read failed | {ex.GetType().Name}: {ex.Message}"),
+            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(default));
 
     /// <summary>
     /// The "No Block Chain" message. A range with no blocking rows that neither blocking collector watched says so (#13021). A range with
