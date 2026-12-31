@@ -188,7 +188,7 @@ The workflow is `.github/workflows/darling-upgrade-shapes.yml`. It runs 17 legs:
 
 The workflow runs on pull requests that touch `Darling/tools/*.ps1`, as the `Darling upgrade shapes` job in the nightly, and by manual dispatch. The release commit often carries no such check, so look for the run at its sha. In the release commit's checks or the nightly, confirm all 17 legs ran at that sha and are green, by name. A skipped leg is not a pass. If there is no run at that sha, start one with `gh workflow run darling-upgrade-shapes.yml --ref <release branch>` and wait for it.
 
-Also read the two pins at the top of the workflow, `DARLING_CURRENT_RELEASE` and `DARLING_OLD_RELEASE`. The first must name the last shipped release, and the second a release from before 3.9 that is still downloadable. Record the run URL. If any leg is red or skipped, stop. A red leg blocks the release, and re-running it until it passes is not a fix.
+The legs take the last shipped release by themselves: each leg's log names it in its `##### LEG` line. Check that it is the right one. Also read the pin at the top of the workflow, `DARLING_OLD_RELEASE`. It must name a release from before 3.9 that is still downloadable. Record the run URL. If any leg is red or skipped, stop. A red leg blocks the release, and re-running it until it passes is not a fix.
 
 #### (b) `upgrade-darling.ps1` over a real existing install
 
