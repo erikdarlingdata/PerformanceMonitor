@@ -902,47 +902,17 @@ monitored instance, so there is nothing to clean up there — dropping `darling_
 unrelated to Darling's state. If you enabled `auto_explain` for plan capture, that parameter is yours to
 keep or revert; Darling only ever read the log it produced.
 
-## 12. What this does not cover, because it does not exist yet
+## 12. Limits
 
-This list used to be longer, and everything struck from it is covered in the steps above — each strike
-names the step that now carries it, because a runbook that says "not built" about a shipped feature
-sends a new operator away from the thing that would have answered their first week's questions (#3608):
-
-- **Plan capture** shipped: `pg_plan_capture` — #2566 self-hosted via the server log, #2538/#2692 on
-  Aurora/RDS via the log API — with `pg_plan_capture_readiness` naming any missing precondition. The
-  grants are step 1's log-reader and IAM subsections, the cadence trap is in step 7, and `get_pg_plans` /
-  `get_pg_plan_capture_readiness` are in step 8's table. Its sibling `get_pg_logging_audit` (#3607) applies
-  the same facet-and-remedy shape to the rest of the logging surface — lock waits, temp files, autovacuum
-  runs, checkpoints, connection churn, slow statements — so the two together are the onboarding answer to
-  "is this target telling us everything it could"; read both before concluding anything from an empty
-  target-side log.
-- **Blocking chains** shipped: `pg_blocking` (step 7 — a sample, not an event log), `get_pg_blocking`
-  (step 8) and the `Blocking Detected` alert with its own count knob (step 9). The
-  [blocking design note](design/postgres-blocking-design-note.md) records what building it changed.
-- **Configurable alert thresholds** shipped for the alerts that have a number worth moving:
-  `pgDeadlockCountThreshold` and `pgBlockingCountThreshold` (#3444, V122), on `get_alert_settings` /
-  `update_alert_settings`, the Viewer and `darling.json`. Step 9 has the table. The three Tier 0
-  predictors still carry no knob, and that is a decision the alerting design note defends rather than
-  a gap — their bars are ratios of the target's own settings.
-- **The Viewer's PostgreSQL surfaces** shipped (#2530 — a PostgreSQL target gets seven inner tabs in
-  place of the nineteen SQL Server ones).
-
-What genuinely remains, re-checked against `dev` at the time of this revision:
-
-- **Scheduled analysis findings.** The analysis pass now runs for a PostgreSQL target: the service
-  routes by the registry's `engine_kind`, measures the 24-hour data-span gate on `pg_database_stats`
-  and scores the PostgreSQL-target vocabulary (`PG_*` / `CONFIG_PG_*` / `ANOMALY_PG_*`). The #3542
-  v1 detector families have landed, so a pass over a target with a day of history can return findings;
-  `analysis_state` clears on the first real pass (no more "does not apply" tombstone).
-  A target whose registry row has no engine stamp yet says so in its insufficient-data message and is
-  measured correctly from its next connect.
-- **Knobs on the three Tier 0 predictors.** Not a gap in the sense the rest of this list is — see above
-  and step 9 — but listed so nobody goes looking for a `pgWraparound...` setting that does not exist.
+- **Findings need a day of history.** Scheduled analysis runs for a PostgreSQL target when
+  `pg_database_stats` holds 24 hours of rows. Until then, the analysis reports insufficient data.
+- **The three Tier 0 predictors have no thresholds that you can change.** Their bars come from the
+  target's own settings (step 9), so there is no `pgWraparound...` setting.
 - **The `pg_stats` helper-function route.** Step 8 documents `pg_read_all_data` and the
   `SECURITY DEFINER` alternative; only the grant is implemented. A fleet that will not widen the role
   gets measured sizes and suppressed estimates, exactly as step 8 describes.
 - **What a per-server AWS role covers, and what it does not.** `awsRoleArn` changes which AWS identity makes the
   RDS and Performance Insights calls for that server (step 1's cross-account subsection). It does not change the
   database login, which stays the SQL login from step 2, and it does not apply to SQL Server targets.
-- **Charts on the PostgreSQL tabs.** Both UIs render tables over the window — no correlated timeline,
-  and no drill-down from a blocking root to the sessions behind it.
+- **The Viewer does not open the tree behind a root blocker.** It lists the blocking chains. The web
+  dashboard and `get_pg_blocking_tree` show the sessions behind a root.
