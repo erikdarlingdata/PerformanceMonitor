@@ -121,7 +121,7 @@ public sealed class ObjectUsageArchiveDayRowsTests : IDisposable
     private async Task BuildSumsAsync()
     {
         await _store.CreateArchiveViewsAsync();
-        await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 100, nowUtc: Today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+        await ObjectUsageDayBuilderTests.BuildAllAsync(_store, Today.AddHours(12));
     }
 
     /// <summary>The seed over two files and the hot table, the sums built, and day -4 changed since, so it is read raw between summed days.</summary>
@@ -214,6 +214,8 @@ public sealed class ObjectUsageArchiveDayRowsTests : IDisposable
         {
             plans.Add(await _service.PlanObjectUsageDaysAsync(serverId, start));
         }
+
+        Assert.Contains(plans, p => p.UsesSums);
 
         if (fromKept && tiedDays)
         {

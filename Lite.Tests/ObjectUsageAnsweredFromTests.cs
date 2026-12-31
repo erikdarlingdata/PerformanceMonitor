@@ -168,7 +168,7 @@ public sealed class ObjectUsageAnsweredFromTests : IClassFixture<SharedDuckDbFix
         var (beforeBuild, _) = await CallWithRowAsync(10);
         Assert.Equal(0, DaySums(beforeBuild));
 
-        await ObjectUsageDaySums.BuildAsync(_duckDb, logger: null, maxDays: 100, nowUtc: Now, cancellationToken: TestContext.Current.CancellationToken);
+        await ObjectUsageDayBuilderTests.BuildAllAsync(_duckDb, Now);
         var (afterBuild, _) = await CallWithRowAsync(10);
 
         Assert.Equal(6, DaySums(afterBuild));

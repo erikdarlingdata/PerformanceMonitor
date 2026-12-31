@@ -96,6 +96,19 @@ public sealed class ObjectUsageDayBuilderTests : IDisposable
 
     private static string Paths(IEnumerable<string> paths) => "[" + string.Join(", ", paths.Select(p => "'" + p.Replace("\\", "/").Replace("'", "''") + "'")) + "]";
 
+    /// <summary>Builds every closed day of a store of another test class, on a builder of its own.</summary>
+    internal static Task<ObjectUsageDayPass> BuildAllAsync(DuckDbInitializer store, DateTime nowUtc) =>
+        new ObjectUsageDayBuilder(store, store.ArchivePath, logger: null).RunAsync(nowUtc, Long, Token);
+
+    /// <summary>Deletes the server's files of the days that <paramref name="which"/> takes, so these days are read from their rows.</summary>
+    internal static void DeleteDays(DuckDbInitializer store, int serverId, Func<DateOnly, bool> which)
+    {
+        foreach (var file in ObjectUsageDayFiles.ListServer(store.ArchivePath, serverId).Days.Values.Where(f => which(f.Day)))
+        {
+            File.Delete(file.Path);
+        }
+    }
+
     /// <summary>Makes the reads and the builder take the archive view, as in a store over the limit of kept day rows.</summary>
     private void KeepNoDayRows() => Store.ArchiveListingForTests = _ => throw new IOException("not listed");
 
@@ -107,10 +120,10 @@ public sealed class ObjectUsageDayBuilderTests : IDisposable
         Assert.Equal([1, 2, 3, 4, 5, 6, 7, 8, 9], DaysAgo());
 
         var built = Files();
-        await ObjectUsageDaySums.BuildAsync(Store, logger: null, maxDays: 100, nowUtc: _seed.Today.AddHours(12), cancellationToken: Token);
         var files = Paths(built.Select(f => f.Path));
+        /* The newest counts of the seed's intervals on day d: 46 and three times d for the statements, 4 and d for the modules. */
         Assert.Equal(
-            (Number("SELECT CAST(sum(executions) AS BIGINT) FROM object_usage_day_statements"), Number("SELECT CAST(sum(executions) AS BIGINT) FROM object_usage_day_modules")),
+            (Enumerable.Range(1, 9).Sum(d => 46L + (3 * d)), Enumerable.Range(1, 9).Sum(d => 4L + d)),
             (Number($"SELECT CAST(sum(executions) AS BIGINT) FROM read_parquet({files}) WHERE module_name IS NULL"), Number($"SELECT CAST(sum(executions) AS BIGINT) FROM read_parquet({files}) WHERE module_name IS NOT NULL")));
 
         Assert.Equal(default, await PassAsync());

@@ -1120,7 +1120,6 @@
     "PerformanceMonitorLite.Tests.ObjectUsageChainTests": 54.24,
     "PerformanceMonitorLite.Tests.ObjectUsageChainYieldTests": 6.25,
     "PerformanceMonitorLite.Tests.ObjectUsageDaySumsResetTests": 264.8,
-    "PerformanceMonitorLite.Tests.ObjectUsageDaySumsResumeTests": 1.97,
     "PerformanceMonitorLite.Tests.ObjectUsageDaySumsTests": 239.16,
     "PerformanceMonitorLite.Tests.ObjectUsageImportStraddleTests": 11.48,
     "PerformanceMonitorLite.Tests.ObjectUsageReadBoundTests": 37.31,
