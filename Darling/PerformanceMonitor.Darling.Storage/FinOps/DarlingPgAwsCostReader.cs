@@ -48,12 +48,13 @@ WHERE collection_time = (SELECT max(collection_time) FROM m)
 ORDER BY item_id
 """;
 
-    /* Whether the target is a cluster endpoint: only that one stores signals under the cluster's own name. $2 = a day back, $3 = the only member. */
+    /* Whether the target is a cluster endpoint: only that one stores signals under the cluster's own name, and the volume metrics.
+       A cluster can share its member's name. $2 = the 30-day floor, $3 = the only member. */
     public const string ClusterSignalsSql = """
 SELECT EXISTS (
     SELECT 1
     FROM collect.pg_instance_metrics
-    WHERE server_id = $1 AND collection_time >= $2 AND source_id <> $3)
+    WHERE server_id = $1 AND collection_time >= $2 AND (source_id <> $3 OR metric_name = 'VolumeReadIOPs'))
 """;
 
     /* $2 = the 30-day floor or the newest change, $3 = the 7-day window start, $4 = the minimum ACU. */
@@ -216,7 +217,7 @@ GROUP BY source_id, metric_name
         /* A cluster member added by its own endpoint has a cluster role and no cluster signals (#14314). */
         if (cluster && members.Count == 1)
         {
-            await using var command = Command(dataSource, ClusterSignalsSql, commandTimeoutSeconds, serverId, now.AddDays(-1));
+            await using var command = Command(dataSource, ClusterSignalsSql, commandTimeoutSeconds, serverId, floor);
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = members[0].Id });
             cluster = await command.ExecuteScalarAsync(cancellationToken) is true;
         }
