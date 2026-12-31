@@ -209,8 +209,8 @@ public sealed partial class DarlingMcpFinOpsTools
     }
 
     /// <summary>
-    /// Builds the payload from an analysis result, or an empty status when the (filtered) result holds no
-    /// roll-ups. A null <paramref name="emptyStatus"/> falls back to the generic empty message.
+    /// Builds the payload from an analysis result, or a status with no data when the (filtered) result holds no
+    /// roll-ups. A null <paramref name="emptyStatus"/> means <c>unavailable</c> when nothing was collected, else <c>empty</c>.
     /// </summary>
     internal static string BuildIndexAnalysisPayload(
         string serverName, IndexCleanupAnalysisResult result, int limit, string? databaseName, bool fullText, string? emptyStatus,
@@ -223,7 +223,7 @@ public sealed partial class DarlingMcpFinOpsTools
             return emptyStatus
                 ?? (databasesLeftOut > 0
                     ? McpHelpers.Status("empty", $"No index statistics for a database this server still has in the latest snapshots.")
-                    : McpHelpers.Status("empty", "No index statistics were collected for this server yet, so there is no index analysis."));
+                    : McpHelpers.Status("unavailable", "No index statistics were collected for this server yet, so there is no index analysis. Check get_collection_health for the index_object_stats collector."));
         }
 
         databaseName = NormalizeOptionalText(databaseName);

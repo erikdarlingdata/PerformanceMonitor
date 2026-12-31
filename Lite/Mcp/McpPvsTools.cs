@@ -115,12 +115,13 @@ public sealed class McpPvsTools
                     McpDatabaseSelection.Describe(names));
                 if (precondition != null) return precondition;
 
-                /* #10204: a collector with no run ever logged looked at nothing, so the empty answer is unavailable. The read's own sentence
+                /* #10204: a collector with no run that succeeded looked at nothing, so the empty answer is unavailable. The read's own sentence
                    ("its pvs_stats collector has not completed a cycle", #7699) is the better one, so the unavailable answer carries it. Darling's twin. */
                 var noRows = McpEngineCapability.PvsNoRowsMessage(serverManager, resolved.ServerId);
                 return McpHelpers.WithSecondaryReplicaNote(
-                    await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "pvs_stats",
-                        McpHelpers.StatusForDatabase("empty", noRows, McpDatabaseSelection.Describe(names)), noRows),
+                    await McpRuntimePrecondition.NoRunSucceededAsync(dataService, resolved.ServerId, resolved.DisplayName, "pvs_stats",
+                        await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "pvs_stats",
+                            McpHelpers.StatusForDatabase("empty", noRows, McpDatabaseSelection.Describe(names)), noRows)),
                     secondaryNote)!;
             }
 

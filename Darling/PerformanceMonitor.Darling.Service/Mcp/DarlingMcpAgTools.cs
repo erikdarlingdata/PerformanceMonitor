@@ -126,11 +126,19 @@ public sealed class DarlingMcpAgTools
 
                 /* The message names the RESOLVED storage name, not the caller's spelling — one condition, and a
                    partial or differently-cased argument reads back as the server it actually matched. */
-                return McpHelpers.Status(
+                var none = McpHelpers.Status(
                     "empty",
                     resolvedName is null
                         ? "No Availability Groups have been collected from any monitored server. The AG collectors write no rows for an instance that hosts none, and they do not run against Azure SQL Database."
                         : $"No Availability Groups have been collected from {resolvedName}. The AG collectors write no rows for an instance that hosts none, and they do not run against Azure SQL Database.");
+                if (serverIdFilter is not int id || resolvedName is null)
+                {
+                    return none;
+                }
+
+                /* Only a run that succeeded can say the server hosts no Availability Group. */
+                return await DarlingRuntimePrecondition.NoRunSucceededAsync(postgres, id, resolvedName, "ag_replica_states",
+                    await DarlingRuntimePrecondition.NeverRanAsync(postgres, id, resolvedName, "ag_replica_states", none, cancellationToken), cancellationToken);
             }
 
             return JsonSerializer.Serialize(result, DarlingAgReader.JsonOptions);

@@ -163,12 +163,13 @@ public sealed class DarlingMcpPvsTools
                     databaseFilter.Describe());
                 if (precondition != null) return precondition;
 
-                /* #10204: a collector with no run ever logged looked at nothing, so the empty answer is unavailable. The read's own sentence
+                /* #10204: a collector with no run that succeeded looked at nothing, so the empty answer is unavailable. The read's own sentence
                    ("its pvs_stats collector has not completed a cycle", #7699) is the better one, so the unavailable answer carries it. Lite's twin. */
                 var noRows = PerformanceMonitor.Collectors.PvsStatsCollector.NoRowsMessage(await TargetAsync());
                 return McpHelpers.WithSecondaryReplicaNote(
-                    await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "pvs_stats",
-                        McpHelpers.StatusForDatabase("empty", noRows, databaseFilter.Describe()), noRows, cancellationToken),
+                    await DarlingRuntimePrecondition.NoRunSucceededAsync(postgres, resolved.ServerId, resolved.DisplayName, "pvs_stats",
+                        await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "pvs_stats",
+                            McpHelpers.StatusForDatabase("empty", noRows, databaseFilter.Describe()), noRows, cancellationToken), cancellationToken),
                     (await SecondaryAsync(null)).Note)!;
             }
 
