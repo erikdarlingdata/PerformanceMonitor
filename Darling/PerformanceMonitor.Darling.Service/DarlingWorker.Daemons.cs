@@ -1269,7 +1269,7 @@ public sealed partial class DarlingWorker
             runner.RetainAwsRoles(servers.Select(state => state.Config.AwsRoleKey).OfType<Targets.AwsRoleKey>());
         }
 
-        /* #4961: a removed server's sessions of this install's go with it, awaited here, after the lock is released: the
+        /* #4961: a removed or moved server's sessions of this install's go with it, awaited here, after the lock is released: the
            servers' lock is never held across a connection. */
         await DropRemovedServerSessionsAsync(removedServers, runner, cancellationToken);
 
@@ -1313,7 +1313,6 @@ public sealed partial class DarlingWorker
         var remaining = _registryState.Read()?.Servers;
         bool TraceOn(int otherId) => StoreConfigProvider.ResolveSchedule("long_query_completions", otherId, _scheduleOverrides).Enabled;
         bool SchemaOn(int otherId) => SchemaObjectsOn(otherId);
-        bool AttentionOn(int otherId) => StoreConfigProvider.ResolveSchedule("attention", otherId, _scheduleOverrides).Enabled;
         foreach (var removed in removedServers)
         {
             using var sessionDrop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);

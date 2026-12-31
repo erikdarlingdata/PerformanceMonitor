@@ -329,11 +329,12 @@ public static class DarlingXeSessions
     /// <summary>
     /// Ensures the always-on sessions. Returns the permission fault of the client-timeout session, or null (#5640). With
     /// <paramref name="attentionEnabled"/> false the client-timeout session is neither created nor started, because it
-    /// captures statement text and the collector is off. The deadlock and blocked-process sessions are ensured either way.
+    /// captures statement text and the collector is off: this install's own is dropped, unless <paramref name="attentionKeepers"/>
+    /// names another registration that uses it (#14257). The deadlock and blocked-process sessions are ensured either way.
     /// </summary>
     public static async Task<AttentionEnsureFault?> EnsureAllAsync(
         ServerRuntime server, DarlingCollectorRunner runner, ILogger? logger, CancellationToken cancellationToken, bool attentionEnabled = true,
-        CaptureEnsureOutcome? outcome = null, Dictionary<string, int>? openFailures = null)
+        CaptureEnsureOutcome? outcome = null, Dictionary<string, int>? openFailures = null, AttentionKeepers? attentionKeepers = null)
     {
         /* Same self-gate as ReconcileLongQueryCompletionsAsync, same reason: this method constructs a
            SqlConnection from the engine-ambiguous connection string, so it enforces its own precondition
@@ -361,7 +362,8 @@ public static class DarlingXeSessions
         if (server.Target.IsAzureSqlDb)
         {
             return await EnsureDatabaseScopedAsync(
-                server, runner, logger, attentionEnabled, outcome, openFailures ?? new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase), cancellationToken);
+                server, runner, logger, attentionEnabled, outcome, openFailures ?? new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase),
+                attentionKeepers ?? AttentionKeepers.None, cancellationToken);
         }
 
         AttentionEnsureFault? attentionFault = null;
@@ -486,7 +488,57 @@ public static class DarlingXeSessions
                 server.Config.DisplayName, ex.Message);
         }
 
+        if (!attentionEnabled)
+        {
+            using var sessionDrop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            sessionDrop.CancelAfter(DarlingRemovedServerSessions.Timeout);
+            await DarlingRemovedServerSessions.DropAttentionSessionAsync(
+                server, runner, (attentionKeepers ?? AttentionKeepers.None).InstanceGuard, "collector that is off", logger, sessionDrop.Token);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
         return attentionFault;
+    }
+
+    /// <summary>
+    /// Which other registrations of this install use its client-timeout session where one with the collector off would drop it
+    /// (#14257): <paramref name="InstanceGuard"/> for a server-scoped session, <paramref name="KeptInDatabase"/> for one Azure SQL
+    /// Database database.
+    /// </summary>
+    internal sealed record AttentionKeepers(Func<CancellationToken, Task<LongQueryTraceInstanceGuard>> InstanceGuard, Func<string, bool> KeptInDatabase)
+    {
+        public static AttentionKeepers None { get; } = new(_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers), _ => false);
+    }
+
+    /// <summary>
+    /// Drops this install's own client-timeout session in one Azure SQL Database database, when it is there. Its failure is logged
+    /// and never reaches the ensure of the other two sessions.
+    /// </summary>
+    private static async Task DropAttentionInDatabaseAsync(
+        IAlwaysOnXeDatabase database, ServerRuntime server, DarlingCollectorRunner runner, string databaseName, ILogger? logger, CancellationToken cancellationToken)
+    {
+        if (runner.AlwaysOnOwnSessionName(AlwaysOnXeSessionKind.Attention) is not { } ownName)
+        {
+            return;
+        }
+
+        try
+        {
+            if (await database.ReadCatalogAsync(AlwaysOnXeSessionKind.Attention, ownName, cancellationToken) != AlwaysOnXeCatalog.Missing)
+            {
+                await AlwaysOnXeAzureEnsure.DropOwnSessionAsync(database, AlwaysOnXeSessionKind.Attention, ownName, cancellationToken);
+                logger?.LogInformation("[{Server}] [{Database}] Dropped this install's client timeout XE session: its collector is off",
+                    server.Config.DisplayName, databaseName);
+            }
+
+            runner.AlwaysOnChoices.Set(
+                DarlingAlwaysOnXeSessions.ServerKey(server), databaseName, AlwaysOnXeSessionKind.Attention, AlwaysOnXeChoice.Shared);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning("[{Server}] [{Database}] Could not drop this install's client timeout XE session, whose collector is off; it may remain in the database: {Message}",
+                server.Config.DisplayName, databaseName, ex.Message);
+        }
     }
 
     /// <summary>#7164: a transient ensure failure leaves no fault for the run: the session is probably running, and the ensure is asked again in a few minutes.</summary>
@@ -516,7 +568,7 @@ public static class DarlingXeSessions
     /// </summary>
     private static async Task<AttentionEnsureFault?> EnsureDatabaseScopedAsync(
         ServerRuntime server, DarlingCollectorRunner runner, ILogger? logger, bool attentionEnabled, CaptureEnsureOutcome? outcome,
-        Dictionary<string, int> openFailures, CancellationToken cancellationToken)
+        Dictionary<string, int> openFailures, AttentionKeepers attentionKeepers, CancellationToken cancellationToken)
     {
         /* #6893: how each of the deadlock and blocked-process creates went, per database. */
         var deadlockTally = new CaptureTally();
@@ -611,6 +663,10 @@ public static class DarlingXeSessions
                         attentionDenied ??= new AttentionEnsureFault(denied.Message);
                         attentionDeniedIn++;
                     }
+                }
+                else if (!attentionKeepers.KeptInDatabase(databaseName))
+                {
+                    await DropAttentionInDatabaseAsync(database, server, runner, databaseName, logger, cancellationToken);
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)

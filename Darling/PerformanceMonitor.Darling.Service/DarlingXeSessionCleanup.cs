@@ -998,7 +998,8 @@ internal sealed class SqlServerXeSessionCleanupTarget : IXeSessionCleanupTarget
     /// <summary>
     /// Drops one found session. On Azure SQL Database a session cannot be dropped over a read-only connection. For a
     /// registration with read-only intent the session is stopped over its own connection when it runs there, then dropped over a
-    /// connection with the intent forced off (#4961). Every other drop is one DROP over the target's own connection.
+    /// connection with the intent forced off (#4961). A server-scoped
+    /// schema-changes session is dropped without the intent, as it was made. Every other drop is one DROP over the target's own connection.
     /// </summary>
     public async Task DropAsync(XeSessionDrop drop, CancellationToken cancellationToken)
     {
@@ -1008,6 +1009,8 @@ internal sealed class SqlServerXeSessionCleanupTarget : IXeSessionCleanupTarget
         var statement = StatementFor(drop);
         var connectionString = drop.Session.Scope == XeSessionScope.Database
             ? SqlServerTargetProvider.Instance.WithDatabase(_server.ConnectionString, drop.Session.Database!)
+            : SchemaChangesXeSession.IsInstallSessionName(drop.Session.Name)
+            ? DarlingXeSessions.WithoutReadOnlyIntent(_server.ConnectionString)
             : _server.ConnectionString;
         var readOnlyIntent = drop.Session.Scope == XeSessionScope.Database && DarlingXeSessions.HasReadOnlyIntent(connectionString);
         var stop = readOnlyIntent ? StopStatementFor(drop) : null;
@@ -1069,8 +1072,23 @@ internal sealed class SqlServerXeSessionCleanupTarget : IXeSessionCleanupTarget
     /// <summary>A test's stand-in for one server-scoped search: the connection string it would open and its statement. Null in production.</summary>
     internal Func<string, string, CancellationToken, Task<List<string>>>? ReadServerNamesForTests { get; set; }
 
-    private Task<List<string>> ReadServerNamesAsync(string sql, CancellationToken cancellationToken) =>
-        ReadServerNamesAsync(_server.ConnectionString, sql, cancellationToken);
+    /// <summary>
+    /// One server-scoped search. A schema-changes session is made without the read-only intent, so behind a listener it is on
+    /// another replica than the rest: its names come from a connection without the intent, the others from the registration's own.
+    /// </summary>
+    private async Task<List<string>> ReadServerNamesAsync(string sql, CancellationToken cancellationToken)
+    {
+        var names = await ReadServerNamesAsync(_server.ConnectionString, sql, cancellationToken);
+        if (!DarlingXeSessions.HasReadOnlyIntent(_server.ConnectionString))
+        {
+            return names;
+        }
+
+        names.RemoveAll(SchemaChangesXeSession.IsInstallSessionName);
+        var withoutIntent = await ReadServerNamesAsync(DarlingXeSessions.WithoutReadOnlyIntent(_server.ConnectionString), sql, cancellationToken);
+        names.AddRange(withoutIntent.Where(SchemaChangesXeSession.IsInstallSessionName));
+        return names;
+    }
 
     private async Task<List<string>> ReadServerNamesAsync(string connectionString, string sql, CancellationToken cancellationToken)
     {

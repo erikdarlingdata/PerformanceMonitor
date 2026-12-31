@@ -41,9 +41,9 @@ internal static class DarlingRemovedServerSessions
     private static readonly AlwaysOnXeSessionKind[] FallbackKinds = { AlwaysOnXeSessionKind.Deadlock, AlwaysOnXeSessionKind.BlockedProcess, AlwaysOnXeSessionKind.Attention };
 
     /// <summary>
-    /// What removal needs from each server the reconcile is about to forget. Taken first, inside the servers' lock, because the
-    /// reconcile clears the runtime and drops the state in one step. A server that stays, has no runtime or is not SQL Server is
-    /// not taken. One whose trace was confirmed dropped is taken only when a database reads this install's own deadlock or
+    /// What removal needs from each server the reconcile is about to forget, or to reach at another place
+    /// (<see cref="Leaves"/>). Taken first, inside the servers' lock, because the reconcile clears the runtime and replaces the
+    /// definition in one step. A server that stays, has no runtime or is not SQL Server is not taken. One whose trace was confirmed dropped is taken only when a database reads this install's own deadlock or
     /// blocked-process session, or <paramref name="schemaSessionRecorded"/> (by store id, from
     /// <see cref="RecordedSchemaSessionsAsync"/>, null is none) finds a schema-changes session, since neither depends on the
     /// trace (#7643).
@@ -54,11 +54,10 @@ internal static class DarlingRemovedServerSessions
         DarlingCollectorRunner runner,
         Func<int, bool>? schemaSessionRecorded = null)
     {
-        var wanted = new HashSet<int>(desired.Select(server => server.ServerId));
         var removed = new List<RemovedLongQueryServer>();
         foreach (var state in servers)
         {
-            if (wanted.Contains(state.Config.ServerId))
+            if (!Leaves(state.Config, desired))
             {
                 continue;
             }
@@ -85,7 +84,20 @@ internal static class DarlingRemovedServerSessions
     }
 
     /// <summary>
-    /// Which servers the reload is about to forget that the store shows holding a schema-changes session (#7643). Asked before
+    /// Whether the reload leaves the server that <paramref name="held"/> reaches: its entry is gone, or keeps its id with another
+    /// host, port or read-only intent (#14257). Any other edit reaches the same server.
+    /// </summary>
+    private static bool Leaves(MonitoredServer held, IReadOnlyList<MonitoredServer> desired)
+    {
+        var wanted = desired.LastOrDefault(server => server.ServerId == held.ServerId);
+        return wanted is null
+            || !string.Equals(held.Host.Trim(), wanted.Host.Trim(), StringComparison.OrdinalIgnoreCase)
+            || held.Port != wanted.Port
+            || held.ReadOnlyIntent != wanted.ReadOnlyIntent;
+    }
+
+    /// <summary>
+    /// Which servers the reload is about to leave that the store shows holding a schema-changes session (#7643). Asked before
     /// the reload takes the servers' lock, because <see cref="Capture"/> runs under it and opens nothing. Uses the recorded fact,
     /// not the collector's schedule, since the removal transaction has already deleted the server's schedule overrides. A store
     /// that cannot answer leaves every SQL Server to the drop, which finds nothing where no session is. Throws only on cancellation.
@@ -97,9 +109,8 @@ internal static class DarlingRemovedServerSessions
         ILogger logger,
         CancellationToken cancellationToken)
     {
-        var wanted = new HashSet<int>(desired.Select(server => server.ServerId));
         var leaving = servers
-            .Where(state => !wanted.Contains(state.Config.ServerId) && state.Runtime?.Target.Engine == CollectorTargetEngine.SqlServer)
+            .Where(state => Leaves(state.Config, desired) && state.Runtime?.Target.Engine == CollectorTargetEngine.SqlServer)
             .Select(state => state.Config.ServerId)
             .ToList();
         if (leaving.Count == 0 || SchemaChangesXeSession.TryNameFor(runner.InstallId) is null)
@@ -152,7 +163,7 @@ internal static class DarlingRemovedServerSessions
         await DropLongQuerySessionAsync(removed, runner, others, traceOn, instanceGuard, logger, cancellationToken);
         await DropOwnFallbacksAsync(removed, runner, others, logger, cancellationToken);
         await DropAttentionSessionAsync(
-            removed, runner, attentionInstanceGuard ?? (_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), logger, cancellationToken);
+            removed.Runtime, runner, attentionInstanceGuard ?? (_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), "removed server", logger, cancellationToken);
         await DropAgentActivitySessionAsync(
             removed.Runtime, runner, agentActivityInstanceGuard ?? ((_, _) => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), "removed server", logger, cancellationToken);
         await DropSchemaSessionAsync(
@@ -293,16 +304,17 @@ internal static class DarlingRemovedServerSessions
     /// This install's client-timeout session (#9895) on a server-scoped server. Dropped by its per-install name only, never the
     /// shared <c>PerformanceMonitor_Attention</c> an older install may read. Kept where another registration of this install
     /// with the collector on may use it on the same instance (<paramref name="instanceGuard"/>). Azure SQL Database sessions
-    /// drop with the fallbacks. Nothing is opened with no install id. Never throws: a failure is logged.
+    /// drop with the fallbacks. Nothing is opened with no install id. Never throws: a failure is logged, with
+    /// <paramref name="owner"/> as what the session belonged to.
     /// </summary>
-    private static async Task DropAttentionSessionAsync(
-        RemovedLongQueryServer removed,
+    internal static async Task DropAttentionSessionAsync(
+        ServerRuntime server,
         DarlingCollectorRunner runner,
         Func<CancellationToken, Task<LongQueryTraceInstanceGuard>> instanceGuard,
-        ILogger logger,
+        string owner,
+        ILogger? logger,
         CancellationToken cancellationToken)
     {
-        var server = removed.Runtime;
         var name = server.Config.DisplayName;
         var sessionName = runner.AlwaysOnOwnSessionName(AlwaysOnXeSessionKind.Attention);
         if (sessionName is null || server.Target.IsAzureSqlDb)
@@ -316,7 +328,7 @@ internal static class DarlingRemovedServerSessions
             var skipReason = (await instanceGuard(cancellationToken)).RemovalSkipReason();
             if (skipReason is not null)
             {
-                logger.LogInformation("[{Server}] The client timeout XE session was left in place on removal: {Reason}.", name, skipReason);
+                logger?.LogInformation("[{Server}] The client timeout XE session of the {Owner} was left in place: {Reason}.", name, owner, skipReason);
                 return;
             }
 
@@ -335,18 +347,18 @@ internal static class DarlingRemovedServerSessions
                 await command.ExecuteNonQueryAsync(cancellationToken);
             }
 
-            logger.LogInformation("[{Server}] Dropped this install's client timeout XE session of the removed server", name);
+            logger?.LogInformation("[{Server}] This install's client timeout XE session of the {Owner} is dropped", name, owner);
         }
         catch (OperationCanceledException)
         {
-            logger.LogWarning(
-                "[{Server}] The client timeout XE session of the removed server was not dropped within {Seconds} seconds; it may remain on the server",
-                name, Timeout.TotalSeconds.ToString("0", CultureInfo.InvariantCulture));
+            logger?.LogWarning(
+                "[{Server}] The client timeout XE session of the {Owner} was not dropped within {Seconds} seconds; it may remain on the server",
+                name, owner, Timeout.TotalSeconds.ToString("0", CultureInfo.InvariantCulture));
         }
         catch (Exception ex)
         {
-            logger.LogWarning(
-                "[{Server}] Could not drop this install's client timeout XE session of the removed server; it may remain on the server: {Message}", name, ex.Message);
+            logger?.LogWarning(
+                "[{Server}] Could not drop this install's client timeout XE session of the {Owner}; it may remain on the server: {Message}", name, owner, ex.Message);
         }
     }
 

@@ -2483,7 +2483,8 @@ public sealed partial class DarlingWorker
                session dropped from outside comes back within the hour. */
             await EnsureAlwaysOnXeSessionsAsync(
                 server, runner, DateTime.UtcNow, _logger, stoppingToken,
-                attentionEnabled: AttentionCollectorEnabled(server));
+                attentionEnabled: AttentionCollectorEnabled(server),
+                attentionKeepers: AttentionKeepersFor(server, runner));
 
             await RunDueCollectorsAsync(server, runner, stoppingToken);
 

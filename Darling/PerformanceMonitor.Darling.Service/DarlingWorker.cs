@@ -2460,7 +2460,7 @@ LIMIT 1";
     /// </summary>
     internal static async Task EnsureAlwaysOnXeSessionsAsync(
         ServerLoopState server, DarlingCollectorRunner runner, DateTime utcNow, ILogger logger, CancellationToken cancellationToken,
-        bool attentionEnabled = true)
+        bool attentionEnabled = true, DarlingXeSessions.AttentionKeepers? attentionKeepers = null)
     {
         /* #4961: a retired server's ensure would create the sessions its removal has just dropped. */
         if (server.Runtime is null
@@ -2482,7 +2482,7 @@ LIMIT 1";
         server.XeSessionsEnsuredAtUtc = utcNow;
         server.AttentionXeEnsuredWhileEnabled = attentionEnabled;
         var captureOutcome = new DarlingXeSessions.CaptureEnsureOutcome();
-        var attentionFault = await DarlingXeSessions.EnsureAllAsync(server.Runtime, runner, logger, cancellationToken, attentionEnabled, captureOutcome, server.XeOpenFailures);
+        var attentionFault = await DarlingXeSessions.EnsureAllAsync(server.Runtime, runner, logger, cancellationToken, attentionEnabled, captureOutcome, server.XeOpenFailures, attentionKeepers);
         ApplyCaptureEnsure(server, captureOutcome, attentionFault, utcNow);
     }
 
