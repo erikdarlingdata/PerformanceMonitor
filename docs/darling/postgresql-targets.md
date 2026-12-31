@@ -265,8 +265,8 @@ A PostgreSQL target raises alerts for the three outage predictors, and for deadl
 
 When a PostgreSQL collector fails on a condition that an operator can correct, Darling records a skip with an explanation. It does not log `ERROR` every cycle.
 
-- If an extension that the collector needs is not created (SQLSTATE 42P01), the status is `EXTENSION_MISSING` and the message names the extension.
-- If the server does not implement a source (0A000) or a feature is switched off (55006), the status is `PERMISSIONS`. The message says which condition it is, because neither one is a missing grant.
+- If an extension that the collector needs is not created (SQLSTATE 42P01), the status is `EXTENSION_MISSING` and the message names the extension. If the managed service does not offer that extension, the status is `PERMISSIONS` and there is nothing to install.
+- If the server does not implement a source (0A000) or a feature is switched off (55006), the status is `PERMISSIONS`. Neither one is a missing grant. The message starts with the error text of the server.
 
 A connection failure (the 08 class, 57P01, 57P02 or 57P03) or a refused login makes Darling reconnect and probe the server again. A cancelled statement (57014) does not, because a reconnect for each slow query would cause a reconnect storm. PostgreSQL raises 57014 for the `statement_timeout` of the target, for `pg_cancel_backend()` and for the client cancel that Npgsql sends at its own deadline. Darling reads the message text of the server to tell which side cancelled. If it does not recognize the text, it reports the cause as unproven.
 
