@@ -79,5 +79,5 @@ public sealed class DagAlertSequenceTests
     [Fact]
     public Task AnAlertThatReachedNobody_IsSentAgain_WhenTheLinkGetsItsEndpoint() =>
         DagAlertSequences.AssertAgreesAsync(
-            "endpoint:0 restart:0 sendfails sweep0:1:1 sendfails endpoint:1 sweep0:1:5", DagAlertPolicy.LinkNotHealthyMetric, new App());
+            "endpoint:0 restart:0 both:0:1 sendfails sweep0:1:1 sendfails endpoint:1 sweep0:1:5", DagAlertPolicy.LinkNotHealthyMetric, new App());
 }
