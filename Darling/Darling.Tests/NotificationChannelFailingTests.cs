@@ -928,7 +928,7 @@ public sealed class NotificationChannelFailingTests
 
     /// <summary>A Slack-only <see cref="IAlertSettings"/>: every other channel unconfigured, so a post can only
     /// go to the endpoint under test.</summary>
-    private sealed class FakeSlackSettings : IAlertSettings
+    internal sealed class FakeSlackSettings : IAlertSettings
     {
         public bool SmtpEnabled => false;
         public string SmtpServer => "";
