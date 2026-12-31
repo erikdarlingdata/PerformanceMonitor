@@ -40,7 +40,7 @@ public sealed class ViewerQueryStoreRow : QueryTagRowBase
     public bool HasStoredPlan => true;
 
     /// <summary>Gates "Get Actual Plan (re-run)" — the service re-executes by QueryId (BuildActualPlanArgsForQueryStore).</summary>
-    public bool CanGetActualPlan => QueryId != 0;
+    public bool CanGetActualPlan => QueryId != 0 && QueryText != QueryStoreTextStore.TextNotKept;
     public long TotalExecutions { get; set; }
     public double AvgDurationMs { get; set; }
     public double AvgCpuTimeMs { get; set; }

@@ -84,7 +84,7 @@ public sealed class ViewerQueryStoreRegressionRow
     public bool HasStoredPlan => false;
 
     /// <summary>Gates "Get Actual Plan (re-run)" — the service re-executes by QueryId (BuildActualPlanArgsForQueryStore).</summary>
-    public bool CanGetActualPlan => QueryId != 0;
+    public bool CanGetActualPlan => QueryId != 0 && QueryTextSample != QueryStoreTextStore.TextNotKept;
     public DateTime? LastExecutionTime { get; set; }
 
     /// <summary>#5506: why the row is listed: <c>cost</c> (Regular CPU up more than 25%, with at least 1 s of added CPU, #6781), <c>timeouts</c> (Aborted runs per hour

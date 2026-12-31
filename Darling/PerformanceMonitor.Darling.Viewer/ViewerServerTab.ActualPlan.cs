@@ -74,7 +74,7 @@ public partial class ViewerServerTab
     /// <summary>
     /// "Get Actual Plan (re-run)" for the Query Store and Query Store Regressions grids. Regression rows aggregate across plans,
     /// with no single PlanId or stored plan, so this re-executes by QueryId through the service path the Query Store history
-    /// window uses (<see cref="ViewerDataService.BuildActualPlanArgsForQueryStore"/>). Gated per row on CanGetActualPlan.
+    /// window uses. The prompt shows the text stored now, not the row's (#14224). Gated per row on CanGetActualPlan.
     /// </summary>
     private async void GetActualQueryStorePlan_Click(object sender, RoutedEventArgs e)
     {
@@ -83,15 +83,13 @@ public partial class ViewerServerTab
 
         long queryId;
         string databaseName;
-        string queryText;
-        long planId;
         switch (grid?.CurrentItem)
         {
-            case ViewerQueryStoreRow qs when qs.QueryId != 0:
-                queryId = qs.QueryId; databaseName = qs.DatabaseName; queryText = qs.QueryText; planId = qs.PlanId;
+            case ViewerQueryStoreRow { CanGetActualPlan: true } qs:
+                queryId = qs.QueryId; databaseName = qs.DatabaseName;
                 break;
-            case ViewerQueryStoreRegressionRow reg when reg.QueryId != 0:
-                queryId = reg.QueryId; databaseName = reg.DatabaseName; queryText = reg.QueryTextSample; planId = 0;
+            case ViewerQueryStoreRegressionRow { CanGetActualPlan: true } reg:
+                queryId = reg.QueryId; databaseName = reg.DatabaseName;
                 break;
             default:
                 return;
@@ -99,26 +97,21 @@ public partial class ViewerServerTab
 
         var label = $"Actual Plan - QS {queryId}";
 
-        /* Best-effort stored ESTIMATED plan for modification detection; null degrades to the fail-safe
-           "treat as modifying" consent (Regression rows have no single PlanId, so they take that path). */
-        var argsJson = ViewerDataService.BuildActualPlanArgsForQueryStore(queryId, databaseName);
-
         /* The Plan Viewer overlay's Cancel button cancels this token (shared with Fetch Live Plan). */
         _planLoadCts?.Dispose();
         _planLoadCts = new BackgroundCancelSource();
 
         var capture = await ViewerActualPlanFlow.RequestActualPlanAsync(
             Window.GetWindow(this)!, _dataService, _server.ServerId, _server.DisplayName, databaseName,
-            queryText,
-            () => _dataService.GetQueryStorePlanTextAsync(_server.ServerId, databaseName, queryId, planId), /* #5639: read before the prompt; a failed read counts as no plan */
-            argsJson,
+            queryText: null, fetchPlanXml: null, argsJson: "",
             onStarted: () =>
             {
                 ShowPlanLoading(label);
                 PlanLoadingLabel.Text = $"Capturing actual plan (re-executing): {label}";
             },
             onFinished: null,
-            _planLoadCts.Token);
+            _planLoadCts.Token,
+            queryStoreQueryId: queryId);
 
         if (capture != null)
         {

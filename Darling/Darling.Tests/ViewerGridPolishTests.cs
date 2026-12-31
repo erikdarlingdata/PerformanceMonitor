@@ -14,6 +14,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Media;
+using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
 using Xunit;
@@ -298,6 +299,27 @@ public sealed class ViewerGridPolishTests
         });
 
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
+    /// <summary>#14224: a history window opened on figures of an earlier statement offers no re-run of the id's present one.</summary>
+    [Fact]
+    public void TheQueryStoreHistoryWindow_OffersAnActualPlan_OnlyForAKeptText()
+    {
+        var enabled = StaTestThread.Run(() => WithTheme("DarkTheme", () =>
+        {
+            var data = new ViewerDataService("Host=127.0.0.1;Port=1;Database=darling;Username=darling");
+            var end = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+            return new[] { "SELECT 1", QueryStoreTextStore.TextNotKept }.Select(text =>
+            {
+                var window = new QueryStoreHistoryWindow(data, 1, "S", "Db", 11, 22, text, end.AddHours(-24), end);
+                var menu = ((DataGrid)window.FindName("HistoryDataGrid")).ContextMenu!;
+                var item = menu.Items.OfType<MenuItem>().Single(i => ((string)i.Header).Contains("Actual Plan", StringComparison.Ordinal));
+                window.Close();
+                return item.IsEnabled;
+            }).ToArray();
+        }));
+
+        Assert.Equal([true, false], enabled);
     }
 
     /// <summary>

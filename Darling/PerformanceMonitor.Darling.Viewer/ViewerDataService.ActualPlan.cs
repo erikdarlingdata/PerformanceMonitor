@@ -19,7 +19,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// <summary>
 /// "Get Actual Plan": <c>execute_actual_plan</c> RE-EXECUTES the stored query on the target (SET STATISTICS XML ON) via the
 /// service, where <see cref="FetchLivePlanAsync"/> reads a cached plan.
-/// <para>Security: args carry only the stored-row key (query_hash + database_name), never SQL text. The service resolves
+/// <para>Security: args carry only the stored-row key and the digest of the confirmed text, never SQL text. The service resolves
 /// the text from its own store (<c>ActualPlanRequest</c>). Read-only <c>viewer</c> seats throw
 /// <see cref="ViewerReadOnlyException"/>. The command row is deleted once its result is read.</para>
 /// </summary>
@@ -51,33 +51,59 @@ public sealed partial class ViewerDataService
     public async Task<StoredActualPlanQuery?> ResolveQueryStatsActualPlanQueryAsync(
         int serverId, string? databaseName, string queryHash, CancellationToken cancellationToken = default)
     {
-        string? queryText;
-        string? planXml;
-        await using (var command = _dataSource.CreateCommand(ActualPlanStoredQuery.QueryStatsResolveSql))
-        {
-            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-            command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = queryHash });
-            command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = NullIfBlank(databaseName) ?? "" });
-            await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-            if (!await reader.ReadAsync(cancellationToken))
+        var stored = await ReadStoredActualPlanQueryAsync(
+            ActualPlanStoredQuery.QueryStatsResolveSql,
+            [
+                new NpgsqlParameter<int> { TypedValue = serverId },
+                new NpgsqlParameter<string> { TypedValue = queryHash },
+                new NpgsqlParameter<string> { TypedValue = NullIfBlank(databaseName) ?? "" },
+            ],
+            cancellationToken);
+        return stored is null || stored.PlanXml is not null
+            ? stored
+            : stored with
             {
-                return null;
-            }
+                PlanXml = await GetQueryStatsPlanXmlAsync(serverId, NullIfBlank(databaseName) ?? "", queryHash, cancellationToken: cancellationToken),
+            };
+    }
 
-            queryText = reader.IsDBNull(0) ? null : reader.GetString(0);
-            planXml = PayloadDimensions.ResolveContent(
-                reader.IsDBNull(1) ? null : reader.GetString(1),
-                reader.IsDBNull(3) ? null : reader.GetFieldValue<byte[]>(3));
-        }
+    /// <summary>
+    /// The text and stored plan the service will run for a Query Store id (<see cref="ActualPlanStoredQuery.QueryStoreResolveSql"/>).
+    /// Query Store can give an id to another statement, so a grid row's text can be of an earlier one (#14224). Null when the store
+    /// holds no row of the stored statement, a failed read throws.
+    /// </summary>
+    public Task<StoredActualPlanQuery?> ResolveQueryStoreActualPlanQueryAsync(
+        int serverId, string? databaseName, long queryId, CancellationToken cancellationToken = default)
+        => ReadStoredActualPlanQueryAsync(
+            ActualPlanStoredQuery.QueryStoreResolveSql,
+            [
+                new NpgsqlParameter<int> { TypedValue = serverId },
+                new NpgsqlParameter<string> { TypedValue = NullIfBlank(databaseName) ?? "" },
+                new NpgsqlParameter<long> { TypedValue = queryId },
+            ],
+            cancellationToken);
 
-        if (string.IsNullOrWhiteSpace(queryText))
+    /// <summary>Runs one <see cref="ActualPlanStoredQuery"/> lookup. Null when it finds no row or a blank text.</summary>
+    private async Task<StoredActualPlanQuery?> ReadStoredActualPlanQueryAsync(
+        string sql, NpgsqlParameter[] parameters, CancellationToken cancellationToken)
+    {
+        await using var command = _dataSource.CreateCommand(sql);
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        command.Parameters.AddRange(parameters);
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+        if (!await reader.ReadAsync(cancellationToken))
         {
             return null;
         }
 
-        planXml ??= await GetQueryStatsPlanXmlAsync(serverId, NullIfBlank(databaseName) ?? "", queryHash, cancellationToken: cancellationToken);
-        return new StoredActualPlanQuery(queryText, planXml);
+        var queryText = reader.IsDBNull(0) ? null : reader.GetString(0);
+        return string.IsNullOrWhiteSpace(queryText)
+            ? null
+            : new StoredActualPlanQuery(
+                queryText,
+                PayloadDimensions.ResolveContent(
+                    reader.IsDBNull(1) ? null : reader.GetString(1),
+                    reader.IsDBNull(3) ? null : reader.GetFieldValue<byte[]>(3)));
     }
 
     /// <summary>
@@ -103,8 +129,17 @@ public sealed partial class ViewerDataService
     /// The grid row's text is never an input, so an older or sample text cannot make the digest disagree with the service. A read
     /// that finds nothing or fails returns a result with no args, so nothing is sent. Cancellation passes through.
     /// </summary>
-    public static async Task<QueryStatsActualPlanPreparation> PrepareQueryStatsActualPlanAsync(
+    public static Task<ActualPlanPreparation> PrepareQueryStatsActualPlanAsync(
         Func<Task<StoredActualPlanQuery?>> resolve, string queryHash, string? databaseName)
+        => PrepareActualPlanAsync(resolve, queryText => BuildActualPlanArgs(queryHash, databaseName, queryText));
+
+    /// <summary><see cref="PrepareQueryStatsActualPlanAsync"/> for a Query Store id (#14224).</summary>
+    public static Task<ActualPlanPreparation> PrepareQueryStoreActualPlanAsync(
+        Func<Task<StoredActualPlanQuery?>> resolve, long queryId, string? databaseName)
+        => PrepareActualPlanAsync(resolve, queryText => BuildActualPlanArgsForQueryStore(queryId, databaseName, queryText));
+
+    private static async Task<ActualPlanPreparation> PrepareActualPlanAsync(
+        Func<Task<StoredActualPlanQuery?>> resolve, Func<string, string> buildArgs)
     {
         ArgumentNullException.ThrowIfNull(resolve);
         StoredActualPlanQuery? stored;
@@ -118,29 +153,34 @@ public sealed partial class ViewerDataService
         }
         catch (Exception ex)
         {
-            return new QueryStatsActualPlanPreparation(QueryStatsActualPlanLookup.ReadFailed, "", null, "", ex.Message);
+            return new ActualPlanPreparation(ActualPlanLookup.ReadFailed, "", null, "", ex.Message);
         }
 
         if (stored is null || string.IsNullOrWhiteSpace(stored.QueryText))
         {
-            return new QueryStatsActualPlanPreparation(QueryStatsActualPlanLookup.NothingStored, "", null, "", null);
+            return new ActualPlanPreparation(ActualPlanLookup.NothingStored, "", null, "", null);
         }
 
-        return new QueryStatsActualPlanPreparation(
-            QueryStatsActualPlanLookup.Ready,
+        return new ActualPlanPreparation(
+            ActualPlanLookup.Ready,
             stored.QueryText,
             stored.PlanXml,
-            BuildActualPlanArgs(queryHash, databaseName, stored.QueryText),
+            buildArgs(stored.QueryText),
             null);
     }
 
     /// <summary>
-    /// Builds the <c>args_json</c> for a Query Store actual-plan capture — the stored-row key ONLY (query_id +
-    /// database_name), NO query text. The service resolves the text from <c>query_store_stats</c>. Pure.
+    /// Builds the <c>args_json</c> for a Query Store actual-plan capture: the stored-row key (query_id + database_name) plus the
+    /// digest of the confirmed text, and NO query text. The service runs its stored text only when the digest matches (#14224). Pure.
     /// </summary>
-    public static string BuildActualPlanArgsForQueryStore(long queryId, string? databaseName)
+    public static string BuildActualPlanArgsForQueryStore(long queryId, string? databaseName, string queryText)
         => JsonSerializer.Serialize(
-            new ActualPlanArgs { QueryId = queryId, DatabaseName = NullIfBlank(databaseName) },
+            new ActualPlanArgs
+            {
+                QueryId = queryId,
+                DatabaseName = NullIfBlank(databaseName),
+                ConfirmedSha256 = QueryTextDigest.Compute(queryText),
+            },
             s_planFetchArgsOptions);
 
     /// <summary>
@@ -248,28 +288,28 @@ public enum ActualPlanStatus
     TimedOut,
 }
 
-/// <summary>The query text the service will run for a <c>query_stats</c> actual-plan request, with the stored
+/// <summary>The query text the service will run for a <c>query_stats</c> or Query Store actual-plan request, with the stored
 /// estimated plan read beside it (#5639).</summary>
 public sealed record StoredActualPlanQuery(string QueryText, string? PlanXml);
 
-/// <summary>What reading the stored text for a <c>query_stats</c> actual-plan request found.</summary>
-public enum QueryStatsActualPlanLookup
+/// <summary>What reading the stored text for a <c>query_stats</c> or Query Store actual-plan request found.</summary>
+public enum ActualPlanLookup
 {
     /// <summary>The store holds the text; the prompt and the request are built from it.</summary>
     Ready,
 
-    /// <summary>The store holds no text for the hash and database; nothing is prompted or sent.</summary>
+    /// <summary>The store holds no text for the hash or query id and database; nothing is prompted or sent.</summary>
     NothingStored,
 
     /// <summary>The read failed; nothing is prompted or sent.</summary>
     ReadFailed,
 }
 
-/// <summary>The prompt text, stored plan and request args for a <c>query_stats</c> actual-plan request, all built
+/// <summary>The prompt text, stored plan and request args for a <c>query_stats</c> or Query Store actual-plan request, all built
 /// from the text the service will run. <see cref="ArgsJson"/> is empty unless <see cref="Lookup"/> is
-/// <see cref="QueryStatsActualPlanLookup.Ready"/>; <see cref="Error"/> carries a failed read's message.</summary>
-public sealed record QueryStatsActualPlanPreparation(
-    QueryStatsActualPlanLookup Lookup, string QueryText, string? PlanXml, string ArgsJson, string? Error);
+/// <see cref="ActualPlanLookup.Ready"/>; <see cref="Error"/> carries a failed read's message.</summary>
+public sealed record ActualPlanPreparation(
+    ActualPlanLookup Lookup, string QueryText, string? PlanXml, string ArgsJson, string? Error);
 
 /// <summary>An actual-plan capture's outcome: the plan XML on success, else a message to surface.</summary>
 public sealed record ActualPlanResult(ActualPlanStatus Status, string? PlanXml, string? Message);
