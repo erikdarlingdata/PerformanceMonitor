@@ -819,12 +819,6 @@ CREATE TABLE IF NOT EXISTS agent_alert_marks (
         {
             yield return statement;
         }
-
-        /* #12402 (v95): the per-day sums get_object_usage reads. */
-        foreach (var statement in ObjectUsageDaySums.TableStatements())
-        {
-            yield return statement;
-        }
     }
 
     public static IEnumerable<string> GetAllIndexStatements()

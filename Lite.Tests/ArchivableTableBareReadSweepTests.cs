@@ -154,6 +154,9 @@ public class ArchivableTableBareReadSweepTests
            the listed files the table's columns. The archive arm is the kept rows and the listed files. */
         [("DuckDbInitializer.ArchiveDayRows.cs", "query_store_stats")] = 2,
 
+        /* #14293: the builder's server list adds the hot table's servers to those of the kept rows of the archive files. */
+        [("ObjectUsageDayBuilder.cs", "query_store_stats")] = 1,
+
         /* #11244: the hot half of the last system_health capture. The hot table answers first, and the archive view is read when the hot
            table holds nothing, when the archive's span says it may hold a newer row, or when that span is unknown. */
         [("LocalDataService.SystemEvents.cs", "system_health_events")] = 1,

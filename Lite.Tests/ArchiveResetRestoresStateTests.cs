@@ -544,6 +544,49 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
     }
 
     [Fact]
+    public async Task UpgradeToV101_DropsTheOldUsageSums_AndKeepsAPreservedTable()
+    {
+        await SeedAsync(
+            "INSERT INTO server_tags (id, name, parent_id, sort_order, colour) VALUES (7, 'Prod', NULL, 3, '#ff0000')",
+            "INSERT INTO collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES (1, 'object_usage_day_sums', 'asked', 'x', now()::TIMESTAMP), (1, 'default_trace_events', 'last_file', 'log_42.trc', now()::TIMESTAMP)",
+            "CREATE TABLE object_usage_day_catalog AS SELECT 1 AS server_id, DATE '2026-05-01' AS day",
+            "CREATE TABLE object_usage_day_statements AS SELECT 1 AS server_id, DATE '2026-05-01' AS day",
+            "CREATE TABLE object_usage_day_modules AS SELECT 1 AS server_id, DATE '2026-05-01' AS day",
+            "CREATE TABLE object_usage_day_texts AS SELECT 1 AS server_id, DATE '2026-05-01' AS day",
+            "CREATE TABLE object_usage_text_dim AS SELECT 7 AS text_hash, 'SELECT 1' AS query_text",
+            "DELETE FROM schema_version",
+            "INSERT INTO schema_version (version) VALUES (100)");
+
+        await _duckDb.InitializeAsync();
+
+        Assert.Equal(101, await CountAsync("SELECT MAX(version) FROM schema_version"));
+        Assert.Equal(0, await CountAsync("SELECT COUNT(*) FROM duckdb_tables() WHERE table_name LIKE 'object_usage_day_%' OR table_name = 'object_usage_text_dim'"));
+        Assert.Equal(0, await CountAsync("SELECT COUNT(*) FROM collector_state WHERE collector_name = 'object_usage_day_sums'"));
+        Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM collector_state WHERE collector_name = 'default_trace_events'"));
+        Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM server_tags"));
+    }
+
+    [Fact]
+    public async Task RestoreMarkerThatListsADroppedTable_RestoresTheOthersAndCleansUp()
+    {
+        await SeedAsync("INSERT INTO server_tags (id, name, parent_id, sort_order, colour) VALUES (7, 'Prod', NULL, 3, '#ff0000')");
+        const string preserveName = "pm_preserve_old";
+        var preserveDir = Path.Combine(_archiveDir, preserveName);
+        Directory.CreateDirectory(preserveDir);
+        string Copy(string table) => DuckDbInitializer.EscapeSqlPath(Path.Combine(preserveDir, table + ".parquet"));
+        await ExecAsync(
+            $"COPY (SELECT 1 AS server_id, DATE '2026-05-01' AS day) TO '{Copy("object_usage_day_catalog")}' (FORMAT PARQUET)",
+            $"COPY (SELECT * FROM server_tags) TO '{Copy("server_tags")}' (FORMAT PARQUET)",
+            "DELETE FROM server_tags");
+        File.WriteAllLines(Path.Combine(_archiveDir, RestoreMarkerName), [preserveName, "object_usage_day_catalog", "server_tags"]);
+
+        await _duckDb.InitializeAsync();
+
+        Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM server_tags"));
+        AssertNoRestoreMarkerOrPreserveDirectory();
+    }
+
+    [Fact]
     public async Task WritesBetweenTheResetsTwoLocks_SurviveTheReset()
     {
         await SeedAsync(

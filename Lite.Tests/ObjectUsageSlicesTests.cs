@@ -162,12 +162,8 @@ public sealed class ObjectUsageSlicesTests : IDisposable
         Archive(Day(12));
         Archive(Day(16));
         await _store.CreateArchiveViewsAsync();
-        await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 100, nowUtc: Day(17, 12), cancellationToken: TestContext.Current.CancellationToken);
-        Run(
-            "UPDATE object_usage_day_catalog SET usable = false WHERE day <> DATE '2026-03-15'",
-            "DELETE FROM object_usage_day_statements WHERE day <> DATE '2026-03-15'",
-            "DELETE FROM object_usage_day_modules WHERE day <> DATE '2026-03-15'",
-            "DELETE FROM object_usage_day_texts WHERE day <> DATE '2026-03-15'");
+        await ObjectUsageDayBuilderTests.BuildAllAsync(_store, Day(17, 12));
+        ObjectUsageDayBuilderTests.DeleteDays(_store, ServerId, day => day != new DateOnly(2026, 3, 15));
         var plan = await _service.PlanObjectUsageDaysAsync(ServerId, WindowStart);
         Assert.Equal(new DateOnly(2026, 3, 15), Assert.Single(plan.SummedDays));
 
