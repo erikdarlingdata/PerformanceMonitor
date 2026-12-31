@@ -63,7 +63,7 @@ public sealed class DarlingMcpLossReadFailedLiveTests
         await PgMigrations.MigrateAsync(connection, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
 
-        var end = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        var end = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-5);
         var serverId = ServerIdHelper.GetDeterministicHashCode(ServerName);
         await WindowFloorLiveHarness.SeedServerAsync(connection, ServerName, end.AddDays(-30), "wait_stats", null, 30, end, ["deadlocks", "blocked_process_reports"], ct);
         await DarlingMcpTestData.ExecAsync(connection, ct,
