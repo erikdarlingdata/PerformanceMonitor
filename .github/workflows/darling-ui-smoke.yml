@@ -8,8 +8,9 @@ name: Darling UI smoke
 # The screenshot compare is advisory (#5931): a page that differs from its baseline is reported in the job summary and
 # the darling-ui-smoke artifact and does not fail the job. Real breakage still does.
 #
-# Triggers: the nightly (workflow_call) and a manual dispatch. It no longer runs on pull requests (#6656): the pull
-# request workflow (pr.yml) is the one per-PR CI system, so this smoke is a nightly and on-demand check.
+# Triggers: the nightly (workflow_call), a manual dispatch, and a pull request that changes web pages or this check (#14303).
+# On a pull request it is there for the pictures and the report: a smoke check that fails is a warning and a line in the
+# summary, and the job stays green, because merges stop at every red check. The nightly and a manual run still fail.
 #
 # Not a required check; the job name is left free of the names the required checks use.
 on:
@@ -24,6 +25,11 @@ on:
         description: 'Write new screenshot baselines (artifact darling-ui-smoke-new-baselines) instead of comparing'
         type: boolean
         default: false
+  pull_request:
+    paths:
+      - 'Darling/PerformanceMonitor.Darling.Service/wwwroot/**'
+      - 'tools/ui-smoke/**'
+      - '.github/workflows/darling-ui-smoke.yml'
 
 permissions:
   contents: read
@@ -120,6 +126,8 @@ jobs:
           key: playwright-chromium-${{ runner.os }}-${{ hashFiles('tools/ui-smoke/package-lock.json') }}
 
       - name: Run the web UI smoke check
+        id: smoke
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
         shell: pwsh
         env:
           UPDATE_BASELINES: ${{ github.event_name == 'workflow_dispatch' && inputs.update_baselines }}
@@ -128,10 +136,39 @@ jobs:
           if ($env:UPDATE_BASELINES -eq 'true') { $update.UpdateBaselines = $true }
           ./tools/ui-smoke/run-ui-smoke.ps1 -PgBin "$env:GITHUB_WORKSPACE\Darling\artifacts\pg-runtime\pgsql\bin" -PgPort 5541 -WorkDir "$env:RUNNER_TEMP\ui-smoke" -NoBuild -Channel chrome @update
 
+      # #14303: the layout pass's full-page pictures for the reviewer of a pull request. These two steps come before every
+      # other step that writes to the summary, so the link is its first line.
+      - name: Upload web page pictures
+        id: pictures
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v6
+        with:
+          name: web-page-pictures
+          path: |
+            ${{ runner.temp }}\ui-smoke\out\layout\*@1280.png
+            ${{ runner.temp }}\ui-smoke\out\layout\*@600.png
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Pictures and smoke result summary
+        if: always() && github.event_name == 'pull_request'
+        shell: pwsh
+        env:
+          PICTURES_URL: ${{ steps.pictures.outputs.artifact-url }}
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+        run: |
+          $lines = @(if ($env:PICTURES_URL) { "[Pictures of every web page at 1280 and 600 px]($env:PICTURES_URL)" } else { 'No web page pictures: the run stopped before the layout pass.' })
+          if ($env:SMOKE_OUTCOME -eq 'failure') {
+            $lines += '', '**The web UI smoke check failed.** The job stays green on a pull request. The step log names each problem.'
+            Write-Output '::warning::The web UI smoke check failed. The step log names each problem.'
+          }
+          ($lines + '') -join "`n" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
       # #12019: the Queries tab's layout checks (tools/ui-smoke/layout-stability.mjs): the grid's offset and the lower panels' heights are the same before
       # and after their answers arrive. It serves the checkout's wwwroot with a fixed stub API, so it needs no service or store, only the npm packages the step
       # above installed.
       - name: Queries tab layout stability
+        if: steps.smoke.outcome == 'success'
         shell: pwsh
         working-directory: tools/ui-smoke
         env:
@@ -155,6 +192,35 @@ jobs:
             $lines += '| --- | ---: | --- | --- | --- |'
             foreach ($f in $failures) { $lines += "| $($f.page) | $($f.width) | $($f.check) | ``$($f.selector)`` | $($f.detail -replace '\|', '/') |" }
           }
+          $lines -join "`n" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+      # #14303: the accessibility scan (tools/ui-smoke/accessibility.mjs), one row per rule, the most serious first. It fails nothing.
+      - name: Accessibility summary
+        if: always()
+        shell: pwsh
+        run: |
+          $report = "$env:RUNNER_TEMP\ui-smoke\out\report.json"
+          if (-not (Test-Path $report)) { return }
+          $scan = (Get-Content $report -Raw | ConvertFrom-Json).accessibility
+          if (-not $scan) { return }
+          $order = @{ critical = 0; serious = 1; moderate = 2; minor = 3 }
+          $rules = @($scan.pages | ForEach-Object { $_.rules } | Group-Object rule | ForEach-Object {
+            [pscustomobject]@{
+              Rule = $_.Name; Impact = $_.Group[0].impact; Pages = $_.Count
+              Elements = ($_.Group | Measure-Object elements -Sum).Sum
+              Example = "$(@($_.Group[0].selectors)[0])" -replace '\|', '\|' -replace '`', "'"
+            }
+          } | Sort-Object { $order[$_.Impact] ?? 4 }, @{ Expression = 'Elements'; Descending = $true })
+          $elements = [int]($rules | Measure-Object Elements -Sum).Sum
+          $lines = @("### Accessibility: $($rules.Count) rules with findings, $elements elements on $(@($scan.pages).Count) pages (report only)", '')
+          if ($rules.Count -gt 0) {
+            $lines += '| Rule | Impact | Elements | Pages | Example |'
+            $lines += '| --- | --- | ---: | ---: | --- |'
+            foreach ($r in $rules | Select-Object -First 40) { $lines += "| $($r.Rule) | $($r.Impact) | $($r.Elements) | $($r.Pages) | ``$($r.Example)`` |" }
+            $lines += ''
+          }
+          foreach ($p in $scan.pages | Where-Object error) { $lines += "- $($p.page) was not scanned: $($p.error)" }
+          $lines += '', "The scan took $($scan.seconds) s.", ''
           $lines -join "`n" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
 
       # #5931: the per-page screenshot pixel counts, from the report.json that smoke.mjs writes (nothing is parsed from the log).

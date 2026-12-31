@@ -5,9 +5,9 @@ PostgreSQL store. It fails the job on a console error, a page error, a failed re
 error strip, or a panel or grid that the seed says must have data and does not. A screenshot and a trace are kept for a
 page that failed. Four pages are also compared with screenshot baselines (see "Screenshot baselines" below).
 
-It runs in `.github/workflows/darling-ui-smoke.yml` ("Darling web UI smoke") by manual dispatch and in the nightly
-(`nightly.yml`, outside `publish`'s `needs`, so a red reports and does not stop publishing). It no longer runs on pull
-requests (#6656), and it is not a required check.
+It runs in `.github/workflows/darling-ui-smoke.yml` ("Darling web UI smoke") by manual dispatch, in the nightly
+(`nightly.yml`, outside `publish`'s `needs`, so a red reports and does not stop publishing) and on pull requests that change
+web pages ("Pictures on a pull request" below). It is not a required check.
 
 ## Files
 
@@ -19,6 +19,7 @@ requests (#6656), and it is not a required check.
 | `pages.json` | The pages and what each must show. |
 | `smoke.mjs` | The browser walk (`playwright-core`, the installed Chrome or Edge). |
 | `layout.mjs` | The layout pass ("The layout pass" below): every page at 600, 1280 and 2560 px wide. |
+| `accessibility.mjs` | The accessibility scan ("The accessibility scan" below), on the layout pass's pages at 1280 px. |
 | `memory.mjs` | The memory pass ("The memory pass" below): every page refreshed 15 times. |
 | `shots.mjs` | The screenshot step (`playwright-core`'s own Chromium, `pixelmatch`, `pngjs`). |
 | `baselines/*.png` | The baseline screenshots, one per page marked `screenshot` in `pages.json`. |
@@ -78,6 +79,19 @@ Time added: about 1.7 s for each page and width, on top of the walk.
 
 The seed has hard names and a long grid for this pass: a database with a 77-character name (two queries and its files), a third server with
 a 70-character name, and 300 queries in `BulkDb` that give the Queries grid several hundred rows.
+
+## The accessibility scan (#14303)
+
+While the layout pass has a page open at 1280 px, `accessibility.mjs` runs `axe-core`'s WCAG 2.0 and 2.1 A and AA rules on it. The job
+summary lists the rules with findings, the most serious first. `report.json` has them per page under `accessibility`: the rule, its impact,
+the number of elements and the first three selectors. It is a report and fails nothing. A page that could not be scanned is a row with its
+error. `UI_SMOKE_LAYOUT=off` skips the scan too, and the layout pass's seconds include it.
+
+## Pictures on a pull request (#14303)
+
+A pull request that changes the service's `wwwroot`, this folder or the workflow file runs the job. Its summary starts with a link to the
+artifact `web-page-pictures`: the full-page picture of every page at 1280 and 600 px, kept for 7 days. A smoke check that fails there leaves
+the job green, with a warning and a line in the summary. In the nightly and a manual run it fails the job.
 
 ## The memory pass (#13107)
 
