@@ -151,7 +151,7 @@ globalThis.setTimeout = (fn, ms) => { if (typeof fn === "function" && !(ms > 100
 
 const pageErrors = [];
 let route = "startup";
-const pageError = (e) => pageErrors.push(route + ": " + (e && e.stack ? e.stack.split("\n").slice(0, 4).join(" | ") : String(e)));
+const pageError = (e) => pageErrors.push(route + ": " + (e && e.stack ? e.stack.split("\n").filter((l, i) => i === 0 || !l.includes("web-saved-filters-harness")).slice(0, 6).join(" | ") : String(e)));
 process.on("unhandledRejection", pageError);
 process.on("uncaughtException", pageError);
 let finished = false;
@@ -164,11 +164,11 @@ process.on("exit", () => {
 /* ── the made-up replies ── */
 const TIME = new Date(Date.now() - 600000).toISOString();
 /* Words that say a reply is not data, or that there is more to fetch: absent. */
-const ABSENT = /^(then|toJSON|status|error|message|hints|reason|code)$|cursor|next_|unavailable|not_collected|truncated|partial|disabled|refused/i;
+const ABSENT = /^(then|toJSON|status|error|message|hints|reason|code)$|cursor|next_|unavailable|not_collected|truncated|partial|disabled|refused|_pending$/i;
 function field(k) {
   step();
   if (ABSENT.test(k)) return undefined;
-  if (/^(replicas|trend|points|items|findings|samples)$/.test(k)) return list();
+  if (/^(replicas|databases|identities|grants|actions|trend|points|items|findings|samples)$/.test(k)) return list();
   if (/(_utc|_at|time|date|_since|_start|_end)$/i.test(k)) return TIME;
   if (/^(is|has|can|was)_/.test(k)) return true;
   if (/(count|_ms|_mb|_gb|_kb|_bytes|_pct|percent|_seconds|_hours|_days|_minutes|total|size|rows|reads|writes|cpu|score|rank|ratio|_id|_us)$/i.test(k)) return 1;
@@ -202,6 +202,9 @@ function answer(path) {
   if (path === "/api/server-data-start") return { data_start_utc: "2026-01-01T00:00:00Z" };
   if (path === "/api/catalog") return { reads: [], viz: ["table", "stat"], compose: { measures: [], viz: ["stat", "table"] } };
   if (path.startsWith("/api/views")) return [];
+  /* A notebook takes its columns from the row's own names, so this read has a plain row. */
+  if (path === "/api/alert-notebook") return { status: "ok", notes: [], scope_server: SERVER, template: { id: "made-up", version: 1 }, definition: { kind: "notebook", cells: [{ type: "read", read: "get_made_up", params: {}, viz: "table", title: "Made up" }] } };
+  if (path === "/api/read/get_made_up") return { rows: [{ database_name: "1", total_ms: 1 }] };
   if (path === "/api/read/list_servers") return { servers: fleet.cards };
   return reply();
 }
@@ -264,6 +267,7 @@ for (const r of routes) {
   if (mode === "collect") {
     for (const b of buttons) {
       created = [];
+      steps = 0;
       try {
         b.click();
       } catch (e) {
