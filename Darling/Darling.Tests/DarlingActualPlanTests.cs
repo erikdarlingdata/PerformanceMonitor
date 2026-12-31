@@ -345,17 +345,36 @@ public sealed class ActualPlanRequestTests
     }
 
     [Fact]
-    public void Service_LeavesQueryStoreAndDigestlessSnapshotRequestsUnchecked()
+    public void Service_LeavesADigestlessSnapshotRequestUnchecked()
     {
-        /* A query_id names one statement. A snapshot request without a digest comes from an older viewer: the store
-           read refuses it when it matches more than one statement (#13498). */
-        var queryStore = new ActualPlanRequest(null, 42L, null, null, "master");
+        /* A snapshot request without a digest comes from an older viewer: the store read refuses it when it matches
+           more than one statement (#13498). */
         var snapshot = new ActualPlanRequest(null, null, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Unspecified), 5, "master");
-        foreach (var request in new[] { queryStore, snapshot })
-        {
-            Assert.Null(DarlingWorker.RefuseActualPlanRequest(request));
-            Assert.Null(DarlingWorker.RefuseChangedActualPlanText(request, ConfirmedText));
-        }
+        Assert.Null(DarlingWorker.RefuseActualPlanRequest(snapshot));
+        Assert.Null(DarlingWorker.RefuseChangedActualPlanText(snapshot, ConfirmedText));
+    }
+
+    /// <summary>#14224: Query Store can give a query id to another statement, so the id alone does not name the confirmed text.</summary>
+    [Fact]
+    public void AQueryStoreRequest_RunsOnlyTheConfirmedText()
+    {
+        var request = new ActualPlanRequest(null, 42L, null, null, "master", QueryTextDigest.Compute(StoredText));
+        Assert.Null(DarlingWorker.RefuseActualPlanRequest(request));
+        Assert.Null(DarlingWorker.RefuseChangedActualPlanText(request, StoredText));
+
+        Assert.Multiple(
+            () => Assert.NotNull(DarlingWorker.RefuseChangedActualPlanText(request, RowText)),
+            () => Assert.NotNull(DarlingWorker.RefuseActualPlanRequest(new ActualPlanRequest(null, 42L, null, null, "master"))));
+    }
+
+    [Theory]
+    [InlineData(42L, "SELECT 1", true)]
+    [InlineData(42L, QueryStoreTextStore.TextNotKept, false)]
+    [InlineData(0L, "SELECT 1", false)]
+    public void AQueryStoreRow_OffersAnActualPlan_OnlyWithAnIdAndItsOwnText(long queryId, string text, bool offered)
+    {
+        Assert.Equal(offered, new ViewerQueryStoreRow { QueryId = queryId, QueryText = text }.CanGetActualPlan);
+        Assert.Equal(offered, new ViewerQueryStoreRegressionRow { QueryId = queryId, QueryTextSample = text }.CanGetActualPlan);
     }
 
     [Fact]

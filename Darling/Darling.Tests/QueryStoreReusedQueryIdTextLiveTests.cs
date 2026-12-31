@@ -12,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -148,6 +149,37 @@ VALUES (1, $1 + interval '6 minutes', {ServerId}, 'srv', '{Db}', $2, $3, 'Regula
         await using var command = new NpgsqlCommand($"INSERT INTO collect.servers (server_id, server_name, is_enabled) VALUES ({ServerId}, 'srv', TRUE)", connection);
         await command.ExecuteNonQueryAsync(ct);
     }
+
+    /// <summary>#14224: the plan decides the data-change warning and the SET options, so it must be of the statement that runs.</summary>
+    [Fact]
+    public Task TheActualPlanLookup_NeverPairsTheTextWithAnEarlierStatementsPlan() => RunAsync(async (connection, connectionString, ct) =>
+    {
+        await AddServerAsync(connection, ct);
+        /* Query 7 has a row on each side of the first compile, and only the earlier one has a plan. Query 9 has the earlier row only. */
+        await AddRowAsync(connection, 7, 71, "0xOLD", Compiled.AddHours(-1), ct);
+        await AddRowAsync(connection, 7, 72, "0xNEW", Compiled.AddHours(1), ct);
+        await AddRowAsync(connection, 9, 91, "0xOLD", Compiled.AddHours(-1), ct);
+        await using (var plan = new NpgsqlCommand(
+            "UPDATE collect.query_store_stats SET query_plan_text = '<ShowPlanXML/>' WHERE plan_id IN (71, 91)", connection))
+        {
+            Assert.Equal(2, await plan.ExecuteNonQueryAsync(ct));
+        }
+
+        await QueryStoreTextWriter.WriteAsync(
+            connection, ServerId, Db,
+            [new FetchedQueryText(7, "SELECT reused", "0xNEW", Compiled), new FetchedQueryText(9, "SELECT reused_too", "0xNEW", Compiled)],
+            Landed, TimeoutSeconds, cancellationToken: ct);
+
+        async Task<(string? Text, string? Plan)?> ServiceAsync(long queryId)
+        {
+            var stored = await DarlingWorker.ReadStoredActualPlanTextAsync(
+                connection, ServerId, new ActualPlanRequest(null, queryId, null, null, Db), ct);
+            return stored is null ? null : (stored.QueryText, stored.EstimatedPlanXml);
+        }
+
+        Assert.Equal(("SELECT reused", null), await ServiceAsync(7));
+        Assert.Null(await ServiceAsync(9));
+    });
 
     [Fact]
     public Task TheTopLists_ShowATextOnlyForItsOwnStatement() => RunAsync(async (connection, connectionString, ct) =>
