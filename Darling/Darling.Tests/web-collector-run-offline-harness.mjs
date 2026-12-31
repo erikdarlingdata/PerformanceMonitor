@@ -65,11 +65,11 @@ globalThis.document = {
 FakeNode.prototype.isConnected = true;
 
 const CARDS = [
-  { server_name: "srv-down", display_name: "srv-down", band: "Offline", connect_down_since: "2026-11-04T10:00:00", last_connect_error: "no route" },
-  { server_name: "srv-stored", display_name: "srv-stored", band: "Warning", connect_down_since: "2026-11-04T10:00:00", last_connect_error: "no route" },
-  { server_name: "srv-up", display_name: "srv-up", band: "Healthy", connect_down_since: null },
-  { server_name: "srv-other", display_name: "srv-twin", band: "Offline", connect_down_since: "2026-11-04T10:00:00", last_connect_error: "no route" },
-  { server_name: "srv-twin", display_name: "srv-twin", band: "Healthy", connect_down_since: null },
+  { server_id: 1, server_name: "srv-down", display_name: "srv-down", band: "Offline", connect_down_since: "2026-11-04T10:00:00", last_connect_error: "no route" },
+  { server_id: 2, server_name: "srv-stored", display_name: "srv-stored", band: "Warning", connect_down_since: "2026-11-04T10:00:00", last_connect_error: "no route" },
+  { server_id: 3, server_name: "srv-up", display_name: "srv-up", band: "Healthy", connect_down_since: null },
+  { server_id: 4, server_name: "srv-other", display_name: "srv-twin", band: "Offline", connect_down_since: "2026-11-04T10:00:00", last_connect_error: "no route" },
+  { server_id: 5, server_name: "srv-twin", display_name: "srv-twin", band: "Healthy", connect_down_since: null },
 ];
 globalThis.fetch = async (url) => {
   const u = new URL(String(url), "http://viewer.test");
@@ -95,11 +95,13 @@ try {
   };
   const settle = () => new Promise((r) => setTimeout(r, 50));
   const result = {};
-  for (const server of ["srv-down", "srv-stored", "srv-up", "srv-other", "srv-twin"]) {
-    const bar = run.collectorRunBar(server);
+  /* The last page was opened by the display name "srv-twin" and shows the card with id 4. */
+  const pages = [["srv-down", null], ["srv-stored", null], ["srv-up", null], ["srv-other", null], ["srv-twin", null], ["srv-twin", 4]];
+  for (const [server, id] of pages) {
+    const bar = run.collectorRunBar(server, () => id);
     await settle();
     const button = collect(bar, (n) => n.tag === "button" && n.textContent === "Run all collectors now")[0];
-    result[server] = button ? { disabled: !!button.disabled, title: button.title ?? button.attrs.title ?? null } : null;
+    result[id === null ? server : server + "#" + id] = button ? { disabled: !!button.disabled, title: button.title ?? button.attrs.title ?? null } : null;
   }
   console.log(JSON.stringify(result));
 } finally {

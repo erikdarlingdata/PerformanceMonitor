@@ -208,5 +208,6 @@ public sealed class ServerUnreachableNextRetryTests
         Assert.False(up.GetProperty("disabled").GetBoolean());
         Assert.DoesNotContain("offline", up.GetProperty("title").GetString());
         Assert.False(r.GetProperty("srv-twin").GetProperty("disabled").GetBoolean(), "the offline server only shows this server's stored name");
+        Assert.True(r.GetProperty("srv-twin#4").GetProperty("disabled").GetBoolean(), "the page shows the offline server, by its id");
     }
 }

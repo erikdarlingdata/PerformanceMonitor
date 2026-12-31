@@ -32,7 +32,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// The page's three queue actions on a live store as the managed <c>web</c> role, where one server's display name is another
-/// server's stored name (#14262): the stored name picks its own server, and a grant for the other server does not reach it.
+/// server's stored name (#14262): the id the page sends decides, a shared name alone is refused, and a grant for the other server does not reach it.
 /// </summary>
 public sealed class WebActionsSharedNameLiveTests
 {
@@ -45,7 +45,7 @@ public sealed class WebActionsSharedNameLiveTests
     [InlineData("/api/collectors/run", "request_snapshot_now")]
     [InlineData("/api/active-queries/live", "request_active_queries_live")]
     [InlineData("/api/analyze-now", "request_analyze_now")]
-    public async Task AnActionByStoredName_QueuesForThatServer_AndAGrantForTheOtherServerIsRefused(string path, string function)
+    public async Task AnActionByServerId_QueuesForThePagesServer_AfterAnotherServerTakesItsNameAsStoredName(string path, string function)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the shared-name web action live tests.");
@@ -65,7 +65,7 @@ public sealed class WebActionsSharedNameLiveTests
         {
             await ExecAsync(owner, $"INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ({StoredId}, '{SharedName}', 'h7'), ({DisplayedId}, 'SQL2', 'h8')", ct);
             await ExecAsync(owner, "INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date) "
-                + $"VALUES ({StoredId}, '{SharedName}', '{SharedName}', TRUE, 15, now(), now()), ({DisplayedId}, 'SQL2', '{SharedName}', TRUE, 15, now(), now())", ct);
+                + $"VALUES ({StoredId}, '{SharedName}', '{SharedName}', FALSE, 15, now(), now()), ({DisplayedId}, 'SQL2', '{SharedName}', TRUE, 15, now(), now())", ct);
 
             await ExecAsync(owner, DarlingManagedRoles.BuildRequestSnapshotNowFunctionSql("config"), ct);
             await ExecAsync(owner, DarlingManagedRoles.BuildRequestActiveQueriesLiveFunctionSql("config"), ct);
@@ -96,6 +96,13 @@ public sealed class WebActionsSharedNameLiveTests
             Assert.Equal(DisplayedId, (await LookupAsync(DisplayedId)).resolved.ServerId);
             Assert.NotNull((await LookupAsync(999)).error);
 
+            /* The page opens by the display name while the other server is off, and that server is enabled afterwards. */
+            var opened = await DarlingServerResolver.ResolveOrErrorAsync(webLogin, SharedName, ct, NameClash.StoredNameWins);
+            Assert.Equal(DisplayedId, opened.resolved.ServerId);
+            await ExecAsync(owner, $"UPDATE collect.servers SET is_enabled = TRUE WHERE server_id = {StoredId}", ct);
+            Assert.NotNull((await DarlingServerResolver.ReadWebScopeAsync(new[] { StoredId }, Array.Empty<int>(),
+                () => DarlingServerResolver.ResolveIdOrErrorAsync(webLogin, DisplayedId, ct))).error);
+
             var seat = new DarlingWebSeat("other-only", false, TokenName: "other-only", AllowedTagIds: new[] { 41 });
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions
             {
@@ -115,7 +122,7 @@ public sealed class WebActionsSharedNameLiveTests
             await app.StartAsync(ct);
             using var server = app.GetTestServer();
 
-            async Task<int> PostAsync()
+            async Task<int> PostAsync(string body)
             {
                 var context = await server.SendAsync(request =>
                 {
@@ -123,17 +130,27 @@ public sealed class WebActionsSharedNameLiveTests
                     request.Request.Path = path;
                     request.Request.Headers.Host = "localhost";
                     request.Request.ContentType = "application/json";
-                    request.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes($$"""{"server":"{{SharedName}}"}"""));
+                    request.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(body));
                 });
                 return context.Response.StatusCode;
             }
 
-            Assert.Equal(StatusCodes.Status403Forbidden, await PostAsync());
+            var byId = $$"""{"server":"{{SharedName}}","server_id":{{DisplayedId}}}""";
+            Assert.Equal(StatusCodes.Status403Forbidden, await PostAsync(byId));
             Assert.Equal("", await QueuedServersAsync(owner, ct));
 
             seat = new DarlingWebSeat("alice", true);
-            Assert.Equal(StatusCodes.Status202Accepted, await PostAsync());
-            Assert.Equal("7", await QueuedServersAsync(owner, ct));
+            Assert.Equal(StatusCodes.Status202Accepted, await PostAsync(byId));
+            Assert.Equal("8", await QueuedServersAsync(owner, ct));
+
+            Assert.Equal(StatusCodes.Status400BadRequest, await PostAsync($$"""{"server":"{{SharedName}}"}"""));
+            Assert.Equal(StatusCodes.Status404NotFound, await PostAsync($$"""{"server":"{{SharedName}}","server_id":999}"""));
+            foreach (var notWhole in new[] { "\"8\"", "8.5", "true" })
+            {
+                Assert.Equal(StatusCodes.Status400BadRequest, await PostAsync($$"""{"server":"{{SharedName}}","server_id":{{notWhole}}}"""));
+            }
+
+            Assert.Equal("8", await QueuedServersAsync(owner, ct));
             bodySucceeded = true;
         }
         finally

@@ -249,4 +249,23 @@ public sealed class FirstVisitFrontDoorBehaviourTests
         Assert.Equal(0, r.GetProperty("answeredForAlpha").GetInt32());
         Assert.Equal(started, r.GetProperty("abortedForAlpha").GetInt32());
     }
+
+    /// <summary>Each page action names the server of the card on screen by its id, on a page opened by a display name and on one opened by a part of the name (#14262).</summary>
+    [Theory]
+    [InlineData("health", "Run all collectors now", "/api/collectors/run", "Shown")]
+    [InlineData("health", "Run all collectors now", "/api/collectors/run", "stored-na")]
+    [InlineData("queries", "Run live now", "/api/active-queries/live", "Shown")]
+    [InlineData("recommendations", "Generate now", "/api/analyze-now", "Shown")]
+    public void APageAction_SendsTheIdOfTheCardOnScreen(string tab, string button, string url, string route)
+    {
+        var r = Run("pressAction", tab, "{}", 700, 100,
+            ("ROUTE", route), ("BUTTON", button),
+            ("CARDS", """[{"server_name":"other","display_name":"other"},{"server_name":"stored-name","display_name":"Shown"}]"""));
+
+        Assert.Equal(1, r.GetProperty("buttons").GetInt32());
+        var post = Assert.Single(r.GetProperty("posts").EnumerateArray().ToArray());
+        Assert.Equal(url, post.GetProperty("url").GetString());
+        Assert.Equal(2, post.GetProperty("body").GetProperty("server_id").GetInt32());
+        Assert.False(string.IsNullOrEmpty(post.GetProperty("body").GetProperty("server").GetString()));
+    }
 }
