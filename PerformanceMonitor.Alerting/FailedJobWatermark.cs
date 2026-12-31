@@ -29,7 +29,8 @@ public readonly record struct FailedJobWatermark(DateTime FailureEnd, int Instan
     /// "before" a reported one, and only its higher row id shows that it is newer (#14340).
     /// </summary>
     public bool IsNew(FailedJobInfo job)
-        => job.FailureInstant > FailureEnd;
+        => job.FailureInstant > FailureEnd
+           || (InstanceId > 0 && job.InstanceId > InstanceId && job.FailureInstant >= FailureEnd.AddMinutes(-RepeatedHourMinutes));
 
     /// <summary>
     /// The watermark once every new failure in <paramref name="read"/> is reported. The time never moves back. The id comes from the rows
