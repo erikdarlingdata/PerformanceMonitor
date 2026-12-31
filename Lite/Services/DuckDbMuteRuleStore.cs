@@ -45,7 +45,7 @@ public sealed class DuckDbMuteRuleStore : IMuteRuleStore
                     SELECT id, enabled, created_at_utc, expires_at_utc, reason,
                            server_name, metric_name, database_pattern,
                            query_text_pattern, wait_type_pattern, job_name_pattern,
-                           client_app_pattern
+                           client_app_pattern, server_id
                     FROM config_mute_rules
                     ORDER BY created_at_utc DESC";
 
@@ -65,7 +65,8 @@ public sealed class DuckDbMuteRuleStore : IMuteRuleStore
                 QueryTextPattern = reader.IsDBNull(8) ? null : reader.GetString(8),
                 WaitTypePattern = reader.IsDBNull(9) ? null : reader.GetString(9),
                 JobNamePattern = reader.IsDBNull(10) ? null : reader.GetString(10),
-                ClientAppPattern = reader.IsDBNull(11) ? null : reader.GetString(11)
+                ClientAppPattern = reader.IsDBNull(11) ? null : reader.GetString(11),
+                ServerId = reader.IsDBNull(12) ? null : reader.GetInt32(12)
             });
         }
 
@@ -83,8 +84,8 @@ public sealed class DuckDbMuteRuleStore : IMuteRuleStore
                 INSERT INTO config_mute_rules
                     (id, enabled, created_at_utc, expires_at_utc, reason,
                      server_name, metric_name, database_pattern,
-                     query_text_pattern, wait_type_pattern, job_name_pattern, client_app_pattern)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)";
+                     query_text_pattern, wait_type_pattern, job_name_pattern, client_app_pattern, server_id)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)";
         cmd.Parameters.Add(new DuckDBParameter { Value = rule.Id });
         cmd.Parameters.Add(new DuckDBParameter { Value = rule.Enabled });
         cmd.Parameters.Add(new DuckDBParameter { Value = rule.CreatedAtUtc });
@@ -97,9 +98,12 @@ public sealed class DuckDbMuteRuleStore : IMuteRuleStore
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)rule.WaitTypePattern ?? System.DBNull.Value });
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)rule.JobNamePattern ?? System.DBNull.Value });
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)rule.ClientAppPattern ?? System.DBNull.Value });
+        cmd.Parameters.Add(new DuckDBParameter { Value = (object?)rule.ServerId ?? System.DBNull.Value });
         await cmd.ExecuteNonQueryAsync();
     }
 
+    /// <summary>Saves an edit. The stored server id stays while the server name does, and goes when the edit names another server.
+    /// <paramref name="rule"/> takes the id the store holds, so the caller's list matches it.</summary>
     public async Task UpdateAsync(MuteRule rule)
     {
         using var writeLock = _dbInitializer.AcquireWriteLock();
@@ -111,8 +115,10 @@ public sealed class DuckDbMuteRuleStore : IMuteRuleStore
                     UPDATE config_mute_rules SET
                         expires_at_utc = $2, reason = $3,
                         server_name = $4, metric_name = $5, database_pattern = $6,
-                        query_text_pattern = $7, wait_type_pattern = $8, job_name_pattern = $9, client_app_pattern = $10
-                    WHERE id = $1";
+                        query_text_pattern = $7, wait_type_pattern = $8, job_name_pattern = $9, client_app_pattern = $10,
+                        server_id = CASE WHEN lower(server_name) IS NOT DISTINCT FROM lower(CAST($4 AS VARCHAR)) THEN server_id END
+                    WHERE id = $1
+                    RETURNING server_id";
         cmd.Parameters.Add(new DuckDBParameter { Value = rule.Id });
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)rule.ExpiresAtUtc ?? System.DBNull.Value });
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)rule.Reason ?? System.DBNull.Value });
@@ -123,7 +129,7 @@ public sealed class DuckDbMuteRuleStore : IMuteRuleStore
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)rule.WaitTypePattern ?? System.DBNull.Value });
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)rule.JobNamePattern ?? System.DBNull.Value });
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)rule.ClientAppPattern ?? System.DBNull.Value });
-        await cmd.ExecuteNonQueryAsync();
+        rule.ServerId = await cmd.ExecuteScalarAsync() is int serverId ? serverId : null;
     }
 
     public async Task SetEnabledAsync(string ruleId, bool enabled)

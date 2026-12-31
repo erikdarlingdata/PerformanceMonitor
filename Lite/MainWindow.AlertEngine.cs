@@ -176,6 +176,7 @@ public partial class MainWindow : Window
             /* #5642: the TRUE UTC instant of the newest CPU sample (null on a pre-v63 row, which has only the local
                stamp), the recent samples oldest first, and when the connection began collecting. */
             CpuSampleUtcOnly = summary.CpuSampleTimeUtc,
+            ServerId = summary.ServerId,
             RecentCpuSamples = recentCpuSamples,
             WatchingSinceUtc = watchingSinceUtc
         };
@@ -285,6 +286,7 @@ public partial class MainWindow : Window
             bool isMuted = _muteRuleService.IsAlertMuted(new AlertMuteContext
             {
                 ServerName = serverName,
+                ServerId = serverId,
                 MetricName = metricName
             });
 
@@ -635,6 +637,7 @@ public partial class MainWindow : Window
             bool isMuted = silenced || _muteRuleService.IsAlertMuted(new AlertMuteContext
             {
                 ServerName = serverName,
+                ServerId = serverId,
                 MetricName = alert.MetricName
             });
 

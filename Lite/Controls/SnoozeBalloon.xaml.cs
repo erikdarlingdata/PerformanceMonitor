@@ -23,6 +23,7 @@ public partial class SnoozeBalloon : UserControl
 {
     private readonly MuteRuleService _muteRuleService;
     private readonly string _serverName;
+    private readonly int? _serverId;
     private readonly string _metricName;
     private readonly Action _closePopup;
     private bool _closed;
@@ -43,6 +44,7 @@ public partial class SnoozeBalloon : UserControl
 
         _muteRuleService = muteRuleService;
         _serverName = serverName;
+        _serverId = serverId;
         _metricName = metricName;
         _closePopup = closePopup;
 
@@ -93,6 +95,7 @@ public partial class SnoozeBalloon : UserControl
         var rule = new MuteRule
         {
             ServerName = _serverName,
+            ServerId = _serverId,
             MetricName = _metricName,
             ExpiresAtUtc = DateTime.UtcNow + duration,
             Reason = $"Snoozed from popup ({FormatDuration(duration)})"

@@ -153,7 +153,7 @@ public class MuteRule
     /// <summary>The store id of the one server this rule covers, or null for a rule scoped by <see cref="ServerName"/> alone. A
     /// display name is not an identity: a blank name falls back to the host, so two databases on one Azure SQL Database logical
     /// server share it. A rule that carries an id is keyed on the id, and <see cref="ServerName"/> is only its label. Null keeps the
-    /// name-keyed match. Lite never sets it.</summary>
+    /// name-keyed match.</summary>
     public int? ServerId { get; set; }
 
     /// <summary>The name of the one external alert source this rule covers (#5654), or null for a rule not limited to a source. A
