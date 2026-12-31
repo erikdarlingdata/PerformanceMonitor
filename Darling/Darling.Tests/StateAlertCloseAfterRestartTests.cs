@@ -43,7 +43,7 @@ public sealed class StateAlertCloseAfterRestartTests
         /* Every alert sent is an open fire in the history, whatever closed it later: only the evaluator's own memory stops a second close. */
         h.History.StandingFor = (server, metric) => new AlertHistoryStanding(
             h.Deliverer.Outcomes.Where(o => o.ServerKey == server && o.MetricName == metric)
-                .Select(_ => new AlertHistoryFire(T0, 1, null)).ToList(),
+                .Select(o => new AlertHistoryFire(T0, 1, o.Context is { } context ? AlertContextSerializer.Serialize(context) : null)).ToList(),
             Array.Empty<AlertHistoryClear>());
         return h;
     }
@@ -307,6 +307,56 @@ public sealed class StateAlertCloseAfterRestartTests
         await restarted.ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "unread")), Ct);
         await restarted.ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "overdue")), Ct);
         Assert.Single(h.Deliverer.Outcomes);
+        Assert.Empty(h.History.Records);
+    }
+
+    [Fact]
+    public async Task AnOverdueAlertSeededAfterARestart_Closes_WhenOnlyADatabaseItNeverNamedIsUnread()
+    {
+        var h = NewHarness();
+        await h.Build().ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "overdue"), ("Audit", "unread")), Ct);
+
+        h.Now = h.Now.AddHours(1);
+        var restarted = h.Build();
+        await restarted.ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "overdue"), ("Audit", "unread")), Ct);
+        Assert.Empty(h.History.Records);
+
+        await restarted.ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "good"), ("Audit", "unread")), Ct);
+        Assert.Equal("CHECKDB Overdue Cleared", Assert.Single(h.History.Records).MetricName);
+        Assert.Single(h.Deliverer.Outcomes);
+    }
+
+    [Fact]
+    public async Task AnOverdueAlertThatEndedDuringARestart_Closes_AndTheNextOneIsSent_WhileAnotherDatabaseIsAlwaysUnread()
+    {
+        var h = NewHarness();
+        await h.Build().ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "overdue"), ("Hr", "good"), ("Audit", "unread")), Ct);
+
+        h.Now = h.Now.AddHours(1);
+        var restarted = h.Build();
+        await restarted.ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "good"), ("Hr", "good"), ("Audit", "unread")), Ct);
+        Assert.Equal("CHECKDB Overdue Cleared", Assert.Single(h.History.Records).MetricName);
+
+        await restarted.ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "good"), ("Hr", "overdue"), ("Audit", "unread")), Ct);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+    }
+
+    [Fact]
+    public async Task ARuleTheOpenAlertDidNotName_IsSentAfterARestart()
+    {
+        static CustomAlertHealthReport Broken(long id) =>
+            new(new[] { new CustomAlertRuleHealthIssue(id, "rule " + id, "invalid metric") }, Array.Empty<CustomAlertRuleHealthIssue>());
+
+        var h = NewHarness();
+        await h.Build().ApplyCustomRuleHealthAsync(Broken(1), Ct);
+
+        h.Now = h.Now.AddHours(1);
+        var restarted = h.Build();
+        await restarted.ApplyCustomRuleHealthAsync(CustomAlertHealthReport.Empty with { EveryRuleJudged = false }, Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        await restarted.ApplyCustomRuleHealthAsync(Broken(2), Ct);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
         Assert.Empty(h.History.Records);
     }
 
