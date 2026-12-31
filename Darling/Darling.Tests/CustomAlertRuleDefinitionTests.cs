@@ -348,6 +348,10 @@ public class CustomAlertRuleDefinitionTests
         var (critText, critNum) = def.FiredThreshold(AlertSeverityLevel.Critical);
         Assert.Equal(">= 40", critText);
         Assert.Equal(40d, critNum);
+
+        /* A bar under 0.001 keeps its digits, so the text never says "> 0" for it. */
+        var (small, _) = CustomAlertRuleDefinition.TryParse("{" + Metric + ",\"predicate\":{\"op\":\"gt\",\"warnThreshold\":0.0003}}");
+        Assert.Equal("> 0.0003", small!.FiredThreshold(AlertSeverityLevel.Warning).Text);
     }
 
     // ─────────────── #3373: the no-data (stalled-collector) count guard — scalar AND range ───────────────

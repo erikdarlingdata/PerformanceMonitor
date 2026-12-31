@@ -310,15 +310,18 @@ public sealed class ExternalAlertDrainLifecycleLiveTests
             await rig.SubmitAsync("fire", "told", server: "SQL01");
             await rig.SubmitAsync("fire", "disk", server: "SQL01");
             await rig.SubmitAsync("fire", "cpu", server: "web 02");
-            Assert.Equal(3, (await rig.Drain.RunPassAsync(rig.Ct)).Retried);
-            Assert.Equal("3", await rig.ScalarAsync("SELECT count(*)::text FROM config.external_alert_state WHERE firing"));
+            await rig.SubmitAsync("fire", "mail", server: "SQL01");
+            Assert.Equal(4, (await rig.Drain.RunPassAsync(rig.Ct)).Retried);
+            Assert.Equal("4", await rig.ScalarAsync("SELECT count(*)::text FROM config.external_alert_state WHERE firing"));
 
             await rig.ExecAsync("UPDATE config.external_alert_pending SET expires_at = now() - interval '1 second' WHERE status = 'pending'");
             /* A later fire of "cpu" is still waiting: its subject is left to it. */
             var later = await rig.SubmitAsync("fire", "cpu", server: "WEB 02");
             await rig.ExecAsync($"UPDATE config.external_alert_pending SET next_attempt_at = now() + interval '5 minutes' WHERE pending_id = {later}");
+            var clear = await rig.SubmitAsync("clear", "mail", server: "SQL01");
 
-            Assert.Equal(3, (await rig.Drain.RunPassAsync(rig.Ct)).Expired);
+            Assert.Equal(4, (await rig.Drain.RunPassAsync(rig.Ct)).Expired);
+            Assert.Equal("ignored", await rig.StatusAsync(clear));
 
             Assert.Equal("false", await FiringAsync(rig, "disk", "sql01"));
             Assert.Equal("true", await FiringAsync(rig, "cpu", "web 02"));

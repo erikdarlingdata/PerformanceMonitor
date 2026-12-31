@@ -139,11 +139,6 @@ public class CustomAlertDisplayNameTests
         Assert.Equal("DROP TABLE x", ctx.QueryText);
     }
 
-    /// <summary>
-    /// The mandated test: a malicious newline-bearing rule name + description, once they flow through
-    /// <see cref="CustomAlertEvaluator.BuildFireOutcome"/> into the persisted detail_text, extract NOTHING
-    /// when the viewer re-parses that detail_text for the mute-from-history pre-fill.
-    /// </summary>
     [Fact]
     public void BuildFireOutcome_ASmallValue_KeepsItsDigits()
     {
@@ -154,6 +149,11 @@ public class CustomAlertDisplayNameTests
         Assert.Equal("0.0004", outcome.CurrentValue);
     }
 
+    /// <summary>
+    /// The mandated test: a malicious newline-bearing rule name + description, once they flow through
+    /// <see cref="CustomAlertEvaluator.BuildFireOutcome"/> into the persisted detail_text, extract NOTHING
+    /// when the viewer re-parses that detail_text for the mute-from-history pre-fill.
+    /// </summary>
     [Fact]
     public void BuildFireOutcome_NewlineBearingName_DefeatsMutePreFillSpoof()
     {

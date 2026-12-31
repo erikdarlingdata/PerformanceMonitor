@@ -192,11 +192,12 @@ WHERE status = 'pending'
   AND expires_at <= now()
 RETURNING source_id, alert_key, server_name";
 
-    /// <summary>The subjects that still have a row waiting or in flight. No parameters.</summary>
+    /// <summary>The subjects that still have a fire waiting or in flight. A waiting clear keeps no subject firing. No parameters.</summary>
     public const string LiveSubjectsSql = @"
 SELECT DISTINCT source_id, alert_key, server_name
 FROM config.external_alert_pending
-WHERE status IN ('pending', 'claimed')";
+WHERE status IN ('pending', 'claimed')
+  AND kind = 'fire'";
 
     /// <summary>
     /// Marks every row a dead run left claimed interrupted, and never sends it. $1 the instant a claim must predate (UTC now minus the
@@ -583,7 +584,7 @@ ORDER BY s.source_name, p.status";
 
     /// <summary>
     /// Marks every pending row past its deadline expired and, in the same transaction, ends the firing state of their subjects
-    /// that no send was confirmed for. A subject with another row waiting or in flight is left to that row.
+    /// that no send was confirmed for. A subject with another fire waiting or in flight is left to that row.
     /// <paramref name="stateLabelOf"/> turns a submitted server name into the label the state is keyed on. Returns how many rows
     /// expired and how many subjects ended.
     /// </summary>
