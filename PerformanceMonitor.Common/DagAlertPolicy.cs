@@ -90,13 +90,13 @@ public static class DagAlertPolicy
                 continue;
             }
 
+            if (IsOwnGlobalPrimary(link))
+            {
+                return AgVantage.LocalPrimary;
+            }
+
             if (link.IsLocal == true)
             {
-                if (string.Equals(link.RoleDesc, "PRIMARY", StringComparison.OrdinalIgnoreCase))
-                {
-                    return AgVantage.LocalPrimary;
-                }
-
                 best = AgVantage.Local;
             }
             else if (best == AgVantage.None)
@@ -122,6 +122,11 @@ public static class DagAlertPolicy
             ? DagHealthJudgement.Unhealthy
             : DagHealthJudgement.NotMeasurable;
     }
+
+    /// <summary>Whether the reporting server is this member and the global primary, so the member is behind nobody. No server returns
+    /// database rows for the global primary's own side, so a lag alert that is open for it ends on this.</summary>
+    public static bool IsOwnGlobalPrimary(DagLinkReading link) =>
+        link.IsLocal == true && string.Equals(link.RoleDesc, "PRIMARY", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// The lag verdict of one link from the database rows of that link: the worst <c>secondary_lag_seconds</c> against

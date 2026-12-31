@@ -180,6 +180,7 @@ public sealed partial class AlertEngine
                 if (tempDbPersistence.Value.State.Firing)
                 {
                     _lastTempDbSpaceAlert[key] = _utcNow();
+                    _restoredOpen[(key, TempDbSpacePersistenceMetric)] = true;
                 }
             }
         }, ct);
@@ -195,6 +196,7 @@ public sealed partial class AlertEngine
                 if (tempDbLogPersistence.Value.State.Firing)
                 {
                     _lastTempDbLogSpaceAlert[key] = _utcNow();
+                    _restoredOpen[(key, TempDbLogSpacePersistenceMetric)] = true;
                 }
             }
         }, ct);
@@ -210,6 +212,7 @@ public sealed partial class AlertEngine
                 if (growthFitPersistence.Value.State.Firing)
                 {
                     _lastTempDbGrowthFitAlert[key] = _utcNow();
+                    _restoredOpen[(key, TempDbGrowthFitPersistenceMetric)] = true;
                 }
             }
         }, ct);
@@ -228,6 +231,7 @@ public sealed partial class AlertEngine
                     _openEventSources[(key, BlockingWaitPersistenceMetric)] =
                         [new AlertEventSource([], 1, DateTime.MinValue, _utcNow(), WorstWaitMs: long.MaxValue, Unknown: true)];
                     _lastBlockingWaitAlert[key] = _utcNow();
+                    _restoredOpen[(key, BlockingWaitPersistenceMetric)] = true;
                 }
             }
         }, ct);

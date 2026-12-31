@@ -1802,6 +1802,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private bool IsStaleSweep(int serverId, int? sweepGeneration) =>
         sweepGeneration.HasValue && sweepGeneration.Value != GenerationOf(serverId);
 
+    private bool IsStaleSweep((int ServerId, int? Generation)? sweep) =>
+        sweep is { } s && IsStaleSweep(s.ServerId, s.Generation);
+
     /// <summary>
     /// A daily rollup behind its source (#8302): one Warning, repeated per <c>connection_refire_minutes</c> (#5493). Never
     /// re-arms, since the job is not stuck. Returns whether anything was sent.
@@ -2030,21 +2033,45 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
     /// <summary>
     /// #12628: true when a resolution row is owed on a clean reading: this process's standing alert, or on the first such
-    /// reading an open fire row left across a restart. A failed history read retries next pass.
+    /// reading an open fire row left across a restart. A failed history read retries next pass. A per-server alert passes its
+    /// <paramref name="sweep"/>: a stale one is owed nothing.
     /// </summary>
+    private Task<bool> EpisodeEndedAsync(
+        ConcurrentDictionary<string, bool> active, string key, string metric, string historyKey, CancellationToken cancellationToken,
+        (int ServerId, int? Generation)? sweep = null) =>
+        EpisodeEndedAsync(active.TryRemove(key, out var was) && was, key, metric, historyKey, cancellationToken, sweep);
+
+    /// <summary>The same answer for an alert whose standing state the caller took out of memory itself.</summary>
     private async Task<bool> EpisodeEndedAsync(
-        ConcurrentDictionary<string, bool> active, string key, string metric, string historyKey, CancellationToken cancellationToken)
+        bool wasStanding, string key, string metric, string historyKey, CancellationToken cancellationToken,
+        (int ServerId, int? Generation)? sweep = null)
     {
-        var doneKey = StateRetryKey(metric, key);
-        if (active.TryRemove(key, out var was) && was)
+        if (IsStaleSweep(sweep))
         {
-            _endedEpisodeChecked[doneKey] = true;
+            return false;
+        }
+
+        if (wasStanding)
+        {
+            _endedEpisodeChecked[StateRetryKey(metric, key)] = true;
             return true;
         }
 
+        return await ReadFireLeftOpenAsync(key, metric, historyKey, cancellationToken, sweep) is not null;
+    }
+
+    /// <summary>
+    /// The fire row an earlier process left open, or null. Answers from the history once per start, then always null. A failed
+    /// read is null too, and so is one whose server was removed or disabled meanwhile: the next call reads again.
+    /// </summary>
+    private async Task<AlertHistoryFire?> ReadFireLeftOpenAsync(
+        string key, string metric, string historyKey, CancellationToken cancellationToken,
+        (int ServerId, int? Generation)? sweep = null)
+    {
+        var doneKey = StateRetryKey(metric, key);
         if (_endedEpisodeChecked.ContainsKey(doneKey) || !StateAlertResolutionTitles.TryGetValue(metric, out var titles))
         {
-            return false;
+            return null;
         }
 
         var readClock = Stopwatch.StartNew();
@@ -2053,8 +2080,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
             var rows = await (KeyedFleetMetrics.Contains(metric)
                 ? _historyStore.GetKeyedStandingAsync(historyKey, metric, titles, null, _serviceStartUtc)
                 : _historyStore.GetStandingAsync(historyKey, metric, titles, null, _serviceStartUtc));
+            if (IsStaleSweep(sweep))
+            {
+                return null;
+            }
+
             _endedEpisodeChecked[doneKey] = true;
-            return rows.OpenFor(_ => true, null) is not null;
+            return rows.OpenFor(_ => true, null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -2063,8 +2095,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
         catch (Exception ex)
         {
             _logger?.LogWarning("Could not read the open {Metric} incident for {Key} from alert history after {ElapsedMs} ms; an ended incident may stay open until the next pass: {Message}", metric, historyKey, readClock.ElapsedMilliseconds, ex.Message);
-            _readFailures?.RecordReadFailure(null, "standing incident close self-alert", readClock.ElapsedMilliseconds);
-            return false;
+            /* A server's key keeps its own count; a store key is not a server, so it counts under the fleet bucket. */
+            var countKey = int.TryParse(historyKey, NumberStyles.Integer, CultureInfo.InvariantCulture, out _) ? historyKey : null;
+            _readFailures?.RecordReadFailure(countKey, "standing incident close self-alert", readClock.ElapsedMilliseconds);
+            return null;
         }
     }
 
@@ -2117,8 +2151,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// does not re-announce. Skips a grain <paramref name="ownsRow"/> rejects, one this process saw clear
     /// (<see cref="SawStateClear"/>), and a failed read.
     /// </summary>
-    /// <returns>True when the stamp was seeded.</returns>
-    private async Task<bool> SeedStandingStateAsync(
+    /// <returns>The open fire row the stamp was seeded from, or null when nothing was seeded.</returns>
+    private async Task<AlertHistoryFire?> SeedStandingStateAsync(
         ConcurrentDictionary<string, DateTime> stamps, string stampKey, string grainKey, string historyKey, string metric,
         CancellationToken cancellationToken, bool ranked = false, Func<string?, bool>? ownsRow = null,
         Func<AlertHistoryClear, bool>? ownsClear = null)
@@ -2126,7 +2160,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         var doneKey = StateRetryKey(metric, stampKey);
         if (!_standingSeedDone.TryAdd(doneKey, true) || !StateAlertResolutionTitles.TryGetValue(metric, out var titles))
         {
-            return false;
+            return null;
         }
 
         var readKey = StateRetryKey(metric, historyKey);
@@ -2149,7 +2183,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             var standing = standingRows.OpenFor(fire => ownsRow is null || ownsRow(fire.ContextJson), ownsClear);
             if (standing is null || !stamps.TryAdd(stampKey, standing.FireAtUtc))
             {
-                return false;
+                return null;
             }
 
             if (ranked)
@@ -2159,7 +2193,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     AlertContextSerializer.TryReadSeverity(standing.ContextJson) == AlertSeverityLevel.Critical ? 2 : 1;
             }
 
-            return true;
+            return standing;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -2173,7 +2207,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             /* A server's key keeps its own count; a fleet-level family's store key is not a server, so it counts under the fleet bucket. */
             var countKey = int.TryParse(historyKey, NumberStyles.Integer, CultureInfo.InvariantCulture, out _) ? historyKey : null;
             _readFailures?.RecordReadFailure(countKey, "standing incident seed self-alert", seedClock.ElapsedMilliseconds);
-            return false;
+            return null;
         }
     }
 }

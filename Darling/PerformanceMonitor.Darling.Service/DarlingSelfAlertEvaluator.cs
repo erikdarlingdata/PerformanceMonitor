@@ -417,6 +417,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, bool> _activeCustomRuleHealth = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastCustomRuleHealthAlert = new();
 
+    /// <summary>True while the standing alert was sent before the start: the rule that caused it is not known, so only a report that
+    /// judged every rule ends it.</summary>
+    private volatile bool _customRuleHealthFromHistory;
+
     /// <summary>#5493: the ids of the unhealthy rules the last check saw while the alert stood, so a rule that joins
     /// the set is a new entry. A replaced snapshot, never changed in place; cleared when every rule is healthy.</summary>
     private readonly ConcurrentDictionary<string, HashSet<long>> _customRuleHealthIds = new();

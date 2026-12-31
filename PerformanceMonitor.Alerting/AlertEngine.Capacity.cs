@@ -338,6 +338,8 @@ public sealed partial class AlertEngine
                from the first sub-threshold read, though with TempDbSpaceClearSamples = 1 that is the same
                instant it always was. The in-memory active flag is gone; the record's Firing bit is the one
                "incident open" fact, and it survives a restart. */
+            await DropRestoredCooldownIfUnsentAsync(key, TempDbSpacePersistenceMetric, TempDbSpaceResolvedTitle, _lastTempDbSpaceAlert, ct);
+            readClock.Restart();
             bool breaching = tempDb.ReservedPercent >= tempDbThreshold; /* :420 */
             var (outcome, incidentOpen) = await ObservePersistenceAsync(
                 _tempDbPersistence, TempDbSpacePersistenceMetric, key, tempDb.CollectionTimeUtc, breaching,
@@ -397,7 +399,7 @@ public sealed partial class AlertEngine
                    here by construction, so the percentage is always the one that was measured. */
                 await ClearAsync(new AlertResolution(
                     key, serverName, "tempdb Space",
-                    "tempdb Space Resolved",                                    /* :463 */
+                    TempDbSpaceResolvedTitle,                                   /* :463 */
                     $"{serverName}: tempdb reserved space back to {tempDb.ReservedPercent:F0}%"), suppressed, now, ct); /* :461,:464 */
             }
             _checkFailures.Succeeded((key, "TempDB space"));
@@ -458,6 +460,8 @@ public sealed partial class AlertEngine
                holdup: the log can be reused and tempdb writes are not stopped. Such a sample is a clearing one. An unknown reuse wait
                (null or empty) is never read as NOTHING, so those rows keep judging on the percent alone. */
             bool logReusable = IsTempDbLogReusableWithNoHolder(tempDb);
+            await DropRestoredCooldownIfUnsentAsync(key, TempDbLogSpacePersistenceMetric, TempDbLogSpaceResolvedTitle, _lastTempDbLogSpaceAlert, ct);
+            readClock.Restart();
             bool breaching = usedPercent >= logThreshold && !logReusable;
             var (outcome, incidentOpen) = await ObservePersistenceAsync(
                 _tempDbLogPersistence, TempDbLogSpacePersistenceMetric, key, tempDb.CollectionTimeUtc, breaching,
@@ -496,7 +500,7 @@ public sealed partial class AlertEngine
             {
                 await ClearAsync(new AlertResolution(
                     key, serverName, TempDbLogSpacePersistenceMetric,
-                    "tempdb Log Space Resolved",
+                    TempDbLogSpaceResolvedTitle,
                     logReusable && usedPercent >= logThreshold
                         ? $"{serverName}: tempdb log can be reused again (Log Reuse Wait NOTHING, no transaction holding it, {usedPercent:F0}% of its size is the active part)"
                         : $"{serverName}: tempdb log back to {usedPercent:F0}% of its size"), suppressed, now, ct);
@@ -555,6 +559,8 @@ public sealed partial class AlertEngine
                 return;
             }
 
+            await DropRestoredCooldownIfUnsentAsync(key, TempDbGrowthFitPersistenceMetric, TempDbGrowthFitResolvedTitle, _lastTempDbGrowthFitAlert, ct);
+            readClock.Restart();
             bool breaching = fit.Shortfalls.Count > 0;
             var (outcome, incidentOpen) = await ObservePersistenceAsync(
                 _tempDbGrowthFitPersistence, TempDbGrowthFitPersistenceMetric, key, fit.CollectionTimeUtc, breaching,
@@ -565,7 +571,7 @@ public sealed partial class AlertEngine
             {
                 /* The first sweep of this process that finds the incident open: a fire the history shows open is a standing one, and
                    the collection it was told on counts as reported (its fire time is at or after that collection's time). */
-                var standingRead = await ReadFirstStandingAsync(key, TempDbGrowthFitPersistenceMetric, "tempdb Growth Fit Resolved", ct);
+                var standingRead = await ReadFirstStandingAsync(key, TempDbGrowthFitPersistenceMetric, TempDbGrowthFitResolvedTitle, ct);
                 readClock.Restart();
                 if (standingRead?.NewestOpen() is { } standingFire)
                 {
@@ -626,7 +632,7 @@ public sealed partial class AlertEngine
                 _lastAlertedTempDbGrowthFitCollection.TryRemove(key, out _);
                 await ClearAsync(new AlertResolution(
                     key, serverName, TempDbGrowthFitPersistenceMetric,
-                    "tempdb Growth Fit Resolved",
+                    TempDbGrowthFitResolvedTitle,
                     $"{serverName}: the next tempdb growth fits on its volume again"), suppressed, now, ct);
             }
             _checkFailures.Succeeded((key, "TempDB growth fit"));
