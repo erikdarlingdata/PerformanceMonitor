@@ -2489,8 +2489,8 @@ LIMIT 1";
         }, cancellationToken);
 
     /// <summary>
-    /// The lock-taking core of <see cref="ReadArchiveViewAsync"/>: serves <paramref name="cacheKey"/> from the cache, or runs
-    /// <paramref name="read"/> once on an open connection under the limiter and then the read lock. <paramref name="variant"/> is the
+    /// The cached core of <see cref="ReadArchiveViewAsync"/>: serves <paramref name="cacheKey"/> from the cache, or runs
+    /// <paramref name="read"/> once through <see cref="RunArchiveReadAsync"/>. <paramref name="variant"/> is the
     /// bucket of a slowly moving bound the answer depends on (see <see cref="ArchiveWatermarkCache"/>).
     /// </summary>
     private async Task<object?> ReadArchiveAsync(
@@ -2500,18 +2500,23 @@ LIMIT 1";
         /* The rows' number, not the views' (#13953): a merge of files changes no watermark, and one pass can run dozens. */
         var generation = _duckDb.ArchiveRowsGeneration(tableName);
         ArchiveGenerationSampledForTests?.Invoke();
-        return await _archiveWatermarks.GetOrReadAsync(cacheKey, generation, async () =>
-        {
-            using var slot = await _archiveReadLimiter.EnterAsync(cancellationToken);
-            ArchiveReadStepForTests?.Invoke("limiter");
-            using var readLock = _duckDb.AcquireReadLock(cancellationToken);
-            ArchiveReadStepForTests?.Invoke("readlock");
-            using var conn = _duckDb.CreateConnection();
-            await conn.OpenAsync(cancellationToken);
-            ArchiveReadStepForTests?.Invoke("read");
-            Interlocked.Increment(ref _archiveViewReads);
-            return await read(conn, cancellationToken);
-        }, variant, cancellationToken);
+        return await _archiveWatermarks.GetOrReadAsync(
+            cacheKey, generation, () => RunArchiveReadAsync(read, cancellationToken), variant, cancellationToken);
+    }
+
+    /// <summary>One uncached archive read: a limiter slot, then the read lock, then an open connection. The caller holds no lock (#5377).</summary>
+    private async Task<T> RunArchiveReadAsync<T>(
+        Func<DuckDB.NET.Data.DuckDBConnection, CancellationToken, Task<T>> read, CancellationToken cancellationToken)
+    {
+        using var slot = await _archiveReadLimiter.EnterAsync(cancellationToken);
+        ArchiveReadStepForTests?.Invoke("limiter");
+        using var readLock = _duckDb.AcquireReadLock(cancellationToken);
+        ArchiveReadStepForTests?.Invoke("readlock");
+        using var conn = _duckDb.CreateConnection();
+        await conn.OpenAsync(cancellationToken);
+        ArchiveReadStepForTests?.Invoke("read");
+        Interlocked.Increment(ref _archiveViewReads);
+        return await read(conn, cancellationToken);
     }
 
     /// <summary>
