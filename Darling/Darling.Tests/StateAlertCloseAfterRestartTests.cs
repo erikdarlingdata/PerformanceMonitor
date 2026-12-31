@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
@@ -45,7 +46,7 @@ public sealed class StateAlertCloseAfterRestartTests
            A held row is not one: the store's standing read leaves digest rows out. */
         h.History.StandingFor = (server, metric) => new AlertHistoryStanding(
             h.Deliverer.Outcomes.Where(o => o.ServerKey == server && o.MetricName == metric && o.Hold is null)
-                .Select(_ => new AlertHistoryFire(T0, 1, null)).ToList(),
+                .Select(o => new AlertHistoryFire(T0, 1, o.Context is { } context ? AlertContextSerializer.Serialize(context) : null)).ToList(),
             Array.Empty<AlertHistoryClear>());
         return h;
     }
@@ -341,6 +342,77 @@ public sealed class StateAlertCloseAfterRestartTests
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
     }
 
+    /// <summary>The history row the deliverer stores for a sent alert.</summary>
+    private static async Task<AlertHistoryFire> StoredRowAsync(AlertOutcome sent, DateTime at)
+    {
+        var settings = new DarlingAlertSettings(new DarlingConfig());
+        var history = new DarlingSelfAlertTests.FakeHistoryStore();
+        var webhooks = new WebhookAlertService(
+            settings, DarlingAlertDeliverer.Branding, Microsoft.Extensions.Logging.Abstractions.NullLogger<WebhookAlertService>.Instance, history);
+        await new DarlingAlertDeliverer(settings, history, webhooks, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance)
+            .DeliverAndReportAsync(sent, Ct);
+        return new AlertHistoryFire(at, 1, Assert.Single(history.Records).ContextJson);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACertificateRefusedAfterARestart_IsAnnouncedAtOnce_AfterOnlyAWarning_AndNotRepeatedByTheNextStart(bool notYetValid)
+    {
+        var h = NewHarness();
+        var rows = new List<AlertHistoryFire>();
+        h.History.StandingFor = (_, _) => new AlertHistoryStanding(rows.ToList(), Array.Empty<AlertHistoryClear>());
+
+        await h.Build().ApplyWebTlsCertificateAsync(Certificate(h.Now, expiring: true), Ct);
+        rows.Insert(0, await StoredRowAsync(Assert.Single(h.Deliverer.Outcomes), h.Now));
+        Assert.Equal(AlertSeverityLevel.Warning, AlertContextSerializer.TryReadSeverity(rows[0].ContextJson));
+
+        h.Now = T0.AddHours(1);
+        var refused = notYetValid
+            ? new DarlingSelfAlertEvaluator.WebTlsCertReport(true, T0.AddDays(2), T0.AddDays(300), "CN=test", "AB", RefusedNotYetValid: true)
+            : new DarlingSelfAlertEvaluator.WebTlsCertReport(true, T0.AddDays(-30), T0.AddMinutes(30), "CN=test", "AB", RefusedNotYetValid: false);
+        await h.Build().ApplyWebTlsCertificateAsync(refused, Ct);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        rows.Insert(0, await StoredRowAsync(h.Deliverer.Outcomes[1], h.Now));
+        Assert.Equal(AlertSeverityLevel.Critical, AlertContextSerializer.TryReadSeverity(rows[0].ContextJson));
+
+        h.Now = T0.AddHours(2);
+        var restarted = h.Build();
+        await restarted.ApplyWebTlsCertificateAsync(refused, Ct);
+        await h.Build().ApplyWebTlsCertificateAsync(Certificate(h.Now, expiring: true), Ct);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+
+        await restarted.ApplyWebTlsCertificateAsync(Certificate(h.Now, expiring: false), Ct);
+        await restarted.ApplyWebTlsCertificateAsync(Certificate(h.Now, expiring: false), Ct);
+        Assert.Equal(DarlingSelfAlertEvaluator.WebTlsCertRenewedMetric, Assert.Single(h.History.Records).MetricName);
+    }
+
+    [Fact]
+    public async Task AFailedSettingsMigration_IsClosedAfterARestart_OnlyByAVerificationThatSucceeded()
+    {
+        var h = NewHarness();
+        DarlingSelfAlertEvaluator.StoreSettingsReport Report(ManagedConfVerificationStatus? status) => new(
+            true, false, false, Array.Empty<string>(),
+            status is { } known ? new ManagedConfMigrationOutcome(known, Array.Empty<string>(), "backup", ManagedConfMigrationStep.A) : null,
+            ConfWriteRan: false);
+
+        await h.Build().ApplyStoreSettingsAsync(Report(ManagedConfVerificationStatus.Failed), Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = T0.AddHours(1);
+        foreach (var unproven in new ManagedConfVerificationStatus?[] { null, ManagedConfVerificationStatus.Unknown, ManagedConfVerificationStatus.Failed })
+        {
+            await h.Build().ApplyStoreSettingsAsync(Report(unproven), Ct);
+            Assert.Empty(h.History.Records);
+        }
+
+        var restarted = h.Build();
+        await restarted.ApplyStoreSettingsAsync(Report(ManagedConfVerificationStatus.Verified), Ct);
+        await restarted.ApplyStoreSettingsAsync(Report(ManagedConfVerificationStatus.Verified), Ct);
+        Assert.Equal(DarlingSelfAlertEvaluator.StoreSettingsResolvedMetric, Assert.Single(h.History.Records).MetricName);
+        Assert.Single(h.Deliverer.Outcomes);
+    }
+
     [Fact]
     public async Task ADailyAlertLeftOpen_StaysOpenAfterARestart_UntilTheClearStateIsProven()
     {
@@ -464,6 +536,56 @@ public sealed class StateAlertCloseAfterRestartTests
         await restarted.ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "unread")), Ct);
         await restarted.ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "overdue")), Ct);
         Assert.Single(h.Deliverer.Outcomes);
+        Assert.Empty(h.History.Records);
+    }
+
+    [Fact]
+    public async Task AnOverdueAlertSeededAfterARestart_Closes_WhenOnlyADatabaseItNeverNamedIsUnread()
+    {
+        var h = NewHarness();
+        await h.Build().ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "overdue"), ("Audit", "unread")), Ct);
+
+        h.Now = h.Now.AddHours(1);
+        var restarted = h.Build();
+        await restarted.ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "overdue"), ("Audit", "unread")), Ct);
+        Assert.Empty(h.History.Records);
+
+        await restarted.ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "good"), ("Audit", "unread")), Ct);
+        Assert.Equal("CHECKDB Overdue Cleared", Assert.Single(h.History.Records).MetricName);
+        Assert.Single(h.Deliverer.Outcomes);
+    }
+
+    [Fact]
+    public async Task AnOverdueAlertThatEndedDuringARestart_Closes_AndTheNextOneIsSent_WhileAnotherDatabaseIsAlwaysUnread()
+    {
+        var h = NewHarness();
+        await h.Build().ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "overdue"), ("Hr", "good"), ("Audit", "unread")), Ct);
+
+        h.Now = h.Now.AddHours(1);
+        var restarted = h.Build();
+        await restarted.ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "good"), ("Hr", "good"), ("Audit", "unread")), Ct);
+        Assert.Equal("CHECKDB Overdue Cleared", Assert.Single(h.History.Records).MetricName);
+
+        await restarted.ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "good"), ("Hr", "overdue"), ("Audit", "unread")), Ct);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+    }
+
+    [Fact]
+    public async Task ARuleTheOpenAlertDidNotName_IsSentAfterARestart()
+    {
+        static CustomAlertHealthReport Broken(long id) =>
+            new(new[] { new CustomAlertRuleHealthIssue(id, "rule " + id, "invalid metric") }, Array.Empty<CustomAlertRuleHealthIssue>());
+
+        var h = NewHarness();
+        await h.Build().ApplyCustomRuleHealthAsync(Broken(1), Ct);
+
+        h.Now = h.Now.AddHours(1);
+        var restarted = h.Build();
+        await restarted.ApplyCustomRuleHealthAsync(CustomAlertHealthReport.Empty with { EveryRuleJudged = false }, Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        await restarted.ApplyCustomRuleHealthAsync(Broken(2), Ct);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
         Assert.Empty(h.History.Records);
     }
 
