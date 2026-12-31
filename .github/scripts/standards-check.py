@@ -120,7 +120,7 @@ def test_methods(text):
 
 def is_guarded(text, position):
     """Whether the statement at `position` is the first one under an `if`, `else` or `catch`."""
-    before = text[:position].rstrip()
+    before = re.sub(r"/\*[^*]*\*/\s*$", "", text[:position]).rstrip()
     if before.endswith("{"):
         before = before[:-1].rstrip()
     if before.endswith(")"):

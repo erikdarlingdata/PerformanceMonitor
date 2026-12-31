@@ -108,7 +108,8 @@ check("SkipWhen and SkipUnless", {A: base_a}, {A: test_class(
     "ATests", one, two, fact("Three", 'Assert.SkipWhen(x, "no database");\n        Assert.SkipUnless(y, "none");'))})
 check("Assert.Skip under a condition", {A: base_a}, {A: test_class(
     "ATests", one, two, fact("Three", 'if (Find("node") is null)\n        {\n            Assert.Skip("no node");\n        }'),
-    fact("Four", 'if (x) Assert.Skip("no database");'))})
+    fact("Four", 'if (x) Assert.Skip("no database");'),
+    fact("Five", 'try { Run(); }\n        catch (E ex) when (ex.Code is 1)\n        {\n            /* why */\n            Assert.Skip("no");\n        }'))})
 check("a constant named Skip", {A: base_a}, {A: base_a.replace("{\n", '{\n    private const string Skip = "none";\n', 1)})
 check("a reworded skip", {A: loaded}, {A: loaded.replace('"why"', '"a better reason"')})
 
