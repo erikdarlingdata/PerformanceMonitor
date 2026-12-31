@@ -332,7 +332,9 @@ AND   hypertable_name = 'query_store_stats';";
         ExecAsync(connection, $@"
 INSERT INTO collect.{table}
 SELECT (jsonb_populate_record(t, jsonb_build_object('server_id', @server_id - 1, 'first_execution_time', @cutoff::timestamp))).*
-FROM (SELECT * FROM collect.{table} WHERE server_id = @server_id LIMIT 1) AS t", firstExecution, ct);
+FROM collect.{table} AS t
+WHERE t.server_id = @server_id
+LIMIT 1", firstExecution, ct);
 
     /// <summary>#14311: a young server's first interval is not a purge edge, so the read loses nothing of its first day.</summary>
     [Fact]
