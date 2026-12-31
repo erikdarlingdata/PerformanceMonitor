@@ -155,8 +155,9 @@ public sealed partial class AlertEngine
                    previous incident's last fire row is at least the 15 minute clear hold older than this edge. */
                 var openedAt = now;
                 /* An incident that ended under suppression wrote no clear row, so the start-up seed can hold its tier. Its last page is
-                   at least the clear hold old. A newer page is this incident's own, when its open state was not saved. */
-                if (!_cpuEscalation.IsTouched(key) && _cpuEscalation.Highest(key) is not null
+                   at least the clear hold old. A rise above that tier keeps it: it goes past the channel cooldowns of the old page. */
+                if (!_cpuEscalation.IsTouched(key) && _cpuEscalation.Highest(key) is { } seeded
+                    && GradeCpuFire(sampleValue.Value) <= seeded
                     && await ReadStandingAsync(key, CpuPersistenceMetric, EscalationSeed.CpuResolvedTitle, ct, countMuted: false) is { } standing
                     && standing.Fires.All(f => f.FireAtUtc <= now - SqlCpuClearHold))
                 {
