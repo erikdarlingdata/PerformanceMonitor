@@ -47,6 +47,8 @@ internal sealed class PgDeadlockAlert
     private readonly ConcurrentDictionary<string, Dictionary<string, DateTime>> _pgDeadlockCounted = new(StringComparer.Ordinal);
     /* #7082: the statement pairs that were new and that no page has announced. The signature store already counts them, so only this set knows. */
     private readonly ConcurrentDictionary<string, HashSet<string>> _pgDeadlockUnannouncedNew = new(StringComparer.Ordinal);
+    /* The reports the last delivered page counted while the signature store could not be read: the store calls their pairs new when it answers. */
+    private readonly ConcurrentDictionary<string, HashSet<string>> _pagedWithoutStore = new(StringComparer.Ordinal);
     /* #7295: the pairs a seed put back that the agent gate has not been told about. The next count tells it about those it keeps. */
     private readonly ConcurrentDictionary<string, HashSet<string>> _pgDeadlockRestoredForGate = new(StringComparer.Ordinal);
 
@@ -119,13 +121,46 @@ internal sealed class PgDeadlockAlert
         }
     }
 
+    /// <summary>Takes the pairs whose reports were all in a page sent without the signature store out of the unannounced ones, in memory and saved.</summary>
+    private async Task<DarlingWorker.PgDeadlockPatterns> DropPagedPairsAsync(
+        string key, DarlingWorker.PgDeadlockPatterns patterns, Func<string, IReadOnlyCollection<string>, Task> replaceSavedPairs, Action restartReadClock)
+    {
+        if (patterns.NewKeys.Count == 0 || !_pagedWithoutStore.TryGetValue(key, out var paged))
+        {
+            return patterns;
+        }
+
+        var announced = patterns.ByReport.GroupBy(r => r.Value.Value, r => r.Key, StringComparer.Ordinal)
+            .Where(pair => pair.All(paged.Contains)).Select(pair => pair.Key).ToHashSet(StringComparer.Ordinal);
+        var left = patterns.NewKeys.Where(pair => !announced.Contains(pair)).ToArray();
+        if (left.Length == patterns.NewKeys.Count)
+        {
+            return patterns;
+        }
+
+        var unannounced = UnannouncedNew(key);
+        lock (unannounced)
+        {
+            unannounced.ExceptWith(announced);
+        }
+
+        if (ArePairsSeeded(key))
+        {
+            await replaceSavedPairs(key, left);
+            restartReadClock();
+        }
+
+        return new DarlingWorker.PgDeadlockPatterns { ByReport = patterns.ByReport, NewKeys = left, StoreOk = patterns.StoreOk };
+    }
+
     /// <summary>Judges one answered read: the distinct reports of the rolling window and the statement pairs they hold.</summary>
     public async Task ApplyAsync(
         AlertServerSnapshot snapshot, int serverId, IReadOnlyList<DarlingPgDeadlockReader.PgDeadlockRow> rows,
         DarlingWorker.PgDeadlockPatterns patterns, int threshold, DeadlockRateThresholds rateTiers, TimeSpan cooldown, DateTime now,
-        IAlertStateStore stateStore, Func<string, Task> clearSavedPairs, Action restartReadClock, CancellationToken cancellationToken)
+        IAlertStateStore stateStore, Func<string, IReadOnlyCollection<string>, Task> replaceSavedPairs, Action restartReadClock, CancellationToken cancellationToken)
     {
         var key = snapshot.ServerKey;
+        patterns = await DropPagedPairsAsync(key, patterns, replaceSavedPairs, restartReadClock);
         var count = rows.Count;
         var watermark = _lastAlertedPgDeadlockCount.TryGetValue(key, out var wm) ? wm : 0;
         var cooldownElapsed = !LastFiredStamp.TryGet(_lastPgDeadlockAlert, key, now, out var last) || now - last >= cooldown;
@@ -172,7 +207,12 @@ internal sealed class PgDeadlockAlert
             /* A held row is not a page: no cooldown stamp, no failed-send backoff, no unannounced-pair reset. */
             if (pageWorthy)
             {
-                await AfterPageAsync(key, delivery, watermark, newWatermark, count, cooldown, now, stateStore, clearSavedPairs, restartReadClock);
+                if (!patterns.StoreOk && !FailedSendBackoff.EveryChannelFailed(delivery))
+                {
+                    _pagedWithoutStore[key] = rows.Select(r => r.DeadlockHash).ToHashSet(StringComparer.Ordinal);
+                }
+
+                await AfterPageAsync(key, delivery, watermark, newWatermark, count, cooldown, now, stateStore, replaceSavedPairs, restartReadClock);
             }
         }
         else if (!decision.Active && wasActive)
@@ -181,6 +221,10 @@ internal sealed class PgDeadlockAlert
                 _activePgDeadlockAlert, _newestPgDeadlockReading, snapshot, serverId,
                 AlertEngine.DeadlocksClearedText(snapshot.ServerName, count, threshold), now, cancellationToken);
             restartReadClock();
+            if (!_activePgDeadlockAlert[key])
+            {
+                _pagedWithoutStore.TryRemove(key, out _);
+            }
         }
 
         await SaveClearWaitingAsync(
@@ -234,7 +278,7 @@ internal sealed class PgDeadlockAlert
        and saved, so the retry sweep fires again at the same count. */
     private async Task AfterPageAsync(
         string key, AlertDelivery? delivery, int watermark, int firedWatermark, int count, TimeSpan cooldown, DateTime now,
-        IAlertStateStore stateStore, Func<string, Task> clearSavedPairs, Action restartReadClock)
+        IAlertStateStore stateStore, Func<string, IReadOnlyCollection<string>, Task> replaceSavedPairs, Action restartReadClock)
     {
         if (!FailedSendBackoff.EveryChannelFailed(delivery))
         {
@@ -242,7 +286,7 @@ internal sealed class PgDeadlockAlert
             /* #7295: a clear before the saved pairs were read would delete a pair that no page has announced. */
             if (ArePairsSeeded(key))
             {
-                await clearSavedPairs(key);
+                await replaceSavedPairs(key, []);
             }
 
             restartReadClock();

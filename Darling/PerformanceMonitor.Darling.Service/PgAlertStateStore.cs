@@ -249,26 +249,6 @@ AND   metric_name <> ALL($3)", connection) { CommandTimeout = DarlingAlertReadAd
         }
     }
 
-    /// <summary>Forgets every unannounced pair of the server, once a page has carried them.</summary>
-    public async Task ClearUnannouncedPairsAsync(string serverKey)
-    {
-        try
-        {
-            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
-            using var command = new NpgsqlCommand(@"
-DELETE FROM config_edge_trigger_watermarks
-WHERE server_id = $1
-AND   starts_with(metric_name, $2)", connection) { CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds };
-            command.Parameters.AddWithValue(ParseServerKey(serverKey));
-            command.Parameters.AddWithValue(UnannouncedPairMetricPrefix);
-            await command.ExecuteNonQueryAsync();
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogError(ex, "Could not clear the unannounced deadlock pairs: {Message}", ex.Message);
-        }
-    }
-
     /// <summary>
     /// The saved failed-job watermark, or null when the store was read and has no row (#7295). A store that cannot be read throws, and
     /// the caller logs it: null for both left the watermark empty after a restart, and jobs a page had already carried were paged again.

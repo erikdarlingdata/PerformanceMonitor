@@ -1216,7 +1216,7 @@ public sealed partial class DarlingWorker
             readClock.Restart();
             await _pgDeadlockAlert.ApplyAsync(
                 snapshot, runtime.ServerId, rows, patterns, threshold, rateTiers,
-                TimeSpan.FromMinutes(Math.Max(1, _alertCooldownMinutes)), now, stateStore, stateStore.ClearUnannouncedPairsAsync,
+                TimeSpan.FromMinutes(Math.Max(1, _alertCooldownMinutes)), now, stateStore, stateStore.ReplaceUnannouncedPairsAsync,
                 readClock.Restart, cancellationToken);
         }
         catch (OperationCanceledException)
@@ -1250,15 +1250,11 @@ public sealed partial class DarlingWorker
     /// unannounced, and whether the store could be read.</summary>
     internal sealed class PgDeadlockPatterns
     {
-        public Dictionary<string, PgDeadlockSignature.Key> ByReport { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, PgDeadlockSignature.Key> ByReport { get; init; } = new(StringComparer.Ordinal);
 
         public IReadOnlyCollection<string> NewKeys { get; init; } = Array.Empty<string>();
 
         public bool StoreOk { get; init; } = true;
-
-        /// <summary>True when a pair the seed put back (<c>restoredForGate</c>) is still waiting after this count dropped the
-        /// pairs whose reports left the hour. Only then does the watermark go to 0 so that the gate fires for it (#7295).</summary>
-        public bool RestoredPairKept { get; init; }
 
         public PgDeadlockSignature.Key? KeyOf(DarlingPgDeadlockReader.PgDeadlockRow row) =>
             ByReport.TryGetValue(row.DeadlockHash, out var key) ? key : null;
@@ -1304,8 +1300,8 @@ public sealed partial class DarlingWorker
     /// <summary>
     /// Loads once per server what a restart must not lose (#2716, #7295): the count watermark and unannounced pairs.
     /// Answers the watermark, or null to keep the in-memory one.
-    /// <para>A waiting pair needs the gate run from 0, since the saved watermark may already be at this count
-    /// (<see cref="PgDeadlockPatterns.RestoredPairKept"/>).</para>
+    /// <para>The saved watermark is answered as it is. It may already be at this count, so the alert runs the gate from 0 while
+    /// <see cref="PgDeadlockPatterns.NewKeys"/> holds a pair.</para>
     /// <para>Restored pairs also go to <paramref name="noteNewForAgentGate"/>, or the rescued page opens no
     /// investigation request.</para>
     /// <para>A failed pairs read sets <c>PairsRead</c> false. A failed watermark load throws before restoring, since null
@@ -1486,7 +1482,7 @@ public sealed partial class DarlingWorker
             await persistUnannounced(newKeys, cancellationToken);
         }
 
-        var patterns = new PgDeadlockPatterns { NewKeys = newKeys, StoreOk = storeOk, RestoredPairKept = keptRestored.Length > 0 };
+        var patterns = new PgDeadlockPatterns { NewKeys = newKeys, StoreOk = storeOk };
         foreach (var (report, key) in byReport)
         {
             patterns.ByReport[report] = key;
