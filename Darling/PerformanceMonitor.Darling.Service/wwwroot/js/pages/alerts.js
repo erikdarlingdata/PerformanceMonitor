@@ -555,15 +555,9 @@ async function loadServerNames() {
     .filter((r) => r.name));
 }
 
-/* A display name that is another server's connection name: a link that carries it opens that other server. */
-function namesAnotherServer(display) {
-  const name = String(display || "").toLowerCase();
-  return serverNames.some((r) => r.display !== display && r.name.toLowerCase() === name);
-}
-
-/* The fleet read is the store's widest, so it is sent only when a display name does not reach its own server. */
+/* The fleet read is the store's widest, so it is sent only when two servers share a name. */
 async function loadServerKeys() {
-  if (!serverNames.some((r) => r.label !== r.display || namesAnotherServer(r.display))) return;
+  if (!serverNames.some((r) => r.label !== r.display)) return;
   const res = await apiGetFleet();
   if (res.kind !== "data") return;
   serverKeyById = new Map((res.data.cards || []).map((c) => [c.server_id, c.server_name]));
@@ -585,13 +579,13 @@ function matchesServerText(row, q) {
   return [row.server_name, shownServer(row)].some((s) => String(s || "").toLowerCase().includes(q));
 }
 
-/* The fleet cards can land after the table is drawn. The rows whose server text or link they change are built again, the others keep their nodes.
+/* The fleet cards can land after the table is drawn. The rows whose server text they change are built again, the others keep their nodes.
    With no table, a server search that found nothing is matched again. */
 function redrawSharedNames(state) {
   if (!state.alerts.length) return;
   for (const [key, tr] of state.rowMap || []) {
     const row = gridRowOf(tr);
-    if (!row || (shownServer(row) === row.server_name && !namesAnotherServer(row.server_name))) continue;
+    if (!row || shownServer(row) === row.server_name) continue;
     tr.remove();
     state.rowMap.delete(key);
   }
