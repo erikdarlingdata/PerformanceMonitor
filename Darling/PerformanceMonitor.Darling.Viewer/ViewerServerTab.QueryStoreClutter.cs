@@ -22,6 +22,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// </summary>
 public partial class ViewerServerTab
 {
+    /// <summary>The number of the newest clutter load, so an older one's late reason for no rows is dropped.</summary>
+    private int _queryStoreClutterLoad;
+
     /// <summary>
     /// Loads the clutter grid, the per-server overhead block and the server-level note over the toolbar's
     /// window. The shell's <c>LoadInnerTabAsync</c> owns the try/catch that surfaces failures.
@@ -30,6 +33,7 @@ public partial class ViewerServerTab
     {
         /* #9887: the slow-load line names this sub-tab and its reads (see LoadQueryStoreRegressionsAsync). */
         timer?.Surface = "Queries > Query Store Clutter";
+        var load = ++_queryStoreClutterLoad;
         /* #4966: the probe starts beside the read, and both take the window the caller worked out once. The panel draws from two ranged
            sources, the plan churn from query_store_stats and the read cost from the collection log, so the coverage rule applies to each
            and the note names the later of the two starts; the config and memory-clerk sections show the newest snapshot only, and the
@@ -50,10 +54,11 @@ public partial class ViewerServerTab
         }
         catch (Exception) when (!ViewerReadScope.Current.IsCancellationRequested)
         {
-            /* #13846: the grids are emptied with the page. These two texts stand outside them. */
+            /* #13846: the grids are emptied with the page. These texts stand outside them. */
             PerformanceMonitor.Ui.EmptyState.SetMessage(QueryStoreOverheadNote, null);
             PerformanceMonitor.Ui.EmptyState.SetMessage(QueryStoreClutterServerNote, null);
             QueryStoreClutterServerNote.Visibility = Visibility.Collapsed;
+            QueryStoreClutterRecommendation.Text = string.Empty;
             throw;
         }
 
@@ -76,14 +81,29 @@ public partial class ViewerServerTab
         PerformanceMonitor.Ui.EmptyState.Show(QueryStoreOverheadGrid, result.Overhead.Waits.Count == 0, result.Overhead.WaitsNote);
         ShowQueryStoreOverheadNote(QueryStoreOverheadNote, result.Overhead);
 
-        var serverNote = result.Overhead.ServerNote;
-        PerformanceMonitor.Ui.EmptyState.SetMessage(QueryStoreClutterServerNote, serverNote ?? string.Empty);
-        QueryStoreClutterServerNote.Visibility = serverNote is null ? Visibility.Collapsed : Visibility.Visible;
+        ShowServerNote(result.Overhead.ServerNote);
 
         /* A reload keeps whichever row is still selected explained, and clears the pane when the selection
            did not survive the refresh — a stale paragraph under a different row is worse than no paragraph. */
         ShowSelectedQueryStoreClutterRecommendation();
         await ShowQueryStoreClutterDataStartAsync(QueryStoreClutterTruncationBanner, dataStartTask, startUtc);
+
+        /* #14217: an empty grid says why, for example on a readable secondary, where Query Store is not collected. */
+        if (result.Databases.Count == 0 && result.Overhead.ServerNote is null)
+        {
+            var (readableSecondary, staleCapture) = await Timed(timer, "empty reason read",
+                QueriesReadsOverride?.ClutterEmptyReason?.Invoke() ?? _dataService.GetQueryStoreEmptyReasonAsync(_server.ServerId, _server.DisplayName));
+            if (load == _queryStoreClutterLoad && !ViewerReadScope.Current.IsCancellationRequested)
+            {
+                ShowServerNote(readableSecondary ?? staleCapture);
+            }
+        }
+
+        void ShowServerNote(string? note)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetMessage(QueryStoreClutterServerNote, note);
+            QueryStoreClutterServerNote.Visibility = note is null ? Visibility.Collapsed : Visibility.Visible;
+        }
     }
 
     /// <summary>The memory line, with the clerks and how the overhead is measured in its tooltip (#12805).</summary>
@@ -121,6 +141,12 @@ public partial class ViewerServerTab
 
     private void ShowSelectedQueryStoreClutterRecommendation()
     {
+        if (QueryStoreClutterGrid.Items.Count == 0)
+        {
+            QueryStoreClutterRecommendation.Text = string.Empty;
+            return;
+        }
+
         var row = QueryStoreClutterGrid.SelectedItem as ViewerDataService.QueryStoreClutterRow;
         QueryStoreClutterRecommendation.Text = row is null || string.IsNullOrWhiteSpace(row.Recommendation)
             ? "Select a database above for its recommendation."
