@@ -371,6 +371,91 @@ public sealed class ViewerEmptyClaimsLiveTests
         Assert.StartsWith($"Nothing here, but the collector run at <{end.AddMinutes(-40):HH:mm}> found", await SaidAsync(Watched), StringComparison.Ordinal);
     }
 
+    /// <summary>#14230: an empty System Events grid or chart over a watched range says that a run read a cut-off ring buffer. Without such a run
+    /// it keeps its own state, and an unwatched range gives only its own sentence.</summary>
+    [Fact]
+    public async Task AnEmptySystemEventsSurface_SaysTheRingBufferWasCutOff_OnlyOverAWatchedRange()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live System Events cut-off cases.");
+
+        const int plain = 9311, cutOff = 9312, stopped = 9313;
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using (var seed = new NpgsqlCommand("""
+            WITH s AS (
+                INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date)
+                SELECT id, 's' || id, 's' || id, TRUE, 16, $1 - INTERVAL '30 days', $1 - INTERVAL '30 days'
+                FROM unnest(ARRAY[9311, 9312, 9313]) AS id
+                RETURNING server_id
+            )
+            INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected)
+            SELECT row_number() OVER (), s.server_id, 's' || s.server_id, 'system_health_events', $1 - make_interval(mins => m), 10, 'SUCCESS',
+                   CASE WHEN m = 50 AND s.server_id <> 9311 THEN 'ring_buffer_truncated=1 ring_buffer_events_hidden=40 newest_visible_event_age_s=600' END, 0
+            FROM s CROSS JOIN generate_series(0, 3000, 5) AS m
+            WHERE s.server_id <> 9313 OR m >= 45
+            """, connection))
+        {
+            seed.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified) });
+            await seed.ExecuteNonQueryAsync(ct);
+        }
+
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        StaTestThread.Run(async () =>
+        {
+            var app = System.Windows.Application.Current ?? new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+            System.Windows.ResourceDictionary[] theme =
+            [
+                new() { Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml") },
+                new() { Source = ThemeManager.SharedStylesUri },
+            ];
+            foreach (var dictionary in theme)
+            {
+                app.Resources.MergedDictionaries.Add(dictionary);
+            }
+
+            try
+            {
+                foreach (var id in new[] { plain, cutOff, stopped })
+                {
+                    var tab = new ViewerServerTab(viewer, new DarlingServer(id, "s" + id, "s" + id, true, 16));
+                    try
+                    {
+                        foreach (var (name, load) in new[]
+                        {
+                            ("SevereErrors", "LoadSevereErrorsAsync"), ("SystemHealthEntries", "LoadSystemHealthEntriesAsync"), ("CorruptionEvents", "LoadSystemHealthChartsAsync"),
+                        })
+                        {
+                            var message = (System.Windows.Controls.TextBlock)tab.FindName(name + "NoDataMessage");
+                            var chart = name == "CorruptionEvents";
+                            var own = name == "SevereErrors" ? message.Text : ViewerServerTab.SystemHealthEntriesEmptyText;
+                            await (Task)typeof(ViewerServerTab).GetMethod(load, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(tab, [null])!;
+
+                            var at = $"{name} on {id} said: {message.Text}";
+                            Assert.True(message.Visibility == (chart && id == plain ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible), at);
+                            Assert.True(message.Text.Contains("cut off", StringComparison.Ordinal) == (id == cutOff), at);
+                            Assert.True(chart || message.Text == own == (id == plain), at);
+                        }
+                    }
+                    finally
+                    {
+                        tab.Dispose();
+                    }
+                }
+            }
+            finally
+            {
+                foreach (var dictionary in theme)
+                {
+                    app.Resources.MergedDictionaries.Remove(dictionary);
+                }
+            }
+        });
+    }
+
     /// <summary>
     /// #13018: the memory dot is a reading only when a grant snapshot was taken in the card's window. The service card, the Viewer's fleet card
     /// and its one-server card agree, and a server with another calm reading keeps its Healthy band without it.

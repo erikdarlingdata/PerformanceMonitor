@@ -819,6 +819,51 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
         });
     }
 
+    /// <summary>
+    /// #14230: an empty System Events grid or chart over a watched range says that a run read a cut-off ring buffer. Without such a run it
+    /// keeps its own state, and a stopped range gives only the watched-range sentence.
+    /// </summary>
+    [Theory]
+    [InlineData(Held, false)]
+    [InlineData(Held, true)]
+    [InlineData(Stopped, true)]
+    public async Task ServerTab_EmptySystemEvents_SayTheRingBufferWasCutOff_OnlyOverAWatchedRange(string shape, bool cutOff)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(shape, 24, "system_health_events");
+        if (cutOff)
+        {
+            await _seed.ExecuteAsync("UPDATE collection_log SET error_message = 'ring_buffer_truncated=1 ring_buffer_events_hidden=40 newest_visible_event_age_s=600' WHERE collection_time = $1",
+                Naive(_end.AddHours(-20)));
+        }
+
+        var (from, to) = (Naive(_end.AddHours(-24)), Naive(_end));
+
+        WithTab(async tab =>
+        {
+            var plain = shape == Held && !cutOff;
+            foreach (var (name, load) in new[]
+            {
+                ("SevereErrors", "LoadSevereErrorsAsync"), ("SystemHealthEntries", "LoadSystemHealthEntriesAsync"), ("CorruptionEvents", "RefreshSystemHealthChartsAsync"),
+            })
+            {
+                var message = (System.Windows.Controls.TextBlock)tab.FindName(name + "NoDataMessage");
+                var chart = name == "CorruptionEvents";
+                var own = name == "SevereErrors" ? message.Text : ServerTab.SystemHealthEntriesEmptyText;
+                /* The second pass finds the first one's sentence in the element. */
+                for (var pass = 0; pass < 2; pass++)
+                {
+                    await Call(tab, load, 24, from, to);
+
+                    var at = $"{name} said: {message.Text}";
+                    Assert.True(message.Visibility == (chart && plain ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible), at);
+                    Assert.True(message.Text.Contains("cut off", StringComparison.Ordinal) == (shape == Held && cutOff), at);
+                    Assert.True(chart || message.Text == own == plain, at);
+                }
+            }
+        });
+    }
+
     /// <summary>#13508: a read that failed says so. It never gives the text of a quiet period, and a chart among several is named.</summary>
     [Fact]
     public async Task ServerTab_AFailedRead_SaysSo_NotThatNothingHappened()
