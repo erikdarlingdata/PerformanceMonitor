@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Globalization;
 
 namespace PerformanceMonitor.Common
 {
@@ -185,8 +186,18 @@ namespace PerformanceMonitor.Common
                touching the classification: a producer that starts passing a numeric simply shows it. */
             _ when value == 0 && IsStateOnly(metricName) => StateOnlyDisplay,
 
+            /* Two decimals would show a small measurement as 0.00. */
+            _ when value != 0 && Math.Abs(value) < 0.01 => $"{value:G3}",
+
             _ => $"{value:F2}",
         };
+
+        /// <summary>
+        /// The text of a measurement in an alert, in the invariant culture: up to three decimals, and three significant digits
+        /// for a value other than 0 that is under 0.001, so it never reads 0.
+        /// </summary>
+        public static string FormatMeasurement(double value) =>
+            value.ToString(value != 0 && Math.Abs(value) < 0.001 ? "G3" : "0.###", CultureInfo.InvariantCulture);
 
         /// <summary>
         /// True when the metric's value is a state, so the stored 0 is a sentinel, not data (#1846). Callers apply it only to

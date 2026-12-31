@@ -17,6 +17,7 @@ using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Notifications;
+using AlertMetricClassifier = PerformanceMonitor.Common.AlertMetricClassifier;
 
 namespace PerformanceMonitor.Darling.Service;
 
@@ -890,7 +891,11 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
         var newest = history.Rows[0];
         var fire = new DeliveredFire(history.FirstFiredAtUtc)
         {
-            LastValue = newest.CurrentValue is { } value ? value.ToString("0.##", CultureInfo.InvariantCulture) : "",
+            LastValue = newest.CurrentValue is { } value
+                ? value != 0 && Math.Abs(value) < 0.01
+                    ? AlertMetricClassifier.FormatMeasurement(value)
+                    : value.ToString("0.##", CultureInfo.InvariantCulture)
+                : "",
             DetailText = newest.DetailText,
         };
         string? firstDedupKey = null;
