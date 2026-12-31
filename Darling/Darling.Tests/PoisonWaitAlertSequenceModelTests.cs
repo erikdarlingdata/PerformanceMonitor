@@ -353,9 +353,6 @@ public sealed class PoisonWaitAlertSequenceModelTests
     private static List<Step> Parse(string steps) =>
         steps.Split(' ').Select(s => s.Split(':')).Select(p => new Step(p[0], p.Length > 1 ? int.Parse(p[1]) : 0)).ToList();
 
-    private static List<Step> Parse(string steps) =>
-        steps.Split(' ').Select(s => s.Split(':')).Select(p => new Step(p[0], p.Length > 1 ? int.Parse(p[1]) : 0)).ToList();
-
     /// <summary>In order: an end after a restart, a repeat after a restart, an end while the history cannot be read, an end of an
     /// alert that Lite only showed as a toast, and a failed escalation followed by the collection that was already told.</summary>
     [Theory]
