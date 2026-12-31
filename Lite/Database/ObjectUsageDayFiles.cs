@@ -114,12 +114,18 @@ internal static class ObjectUsageDayFiles
         var days = new Dictionary<(DateOnly Day, string Fingerprint), DayFile>();
         var texts = new List<TextFile>();
         var folder = FolderFor(archivePath, serverId);
-        if (!Directory.Exists(folder))
+        string[] paths;
+        try
         {
+            paths = Directory.GetFiles(folder);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            /* No day is built yet, or the sweep removed the empty folder. */
             return new Listing(days, texts);
         }
 
-        foreach (var path in Directory.EnumerateFiles(folder))
+        foreach (var path in paths)
         {
             if (ParseDay(path) is { } day && day.Token == Token)
             {
@@ -301,6 +307,11 @@ internal static class ObjectUsageDayFiles
                     command.CommandText = $"SELECT max(hash(f)) FROM read_parquet({SqlPath(path)}) AS f";
                     using var cancel = cancellationToken.Register(command.Cancel);
                     command.ExecuteScalar();
+                }
+                catch (DuckDBException ex) when (ex.ErrorType == DuckDBErrorType.OutOfMemory)
+                {
+                    /* Says nothing about the file. */
+                    logger?.LogWarning(ex, "Could not check the object usage file {File} for lack of memory; it stays", path);
                 }
                 catch (Exception ex) when (ex is DuckDBException or IOException or UnauthorizedAccessException)
                 {
