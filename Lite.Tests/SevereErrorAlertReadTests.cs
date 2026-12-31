@@ -8,6 +8,7 @@
 
 using System;
 using System.Linq;
+using System.Reflection;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Alerting;
@@ -23,6 +24,7 @@ namespace PerformanceMonitorLite.Tests;
 /// first stored since the given time come back, each stored event once and named by the database their id was at the error's time. An event below the
 /// rule, another server's, one collected before the time and one first stored before the time and stored again after it do not.
 /// </summary>
+[Collection("app-alert-statics")]
 public sealed class SevereErrorAlertReadTests : IClassFixture<SharedDuckDbFixture>, IDisposable
 {
     private const int ServerId = 434343;
@@ -120,6 +122,67 @@ public sealed class SevereErrorAlertReadTests : IClassFixture<SharedDuckDbFixtur
         Assert.Equal("AppDb", error.DatabaseName);
         Assert.Equal("sev 19 from master", error.Message);
         Assert.Equal(SevereErrorSources.DefaultTrace, error.Source);
+    }
+
+    /// <summary>#14009: a stored severity 19 error is sent once. The second pass is past the cooldown with the row still in the window.</summary>
+    [Fact]
+    public async Task AStoredSeverity19Error_SendsOneSevereErrorAlert_AndTheNextPassSendsNone()
+    {
+        var now = DateTime.UtcNow;
+        now = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+
+        /* The server's own clock is 4 hours behind UTC. */
+        await ExecAsync(
+            "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, utc_offset_minutes) "
+            + "VALUES ($1, $2, $3, $4, 'Developer Edition', '16.0.4000.1', 'RTM', 3, -240)",
+            _nextId++, Naive(now.AddHours(-1)), ServerId, ServerName);
+
+        var at = now.AddMinutes(-4);
+        await StoreTraceAsync(ServerId, at, now.AddMinutes(-2), 50000, 19, 100);
+        await StoreTraceAsync(ServerId, at, now.AddMinutes(-2), 50002, 16, 101);
+
+        var beforeEnabled = App.AlertsEnabled;
+        var beforeSevere = App.AlertSevereErrorEnabled;
+        var beforeCooldown = App.AlertCooldownMinutes;
+        try
+        {
+            App.AlertsEnabled = true;
+            App.AlertSevereErrorEnabled = true;
+            App.AlertCooldownMinutes = 5;
+
+            var adapter = new LiteAlertReadAdapter(new LocalDataService(_duckDb));
+            var deliverer = new MonitorOwnBlockingAlertReadTests.RecordingDeliverer();
+            var clock = now;
+            var engine = new AlertEngine(
+                new AppAlertEngineSettings(), adapter,
+                DispatchProxy.Create<IAlertStateStore, BlockingHeldRowLiteTests.ReadAdapterProxy>(), deliverer,
+                isAlertMuted: _ => false, utcNow: () => clock);
+            Task PassAsync() => engine.EvaluateServerAsync(
+                new AlertServerSnapshot(ServerId.ToString(), ServerName, true, null, null, false, false, clock),
+                TestContext.Current.CancellationToken);
+
+            await PassAsync();
+
+            var sent = Assert.Single(deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+            Assert.Equal(1d, sent.NumericCurrentValue);
+            Assert.Contains("50000", sent.DetailText);
+            Assert.Contains("AppDb", sent.DetailText);
+            Assert.Contains("sev 19 from master", sent.DetailText);
+            Assert.Contains(at.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture), sent.DetailText);
+
+            clock = now.AddMinutes(10);
+            Assert.Single(await adapter.GetSevereTraceErrorsAsync(
+                ServerId.ToString(), clock.AddMinutes(-AlertEngine.SevereErrorLookbackMinutes), TestContext.Current.CancellationToken));
+            await PassAsync();
+
+            Assert.Single(deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+        }
+        finally
+        {
+            App.AlertsEnabled = beforeEnabled;
+            App.AlertSevereErrorEnabled = beforeSevere;
+            App.AlertCooldownMinutes = beforeCooldown;
+        }
     }
 
     private Task StoreTraceAsync(int serverId, DateTime eventTimeUtc, DateTime collectedAt, int errorNumber, int severity, long sequence, int eventClass = 22) =>
