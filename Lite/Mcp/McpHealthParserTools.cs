@@ -465,7 +465,7 @@ public sealed class McpHealthParserTools
     /// <summary>
     /// What zero rows means for one system_health category: not collected on this engine (#2511, first because an Azure SQL Database has
     /// no session to start), else the rung <see cref="EmptyRungAsync"/> reaches, unless the server is offline (#7167).
-    /// Darling's <c>DarlingMcpHealthParserTools.EmptyAsync</c> is the twin.
+    /// Each tool calls this directly: the capability check follows a helper one level only.
     /// </summary>
     private static async Task<string> EmptyAsync(
         SystemHealthRead read, string eventType, string noneQualifiedBecause, int? capturedInWindow = null,
@@ -489,6 +489,7 @@ public sealed class McpHealthParserTools
         var forServer = $"for {serverName} {McpHelpers.InTheLast(CountText.Plural(read.HoursBack, "hour"))}";
         var lastCapturedAt = await read.LastCaptureAsync();
         var captured = capturedInWindow ?? await store.CountSystemHealthEventsAsync(serverId, eventType, read.HoursBack, asOfUtc: read.WindowEnd);
+        /* Read before any rung: rung 1 reports this type's own newest capture, not the session's. */
         var lastOfType = await store.GetLastSystemHealthCaptureOfTypeAsync(serverId, eventType);
 
         /* #6441: a run that found the ring buffer truncated is blind to its newest events, so none of the rungs below is true.
@@ -553,7 +554,8 @@ public sealed class McpHealthParserTools
                 notice);
         }
 
-        /* #10212: a newest run that succeeded and left no note at all had nothing to store. */
+        /* #10212: a newest run that succeeded and left no note at all had nothing to store.
+           Only get_health_parser_significant_waits passes healthyWhenNoNote. */
         if (healthyWhenNoNote
             && string.IsNullOrWhiteSpace(runNote)
             && await McpRuntimePrecondition.HealthyEmptyMessageAsync(store, serverId, serverName, SystemHealthCollectorName, "system_health events", range) is { } healthyEmpty)
