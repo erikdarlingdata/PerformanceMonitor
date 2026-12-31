@@ -17,6 +17,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -219,6 +220,30 @@ OR    EXISTS (
         AND   l.collection_time > newest.collection_time + interval '10 minutes'))";
 
     /// <summary>
+    /// Which of the databases in $2 an Azure SQL Database server no longer lists (#14256): the newest complete run logged in the window ($3 start,
+    /// $4 end) has no row for it. $1 server. A run is complete when it succeeded without a note. Its rows are all newer than the log row before
+    /// it, looked up outside the window too, since <c>duration_ms</c> leaves out the time to connect. Elsewhere a RESTORING database is not listed either.
+    /// </summary>
+    public const string DroppedOnAzureSql = @"
+SELECT a.database_name
+FROM unnest($2::text[]) AS a(database_name)
+CROSS JOIN (
+    SELECT COALESCE((
+        SELECT p.collection_time FROM collect.collection_log AS p
+        WHERE p.server_id = $1 AND p.collector_name = 'identity_capacity' AND p.collection_time < l.collection_time
+        ORDER BY p.collection_time DESC LIMIT 1), '-infinity'::timestamp) AS started_after
+    FROM collect.collection_log AS l
+    WHERE l.server_id = $1 AND l.collector_name = 'identity_capacity'
+    AND   l.collection_time > $3 AND l.collection_time <= $4
+    AND   l.status = 'SUCCESS' AND l.error_message IS NULL
+    ORDER BY l.collection_time DESC LIMIT 1) AS run
+WHERE EXISTS (SELECT 1 FROM collect.servers AS s WHERE s.server_id = $1 AND s.sql_engine_edition = 5)
+AND   NOT EXISTS (
+    SELECT 1 FROM collect.identity_capacity AS i
+    WHERE i.server_id = $1 AND i.database_name = a.database_name
+    AND   i.collection_time > run.started_after AND i.collection_time <= $4)";
+
+    /// <summary>
     /// Online user databases in the newest config capture at or before the end, each with its newest marker up to then and the window's
     /// newest skip reason (the reader drops those marked in the window). A skip row has NULL <c>column_name</c> too, so a marker read adds
     /// <c>skip_reason IS NULL</c>. $1 server, $2 end, $3 database filter, $4 names never scanned, $5 window start.
@@ -253,7 +278,7 @@ ORDER BY lower(d.database_name), d.database_name";
     /// are null, so a caller that needs them uses <see cref="ReadAsync"/>.
     /// </summary>
     /// <param name="alerted">Databases with an open alert (#14256). One without a scan in the window is still named in
-    /// <see cref="IdentityCapacityRead.Omitted"/> when it is dropped, OFFLINE or left out by the collector on purpose.</param>
+    /// <see cref="IdentityCapacityRead.Omitted"/> when it is dropped, OFFLINE, excluded or left out by the collector on purpose.</param>
     public static async Task<IdentityCapacityRead> ReadNewestScansAsync(
         NpgsqlDataSource postgres, int serverId, DatabaseFilter databases, DateTime start, DateTime end,
         int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds,
@@ -279,22 +304,36 @@ ORDER BY lower(d.database_name), d.database_name";
         return Assemble(scanned, columns, null, null, gone);
     }
 
+    /// <summary>The databases in <paramref name="names"/> the collector will not scan again: on the server's Excluded Databases list, left out on
+    /// purpose (<see cref="LeftOutSql"/>) or dropped on Azure SQL Database (<see cref="DroppedOnAzureSql"/>). Each read asks only for the rest.</summary>
     private static async Task<List<string>> ReadLeftOutAsync(
         NpgsqlDataSource postgres, int serverId, string[] names, DateTime start, DateTime end, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
-        var leftOut = new List<string>();
-        await using var command = postgres.CreateCommand(LeftOutSql);
-        command.CommandTimeout = commandTimeoutSeconds;
-        command.Parameters.AddWithValue(serverId);
-        command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, names);
-        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
-        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
-        command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, new[] { IdentityCapacityCollector.SkipSecondary, IdentityCapacityCollector.SkipSnapshot });
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-            leftOut.Add(reader.GetString(0));
-
+        var excluded = await DarlingDatabaseProtectionReader.ReadExcludedAsync(postgres, serverId, commandTimeoutSeconds, cancellationToken);
+        var leftOut = names.Where(name => DatabaseNamePattern.MatchesAny(excluded, name)).ToList();
+        await AddAsync(LeftOutSql, new[] { IdentityCapacityCollector.SkipSecondary, IdentityCapacityCollector.SkipSnapshot });
+        await AddAsync(DroppedOnAzureSql);
         return leftOut;
+
+        async Task AddAsync(string sql, string[]? skipReasons = null)
+        {
+            var rest = names.Except(leftOut, StringComparer.Ordinal).ToArray();
+            if (rest.Length == 0)
+                return;
+
+            await using var command = postgres.CreateCommand(sql);
+            command.CommandTimeout = commandTimeoutSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, rest);
+            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+            if (skipReasons is not null)
+                command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, skipReasons);
+
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+                leftOut.Add(reader.GetString(0));
+        }
     }
 
     /// <summary>
