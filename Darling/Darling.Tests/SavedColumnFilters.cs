@@ -19,7 +19,8 @@ using Xunit;
 
 /// <summary>
 /// #14308: every column filter the last release could save is still set after an update. Each test project's
-/// <c>Fixtures/saved-filter-columns.txt</c> holds one <c>scope|grid|property,property</c> line per grid.
+/// <c>Fixtures/saved-filter-columns.txt</c> holds one <c>scope|grid|property,property</c> line per grid. The scope is what the
+/// filters are saved under: <c>all</c>, <c>picked</c> (the FinOps tab's server) or the server's <c>id</c>, <c>name</c> or <c>display</c>.
 /// </summary>
 internal static class SavedColumnFilters
 {
@@ -27,17 +28,23 @@ internal static class SavedColumnFilters
     internal const string RewriteVariable = "PM_SAVED_FILTER_COLUMNS_ROOT";
 
     private const string FileName = "saved-filter-columns.txt";
-    private const string TestServer = "saved-filter-test";
+    internal const string ServerId = "336";
+    internal const string ServerName = "saved-filter-name";
+    internal const string ServerDisplayName = "saved-filter-display";
+    private const string PickedServer = "saved-filter-picked";
 
-    /// <summary>Call it on the test thread, with one instance of every tab whose grids have a server scope.</summary>
+    /// <summary>
+    /// Call it on the test thread, with one instance of every other tab whose grids have a server scope. The server tab gets a
+    /// server made of <see cref="ServerId"/>, <see cref="ServerName"/> and <see cref="ServerDisplayName"/>.
+    /// </summary>
+    /// <param name="finOps">The one tab that gets its scope here, because it takes it from the picked server.</param>
     /// <param name="removed">Grid, or grid.property, taken out of the app on purpose, with the reason.</param>
-    internal static void Check(string projectFolder, IReadOnlyDictionary<string, string> removed, params FrameworkElement[] tabs)
+    internal static void Check(string projectFolder, IReadOnlyDictionary<string, string> removed, FrameworkElement finOps, params FrameworkElement[] others)
     {
-        foreach (var tab in tabs)
-        {
-            if (string.IsNullOrEmpty(ColumnFilterScope.GetServer(tab)))
-                ColumnFilterScope.SetServer(tab, TestServer); // the FinOps tab takes its scope from the picked server
-        }
+        var unscoped = others.Where(t => string.IsNullOrEmpty(ColumnFilterScope.GetServer(t))).Select(t => t.GetType().Name).ToList();
+        Assert.True(unscoped.Count == 0, "These tabs set no filter scope, so their filters are not saved: " + string.Join(", ", unscoped));
+        ColumnFilterScope.SetServer(finOps, PickedServer);
+        FrameworkElement[] tabs = [finOps, .. others];
 
         var grids = tabs.SelectMany(ManagersOf).Select(m => (Manager: m, Grid: GridOf(m)))
             .Where(g => !string.IsNullOrEmpty(ColumnFilterScope.GetServer(g.Grid)))
@@ -79,7 +86,7 @@ internal static class SavedColumnFilters
                     continue;
                 if (!grids.TryGetValue((scope, name), out var grid))
                 {
-                    lost.Add(name + " (no such grid)");
+                    lost.Add($"{name} (no such grid under the scope '{scope}')");
                     continue;
                 }
 
@@ -138,7 +145,15 @@ internal static class SavedColumnFilters
         _ => [],
     };
 
-    private static string ScopeWord(DataGrid grid) => ColumnFilterScope.GetServer(grid) == ColumnFilterScope.AllServers ? "all" : "server";
+    private static string ScopeWord(DataGrid grid) => ColumnFilterScope.GetServer(grid) switch
+    {
+        ColumnFilterScope.AllServers => "all",
+        PickedServer => "picked",
+        ServerId => "id",
+        ServerName => "name",
+        ServerDisplayName => "display",
+        var other => "unknown scope " + other,
+    };
 
     private static IEnumerable<IDataGridFilterManager> ManagersOf(FrameworkElement tab) => tab.GetType()
         .GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)

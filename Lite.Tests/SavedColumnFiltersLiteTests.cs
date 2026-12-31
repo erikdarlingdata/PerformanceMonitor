@@ -42,7 +42,7 @@ public sealed class SavedColumnFiltersLiteTests
                 app.Resources.MergedDictionaries.Add(theme);
                 try
                 {
-                    var server = new ServerConnection { Id = "saved-filter-test", ServerName = "saved-filter-test", DisplayName = "saved-filter-test", IsEnabled = true };
+                    var server = new ServerConnection { Id = SavedColumnFilters.ServerId, ServerName = SavedColumnFilters.ServerName, DisplayName = SavedColumnFilters.ServerDisplayName, IsEnabled = true };
                     var serverTab = new ServerTab(server, duckDb, new CredentialResolver(new CredentialService(), null));
                     try
                     {
@@ -51,7 +51,7 @@ public sealed class SavedColumnFiltersLiteTests
                         alerts.Initialize(data, _ => null);
                         var jobs = new JobHistoryTab();
                         jobs.Initialize(data);
-                        SavedColumnFilters.Check("Lite.Tests", s_removedOnPurpose, serverTab, new FinOpsTab(), alerts, jobs);
+                        SavedColumnFilters.Check("Lite.Tests", s_removedOnPurpose, new FinOpsTab(), serverTab, alerts, jobs);
                     }
                     finally
                     {

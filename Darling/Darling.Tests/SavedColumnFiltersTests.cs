@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Windows;
 using PerformanceMonitor.Darling.Viewer;
@@ -42,7 +43,8 @@ public sealed class SavedColumnFiltersTests
                 var jobs = new JobHistoryTab();
                 jobs.Initialize(data);
                 SavedColumnFilters.Check("Darling/Darling.Tests", s_removedOnPurpose,
-                    new ViewerServerTab(data, new DarlingServer(1, "saved-filter-test", "saved-filter-test", true, null)), new FinOpsTab(), alerts, jobs);
+                    new FinOpsTab(),
+                    new ViewerServerTab(data, new DarlingServer(int.Parse(SavedColumnFilters.ServerId, CultureInfo.InvariantCulture), SavedColumnFilters.ServerName, SavedColumnFilters.ServerDisplayName, true, null)), alerts, jobs);
             }
             finally
             {
