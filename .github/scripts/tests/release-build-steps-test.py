@@ -214,6 +214,21 @@ for name, (body, shell) in {"Delete the feeds": (FEEDS, "pwsh"), **{n: step(n) f
     code, changes, out = gated(body, shell, "true")
     check(f"{name}: a draft", code == 0 and len(changes) == 1, f"exit {code}, changes {changes}: {out[-400:]}")
 
+# The Windows job hands its list over with CR LF line ends.
+LIST = step("List every release file")[0]
+for name, given, good in (("a Windows list", "11  SHA256SUMS.txt\r\n22  a.nupkg\r", True), ("no list", "", False)):
+    with tempfile.TemporaryDirectory(prefix="release-steps-") as folder:
+        os.makedirs(os.path.join(folder, "releases"))
+        open(os.path.join(folder, "releases", "a.tar.gz"), "w").close()
+        with open(os.path.join(folder, "step.sh"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(LIST)
+        code, out = run([bash, "step.sh"], folder, WINDOWS_FILES=given, GITHUB_RUN_ID="1")
+        path = os.path.join(folder, "release-files.txt")
+        lines = open(path, encoding="utf-8", newline="").read().split("\n") if os.path.exists(path) else []
+    names = [line[line.index("  ") + 2:] for line in lines if line]
+    check(f"the list of files to attest with {name}", (code == 0 and names == ["SHA256SUMS.txt", "a.nupkg", "a.tar.gz"]) if good else code != 0,
+          f"exit {code}, names {names}: {out[-400:]}")
+
 START = step("Check that the tag has a draft release")
 for name, draft, on, good in (("a commit on main", "true", "aaa", True), ("a commit on a release branch", "true", "ccc", True),
                               ("a commit only on another branch", "true", "bbb", False), ("a commit on no branch", "true", "none", False),

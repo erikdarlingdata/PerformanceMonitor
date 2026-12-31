@@ -1223,6 +1223,8 @@ jobs:
           WINDOWS_FILES: ${{ needs.build.outputs.release-files }}
         run: |
           set -euo pipefail
+          # PowerShell on Windows ends each line with CR LF, and the CR would be part of the file name.
+          WINDOWS_FILES="${WINDOWS_FILES//$'\r'/}"
           if ! grep -q ' SHA256SUMS\.txt$' <<<"${WINDOWS_FILES}"; then
             echo "::error::The build job handed over no list of its files. Run the whole build again: gh run rerun ${GITHUB_RUN_ID}"
             exit 1
