@@ -283,8 +283,13 @@ public partial class ViewerServerTab
     internal void ShowSystemHealthEntries(List<SystemHealthEntryRow> rows)
     {
         _seEntriesFilterMgr!.UpdateData(rows);
-        PerformanceMonitor.Ui.EmptyState.SetMessage(SystemHealthEntriesNoDataMessage, SystemHealthEntriesEmptyText);
-        SystemHealthEntriesNoDataMessage.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        /* An empty grid keeps the sentence it has until ShowEmptyRangeAsync words it anew. Only a failed read's sentence goes at once. */
+        _ownNoDataText[SystemHealthEntriesNoDataMessage] = SystemHealthEntriesEmptyText;
+        if (rows.Count > 0 || SystemHealthEntriesNoDataMessage.Text == SystemHealthEntriesFailedText)
+        {
+            SystemHealthEntriesNoDataMessage.Visibility = Visibility.Collapsed;
+        }
+
         SystemHealthEntriesCountIndicator.Text = rows.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(rows.Count, "entry", "entries") : "";
     }
 
