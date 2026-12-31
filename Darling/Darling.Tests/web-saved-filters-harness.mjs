@@ -41,7 +41,7 @@ const noop = () => {};
 let created = []; // every element made since the route changed, attached or not
 /* A page that loops over a made-up value (a bucket width, a last page) would never end: it is stopped with an error instead. */
 let steps = 0;
-const step = () => { if (++steps > 2000000) throw new Error("the page never stops reading the made-up reply"); };
+const step = () => { if (++steps > 200000) throw new Error("the page never stops reading the made-up reply"); };
 class FakeNode {
   constructor(tag) {
     Object.assign(this, { tagName: String(tag).toUpperCase(), attrs: {}, dataset: {}, children: [], listeners: {}, parentNode: null, className: "", value: "", checked: false, disabled: false, hidden: false, own: "", options: [], selectedIndex: -1 });
@@ -168,6 +168,7 @@ const ABSENT = /^(then|toJSON|status|error|message|hints|reason|code)$|cursor|ne
 function field(k) {
   step();
   if (ABSENT.test(k)) return undefined;
+  if (/^(replicas|trend|points|items|findings|samples)$/.test(k)) return list();
   if (/(_utc|_at|time|date|_since|_start|_end)$/i.test(k)) return TIME;
   if (/^(is|has|can|was)_/.test(k)) return true;
   if (/(count|_ms|_mb|_gb|_kb|_bytes|_pct|percent|_seconds|_hours|_days|_minutes|total|size|rows|reads|writes|cpu|score|rank|ratio|_id|_us)$/i.test(k)) return 1;
@@ -177,12 +178,13 @@ const toText = (hint) => (hint === "number" ? 1 : "1");
 function row() {
   return new Proxy({}, { get: (t, k) => (k in t ? (k === "toString" ? () => "1" : t[k]) : k === Symbol.toPrimitive ? toText : typeof k === "symbol" ? undefined : field(k)) });
 }
-/* A list of one row that also answers any other name with such a list, so a path of any depth ends in rows. */
+/* A list of one row, whose own status is ok, that also answers any other name with such a list, so a path of any depth ends in rows. */
 function list() {
-  return new Proxy([row()], { get: (t, k) => (k in t ? t[k] : k === Symbol.toPrimitive ? toText : typeof k === "symbol" ? undefined : inReply(k)) });
+  return new Proxy([row()], { get: (t, k) => (k in t ? t[k] : k === Symbol.toPrimitive ? toText : typeof k === "symbol" ? undefined : k === "status" ? "ok" : inReply(k)) });
 }
 function inReply(k) {
   step();
+  if (/^(notes|warnings|caveats)$/.test(k)) return ["1"];
   if (ABSENT.test(k)) return undefined;
   if (/(_utc|_at|_time|_start|_end|_count|_ms|_mb|_pct|_hours|_minutes|_seconds|_id|_name|_note)$/.test(k)) return field(k);
   return list();
