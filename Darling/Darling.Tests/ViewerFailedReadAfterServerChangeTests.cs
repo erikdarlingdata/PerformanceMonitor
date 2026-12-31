@@ -151,7 +151,9 @@ public sealed class ViewerFailedReadAfterServerChangeTests
 
             await Assert.ThrowsAnyAsync<Exception>(() => load);
             Assert.Equal(2, timer.TrackedNames.Count);
-            Assert.Equal(2, timer.PhaseCount);
+            var line = timer.Finish("Server Inventory");
+            Assert.Contains("server inventory read ", line, StringComparison.Ordinal);
+            Assert.Contains("server metrics read ", line, StringComparison.Ordinal);
         });
     }
 

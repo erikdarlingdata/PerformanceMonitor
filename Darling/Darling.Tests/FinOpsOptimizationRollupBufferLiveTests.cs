@@ -233,6 +233,74 @@ WHERE sql_handle = '0xRUNNING' AND collection_time >= $1", connection))
         Assert.Equal("<P2/>", row.QueryPlanXml);
     }
 
+    /// <summary>#14283: a statement's newest sample can be a restart row, which no figure counts. Its plan is the one shown, and nothing else changes.</summary>
+    [Fact]
+    public async Task ARestartRowAfterTheLastCountedHour_GivesTheTextAndPlan_AndNoFigure()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live Optimization last-hour test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
+        var end = new DateTime(DateTime.UtcNow.Ticks - DateTime.UtcNow.Ticks % TimeSpan.TicksPerMinute, DateTimeKind.Unspecified);
+        var cutoff = end.AddHours(-24);
+        var counted = end.AddHours(-12);
+
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await Exec(connection, "CREATE TEMP SEQUENCE seed_cid", ct);
+        await RegisterAsync(connection, ServerA, end, ct);
+        /* The first restart row is older than every counted sample, so the start of the read shows whether it counts. */
+        foreach (var (hoursAgo, text, plan, interval) in new[] { (20, "SELECT 0", "<P0/>", 0), (12, "SELECT 1", "<P1/>", 60), (5, "SELECT 2", "<P2/>", 0) })
+        {
+            var at = end.AddHours(-hoursAgo);
+            await SeedStatementAsync(connection, "0xH", "0xQ", text, plan, at, at.AddMinutes(1), ct, interval);
+        }
+
+        await SeedStatementAsync(connection, "0xOTHER", "0xO", "SELECT 3", "<P3/>", end.AddHours(-2), end.AddHours(-2).AddMinutes(1), ct);
+        await MaterializeAsync(connection, end, 36, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        Assert.NotNull(await DarlingFinOpsOptimizationReader.ResolveExpensiveQueriesRouteAsync(dataSource, cutoff, 120, ct));
+        var rows = await DarlingFinOpsOptimizationReader.GetExpensiveQueriesAsync(dataSource, ServerA, cutoff, TopN, 120, ct);
+        Assert.Equal(2, rows.Count);
+        var row = Assert.Single(rows, r => r.QueryHash == "0xQ");
+        Assert.Equal(1, row.TotalCpuMs);
+        Assert.Equal(1, row.Executions);
+        Assert.Equal(10, row.TotalReads);
+        Assert.Equal(counted.Date.AddHours(counted.Hour), row.FirstCollectionUtc);
+        Assert.Equal("SELECT 2", row.FullQueryText);
+        Assert.Equal("<P2/>", row.QueryPlanXml);
+    }
+
+    /// <summary>#14283: a statement whose only sample is in the hour the rollup does not hold yet shows its text and plan.</summary>
+    [Fact]
+    public async Task AStatementSeenOnlyInTheUnmaterializedHour_ShowsItsTextAndPlan()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live Optimization last-hour test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
+        var end = new DateTime(DateTime.UtcNow.Ticks - DateTime.UtcNow.Ticks % TimeSpan.TicksPerMinute, DateTimeKind.Unspecified);
+        var cutoff = end.AddHours(-24);
+
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await Exec(connection, "CREATE TEMP SEQUENCE seed_cid", ct);
+        await RegisterAsync(connection, ServerA, end, ct);
+        await SeedStatementAsync(connection, "0xOTHER", "0xO", "SELECT 3", "<P3/>", end.AddHours(-3), end.AddHours(-3).AddMinutes(1), ct);
+        await SeedStatementAsync(connection, "0xH", "0xQ", "SELECT 1", "<P1/>", end, end.AddMinutes(1), ct);
+        await MaterializeAsync(connection, end, 36, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        Assert.NotNull(await DarlingFinOpsOptimizationReader.ResolveExpensiveQueriesRouteAsync(dataSource, cutoff, 120, ct));
+        var rows = await DarlingFinOpsOptimizationReader.GetExpensiveQueriesAsync(dataSource, ServerA, cutoff, TopN, 120, ct);
+        var row = Assert.Single(rows, r => r.QueryHash == "0xQ");
+        Assert.Equal("SELECT 1", row.FullQueryText);
+        Assert.Equal("<P1/>", row.QueryPlanXml);
+    }
+
     private static async Task RequireStatementCountsAsync(string baseConnectionString, CancellationToken ct)
     {
         await using (var probe = new NpgsqlConnection(baseConnectionString))
@@ -306,12 +374,12 @@ WHERE sql_handle = '0xRUNNING' AND collection_time >= $1", connection))
 
     /* One row per sample time, with the statement's text and plan in the row itself. */
     private static async Task SeedStatementAsync(NpgsqlConnection connection, string sqlHandle, string queryHash, string? text, string? plan,
-        DateTime from, DateTime to, CancellationToken ct)
+        DateTime from, DateTime to, CancellationToken ct, int intervalSeconds = 60)
     {
         await using var insert = new NpgsqlCommand($@"
 INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,
     query_text, query_plan_xml, delta_worker_time, delta_execution_count, delta_logical_reads, sample_interval_seconds, last_execution_time)
-SELECT nextval('seed_cid'), g, {ServerA}, 'rollup-buffers-8552-{ServerA}', 'Db', $2, $1, $3, $4, 1000, 1, 10, 60, g
+SELECT nextval('seed_cid'), g, {ServerA}, 'rollup-buffers-8552-{ServerA}', 'Db', $2, $1, $3, $4, 1000, 1, 10, $7, g
 FROM generate_series($5::timestamp, $6::timestamp, interval '1 minute') AS g
 WHERE g < $6::timestamp", connection);
         insert.Parameters.AddWithValue(sqlHandle);
@@ -320,6 +388,7 @@ WHERE g < $6::timestamp", connection);
         insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)plan ?? DBNull.Value });
         insert.Parameters.AddWithValue(from);
         insert.Parameters.AddWithValue(to);
+        insert.Parameters.AddWithValue(intervalSeconds);
         await insert.ExecuteNonQueryAsync(ct);
     }
 
