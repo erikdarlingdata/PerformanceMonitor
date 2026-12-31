@@ -149,7 +149,8 @@ AND   ($13 <> 'waiting'
     /// <summary>
     /// Closes one process's open waits, opened in an earlier read. $1 pid, $2 outcome, $3 duration ms or null, $4 end (naive UTC), $5 lock
     /// or null for any. With a duration, only a row that started that long before the end closes, within the half second of
-    /// <see cref="InsertSql"/>: another end is of another wait. Only a row opened within <see cref="OpenWaitMaxAge"/> before the end
+    /// <see cref="InsertSql"/>: another end is of another wait. Without one, the end must be no earlier than the row's own
+    /// <c>still waiting</c> line. Only a row opened within <see cref="OpenWaitMaxAge"/> before the end
     /// closes, so a pid reused after a store crash cannot close an orphan row. Returns each closed id and duration so the caller can drop those under the threshold.
     /// </summary>
     public const string CloseSql = @"
@@ -162,9 +163,11 @@ AND   w.outcome = 'waiting'
 AND   w.wait_started_at <= $4::timestamp
 AND   w.wait_started_at >= $4::timestamp - interval '1 day'
 AND   ($5::text IS NULL OR w.lock_object = $5)
-AND   ($3::bigint IS NULL
-       OR w.wait_started_at BETWEEN $4::timestamp - $3::bigint * interval '1 millisecond' - interval '500 milliseconds'
-                                AND $4::timestamp - $3::bigint * interval '1 millisecond' + interval '500 milliseconds')
+AND   CASE WHEN $3::bigint IS NULL
+           THEN w.wait_started_at + w.duration_ms * interval '1 millisecond' <= $4::timestamp + interval '500 milliseconds'
+           ELSE w.wait_started_at BETWEEN $4::timestamp - $3::bigint * interval '1 millisecond' - interval '500 milliseconds'
+                                      AND $4::timestamp - $3::bigint * interval '1 millisecond' + interval '500 milliseconds'
+      END
 RETURNING w.wait_id, w.duration_ms";
 
     /// <summary>The longest an open wait can stay open and still be closed by a later end line.</summary>
