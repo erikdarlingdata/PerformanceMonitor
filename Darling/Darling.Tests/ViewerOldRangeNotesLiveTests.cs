@@ -25,6 +25,7 @@ namespace Darling.Tests;
 
 /// <summary>#13313: what the Viewer says about a range older than part of the history.</summary>
 /* #1776 own-store: each test mints its own scratch database through ScratchPostgres. */
+[Collection("application-theme")]
 public sealed class ViewerOldRangeNotesLiveTests
 {
     private const int Server = 9401;
