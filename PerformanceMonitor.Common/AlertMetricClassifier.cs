@@ -99,7 +99,7 @@ namespace PerformanceMonitor.Common
 
         /// <summary>
         /// Formats one stored alert-history double by its metric (#1134) for Lite's and the Viewer's grids (the Dashboard
-        /// stores strings). The fallback is <c>:F2</c>, never <c>:G</c>, so no full-precision float shows.
+        /// stores strings). The fallback is <c>:F2</c>, with three significant digits under 0.01, so no full-precision float shows.
         /// </summary>
         public static string FormatHistoryValue(string? metricName, double value) => metricName switch
         {
