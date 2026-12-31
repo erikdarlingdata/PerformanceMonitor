@@ -195,6 +195,36 @@ FROM unnest($4::text[], $5::bigint[]) AS k(database_name, query_id)";
         });
     }
 
+    /// <summary>#14238: a hint last captured before the stored statement was first compiled shows neither that text nor an inline one.</summary>
+    [Fact]
+    public async Task AHintOfAnEarlierStatement_DoesNotShowTheTextOfTheStatementThatTookItsId()
+    {
+        await RunStoreAsync(async (connection, end, ct) =>
+        {
+            foreach (var (query, compiledMinutesBeforeEnd) in new[] { (1L, 60), (2L, 600) })
+            {
+                await DimAsync(connection, end, "A", query, "SELECT stored", ct);
+                await StatsAsync(connection, end, "A", query, "SELECT inline", 5, query, ct);
+                await ExecAsync(connection, string.Create(CultureInfo.InvariantCulture,
+                    $"UPDATE collect.query_store_text SET first_compiled = timestamp '{Ts(end.AddMinutes(-compiledMinutesBeforeEnd))}' WHERE query_id = {query}"), ct);
+            }
+
+            /* Query 1 has two hints, and only the older one was captured before the first compile. */
+            var captured = end.AddMinutes(-120);
+            QueryStoreHintFact Hint(long query, DateTime lastSeen) => new("A", query, query, "OPTION (MAXDOP 1)", null, 0, "User", captured, lastSeen);
+            var connectionString = new NpgsqlConnectionStringBuilder(ScratchConnectionString.Value) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
+            await using var dataSource = NpgsqlDataSource.Create(connectionString);
+
+            var old = await DarlingQueryStoreHintReader.WithQueryTextAsync(
+                dataSource, ServerId, [Hint(1, captured), Hint(2, captured)], end.AddHours(-24), end, 120, ct);
+            Assert.Equal([QueryStoreTextStore.TextNotKept, "SELECT stored"], old.Select(h => h.QueryText));
+
+            var current = await DarlingQueryStoreHintReader.WithQueryTextAsync(
+                dataSource, ServerId, [Hint(1, end.AddMinutes(-5))], end.AddHours(-24), end, 120, ct);
+            Assert.Equal("SELECT stored", Assert.Single(current).QueryText);
+        });
+    }
+
     /// <summary>A window shorter than the probe's day: the probe is bounded by the window's own start, and no older step runs.</summary>
     [Fact]
     public async Task AWindowShorterThanTheProbeRange_StopsAtItsOwnStart()

@@ -416,6 +416,38 @@ FROM generate_series(301, 380) AS q",
         });
     }
 
+    /// <summary>#14238: a forced plan or recommendation older than the first compile of the stored statement is not linked to its hash.</summary>
+    [Fact]
+    public async Task AFindingOfAnEarlierStatement_IsNotLinkedToTheHashThatTookItsId()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAsync(c, ct);
+            /* Query 102 gets the same two findings as 101. 101 was given to another statement after them, 102 long before. */
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_store_forced_plans (collection_id, collection_time, server_id, server_name, database_name, plan_id, query_id)
+VALUES (5, $3::timestamp - interval '1 hour', $1, $2, 'db', 12, 102)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf));
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.plan_correction (collection_id, collection_time, server_id, server_name, database_name, query_id, recommendation_name)
+VALUES (3, $3::timestamp - interval '2 hours', $1, $2, 'db', 102, 'PR_102')",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf));
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"UPDATE collect.query_store_text
+SET first_compiled = CASE query_id WHEN 101 THEN $2::timestamp - interval '30 minutes' ELSE $2::timestamp - interval '10 days' END
+WHERE server_id = $1",
+                BoxId, DarlingMcpTestData.Naive(AsOf));
+        }, async (postgres, ct) =>
+        {
+            var consumers = Consumers((await HeadroomCeilingsReadLiveTests.ProjectAsync(postgres, BoxServer, ct)).GetProperty("ceilings"));
+            string?[] Sources(string hash) => Assert.Single(consumers, x => x.GetProperty("key").GetString() == hash)
+                .GetProperty("links").EnumerateArray().Select(l => l.GetProperty("source").GetString()).ToArray();
+
+            Assert.Equal(["spill"], Sources("0x02"));
+            Assert.Equal(["forced_plan", "plan_correction"], Sources("0x01"));
+        });
+    }
+
     /// <summary>#11026: the section's window end is as_of cut to the microsecond, so an as_of one tick past the hour gives the spill link
     /// the as_of on the hour, the instant the section read up to, and the same hours_back.</summary>
     [Fact]
