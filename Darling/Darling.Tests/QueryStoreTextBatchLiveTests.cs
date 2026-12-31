@@ -54,7 +54,7 @@ OFFSET 0
 
     /// <summary>
     /// The shipped statement with the batch CTEs removed and the join over them put back to <paramref name="lateral"/>. The batch spans from
-    /// <c>txt AS MATERIALIZED (</c> to <c>page AS (</c>, and the join from <c>LEFT JOIN (SELECT txt.</c> to the key match of <c>t</c>.
+    /// <c>txt AS MATERIALIZED (</c> to <c>page AS (</c>, and the join from <c>LEFT JOIN (SELECT txt.</c> to the lateral <c>t</c>.
     /// </summary>
     private static string OldSql(string shipped, string lateral)
     {
@@ -63,7 +63,7 @@ OFFSET 0
         var pageAt = shipped.IndexOf("page AS (", txtAt, StringComparison.Ordinal);
         Assert.True(pageAt > txtAt, "the shipped statement carries page after txt");
         var withoutCtes = shipped.Remove(txtAt, pageAt - txtAt);
-        var join = Regex.Match(withoutCtes, @"LEFT JOIN \(\s*SELECT txt\.database_name.*?AND\s+t\.query_id = r\.query_id", RegexOptions.Singleline | RegexOptions.CultureInvariant);
+        var join = Regex.Match(withoutCtes, @"LEFT JOIN \(\s*SELECT txt\.database_name.*?AS query_text\) AS t\b", RegexOptions.Singleline | RegexOptions.CultureInvariant);
         Assert.True(join.Success, "the shipped statement carries the join over txt and fb");
         var old = withoutCtes.Remove(join.Index, join.Length).Insert(join.Index, lateral);
         Assert.NotEqual(shipped, old);
