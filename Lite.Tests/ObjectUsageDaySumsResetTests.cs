@@ -1861,6 +1861,74 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         Assert.Equal(settled, CatalogDays());
     }
 
+    private const int CheapStatements = 250;
+
+    /// <summary>The last 17 days of a server with 24,000 snapshots of <see cref="CheapStatements"/> statements on each.</summary>
+    private void AddCheapDays(int serverId) => AddDaysOfStatements(serverId, 24_000, CheapStatements);
+
+    private void AddDaysOfStatements(int serverId, int rows, int statements)
+    {
+        for (var d = 1; d <= ObjectUsageDaySums.NeededDays; d++)
+        {
+            AddFiller(serverId, _today.AddDays(-d).AddHours(3), rows, (((serverId - ServerId) * 1000L) + 500 + d) * 100_000L, statements);
+        }
+    }
+
+    /// <summary>A day of the server read second has more snapshots than the free half of the target would hold of the others' rows, and takes few bytes.</summary>
+    [Fact]
+    public async Task AServerWithFewStatements_ReadAfterServersWithATextForEachSnapshot_HasAllItsNewestDays()
+    {
+        await OpenStoreAsync();
+        var others = new[] { OtherServerId, ThirdServerId };
+        foreach (var server in others)
+        {
+            AddDaysOfStatements(server, 500, 500);
+        }
+
+        _ = await UnboundedPassAsync();
+        var target = CheckpointedSumsBytes() * 2.0;
+        AddCheapDays(ServerId);
+        foreach (var server in others.Prepend(ServerId))
+        {
+            ObjectUsageDaySums.NoteAsked(_store!, server, _today.AddHours(8 + server - ServerId));
+        }
+
+        await PassesAsync(LimitWithTarget(target), 8);
+
+        var bytes = CheckpointedSumsBytes();
+        Console.WriteLine($"KEEP: cheap second: cheap days {DaysOf(ServerId).Length}, others {DaysOf(OtherServerId).Length} and {DaysOf(ThirdServerId).Length}, bytes {bytes} of target {target}");
+        var needed = Enumerable.Range(1, ObjectUsageDaySums.NeededDays).ToArray();
+        Assert.All(others.Prepend(ServerId), s => Assert.Equal(needed, DaysOf(s)));
+        Assert.True(bytes <= target, $"the sums take {bytes} bytes of a target of {target}");
+    }
+
+    /// <summary>The first server's rows take few bytes each, so they tell nothing about the size of the second server's days.</summary>
+    [Fact]
+    public async Task AServerWithATextForEachSnapshot_ReadAfterAServerWithFewStatements_PassesTheTargetByOneDayAtMost()
+    {
+        await OpenStoreAsync();
+        AddCheapDays(ServerId);
+        _ = await UnboundedPassAsync();
+        var cheapBytes = CheckpointedSumsBytes();
+        var target = cheapBytes * 2.0;
+        const int costlyRows = 1000;
+        var costlyDay = (double)cheapBytes / (ObjectUsageDaySums.NeededDays * CheapStatements) * costlyRows;
+        AddDaysOfStatements(OtherServerId, costlyRows, costlyRows);
+        ObjectUsageDaySums.NoteAsked(_store!, ServerId, _today.AddHours(8));
+        ObjectUsageDaySums.NoteAsked(_store!, OtherServerId, _today.AddHours(9));
+
+        for (var pass = 1; pass <= 8; pass++)
+        {
+            await PassesAsync(LimitWithTarget(target), 1);
+            var bytes = CheckpointedSumsBytes();
+            Console.WriteLine($"KEEP: costly second: pass {pass}, cheap days {DaysOf(ServerId).Length}, costly days {DaysOf(OtherServerId).Length}, bytes {bytes} of target {target}, costly day {costlyDay:F0}");
+            Assert.True(bytes <= target + costlyDay, $"after pass {pass} the sums take {bytes} bytes of a target of {target}, a day taking {costlyDay}");
+        }
+
+        Assert.Contains(1, DaysOf(ServerId));
+        Assert.Contains(1, DaysOf(OtherServerId));
+    }
+
     [Fact]
     public async Task WhenTheReadServersDaysAllFit_EachKeepsAllOfThem_AndOnlyOlderDaysGo()
     {
