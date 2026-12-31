@@ -48,7 +48,8 @@ GROUP BY l.collection_time";
     /// <summary>
     /// Window kernel CPU from <c>pg_kernel_stats</c>, differenced per (database, <c>query_id</c>) and rated per collection. The
     /// baseline and <c>PgTargetAnomalyDetector.CpuBurnWindowSql</c> read its aliases. <c>$1</c> server_id, <c>$2</c>/<c>$3</c>
-    /// window (naive UTC). Reset (<c>stats_since</c> changed or counter went backwards) contributes the current value whole, not 0.
+    /// window (naive UTC). Reset (<c>stats_since</c> changed or counter went backwards) contributes the current value whole, not 0,
+    /// unless those counters started before the previous collection: then they are not this interval's and the delta is left out (#14334).
     /// A delta counts only when the previous row is the preceding collection (<c>prev_k = k - 1</c>): only top statements are kept,
     /// so a returning one would spike. <c>k</c> is a <c>DENSE_RANK</c> because a join to a distinct-times CTE times out.
     /// Scalar-subquery headers return one row even for an empty window: <c>collection_count = 0</c> is empty,
@@ -105,6 +106,7 @@ deltas AS (
              THEN plan_ms_total   ELSE GREATEST(plan_ms_total - prev_plan, 0) END AS plan_ms
     FROM series
     WHERE prev_k = k - 1
+    AND   NOT coalesce((stats_since IS DISTINCT FROM prev_since OR user_ms_total < prev_user) AND stats_since < prev_time, false)
 ),
 rated AS (
     SELECT *

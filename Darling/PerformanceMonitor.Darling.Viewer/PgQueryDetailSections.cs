@@ -168,7 +168,8 @@ internal static class PgQueryDetailSections
         var kcache = d.Kcache.Value is { } k ? new[] { k } : Array.Empty<PgQueryDetailKcache>();
         sections.Add(Make("kcache", "OS CPU and I/O", d.Kcache.Status, d.Kcache.Message, kcache,
             ["User CPU (ms)", "System CPU (ms)", "Read", "Written", "Databases"],
-            r => [One(r.UserMs), One(r.SystemMs), PgDisplay.Bytes(r.ReadBytes), PgDisplay.Bytes(r.WriteBytes), r.Databases.ToString(CultureInfo.CurrentCulture)]));
+            r => [One(r.UserMs), One(r.SystemMs), PgDisplay.Bytes(r.ReadBytes), PgDisplay.Bytes(r.WriteBytes), r.Databases.ToString(CultureInfo.CurrentCulture)],
+            d.Kcache.Message));
 
         sections.Add(Make("plans", "Plans", d.Plans.Status, d.Plans.Message, d.Plans.Value,
             ["Plan hash", "Top node", "Source", "Nodes", "Captures", "Total (ms)", "Max (ms)", "Avg (ms)", "First seen", "Last seen"],

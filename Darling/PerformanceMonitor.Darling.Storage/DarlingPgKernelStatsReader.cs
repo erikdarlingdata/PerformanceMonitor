@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -27,31 +28,42 @@ public static class DarlingPgKernelStatsReader
     /// read, not that nothing was read.</param>
     /// <param name="CounterReset">The extension's counters were reset inside the window, so the figures
     /// cover only the time since. Detected from <c>stats_since</c> moving or a counter going backwards.</param>
+    /// <param name="CountersOlderThanWindow">The counters were reset, yet what is left started before the window, so it holds CPU from before it
+    /// (#14334). The five figures are then null, never 0.</param>
     /// <param name="QueryText">#7428: the statement text for <see cref="QueryId"/> in <c>collect.pg_statement_text</c>, or null when the
     /// hourly capture has not reached that id (and for id 0). Never an empty string standing in for "none".</param>
     public sealed record PgKernelStatRow(
         string? DatabaseName,
         long QueryId,
-        double TotalCpuMs,
-        double ExecUserTimeMs,
-        double ExecSystemTimeMs,
-        long ExecReadBytes,
-        long ExecWriteBytes,
-        long MajorFaults,
+        double? TotalCpuMs,
+        double? ExecUserTimeMs,
+        double? ExecSystemTimeMs,
+        long? ExecReadBytes,
+        long? ExecWriteBytes,
+        long? MajorFaults,
         bool CounterReset,
         DateTime CaptureTime,
-        string? QueryText = null);
+        string? QueryText = null,
+        bool CountersOlderThanWindow = false);
 
     /// <summary>
     /// One page of per-query CPU plus the denominator its shares are taken over (#3541 A7).
     /// <para><c>WindowTotalCpuMs</c> is user plus system CPU across EVERY (database, query) series in the window, not the page. It comes off the same
     /// statement as a window aggregate before <c>LIMIT</c>, and sits on the page and not on <see cref="PgKernelStatRow"/> because it is a fact about the window.</para>
+    /// <para><c>SeriesWithoutFigures</c> counts the window's series that total leaves out (<see cref="PgKernelStatRow.CountersOlderThanWindow"/>), on the page or not.</para>
     /// </summary>
-    public sealed record PgKernelStatsPage(List<PgKernelStatRow> Rows, double WindowTotalCpuMs);
+    public sealed record PgKernelStatsPage(List<PgKernelStatRow> Rows, double WindowTotalCpuMs, long SeriesWithoutFigures = 0);
+
+    /// <summary>Why <paramref name="count"/> statements or databases (<paramref name="noun"/>) have no kernel figures, or null when all have them.</summary>
+    public static string? WithoutFiguresNote(long count, string noun) => count <= 0
+        ? null
+        : $"{CountText.Plural(count, noun)} {(count == 1 ? "has" : "have")} no figures and {(count == 1 ? "is" : "are")} in no total, because the counters were reset "
+          + "and what is left started before this time range, so it includes older CPU.";
 
     /* Newest and oldest per (database, query) in the window, then differenced. The reset arm takes the
        newest value WHOLE rather than clamping to zero: GREATEST(new - old, 0) reports "no CPU" across a
-       restart, which reads as a quiet server rather than as a reset.
+       restart, which reads as a quiet server rather than as a reset. When those newest counters started
+       before the window ($2, naive UTC like stats_since) they are not the window's, so the figures are NULL.
 
        #3541 A7: window_total_cpu_ms is the WHOLE window's user + system CPU, on every row. A window aggregate
        over the differenced result - evaluated before ORDER BY / LIMIT - so it sums every series the window
@@ -102,6 +114,7 @@ public static class DarlingPgKernelStatsReader
                 n.database_name,
                 n.query_id,
                 n.collection_time,
+                n.stats_since,
                 (n.stats_since IS DISTINCT FROM o.stats_since)
                     OR n.exec_user_time_ms < o.exec_user_time_ms          AS counter_reset,
                 n.exec_user_time_ms   AS n_user,
@@ -119,18 +132,23 @@ public static class DarlingPgKernelStatsReader
               ON  o.database_name IS NOT DISTINCT FROM n.database_name
               AND o.query_id = n.query_id
         ),
+        dated AS (
+            SELECT *, coalesce(counter_reset AND stats_since < $2, false) AS counters_older_than_window
+            FROM paired
+        ),
         differenced AS (
             SELECT
                 database_name,
                 query_id,
-                CASE WHEN counter_reset THEN n_user   ELSE n_user   - o_user   END AS user_ms,
-                CASE WHEN counter_reset THEN n_system ELSE n_system - o_system END AS system_ms,
-                CASE WHEN counter_reset THEN n_reads  ELSE n_reads  - o_reads  END AS read_bytes,
-                CASE WHEN counter_reset THEN n_writes ELSE n_writes - o_writes END AS write_bytes,
-                CASE WHEN counter_reset THEN n_majflts ELSE n_majflts - o_majflts END AS major_faults,
+                CASE WHEN counters_older_than_window THEN NULL WHEN counter_reset THEN n_user   ELSE n_user   - o_user   END AS user_ms,
+                CASE WHEN counters_older_than_window THEN NULL WHEN counter_reset THEN n_system ELSE n_system - o_system END AS system_ms,
+                CASE WHEN counters_older_than_window THEN NULL WHEN counter_reset THEN n_reads  ELSE n_reads  - o_reads  END AS read_bytes,
+                CASE WHEN counters_older_than_window THEN NULL WHEN counter_reset THEN n_writes ELSE n_writes - o_writes END AS write_bytes,
+                CASE WHEN counters_older_than_window THEN NULL WHEN counter_reset THEN n_majflts ELSE n_majflts - o_majflts END AS major_faults,
                 counter_reset,
+                counters_older_than_window,
                 collection_time
-            FROM paired
+            FROM dated
         )
         """;
 
@@ -140,12 +158,12 @@ public static class DarlingPgKernelStatsReader
         SELECT
             r.database_name, r.query_id, r.user_ms, r.system_ms, r.read_bytes, r.write_bytes,
             r.major_faults, r.counter_reset, r.collection_time, r.window_total_cpu_ms,
-            t.query_text
+            t.query_text, r.counters_older_than_window, r.series_without_figures
         FROM ranked AS r
         LEFT JOIN collect.pg_statement_text AS t
                ON  t.server_id = $1
                AND t.queryid   = r.query_id
-        ORDER BY r.user_ms + r.system_ms DESC, r.database_name, r.query_id
+        ORDER BY r.user_ms + r.system_ms DESC NULLS LAST, r.database_name, r.query_id
         LIMIT $4
         """;
 
@@ -161,10 +179,12 @@ public static class DarlingPgKernelStatsReader
                 write_bytes,
                 major_faults,
                 counter_reset,
+                counters_older_than_window,
                 collection_time,
-                SUM(user_ms + system_ms) OVER () AS window_total_cpu_ms
+                SUM(user_ms + system_ms) OVER () AS window_total_cpu_ms,
+                COUNT(*) FILTER (WHERE counters_older_than_window) OVER () AS series_without_figures
             FROM differenced
-            ORDER BY user_ms + system_ms DESC, database_name, query_id
+            ORDER BY user_ms + system_ms DESC NULLS LAST, database_name, query_id
             LIMIT $4
         )
         """);
@@ -185,8 +205,10 @@ public static class DarlingPgKernelStatsReader
                 write_bytes,
                 major_faults,
                 counter_reset,
+                counters_older_than_window,
                 collection_time,
-                window_total_cpu_ms
+                window_total_cpu_ms,
+                series_without_figures
             FROM (
                 SELECT
                     database_name,
@@ -197,12 +219,14 @@ public static class DarlingPgKernelStatsReader
                     write_bytes,
                     major_faults,
                     counter_reset,
+                    counters_older_than_window,
                     collection_time,
-                    SUM(user_ms + system_ms) OVER () AS window_total_cpu_ms
+                    SUM(user_ms + system_ms) OVER () AS window_total_cpu_ms,
+                    COUNT(*) FILTER (WHERE counters_older_than_window) OVER () AS series_without_figures
                 FROM differenced
             ) AS windowed
             WHERE query_id = $5
-            ORDER BY user_ms + system_ms DESC, database_name, query_id
+            ORDER BY user_ms + system_ms DESC NULLS LAST, database_name, query_id
             LIMIT $4
         )
         """);
@@ -214,7 +238,7 @@ public static class DarlingPgKernelStatsReader
     public static readonly string PgKernelStatsSummarySql = $"""
         WITH {DifferencedCtes},
         pinned AS (
-            SELECT user_ms, system_ms, read_bytes, write_bytes
+            SELECT user_ms, system_ms, read_bytes, write_bytes, counters_older_than_window
             FROM differenced
             WHERE query_id = $4
             AND   ($5::text IS NULL OR database_name = $5)
@@ -224,15 +248,10 @@ public static class DarlingPgKernelStatsReader
             CAST(coalesce(SUM(system_ms), 0) AS double precision),
             CAST(coalesce(SUM(read_bytes), 0) AS bigint),
             CAST(coalesce(SUM(write_bytes), 0) AS bigint),
-            CAST(COUNT(*) AS integer)
+            CAST(COUNT(*) FILTER (WHERE NOT counters_older_than_window) AS integer),
+            CAST(COUNT(*) FILTER (WHERE counters_older_than_window) AS integer)
         FROM pinned
         """;
-
-    /// <summary>The rows alone — the WPF Viewer's grid, which has no column for the window total.</summary>
-    public static async Task<List<PgKernelStatRow>> GetPgKernelStatsAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
-        CancellationToken cancellationToken = default) =>
-        (await GetPgKernelStatsPageAsync(postgres, serverId, startUtc, endUtc, limit, cancellationToken)).Rows;
 
     /// <summary>
     /// The paged read: <paramref name="limit"/> rows, most CPU first, and the whole window's CPU beside them.
@@ -255,6 +274,7 @@ public static class DarlingPgKernelStatsReader
 
         var rows = new List<PgKernelStatRow>();
         double windowTotalCpuMs = 0;
+        long seriesWithoutFigures = 0;
         await using var command = postgres.CreateCommand(queryId is null ? PgKernelStatsSql : PgKernelStatsPinnedSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
@@ -270,10 +290,13 @@ public static class DarlingPgKernelStatsReader
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            var userMs = reader.IsDBNull(2) ? 0 : reader.GetDouble(2);
-            var systemMs = reader.IsDBNull(3) ? 0 : reader.GetDouble(3);
+            /* A stored NULL still reads 0. Only a series with older counters has no figures. */
+            var older = reader.GetBoolean(11);
+            double? userMs = older ? null : reader.IsDBNull(2) ? 0 : reader.GetDouble(2);
+            double? systemMs = older ? null : reader.IsDBNull(3) ? 0 : reader.GetDouble(3);
             /* Identical on every row (OVER () with no partition); the last write wins with the same number. */
             windowTotalCpuMs = reader.IsDBNull(9) ? 0 : Convert.ToDouble(reader.GetValue(9));
+            seriesWithoutFigures = reader.GetInt64(12);
 
             rows.Add(new PgKernelStatRow(
                 DatabaseName: reader.IsDBNull(0) ? null : reader.GetString(0),
@@ -281,23 +304,25 @@ public static class DarlingPgKernelStatsReader
                 TotalCpuMs: userMs + systemMs,
                 ExecUserTimeMs: userMs,
                 ExecSystemTimeMs: systemMs,
-                ExecReadBytes: reader.IsDBNull(4) ? 0 : reader.GetInt64(4),
-                ExecWriteBytes: reader.IsDBNull(5) ? 0 : reader.GetInt64(5),
-                MajorFaults: reader.IsDBNull(6) ? 0 : reader.GetInt64(6),
+                ExecReadBytes: older ? null : reader.IsDBNull(4) ? 0 : reader.GetInt64(4),
+                ExecWriteBytes: older ? null : reader.IsDBNull(5) ? 0 : reader.GetInt64(5),
+                MajorFaults: older ? null : reader.IsDBNull(6) ? 0 : reader.GetInt64(6),
                 CounterReset: !reader.IsDBNull(7) && reader.GetBoolean(7),
                 CaptureTime: reader.IsDBNull(8)
                     ? default
                     : DateTime.SpecifyKind(reader.GetDateTime(8), DateTimeKind.Utc),
-                QueryText: reader.IsDBNull(10) ? null : reader.GetString(10)));
+                QueryText: reader.IsDBNull(10) ? null : reader.GetString(10),
+                CountersOlderThanWindow: older));
         }
 
-        return new PgKernelStatsPage(rows, windowTotalCpuMs);
+        return new PgKernelStatsPage(rows, windowTotalCpuMs, seriesWithoutFigures);
     }
 
-    /// <summary>The sums of one queryid's kernel figures over the databases that ran it, and how many they are (#12291). Zero databases is the all-zero summary.</summary>
-    public sealed record PgKernelStatsSummary(double ExecUserTimeMs, double ExecSystemTimeMs, long ExecReadBytes, long ExecWriteBytes, int Databases);
+    /// <summary>The sums of one queryid's kernel figures over the databases that ran it, and how many they are (#12291). Zero databases is the all-zero summary.
+    /// <c>DatabasesWithoutFigures</c> are in no sum: their counters started before the window (#14334).</summary>
+    public sealed record PgKernelStatsSummary(double ExecUserTimeMs, double ExecSystemTimeMs, long ExecReadBytes, long ExecWriteBytes, int Databases, int DatabasesWithoutFigures);
 
-    /// <summary>#12291: one row of <see cref="PgKernelStatsSummarySql"/>. Nothing but the five sums crosses to the service.</summary>
+    /// <summary>#12291: one row of <see cref="PgKernelStatsSummarySql"/>. Nothing but the sums and the two counts crosses to the service.</summary>
     public static async Task<PgKernelStatsSummary> GetPgKernelStatsSummaryAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, long queryId, string? database,
         CancellationToken cancellationToken)
@@ -314,7 +339,7 @@ public static class DarlingPgKernelStatsReader
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken)
-            ? new PgKernelStatsSummary(reader.GetDouble(0), reader.GetDouble(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt32(4))
-            : new PgKernelStatsSummary(0, 0, 0, 0, 0);
+            ? new PgKernelStatsSummary(reader.GetDouble(0), reader.GetDouble(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt32(4), reader.GetInt32(5))
+            : new PgKernelStatsSummary(0, 0, 0, 0, 0, 0);
     }
 }

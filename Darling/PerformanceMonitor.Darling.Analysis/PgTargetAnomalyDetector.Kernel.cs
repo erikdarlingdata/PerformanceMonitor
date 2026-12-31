@@ -82,6 +82,7 @@ deltas AS (
              THEN plan_ms_total   ELSE GREATEST(plan_ms_total - prev_plan, 0) END AS plan_ms
     FROM series
     WHERE prev_k = k - 1
+    AND   NOT coalesce((stats_since IS DISTINCT FROM prev_since OR user_ms_total < prev_user) AND stats_since < prev_time, false)
 ),
 rated AS (
     SELECT *

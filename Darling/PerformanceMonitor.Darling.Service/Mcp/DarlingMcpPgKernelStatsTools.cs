@@ -118,8 +118,8 @@ public sealed class DarlingMcpPgKernelStatsTools
         var rows = truncated ? page.Rows.Take(limit).ToList() : page.Rows;
 
         var windowTotalCpuMs = page.WindowTotalCpuMs;
-        var returnedCpuMs = rows.Sum(r => r.TotalCpuMs);
-        var resetInWindow = rows.Any(r => r.CounterReset);
+        var returnedCpuMs = rows.Sum(r => r.TotalCpuMs ?? 0);
+        var resetInWindow = rows.Any(r => r.CounterReset && !r.CountersOlderThanWindow);
 
         var queries = rows.Select(r => new
         {
@@ -131,24 +131,26 @@ public sealed class DarlingMcpPgKernelStatsTools
             query_text = fullText ? r.QueryText : McpHelpers.TruncateStatement(r.QueryText, DarlingMcpPgStatementTools.QueryTextPreviewLength),
             query_text_truncated = !fullText && r.QueryText != null && r.QueryText.Length > DarlingMcpPgStatementTools.QueryTextPreviewLength,
             database_name = r.DatabaseName,
-            cpu_ms = Math.Round(r.TotalCpuMs, 1),
+            cpu_ms = Round1(r.TotalCpuMs),
             /* Kept split rather than only summed: system time dominated by kernel work is a different
                finding from user time dominated by the planner or by expression evaluation. */
-            user_cpu_ms = Math.Round(r.ExecUserTimeMs, 1),
-            system_cpu_ms = Math.Round(r.ExecSystemTimeMs, 1),
+            user_cpu_ms = Round1(r.ExecUserTimeMs),
+            system_cpu_ms = Round1(r.ExecSystemTimeMs),
             /* Of the WINDOW's CPU, never of the page's — see the remarks. */
-            pct_of_total_cpu = windowTotalCpuMs > 0 ? Math.Round(r.TotalCpuMs / windowTotalCpuMs * 100, 1) : 0,
+            pct_of_total_cpu = r.TotalCpuMs is null ? null : windowTotalCpuMs > 0 ? Round1(r.TotalCpuMs / windowTotalCpuMs * 100) : 0,
             device_read_bytes = r.ExecReadBytes,
             device_write_bytes = r.ExecWriteBytes,
             /* Bytes AND megabytes, the convention get_pg_index_usage already follows: an agent wants
                the exact figure, a grid wants something readable, and deriving one from the other at
                the display layer is where rounding disagreements start. */
-            device_read_mb = Math.Round(r.ExecReadBytes / 1024.0 / 1024.0, 1),
-            device_write_mb = Math.Round(r.ExecWriteBytes / 1024.0 / 1024.0, 1),
+            device_read_mb = Round1(r.ExecReadBytes / 1024.0 / 1024.0),
+            device_write_mb = Round1(r.ExecWriteBytes / 1024.0 / 1024.0),
             /* A major fault is a page read from disk to satisfy a memory access — the signal that the
                host is short of memory, which no PostgreSQL-side counter reports at all. */
             major_faults = r.MajorFaults,
             counter_reset = r.CounterReset,
+            /* #14334: true means every figure above is null, for the reason in series_without_figures_note. */
+            counters_older_than_window = r.CountersOlderThanWindow,
         })
         .ToList();
 
@@ -169,6 +171,8 @@ public sealed class DarlingMcpPgKernelStatsTools
             total_cpu_ms = Math.Round(windowTotalCpuMs, 1),
             returned_cpu_ms = Math.Round(returnedCpuMs, 1),
             returned_pct_of_total = windowTotalCpuMs > 0 ? Math.Round(returnedCpuMs / windowTotalCpuMs * 100, 1) : 0,
+            series_without_figures = page.SeriesWithoutFigures,
+            series_without_figures_note = DarlingPgKernelStatsReader.WithoutFiguresNote(page.SeriesWithoutFigures, "statement"),
             note = "CPU is measured by the OPERATING SYSTEM, not by PostgreSQL. device_read_bytes and "
                  + "device_write_bytes count bytes that reached the device, so zero means the page "
                  + "cache served it rather than that nothing was read. total_cpu_ms is the WHOLE window's "
@@ -184,4 +188,6 @@ public sealed class DarlingMcpPgKernelStatsTools
         }, McpHelpers.JsonOptions);
         return notice is null || notice.Value.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
     }
+
+    private static double? Round1(double? value) => value is { } v ? Math.Round(v, 1) : null;
 }
