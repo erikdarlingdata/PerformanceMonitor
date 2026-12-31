@@ -64,9 +64,9 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         command.ExecuteNonQuery();
     }
 
-    /// <summary>Adds <paramref name="rows"/> statements of another database at <paramref name="at"/>, each its own interval with a distinct text, their
-    /// collection ids and query ids starting past <paramref name="idBase"/>.</summary>
-    private void AddFiller(int serverId, DateTime at, int rows, long idBase)
+    /// <summary>Adds <paramref name="rows"/> snapshots of another database at <paramref name="at"/>, each its own interval, their collection ids and query ids
+    /// starting past <paramref name="idBase"/>. They are of <paramref name="statements"/> statements with distinct texts, by default one each.</summary>
+    private void AddFiller(int serverId, DateTime at, int rows, long idBase, int? statements = null)
     {
         using (_store!.AcquireReadLock())
         using (var connection = _store.CreateConnection())
@@ -76,9 +76,9 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
             filler.CommandText = $@"INSERT INTO query_store_stats
                 (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, module_name,
                  execution_count, last_execution_time, runtime_stats_interval_id, interval_start_time_utc, first_execution_time, query_text)
-                SELECT -({idBase} + i), $1, $2, 'S', 'Filler', {idBase} + i, 1, 'Regular', 'Adhoc', 1, $1, {idBase} + i, $1, $1,
-                       md5('{idBase}-' || i::VARCHAR) || md5('{idBase}+' || i::VARCHAR)
-                FROM range({rows}) AS r(i)";
+                SELECT -({idBase} + i), $1, $2, 'S', 'Filler', {idBase} + s, 1, 'Regular', 'Adhoc', 1, $1, {idBase} + i, $1, $1,
+                       md5('{idBase}-' || s::VARCHAR) || md5('{idBase}+' || s::VARCHAR)
+                FROM (SELECT i, i % {statements ?? rows} AS s FROM range({rows}) AS r(i))";
             filler.Parameters.Add(new DuckDBParameter { Value = at });
             filler.Parameters.Add(new DuckDBParameter { Value = serverId });
             filler.ExecuteNonQuery();
@@ -330,6 +330,9 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         /// <summary>The Information entries that carry a <c>ResetMb</c> value, which only the bound's stop line does.</summary>
         internal int StopLines { get; private set; }
 
+        /// <summary>The limit the last stop line named, in MB.</summary>
+        internal double? StopLimitMb { get; private set; }
+
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
 
         public bool IsEnabled(LogLevel logLevel) => true;
@@ -340,6 +343,7 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
             if (logLevel == LogLevel.Information && state is IEnumerable<KeyValuePair<string, object?>> values && values.Any(v => v.Key == "ResetMb"))
             {
                 StopLines++;
+                StopLimitMb = (double?)values.Single(v => v.Key == "LimitMb").Value;
             }
         }
     }
@@ -1684,11 +1688,11 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         return CheckpointedSumsBytes();
     }
 
-    private async Task PassesAsync(HotStoreResetLimit limit, int passes)
+    private async Task PassesAsync(HotStoreResetLimit limit, int passes, ILogger? log = null)
     {
         for (var pass = 0; pass < passes; pass++)
         {
-            _ = await PassAtAsync(_today.AddHours(12), limit);
+            _ = await UnaskedPassAsync(limit, log);
             _ = CheckpointedSumsBytes();
         }
     }
@@ -1717,7 +1721,9 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         ObjectUsageDaySums.NoteAsked(_store!, OtherServerId, _today.AddHours(10));
         ObjectUsageDaySums.NoteAsked(_store!, ServerId, _today.AddHours(11));
 
-        await PassesAsync(limit, 8);
+        var log = new LevelLog();
+        await PassesAsync(limit, 8, log);
+        Assert.Equal(target / (1024 * 1024), log.StopLimitMb!.Value, 3);
 
         /* 34 equal days and a little room for 51: about 11 for each server. */
         foreach (var server in new[] { ServerId, OtherServerId, ThirdServerId })
@@ -1754,6 +1760,53 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         var large = DaysOf(ServerId);
         Assert.InRange(large.Length, 7, 14);
         Assert.Equal(Enumerable.Range(1, large.Length), large);
+        await AssertSettledAsync(limit);
+    }
+
+    /// <summary>The measured bytes per row move when the large day comes or goes, and with them the days that have a place in the target.</summary>
+    [Fact]
+    public async Task WhenALargeDayAndSmallOnesDoNotFitTogether_TheSummedDaysStopChanging()
+    {
+        await OpenStoreAsync();
+        /* Snapshots and statements a day. The large server has a statement for each snapshot, so its rows take the most bytes. */
+        const int LargeServerId = OtherServerId;
+        var servers = new (int Server, int Rows, int Statements, bool BuiltFirst)[]
+        {
+            (ServerId, 515, 314, false),
+            (LargeServerId, 5960, 5960, true),
+            (ServerId + 2, 3725, 1357, true),
+            (ServerId + 3, 4790, 1888, true),
+            (ServerId + 4, 1895, 1641, false),
+        };
+        void AddDays((int Server, int Rows, int Statements, bool BuiltFirst) s)
+        {
+            for (var d = 1; d <= ObjectUsageDaySums.NeededDays; d++)
+            {
+                AddFiller(s.Server, _today.AddDays(-d).AddHours(3), s.Rows, (((s.Server - ServerId) * 1000L) + 500 + d) * 100_000L, s.Statements);
+            }
+        }
+
+        foreach (var s in servers.Where(s => s.BuiltFirst))
+        {
+            AddDays(s);
+        }
+
+        _ = await UnboundedPassAsync();
+        var perStatement = (double)CheckpointedSumsBytes() / servers.Where(s => s.BuiltFirst).Sum(s => s.Statements * ObjectUsageDaySums.NeededDays);
+        /* About two and a half days of the large server. */
+        var limit = LimitWithTarget(14_330 * perStatement);
+        foreach (var s in servers)
+        {
+            if (!s.BuiltFirst)
+            {
+                AddDays(s);
+            }
+
+            ObjectUsageDaySums.NoteAsked(_store!, s.Server, _today.AddHours(9 + s.Server - ServerId));
+        }
+
+        await PassesAsync(limit, 14);
+        Assert.All(servers.Where(s => s.Server != LargeServerId), s => Assert.Contains((s.Server, 1), CatalogDays()));
         await AssertSettledAsync(limit);
     }
 
