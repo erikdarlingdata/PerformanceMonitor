@@ -667,6 +667,49 @@ public sealed class PgTargetKernelTests
         return lookup;
     }
 
+    /// <summary>#14334: one login's entry is dropped, and the other login's counters started days before the previous collection. They are not the CPU of
+    /// one interval, so the burn read leaves the delta out. A reset inside the interval still counts whole.</summary>
+    [Theory]
+    [InlineData(-5 * 1440, 1.0)]
+    [InlineData(1, 100.0)]
+    public async Task ABackwardsCounter_IsTheIntervalsCpu_OnlyWhenItStartedInsideIt(int startMinutesFromPrevious, double expectedPeakCores)
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the kernel reset read.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        /* Rolled back, so the shared store keeps no row. */
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        var previous = TruncateToMinutes(DateTime.UtcNow).AddMinutes(-10);
+        var newest = previous.AddMinutes(5);
+        var old = previous.AddDays(-9);
+        foreach (var (at, queryId, cpuMs, since) in new[]
+        {
+            (previous, 7001L, 1_000_000.0, old), (newest, 7001L, 1_300_000.0, old),
+            (previous, 7002L, 90_000_000.0, old), (newest, 7002L, 29_700_000.0, previous.AddMinutes(startMinutesFromPrevious)),
+        })
+        {
+            await using var insert = new NpgsqlCommand(
+                "INSERT INTO pg_kernel_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, exec_user_time_ms, exec_system_time_ms, plan_cpu_time_ms, exec_read_bytes, exec_write_bytes, minor_faults, major_faults, stats_since) "
+                + "VALUES ($1, $2, $3, $4, 'app', $5, $6, 0, 0, 0, 0, 0, 0, $7)", connection, transaction);
+            foreach (var value in new object[] { CollectionIdGenerator.Next(), at, AuroraServerId, AuroraServerName, queryId, cpuMs, since })
+                insert.Parameters.AddWithValue(value);
+            await insert.ExecuteNonQueryAsync(ct);
+        }
+
+        await using var read = new NpgsqlCommand(PgTargetFactCollector.PgTargetKernelCpuSql, connection, transaction);
+        read.Parameters.AddWithValue(AuroraServerId);
+        read.Parameters.AddWithValue(previous.AddMinutes(-1));
+        read.Parameters.AddWithValue(newest.AddMinutes(1));
+        await using var reader = await read.ExecuteReaderAsync(ct);
+        Assert.True(await reader.ReadAsync(ct));
+        Assert.Equal(expectedPeakCores, Convert.ToDouble(reader.GetValue(0), System.Globalization.CultureInfo.InvariantCulture), 3);
+    }
+
     private static DateTime TruncateToMinutes(DateTime value) =>
         DateTime.SpecifyKind(new DateTime(value.Ticks - (value.Ticks % TimeSpan.TicksPerMinute)), DateTimeKind.Unspecified);
 

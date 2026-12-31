@@ -8,10 +8,12 @@
 
 using System;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -130,6 +132,58 @@ public sealed class PgQueryPinnedReadsLiveTests
             Assert.Equal(5.0, row.TotalCpuMs);
             Assert.Equal(955.0, pinned.WindowTotalCpuMs);
             Assert.Equal(unpinned.WindowTotalCpuMs, pinned.WindowTotalCpuMs);
+        });
+    }
+
+    /// <summary>#14334: a statement summed over two logins loses one login's entry, so its counters go backwards. What is left counts from the other
+    /// login's own start, and it is the range's CPU only when that start is inside the range, or when the extension gives none.</summary>
+    [Fact]
+    public async Task KernelStats_CountersThatStartBeforeTheRange_HaveNoFigure_AndAreNotInTheTotal()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", ServerId, MonitoredEngineKind.Postgres);
+
+            const long lifetime = 2001, inside = 2002, noStart = 2003;
+            var t0 = DateTime.UtcNow.AddMinutes(-30);
+            var t1 = DateTime.UtcNow.AddMinutes(-10);
+            foreach (var (at, id, cpu, since) in new (DateTime, long, double, DateTime)[]
+            {
+                (t0, Middle, 1000, t0.AddDays(-9)), (t1, Middle, 1100, t0.AddDays(-9)),
+                (t0, lifetime, 90_000, t0.AddDays(-9)), (t1, lifetime, 80_000, t0.AddDays(-5)),
+                (t0, inside, 500, t0.AddDays(-9)), (t1, inside, 40, t0.AddMinutes(5)),
+                (t0, noStart, 500, t0), (t1, noStart, 30, t0),
+            })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO pg_kernel_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, exec_user_time_ms, exec_system_time_ms, plan_cpu_time_ms, exec_read_bytes, exec_write_bytes, minor_faults, major_faults, stats_since) "
+                    + "VALUES ($1, $2, $3, $4, 'app', $5, $6, 0, 0, 8192, 8192, 0, 3, $7)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, id, cpu, DarlingMcpTestData.Naive(since));
+            }
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE pg_kernel_stats SET stats_since = NULL WHERE server_id = $1 AND query_id = $2", ServerId, noStart);
+
+            var start = DateTime.UtcNow.AddHours(-1);
+            var page = await DarlingPgKernelStatsReader.GetPgKernelStatsPageAsync(postgres, ServerId, start, DateTime.UtcNow, 10, ct);
+            Assert.Equal([Middle, inside, noStart, lifetime], page.Rows.Select(r => r.QueryId).ToArray());
+            Assert.Equal(new double?[] { 100, 40, 30, null }, page.Rows.Select(r => (double?)r.TotalCpuMs).ToArray());
+            Assert.Equal(170.0, page.WindowTotalCpuMs);
+
+            var pinned = await DarlingPgKernelStatsReader.GetPgKernelStatsPageAsync(postgres, ServerId, start, DateTime.UtcNow, 10, lifetime, ct);
+            double? pinnedCpu = Assert.Single(pinned.Rows).TotalCpuMs;
+            Assert.Null(pinnedCpu);
+            Assert.Equal(170.0, pinned.WindowTotalCpuMs);
+
+            /* One row fits, so the series without a figure is below the cap and the answer still says the total leaves it out. */
+            using var cut = JsonDocument.Parse(await DarlingMcpPgKernelStatsTools.GetPgKernelStats(postgres, ServerName, hours_back: 1, limit: 1, cancellationToken: ct));
+            Assert.Equal(1, cut.RootElement.GetProperty("series_without_figures").GetInt64());
+            Assert.False(string.IsNullOrEmpty(cut.RootElement.GetProperty("series_without_figures_note").GetString()));
+
+            using var full = JsonDocument.Parse(await DarlingMcpPgKernelStatsTools.GetPgKernelStats(postgres, ServerName, hours_back: 1, limit: 10, cancellationToken: ct));
+            var last = full.RootElement.GetProperty("queries")[3];
+            Assert.True(last.GetProperty("counters_older_than_window").GetBoolean());
+            foreach (var name in new[] { "cpu_ms", "user_cpu_ms", "system_cpu_ms", "pct_of_total_cpu", "device_read_bytes", "device_write_bytes", "device_read_mb", "device_write_mb", "major_faults" })
+                Assert.Equal(JsonValueKind.Null, last.GetProperty(name).ValueKind);
         });
     }
 
