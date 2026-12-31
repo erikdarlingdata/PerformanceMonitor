@@ -204,6 +204,9 @@ public class StartupFailureTriageTests
     {
         Assert.False(StartupFailureTriage.IsRetryable(new ArgumentException("Keyword not supported: 'host'")));
         Assert.False(StartupFailureTriage.IsRetryable(new InvalidOperationException("nonsense")));
+        Assert.False(StartupFailureTriage.IsRetryable(new ManagedStoreStartException("pg_ctl cannot load", mayPass: false)));
+        Assert.False(StartupFailureTriage.IsRetryable(new System.ComponentModel.Win32Exception(5)), "access denied is an install to fix");
+        Assert.True(StartupFailureTriage.IsRetryable(new System.ComponentModel.Win32Exception(32)), "#14080: a held exe is let go again");
         Assert.False(StartupFailureTriage.IsRetryable(null));
     }
 

@@ -19,7 +19,8 @@ namespace Darling.Tests;
 /// <para>Windows only. These tests used to copy <c>PING.EXE</c> under another name, which the Windows Defender rule "Block use
 /// of copied or impersonated system tools" refuses to run ("Access is denied"). The stand-in is built from this repository
 /// with the tests, so it is not a system tool. Run as <c>sleep &lt;seconds&gt;</c> it waits that long and exits 0. With any
-/// other arguments it exits 1 at once, so a copy named <c>pg_ctl.exe</c> fails every command it is given.</para>
+/// other arguments it exits 1 at once, so a copy named <c>pg_ctl.exe</c> fails every command it is given, except the ones a
+/// "&lt;file&gt;.replies" script answers.</para>
 ///
 /// <para>The renamed executable is the stand-in's apphost, which finds its assembly by the name embedded in it, so the new
 /// file name does not matter. The assembly, <c>runtimeconfig.json</c> and <c>deps.json</c> go beside it.</para>

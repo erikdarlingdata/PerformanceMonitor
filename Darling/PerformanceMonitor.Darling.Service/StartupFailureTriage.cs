@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.IO;
 using System.Net.Sockets;
 using Npgsql;
@@ -74,6 +75,8 @@ internal static class StartupFailureTriage
     /// </summary>
     internal static readonly TimeSpan SustainedRetryDelay = TimeSpan.FromSeconds(60);
 
+    private const int ErrorSharingViolation = 32;
+
     /// <summary>
     /// <c>SqlState</c>s that mean "not yet" rather than "no". An allowlist: an absent state is terminal, so a rung
     /// that can never apply is not retried into silence.
@@ -133,6 +136,23 @@ internal static class StartupFailureTriage
             if (current is PostgresException postgres)
             {
                 return postgres.SqlState is not null && s_retryableSqlStates.Contains(postgres.SqlState);
+            }
+        }
+
+        /* pg_ctl returns one exit code for a held postgres.exe and for a bad setting, so the failure says itself
+           whether a later start can succeed (#14080). */
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is ManagedStoreStartException start)
+            {
+                return start.MayPass;
+            }
+
+            /* Process.Start on a held exe. The exact type, because SocketException derives from Win32Exception. */
+            if (current.GetType() == typeof(Win32Exception)
+                && ((Win32Exception)current).NativeErrorCode == ErrorSharingViolation)
+            {
+                return true;
             }
         }
 

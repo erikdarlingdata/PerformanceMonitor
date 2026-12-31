@@ -449,6 +449,8 @@ Only Darling monitors PostgreSQL servers. Lite does not. The SQL Server grants a
 - `pg_read_all_data` on PostgreSQL 14 and later.
 - `EXECUTE` on `pg_read_file(text, bigint, bigint)` and on `pg_read_binary_file(text, bigint, bigint)`, on self-hosted targets only. Three collectors read the server log with them. With the binary form granted, they switch to it on their own, and one byte in the log tail that is not valid UTF-8 no longer fails the whole read. `pg_read_server_files` is not needed, because `EXECUTE` reads any file under the data directory or under an absolute `log_directory`. The one exception is a relative `log_directory` that leads out of the data directory, such as `../pglog`. PostgreSQL refuses a read there with `path must be in or below the data directory` (`the current directory` on PostgreSQL 13) to any login without the role, so give such a server an absolute `log_directory`.
 - The `pg_stat_statements` extension, for the `pg_statement_stats` collector.
+- `EXECUTE` on `pg_catalog.pg_hba_file_rules()` in one monitored database, optional. The security checks of `pg_hba.conf` need it. Without it, those checks are reported as not visible.
+- For PgBouncer, a console login that is listed in `stats_users` in the PgBouncer configuration. See `pgBouncerUsername` in the [configuration reference](darling/configuration.md).
 
 The exact statements are in the Darling operator guide, in [Permissions on a PostgreSQL target](darling/postgresql-targets.md#permissions-on-a-postgresql-target).
 
