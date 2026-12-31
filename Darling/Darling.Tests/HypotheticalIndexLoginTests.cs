@@ -302,7 +302,7 @@ public sealed class HypotheticalIndexLoginTests : IDisposable
 
         var result = await HypotheticalIndexExperiment.RunAsync(
             connection, "UPDATE t SET a = $1 WHERE id = $2", "CREATE INDEX ON t (a)", 17,
-            TestContext.Current.CancellationToken);
+            cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.False(result.PlannerWouldUseIt);
         Assert.Contains("Only SELECT statements are tested", result.Explanation, StringComparison.Ordinal);
@@ -646,7 +646,7 @@ public sealed class HypotheticalIndexLoginLiveTests : IClassFixture<ScramTlsClus
     {
         await using var connection = PostgresTargetProvider.CreatePinnedConnection(connectionString);
         await connection.OpenAsync(ct);
-        await HypotheticalIndexExperiment.RunAsync(connection, statement, "CREATE INDEX ON app.t (v)", major, ct);
+        await HypotheticalIndexExperiment.RunAsync(connection, statement, "CREATE INDEX ON app.t (v)", major, cancellationToken: ct);
     }
 
     private async Task DropAsync(string admin)

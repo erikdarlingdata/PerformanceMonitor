@@ -329,12 +329,14 @@ public sealed class PostgresTargetProvider : ITargetProvider
         var (exclusionClause, exclusionParameters) = DatabaseExclusionFilter.Build(excludedDatabases, "datname");
         parameters.AddRange(exclusionParameters);
 
+        /* datconnlimit -2 marks a database whose DROP DATABASE was interrupted: it refuses every connection. */
         return (connectionString, new CollectorQuery(
             $@"
 SELECT datname
 FROM pg_database
 WHERE datallowconn
 AND   NOT datistemplate
+AND   datconnlimit <> -2
 AND   datname <> ALL (ARRAY[{PerformanceMonitor.Common.VendorControlledPostgresDatabase.SqlLiterals}])
 {scopeClause}
 {exclusionClause}
