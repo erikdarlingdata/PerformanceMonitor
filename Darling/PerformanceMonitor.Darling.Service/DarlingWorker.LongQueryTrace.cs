@@ -215,27 +215,27 @@ public sealed partial class DarlingWorker
     private bool AttentionOn(int serverId) => StoreConfigProvider.ResolveSchedule("attention", serverId, _scheduleOverrides).Enabled;
 
     private DarlingXeSessions.AttentionKeepers AttentionKeepersFor(ServerLoopState server, DarlingCollectorRunner runner) =>
-        AttentionKeepersFor(server.Config, _registryState.Read()?.Servers, AttentionOn, runner,
+        AttentionKeepersFor(server.Config, _registryState.Read()?.Servers, AttentionOn,
             (id, carrier, token) => runner.GetCollectorStateAsync(id, carrier, token)); // a PostgreSQL server's sweep never asks for a keeper
 
     /// <summary>
     /// The other registrations with the client-timeout collector on that use this install's session where <paramref name="config"/>
-    /// reaches (#14257). On Azure SQL Database: those of the same logical server that read their own session in the database.
+    /// reaches (#14257). On Azure SQL Database: those <see cref="LongQueryTraceDatabases.KeptElsewhere"/> counts, with no database
+    /// scope, because the always-on sessions have none.
     /// </summary>
     internal static DarlingXeSessions.AttentionKeepers AttentionKeepersFor(
         MonitoredServer config,
         IReadOnlyList<MonitoredServer>? live,
         Func<int, bool> attentionOn,
-        DarlingCollectorRunner runner,
         Func<int, string, CancellationToken, Task<Dictionary<string, string>>> readCarrierState) =>
         new(
             token => LongQueryTraceInstanceGuardFor(config.ServerId, live, attentionOn, (id, carrier) => readCarrierState(id, carrier, token)),
-            database => (live ?? Array.Empty<MonitoredServer>()).Any(other =>
-                other.ServerId != config.ServerId
-                && string.Equals(other.Host.Trim(), config.Host.Trim(), StringComparison.OrdinalIgnoreCase)
-                && attentionOn(other.ServerId)
-                && runner.AlwaysOnChoices.OwnDatabases(other.ServerId.ToString(CultureInfo.InvariantCulture), AlwaysOnXeSessionKind.Attention)
-                    .Contains(database, StringComparer.OrdinalIgnoreCase)));
+            database => LongQueryTraceDatabases.KeptElsewhere(
+                config.ServerId.ToString(CultureInfo.InvariantCulture),
+                config.Host,
+                new[] { database },
+                LongQueryTraceRegistrations(config.Host, live, attentionOn, databaseScope: _ => Array.Empty<string>()),
+                LongQueryTraceServerSeparatelyMonitored(config.Host, live)).Count > 0);
 
     /// <summary>
     /// #8528: the Capture Down self-alert's input: the loop state's report as of now, with each capture collector's effective

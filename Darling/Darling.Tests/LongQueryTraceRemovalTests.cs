@@ -803,7 +803,7 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
         var other = Another("alias-sql");
         await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(
             UnreachableState(server), server.Runner, DateTime.UtcNow, server.Logger, CancellationToken.None, attentionEnabled: false,
-            DarlingWorker.AttentionKeepersFor(server.Config, new[] { server.Config, other }, id => otherIsOn && id == other.ServerId, server.Runner, SameInstance));
+            DarlingWorker.AttentionKeepersFor(server.Config, new[] { server.Config, other }, id => otherIsOn && id == other.ServerId, SameInstance));
         Assert.Equal(otherIsOn ? 0 : 1, server.AttentionDrops.Count);
 
         var azure = BuildRig();
@@ -812,7 +812,7 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
         azure.Runner.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "alpha", "beta" });
         await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(
             StateOf(azure, applied: false), azure.Runner, DateTime.UtcNow, azure.Logger, CancellationToken.None, attentionEnabled: false,
-            DarlingWorker.AttentionKeepersFor(azure.Config, new[] { azure.Config, azureOther }, id => otherIsOn && id == azureOther.ServerId, azure.Runner, SameInstance));
+            DarlingWorker.AttentionKeepersFor(azure.Config, new[] { azure.Config, azureOther }, id => otherIsOn && id == azureOther.ServerId, SameInstance));
         var notDropped = new[] { "alpha", "beta" }.Where(name => !azure.Statements[name].Contains(Drop(azure, AlwaysOnXeSessionKind.Attention)));
         Assert.Equal(kept, string.Join(',', notDropped));
     }

@@ -889,11 +889,12 @@ internal sealed class SqlServerXeSessionCleanupTarget : IXeSessionCleanupTarget
     {
         if (!_server.Target.IsAzureSqlDb)
         {
-            var foundNames = await ReadServerNamesAsync(FindServerSql, cancellationToken);
+            var problems = new List<string>();
+            var foundNames = await ReadServerNamesAsync(FindServerSql, problems, cancellationToken);
             var otherNames = FindOthersServerSql is null
                 ? new List<string>()
-                : await ReadServerNamesAsync(FindOthersServerSql, cancellationToken);
-            return await ServerScopeSearchAsync(foundNames, otherNames);
+                : await ReadServerNamesAsync(FindOthersServerSql, problems, cancellationToken);
+            return (await ServerScopeSearchAsync(foundNames, otherNames)) with { Problems = problems };
         }
 
         var monitored = await ListAzureDatabasesAsync(applyExclusions: true, cancellationToken);
@@ -1075,8 +1076,9 @@ internal sealed class SqlServerXeSessionCleanupTarget : IXeSessionCleanupTarget
     /// <summary>
     /// One server-scoped search. A schema-changes session is made without the read-only intent, so behind a listener it is on
     /// another replica than the rest: its names come from a connection without the intent, the others from the registration's own.
+    /// A failure without the intent is added to <paramref name="problems"/> once, and not tried again.
     /// </summary>
-    private async Task<List<string>> ReadServerNamesAsync(string sql, CancellationToken cancellationToken)
+    private async Task<List<string>> ReadServerNamesAsync(string sql, List<string> problems, CancellationToken cancellationToken)
     {
         var names = await ReadServerNamesAsync(_server.ConnectionString, sql, cancellationToken);
         if (!DarlingXeSessions.HasReadOnlyIntent(_server.ConnectionString))
@@ -1085,8 +1087,21 @@ internal sealed class SqlServerXeSessionCleanupTarget : IXeSessionCleanupTarget
         }
 
         names.RemoveAll(SchemaChangesXeSession.IsInstallSessionName);
-        var withoutIntent = await ReadServerNamesAsync(DarlingXeSessions.WithoutReadOnlyIntent(_server.ConnectionString), sql, cancellationToken);
-        names.AddRange(withoutIntent.Where(SchemaChangesXeSession.IsInstallSessionName));
+        if (problems.Count > 0)
+        {
+            return names;
+        }
+
+        try
+        {
+            var withoutIntent = await ReadServerNamesAsync(DarlingXeSessions.WithoutReadOnlyIntent(_server.ConnectionString), sql, cancellationToken);
+            names.AddRange(withoutIntent.Where(SchemaChangesXeSession.IsInstallSessionName));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            problems.Add($"Could not search for the schema-changes Extended Events session over a connection without read-only intent: {ex.Message}");
+        }
+
         return names;
     }
 
