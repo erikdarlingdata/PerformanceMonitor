@@ -37,7 +37,7 @@ public partial class RemoteCollectorService
     {
         /* #9895: a server whose removal has begun is not ensured: its removal is dropping this session while the server is still
            registered, and a create on a cycle that runs meanwhile would bring it back, to outlive the server. */
-        if (_longQueryTraceRemoved.ContainsKey(server.Id))
+        if (_removalBegun.ContainsKey(server.Id))
         {
             return;
         }

@@ -27,6 +27,12 @@ public partial class RemoteCollectorService
     /// </summary>
     public async Task EnsureDeadlockXeSessionAsync(ServerConnection server, int engineEdition = 0, CancellationToken cancellationToken = default)
     {
+        /* #14274: a session created after the removal began would outlive the server. */
+        if (_removalBegun.ContainsKey(server.Id))
+        {
+            return;
+        }
+
         /* Skip if the deadlock collector is disabled */
         var schedule = _scheduleManager.GetScheduleForServer(server.Id, "deadlocks");
         if (schedule == null || !schedule.Enabled)

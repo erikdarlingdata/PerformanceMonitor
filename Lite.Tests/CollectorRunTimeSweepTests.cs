@@ -457,6 +457,32 @@ public sealed class CollectorRunTimeSweepTests : IDisposable
     }
 
     [Fact]
+    public async Task AServerWhoseRemovalFailed_StaysRegistered_AndIsCollectedAgain()
+    {
+        var (duckDb, servers, server) = await OpenAsync();
+        var serversFile = Path.Combine(_dir, "servers.json");
+        try
+        {
+            var scheduler = NewScheduler(server, ("no_such_kept", 15, null));
+            var service = new RemoteCollectorService(duckDb, servers, scheduler);
+            await service.DropLongQueryTraceOfRemovedServerAsync(server, CancellationToken.None);
+
+            File.SetAttributes(serversFile, FileAttributes.ReadOnly);
+            Assert.ThrowsAny<Exception>(() => service.DeleteRemovedServer(server));
+            Assert.Same(server, Assert.Single(servers.GetAllServers()));
+
+            await service.RunDueCollectorsAsync(DateTime.UtcNow, CancellationToken.None);
+
+            Assert.Equal(1, await RowsAsync(duckDb, server, "no_such_kept"));
+        }
+        finally
+        {
+            File.SetAttributes(serversFile, FileAttributes.Normal);
+            duckDb.Dispose();
+        }
+    }
+
+    [Fact]
     public async Task AFailingCollectorThatRunsEveryFifteenMinutes_StillTriesAgainOnTheNextSweep()
     {
         var (duckDb, servers, server) = await OpenAsync();

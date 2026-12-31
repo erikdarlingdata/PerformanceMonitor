@@ -104,7 +104,7 @@ public partial class RemoteCollectorService
     {
         /* #4961: a server whose removal has begun is not reconciled: its removal is dropping the session, and a create on
            this cycle would bring it back. */
-        if (_longQueryTraceRemoved.ContainsKey(server.Id))
+        if (_removalBegun.ContainsKey(server.Id))
         {
             return;
         }
@@ -1310,11 +1310,26 @@ END;", connection);
     /// <summary>How long a server's removal waits for the drop of its long-query session, for the whole step (#4961).</summary>
     internal static readonly TimeSpan LongQueryTraceRemovalTimeout = TimeSpan.FromSeconds(15);
 
-    /* #4961: the servers whose removal has begun, by connection id. The reconcile runs on the collection loop's own timer
-       while the removal waits for its drop, and with the trace on it creates the session again on every cycle, so a
-       server in here is left alone: a session created after the drop would outlive the server. A re-added server has a new
-       connection id, so it is not held back. */
-    private readonly ConcurrentDictionary<string, bool> _longQueryTraceRemoved = new();
+    /* The servers whose removal has begun, by connection id: no collector starts, no health is recorded and no session is
+       created for them (#4961, #14274). A server added again has a new connection id, so it is not held back. */
+    private readonly ConcurrentDictionary<string, bool> _removalBegun = new();
+
+    /// <summary>
+    /// The removal's last step: deletes the server's registration. When the delete fails and the server stays registered,
+    /// its collection goes on (#14274).
+    /// </summary>
+    public void DeleteRemovedServer(ServerConnection server)
+    {
+        try
+        {
+            _serverManager.DeleteServer(server.Id);
+        }
+        catch when (_serverManager.GetServerById(server.Id) is not null)
+        {
+            _removalBegun.TryRemove(server.Id, out _);
+            throw;
+        }
+    }
 
     /// <summary>
     /// A removed server drops this install's long-query session (#4961), unless another registration keeps it. An unknown
@@ -1323,7 +1338,7 @@ END;", connection);
     /// </summary>
     public async Task DropLongQueryTraceOfRemovedServerAsync(ServerConnection server, CancellationToken cancellationToken)
     {
-        _longQueryTraceRemoved[server.Id] = true;
+        _removalBegun[server.Id] = true;
 
         await DropLongQuerySessionOfRemovedServerAsync(server, cancellationToken);
         await DropAlwaysOnOwnSessionsOfRemovedServerAsync(server, cancellationToken);
