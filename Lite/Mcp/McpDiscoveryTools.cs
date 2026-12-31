@@ -113,6 +113,7 @@ public sealed class McpDiscoveryTools
 
             rows.Add(new
             {
+                server_id = serverId,
                 server_name = s.ServerName,
                 display_name = string.IsNullOrEmpty(s.DisplayName) ? s.ServerName : s.DisplayName,
                 status = statusText,

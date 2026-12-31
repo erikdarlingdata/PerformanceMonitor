@@ -25,6 +25,9 @@ internal sealed class InMemoryCredentialStore : ICredentialStore
 {
     private readonly ConcurrentDictionary<string, (string Username, string Password)> _entries = new(StringComparer.Ordinal);
 
+    /// <summary>Runs once, at the next <see cref="GetCredential"/>.</summary>
+    public Action? OnNextRead { get; set; }
+
     public bool SaveCredential(string serverId, string username, string password)
         => TrySaveCredential(serverId, username, password).Succeeded;
 
@@ -61,6 +64,9 @@ internal sealed class InMemoryCredentialStore : ICredentialStore
     public (string Username, string Password)? GetCredential(string serverId)
     {
         RequireKey(serverId);
+        var onRead = OnNextRead;
+        OnNextRead = null;
+        onRead?.Invoke();
         return _entries.TryGetValue(serverId, out var entry) ? entry : null;
     }
 

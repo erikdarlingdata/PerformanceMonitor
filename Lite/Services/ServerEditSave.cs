@@ -6,9 +6,16 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
+using System.Linq;
+using System.Threading.Tasks;
 using PerformanceMonitorLite.Models;
 
 namespace PerformanceMonitorLite.Services;
+
+/// <summary>The entry an edit was made on changed or was removed before the save, so nothing was written (#14260).</summary>
+public sealed class ServerChangedException()
+    : InvalidOperationException("This server changed while it was open. Close this window and open it again.");
 
 /// <summary>
 /// #9640: the write the Edit Server window's Save makes once its checks pass, shared with the <c>edit_server</c> MCP tool.
@@ -22,18 +29,25 @@ internal static class ServerEditSave
     /// Otherwise the username and password go to <see cref="ServerManager.UpdateServer"/>. The host the server now names is
     /// then confirmed for this user.
     /// </summary>
-    internal static void Persist(ServerManager manager, ServerConnection server, bool useProfile, string? username, string? password)
+    /// <param name="opened">A copy of the entry the edit was made on: see <see cref="ServerManager.UpdateServer"/>.</param>
+    /// <returns>Runs after the save: false when the server's mute rules could not follow it to a new id. The server is saved all the same.</returns>
+    internal static Task<bool> Persist(ServerManager manager, ServerConnection server, ServerConnection opened, bool useProfile, string? username, string? password)
     {
+        /* Read first: the update puts the saved settings on opened. */
+        var oldId = RemoteCollectorService.GetServerId(opened);
+
         /* Before the first write: the old host is still the confirmed one, with its own password stored (#14258). */
         var leftHost = manager.KeepConnectionToLeftHost(server);
         try
         {
+            Task<bool> muteRulesMove;
             if (useProfile)
             {
                 server.AzureClientId = null;
                 server.AzureTenantId = null;
                 server.ManagedIdentityClientId = null;
-                manager.UpdateServer(server, null, null);
+                manager.UpdateServer(server, null, null, opened);
+                muteRulesMove = MoveMuteRules(manager, oldId, RemoteCollectorService.GetServerId(server));
                 if (ServerCredentialIds.Allows(server.Id, server.DisplayName))
                 {
                     manager.CredentialService.DeleteCredential(server.Id);
@@ -41,15 +55,28 @@ internal static class ServerEditSave
             }
             else
             {
-                manager.UpdateServer(server, username, password);
+                manager.UpdateServer(server, username, password, opened);
+                muteRulesMove = MoveMuteRules(manager, oldId, RemoteCollectorService.GetServerId(server));
             }
 
             manager.ConfirmHost(server);
+            return muteRulesMove;
         }
         catch
         {
             manager.DiscardConnectionToLeftHost(leftHost);
             throw;
         }
+    }
+
+    private static Task<bool> MoveMuteRules(ServerManager manager, int oldId, int newId)
+    {
+        if (manager.MuteRules is not { } rules || oldId == newId || manager.GetAllServers().Any(s => RemoteCollectorService.GetServerId(s) == oldId))
+        {
+            return Task.FromResult(true);
+        }
+
+        /* The store write waits for the write lock an archival can hold, so it stays off the UI thread. */
+        return Task.Run(() => rules.MoveServerRulesAsync(oldId, newId));
     }
 }

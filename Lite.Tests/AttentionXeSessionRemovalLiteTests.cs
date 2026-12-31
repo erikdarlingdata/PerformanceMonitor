@@ -108,9 +108,10 @@ public sealed class AttentionXeSessionRemovalLiteTests : IDisposable
         /// <summary>Saves an edit of the server the way the window and MCP do, keeping its id.</summary>
         public void Edit(Action<ServerConnection> change, string? username = null, string? password = null)
         {
+            var opened = Server.CopyForEdit();
             var edited = Server.CopyForEdit();
             change(edited);
-            ServerEditSave.Persist(Servers, edited, useProfile: false, username, password);
+            ServerEditSave.Persist(Servers, edited, opened, useProfile: false, username, password);
         }
 
         /// <summary>Records the instance name that a run of the server last read.</summary>

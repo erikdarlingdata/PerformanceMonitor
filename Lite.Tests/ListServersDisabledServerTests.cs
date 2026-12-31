@@ -72,6 +72,8 @@ public sealed class ListServersDisabledServerTests : IClassFixture<SharedDuckDbF
 
         var onRow = rows.Single(r => r.GetProperty("server_name").GetString() == "OnSrv");
         Assert.Equal("Online", onRow.GetProperty("status").GetString());
+        Assert.True(onRow.TryGetProperty("server_id", out var onId));
+        Assert.Equal(RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(on)), onId.GetInt32());
 
         var offRow = rows.Single(r => r.GetProperty("server_name").GetString() == "OffSrv");
         Assert.Equal(ServerCardStatus.Disabled.Word(), offRow.GetProperty("status").GetString());
