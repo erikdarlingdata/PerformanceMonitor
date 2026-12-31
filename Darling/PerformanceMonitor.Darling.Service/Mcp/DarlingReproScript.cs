@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.PlanAnalysis;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
@@ -41,12 +42,27 @@ internal static class DarlingReproScript
         LIMIT 1
         """;
 
+    /// <summary>When the newest stored figures of the id, and of the plan when one is given, last ran.</summary>
+    private const string NewestQueryStoreExecutionSql = """
+        (
+                           SELECT f.last_execution_time
+                           FROM query_store_stats AS f
+                           WHERE f.server_id = $1
+                           AND   f.database_name = $2
+                           AND   f.query_id = $3
+                           AND   ($4::bigint IS NULL OR f.plan_id = $4)
+                           ORDER BY f.collection_time DESC
+                           LIMIT 1
+                       )
+        """;
+
     /// <summary>The Query Store text, collector table first and the newest inline text on the fact row second
-    /// (the #2150 order the Query Store grid reads). $1 server_id, $2 database_name, $3 query_id.</summary>
-    internal const string QueryStoreTextSql = """
+    /// (the #2150 order the Query Store grid reads). <see cref="QueryStoreTextStore.TextNotKept"/> when the newest figures are of
+    /// an earlier statement of the id. $1 server_id, $2 database_name, $3 query_id, $4 plan_id (NULL is any plan).</summary>
+    internal static readonly string QueryStoreTextSql = $"""
         SELECT COALESCE(
                    (
-                       SELECT x.query_sql_text
+                       SELECT {QueryStoreTextStore.TextFor("x", NewestQueryStoreExecutionSql)}
                        FROM query_store_text AS x
                        WHERE x.server_id = $1
                        AND   x.database_name = $2
@@ -58,6 +74,7 @@ internal static class DarlingReproScript
                        WHERE s.server_id = $1
                        AND   s.database_name = $2
                        AND   s.query_id = $3
+                       AND   ($4::bigint IS NULL OR s.plan_id = $4)
                        AND   s.query_text IS NOT NULL
                        ORDER BY s.collection_time DESC
                        LIMIT 1
@@ -107,13 +124,14 @@ internal static class DarlingReproScript
     }
 
     internal static async Task<string?> ReadQueryStoreTextAsync(
-        NpgsqlDataSource postgres, int serverId, string databaseName, long queryId, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, string databaseName, long queryId, long? planId, CancellationToken cancellationToken)
     {
         await using var command = postgres.CreateCommand(QueryStoreTextSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = databaseName });
         command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = queryId });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)planId ?? DBNull.Value });
         return await command.ExecuteScalarAsync(cancellationToken) as string;
     }
 

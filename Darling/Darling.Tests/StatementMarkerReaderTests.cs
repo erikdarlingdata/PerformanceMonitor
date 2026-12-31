@@ -56,7 +56,7 @@ public sealed class StatementMarkerReaderTests
             plan = await ActualPlanExecutor.ExecuteForActualPlanAsync(
                 "Server=unused", "db1", queryText, planXml: null, isolationLevel: null, isAzureSqlDb: false,
                 timeoutSeconds: 0, ActualPlanExecutor.DefaultProductName,
-                (cs, db, script, azure, timeout, ct) =>
+                (cs, db, script, timeout, ct) =>
                 {
                     scripts.Add(script);
                     return Task.FromResult<string?>("<ShowPlanXML/>");
