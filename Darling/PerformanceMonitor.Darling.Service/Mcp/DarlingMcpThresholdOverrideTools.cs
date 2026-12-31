@@ -101,12 +101,12 @@ public sealed class DarlingMcpThresholdOverrideTools
         await SetAsync(postgres, served.Policy, new InvestigationRequestStore(postgres, ServiceCommandDeadlines.SerialLoopSeconds, agentActionSource: ownerSource?.Read()),
             logger, server_name, key, value, database_name, clear, set_by, agent_action, cancellationToken, served.NamedAgentNames, tag);
 
-    /// <summary>The tool body over a given store, so a test drives either arm.</summary>
+    /// <summary>The tool body over a given store, so a test drives either arm. A <paramref name="serverId"/>, which the web page sends, decides over the name.</summary>
     internal static async Task<string> SetAsync(
         NpgsqlDataSource postgres, DarlingMcpWritePolicy.Effective policy, InvestigationRequestStore store, ILogger logger,
         string? server_name, string key, int? value, string? database_name, bool clear, string? set_by, string? agent_action,
         CancellationToken cancellationToken, IReadOnlySet<string>? namedAgentNames = null, string? tag = null,
-        NameClash nameClash = NameClash.Refuse)
+        int? serverId = null)
     {
         try
         {
@@ -116,9 +116,9 @@ public sealed class DarlingMcpThresholdOverrideTools
             var wire = entry.Wire;
             var database = string.IsNullOrWhiteSpace(database_name) ? null : database_name.Trim();
             var hasTag = !string.IsNullOrWhiteSpace(tag);
-            if (hasTag && !string.IsNullOrWhiteSpace(server_name))
+            if (hasTag && (serverId is not null || !string.IsNullOrWhiteSpace(server_name)))
                 return Refused("scope_conflict", "Give a server_name or a tag, not both.");
-            if (!hasTag && string.IsNullOrWhiteSpace(server_name))
+            if (!hasTag && serverId is null && string.IsNullOrWhiteSpace(server_name))
                 return Refused("scope_required", "server_name (or tag) is required.");
             if (hasTag && database is not null)
                 return Refused("database_scope", "A tag override holds a server-level value, so it takes no database_name.");
@@ -148,7 +148,9 @@ public sealed class DarlingMcpThresholdOverrideTools
             if (hasTag)
                 return await SetTagAsync(postgres, tag!, wire, value, clear, person!, cancellationToken);
 
-            var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name!, cancellationToken, nameClash);
+            var (resolved, error) = serverId is int id
+                ? await DarlingServerResolver.ResolveIdOrErrorAsync(postgres, id, cancellationToken)
+                : await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name!, cancellationToken, NameClash.Refuse);
             if (error is not null)
                 return error;
 

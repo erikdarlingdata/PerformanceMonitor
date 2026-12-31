@@ -27,10 +27,12 @@ using Xunit;
 
 namespace Darling.Tests;
 
+/* Each case mints its own scratch database through ScratchPostgres and touches nothing on the shared one, so the class is
+   deliberately NOT [Collection("live-postgres")]. */
+
 /// <summary>
 /// The page's three queue actions on a live store as the managed <c>web</c> role, where one server's display name is another
 /// server's stored name (#14262): the stored name picks its own server, and a grant for the other server does not reach it.
-/// Each case mints its own scratch database, so the class is not in the live-postgres collection.
 /// </summary>
 public sealed class WebActionsSharedNameLiveTests
 {

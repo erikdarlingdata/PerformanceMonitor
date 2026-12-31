@@ -207,18 +207,33 @@ public sealed class ThresholdOverrideWebLiveTests
         });
     }
 
+    /// <summary>A row of the list is named by the configured name, which can be another server's stored name, so the id decides.</summary>
     [Fact]
-    public async Task AsTheAdminRole_AStoredNameThatAnotherServerShows_ChangesTheStoredServerOnly()
+    public async Task AsTheAdminRole_TheServerIdDecides_WhenTwoServersShareAName()
     {
         await WithRoutesAsync("admin", async (owner, send, ct) =>
         {
+            Task<string?> RowsAsync() => ScalarAsync(owner, "SELECT string_agg(server_id || ':' || value, ',' ORDER BY server_id) FROM config.config_threshold_overrides", ct);
             await ExecAsync(owner, "UPDATE collect.servers SET display_name = 'srv-7' WHERE server_id = 8", ct);
 
-            Assert.Equal(200, (await send("PUT", Json, """{"server_name":"srv-7","key":"cpu.threshold_percent","value":95}""")).Status);
-            Assert.Equal("95", await ScalarAsync(owner, "SELECT value FROM config.config_threshold_overrides WHERE server_id = 7", ct));
+            /* The name alone fits both servers, and an unknown id is not rescued by a name that resolves. */
+            Assert.Equal(400, (await send("PUT", Json, """{"server_name":"srv-7","key":"cpu.threshold_percent","value":95}""")).Status);
+            Assert.Equal(400, (await send("PUT", Json, """{"server_id":999,"server_name":"srv-8","key":"cpu.threshold_percent","value":95}""")).Status);
+            Assert.Equal(400, (await send("PUT", Json, """{"server_id":"7","server_name":"srv-8","key":"cpu.threshold_percent","value":95}""")).Status);
+            Assert.Equal("8:77", await RowsAsync());
 
-            Assert.Equal(200, (await send("PUT", Json, """{"server_name":"srv-7","key":"cpu.threshold_percent","clear":true}""")).Status);
-            Assert.Equal("8:77", await ScalarAsync(owner, "SELECT string_agg(server_id || ':' || value, ',') FROM config.config_threshold_overrides", ct));
+            Assert.Equal(200, (await send("PUT", Json, """{"server_id":7,"key":"cpu.threshold_percent","value":95}""")).Status);
+            Assert.Equal("7:95,8:77", await RowsAsync());
+            Assert.Equal(200, (await send("PUT", Json, """{"server_id":8,"server_name":"srv-7","key":"cpu.threshold_percent","clear":true}""")).Status);
+            Assert.Equal("7:95", await RowsAsync());
+
+            /* A grant decides over an id as it does over a name, and a disabled server is no server. */
+            Task<((int ServerId, string ServerName, string DisplayName) resolved, string? error)> ByIdAsync(int granted, int asked) =>
+                DarlingServerResolver.ReadWebScopeAsync(new[] { granted }, Array.Empty<int>(), () => DarlingServerResolver.ResolveIdOrErrorAsync(owner, asked, ct));
+            Assert.Equal(7, (await ByIdAsync(7, 7)).resolved.ServerId);
+            Assert.NotNull((await ByIdAsync(8, 7)).error);
+            await ExecAsync(owner, "UPDATE collect.servers SET is_enabled = FALSE WHERE server_id = 7", ct);
+            Assert.NotNull((await ByIdAsync(7, 7)).error);
         });
     }
 

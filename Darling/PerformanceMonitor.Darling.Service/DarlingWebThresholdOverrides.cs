@@ -137,14 +137,21 @@ internal static class DarlingWebThresholdOverrides
             value = parsed;
         }
 
-        if (string.IsNullOrWhiteSpace(server) && string.IsNullOrWhiteSpace(tag))
-            return (400, new JsonObject { ["error"] = "server_name or tag is required." });
+        int? serverId = null;
+        if (body["server_id"] is { } sid && sid.GetValueKind() != JsonValueKind.Null)
+        {
+            if (sid.GetValueKind() != JsonValueKind.Number || !sid.AsValue().TryGetValue<int>(out var parsedId))
+                return (400, new JsonObject { ["error"] = "server_id must be an integer." });
+            serverId = parsedId;
+        }
+
+        if (serverId is null && string.IsNullOrWhiteSpace(server) && string.IsNullOrWhiteSpace(tag))
+            return (400, new JsonObject { ["error"] = "server_id, server_name or tag is required." });
 
         var json = await DarlingMcpThresholdOverrideTools.SetAsync(
             postgres, new DarlingMcpWritePolicy.Effective(true, false),
             new InvestigationRequestStore(postgres, McpCommandDeadlines.ReadSeconds), logger,
-            server, key ?? string.Empty, value, database, clear, ThresholdOverrideStore.SetByFor(editor), null, ct, tag: tag,
-            nameClash: NameClash.StoredNameWins);
+            server, key ?? string.Empty, value, database, clear, ThresholdOverrideStore.SetByFor(editor), null, ct, tag: tag, serverId: serverId);
 
         var answer = JsonNode.Parse(json)!.AsObject();
         var status = answer["status"]?.GetValue<string>();
