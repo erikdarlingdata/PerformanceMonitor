@@ -307,31 +307,7 @@ internal static partial class DarlingDataReader
             MAX(max_spills) AS max_spills
         FROM (
             $OLDER$
-            SELECT s.*, w.win_rank
-            FROM winners AS w
-            CROSS JOIN LATERAL (
-                SELECT
-                    database_name,
-                    schema_name,
-                    object_name,
-                    object_type,
-                    {TopProceduresWideAggregates}
-                FROM procedure_stats
-                WHERE server_id = $1
-                AND   database_name = w.win_database_name
-                {MidSeekNameMatch}
-                AND   schema_name IS NOT DISTINCT FROM w.win_schema_name
-                AND   object_name = w.win_object_name
-                AND   collection_time > $2
-                AND   collection_time <= $3
-                AND   collection_time >= $9
-                AND   ($5::text[] IS NULL OR database_name = ANY($5))
-                AND   ($6::text[] IS NULL OR database_name IS NULL OR database_name <> ALL($6))
-                AND   {TimescaleSupport.IntervalHonestSourceFilter}
-                GROUP BY database_name, schema_name, object_name, object_type
-            ) AS s
-            WHERE w.win_database_name IS NOT NULL
-            AND   w.win_object_name IS NOT NULL
+            $KEYED$
             UNION ALL
             SELECT s.*, w.win_rank
             FROM winners AS w
@@ -387,14 +363,76 @@ internal static partial class DarlingDataReader
         ORDER BY MIN(win_rank), database_name, schema_name, object_name, object_type
         """;
 
+    /// <summary>The later hours' arm for winners with a database and an object name: one index seek per winner.</summary>
+    private const string TopProceduresMidKeyedSeekArmSql = $"""
+            SELECT s.*, w.win_rank
+            FROM winners AS w
+            CROSS JOIN LATERAL (
+                SELECT
+                    database_name,
+                    schema_name,
+                    object_name,
+                    object_type,
+                    {TopProceduresWideAggregates}
+                FROM procedure_stats
+                WHERE server_id = $1
+                AND   database_name = w.win_database_name
+                {MidSeekNameMatch}
+                AND   schema_name IS NOT DISTINCT FROM w.win_schema_name
+                AND   object_name = w.win_object_name
+                AND   collection_time > $2
+                AND   collection_time <= $3
+                AND   collection_time >= $9
+                AND   ($5::text[] IS NULL OR database_name = ANY($5))
+                AND   ($6::text[] IS NULL OR database_name IS NULL OR database_name <> ALL($6))
+                AND   {TimescaleSupport.IntervalHonestSourceFilter}
+                GROUP BY database_name, schema_name, object_name, object_type
+            ) AS s
+            WHERE w.win_database_name IS NOT NULL
+            AND   w.win_object_name IS NOT NULL
+        """;
+
+    /// <summary>
+    /// #14244: <see cref="TopProceduresMidKeyedSeekArmSql"/>'s rows from one read of the name index for all winners ($11, their full names), which
+    /// fetches each table page once. The join takes out a name that is a winner in another database only.
+    /// </summary>
+    private const string TopProceduresMidKeyedOneReadArmSql = $"""
+            SELECT
+                database_name,
+                schema_name,
+                object_name,
+                object_type,
+                {TopProceduresWideAggregates},
+                MIN(w.win_rank) AS win_rank
+            FROM procedure_stats
+            JOIN winners AS w
+                ON  database_name = w.win_database_name
+                AND object_name = w.win_object_name
+                AND schema_name IS NOT DISTINCT FROM w.win_schema_name
+            WHERE server_id = $1
+            AND   database_name = ANY($4::text[])
+            AND   ({DurationTrendRouting.ProcedureFullNameSql}) = ANY($11::text[])
+            AND   collection_time > $2
+            AND   collection_time <= $3
+            AND   collection_time >= $9
+            AND   ($5::text[] IS NULL OR database_name = ANY($5))
+            AND   ($6::text[] IS NULL OR database_name IS NULL OR database_name <> ALL($6))
+            AND   {TimescaleSupport.IntervalHonestSourceFilter}
+            GROUP BY database_name, schema_name, object_name, object_type
+        """;
+
+    /// <summary>#14244: from this many winners on, their seeks fetch the same table pages often enough that one read for all of them is faster.</summary>
+    internal const int OneReadWinners = 100;
+
     /// <summary>#14024: <see cref="TopProceduresMidSeekWideSql"/> with the older hours' arm for named winners, and a second one only when a winner has no name:
-    /// that arm has to read every batch.</summary>
-    internal static string BuildProceduresMidSeekWideSql(bool hasUnnamedWinner) =>
+    /// that arm has to read every batch. <paramref name="oneRead"/> takes the later hours in one read (#14244).</summary>
+    internal static string BuildProceduresMidSeekWideSql(bool hasUnnamedWinner, bool oneRead = false) =>
         TopProceduresMidSeekWideSql.Replace(
             "$OLDER$",
             TopProceduresMidOlderArmSql.Replace("$NAMED$", "object_name = ANY($10::text[])", StringComparison.Ordinal)
             + (hasUnnamedWinner ? "\n" + TopProceduresMidOlderArmSql.Replace("$NAMED$", "object_name IS NULL", StringComparison.Ordinal) : ""),
-            StringComparison.Ordinal);
+            StringComparison.Ordinal)
+        .Replace("$KEYED$", oneRead ? TopProceduresMidKeyedOneReadArmSql : TopProceduresMidKeyedSeekArmSql, StringComparison.Ordinal);
 
     /// <summary>
     /// #9280: the time from which <c>procedure_stats</c> rows are surely in uncompressed chunks: the compression policy's delay
@@ -781,7 +819,7 @@ internal static partial class DarlingDataReader
                 return [];
             }
 
-            var wideSql = BuildProceduresMidSeekWideSql(winners.Any(w => w.Object is null));
+            var wideSql = BuildProceduresMidSeekWideSql(winners.Any(w => w.Object is null), oneRead: winners.Count >= OneReadWinners);
             await using var wide = scope?.CreateCommand(wideSql) ?? postgres.CreateCommand(wideSql);
             wide.CommandTimeout = ReadSecondsLeft(elapsed.Elapsed);
             BindProceduresMidSeek(wide, serverId, startUtc, endUtc, databases, boundary, winners);
@@ -828,6 +866,8 @@ internal static partial class DarlingDataReader
         AddNames(winners.Select(w => w.Object));
         AddTimestamp(command, seekFrom);
         AddNames(winners.Select(w => w.Object).Where(name => name is not null).Distinct(StringComparer.Ordinal));
+        AddNames(winners.Where(w => w.Object is not null).Select(w => string.IsNullOrEmpty(w.Schema) ? w.Object : w.Schema + "." + w.Object)
+            .Distinct(StringComparer.Ordinal));
 
         void AddNames(IEnumerable<string?> names) =>
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = names.ToArray() });
