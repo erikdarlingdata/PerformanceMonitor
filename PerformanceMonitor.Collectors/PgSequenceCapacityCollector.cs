@@ -63,7 +63,10 @@ public sealed class PgSequenceCapacityCollector : PostgresCollectorDefinitionBas
        #12052: the columns a sequence feeds are the one it is OWNED BY (serial, identity) and any column whose DEFAULT calls
        nextval on it with no OWNED BY, which pg_depend records as an attrdef row that references the sequence. A sequence can feed
        several columns, so the lateral takes the narrowest column type (smallint, integer, bigint, then anything else), the OWNED BY
-       column first on a tie: the narrowest column is the one that runs out first. The type oids are int8 20, int2 21 and int4 23. */
+       column first on a tie: the narrowest column is the one that runs out first. The type oids are int8 20, int2 21 and int4 23.
+       A domain counts as its base type, which sets the limit.
+       A standby has no value for an unlogged sequence, and pg_sequence_last_value can raise there, which would fail the whole read.
+       The row is left out, because a null last value reads as a sequence nobody has used. The CASE keeps the call behind the test. */
     internal static readonly string QueryText = @"
 SELECT
     current_database()::text                                                AS database_name,
@@ -77,9 +80,10 @@ SELECT
          WHEN o.via_default THEN 'default'
          ELSE 'serial' END                                                  AS owner_kind,
     CASE WHEN o.attname IS NULL THEN NULL
-         ELSE pg_catalog.format_type(o.atttypid, o.atttypmod) END           AS column_type,
+         ELSE pg_catalog.format_type(o.base_typid, o.base_typmod) END       AS column_type,
     pg_catalog.format_type(s.seqtypid, NULL)                                AS data_type,
-    CASE WHEN pg_catalog.has_sequence_privilege(c.oid, 'SELECT,USAGE')
+    CASE WHEN c.relpersistence = 'u' AND pg_catalog.pg_is_in_recovery() THEN NULL
+         WHEN pg_catalog.has_sequence_privilege(c.oid, 'SELECT,USAGE')
          THEN pg_catalog.pg_sequence_last_value(c.oid) END                  AS last_value,
     s.seqmin                                                                AS min_value,
     s.seqmax                                                                AS max_value,
@@ -93,7 +97,7 @@ JOIN pg_catalog.pg_namespace AS n
   ON n.oid = c.relnamespace
 LEFT JOIN LATERAL
 (
-    SELECT t.relnamespace, t.relname, a.attname, a.attidentity, a.atttypid, a.atttypmod, cand.via_default
+    SELECT t.relnamespace, t.relname, a.attname, a.attidentity, b.base_typid, b.base_typmod, cand.via_default
     FROM
     (
         SELECT d.refobjid AS relid, d.refobjsubid::smallint AS attnum, false AS via_default
@@ -118,7 +122,25 @@ LEFT JOIN LATERAL
       ON  a.attrelid = cand.relid
       AND a.attnum = cand.attnum
       AND NOT a.attisdropped
-    ORDER BY CASE a.atttypid WHEN 21 THEN 1 WHEN 23 THEN 2 WHEN 20 THEN 3 ELSE 4 END,
+    JOIN LATERAL
+    (
+        WITH RECURSIVE base AS
+        (
+            SELECT a.atttypid AS typid, a.atttypmod AS typmod
+            UNION ALL
+            SELECT ty.typbasetype, ty.typtypmod
+            FROM base
+            JOIN pg_catalog.pg_type AS ty
+              ON ty.oid = base.typid
+            WHERE ty.typtype = 'd'
+        )
+        SELECT base.typid AS base_typid, base.typmod AS base_typmod
+        FROM base
+        JOIN pg_catalog.pg_type AS ty
+          ON ty.oid = base.typid
+        WHERE ty.typtype <> 'd'
+    ) AS b ON true
+    ORDER BY CASE b.base_typid WHEN 21 THEN 1 WHEN 23 THEN 2 WHEN 20 THEN 3 ELSE 4 END,
              cand.via_default,
              t.relname,
              a.attname
@@ -129,6 +151,7 @@ LEFT JOIN pg_catalog.pg_namespace AS tn
 WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
 AND   n.nspname NOT LIKE 'pg\_toast%'
 AND   c.relpersistence <> 't'
+AND   NOT (c.relpersistence = 'u' AND pg_catalog.pg_is_in_recovery())
 ORDER BY n.nspname, c.relname";
 
     public override string Name => "pg_sequence_capacity";

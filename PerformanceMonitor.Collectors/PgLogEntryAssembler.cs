@@ -184,8 +184,9 @@ public static class PgLogEntryAssembler
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /* #4735 item 2: the pgBadger prefix ('%t [%p]: user=%u,db=%d,app=%a,client=%h ') spells the two fields as user= and
-       db=, anywhere in the prefix, each running to the next comma or whitespace. Read only when no user@db was found,
-       and each on its own, so a half-filled pair keeps the half that is there. An empty value does not match (the
+       db=, anywhere in the prefix, each running to the next comma or whitespace. Read ahead of user@db, which an
+       application name can look like, and each on its own, so a half-filled pair keeps the half that is there.
+       An empty value does not match (the
        value needs a character), so a background process, which renders nothing for %u and %d, stays null; so does the
        [unknown] a client backend renders before it has authenticated. The lookbehind keeps `superuser=` and `mydb=`
        from being read as the field. */
@@ -196,6 +197,30 @@ public static class PgLogEntryAssembler
     private static readonly Regex s_databaseField = new(
         @"(?<![\w.-])db=(?<value>[^,\s]+)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /* Matches an empty field too: a prefix that has the fields names its user and database there or nowhere. */
+    private static readonly Regex s_userOrDatabaseField = new(
+        @"(?<![\w.-])(?:user|db)=",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /* user@db is read only without the fields, or as the whole value of a user= field with no db= beside it (`user=%u@%d`). */
+    private static (string? User, string? Database) UserAndDatabase(string prefixRest)
+    {
+        var pair = s_userAtDatabase.Match(prefixRest);
+
+        if (s_userOrDatabaseField.IsMatch(prefixRest))
+        {
+            var user = FieldValue(s_userField, prefixRest);
+            var database = FieldValue(s_databaseField, prefixRest);
+
+            if (!pair.Success || database is not null || user != pair.Value)
+            {
+                return (user, database);
+            }
+        }
+
+        return pair.Success ? (pair.Groups["user"].Value, pair.Groups["db"].Value) : (null, null);
+    }
 
     private static string? FieldValue(Regex field, string prefixRest)
     {
@@ -208,11 +233,17 @@ public static class PgLogEntryAssembler
        five-letter upper-case host name in %r from reading as an error code. Nor is it %r's port: %r renders
        `host(port)`, and a five-digit port in its parentheses read as the SQLSTATE of every event under the RDS
        default `%t:%r:%u@%d:[%p]:` (#4047 review), an ephemeral port often in classes 53-58 (resources, operator
-       intervention, system errors). A bare five-digit %l, %x or %v still reads as one; only the target's own
-       log_line_prefix could tell those from %e (#4046). */
+       intervention, system errors). Nor is it the session line number of `[%l-1]`. A bare five-digit %l, %x or %v
+       still reads as one when log_line_prefix is not known, or holds %e as well (#4046). */
     private static readonly Regex s_sqlState = new(
-        @"(?<![A-Za-z0-9])(?!(?<=\()[0-9A-Z]{5}\))(?=[0-9A-Z]{0,4}\d)(?<state>[0-9A-Z]{5})(?![A-Za-z0-9])",
+        @"(?<![A-Za-z0-9])(?!(?<=\()[0-9A-Z]{5}\))(?!(?<=\[)[0-9]{5}-)(?=[0-9A-Z]{0,4}\d)(?<state>[0-9A-Z]{5})(?![A-Za-z0-9])",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex s_sqlStateEscape = new(
+        "(?<!%)(?:%%)*%-?[0-9]*e", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /* A prefix that is not known may hold %e. */
+    private static bool MayHoldSqlState(string? logLinePrefix) => logLinePrefix is null || s_sqlStateEscape.IsMatch(logLinePrefix);
 
     private static readonly HashSet<string> s_primaryLabels = new(StringComparer.Ordinal)
     {
@@ -239,7 +270,7 @@ public static class PgLogEntryAssembler
     {
         var (applyCheck, separator) = ForgeryCheckFor(logLinePrefix);
         return WithPrefixFields(
-            Assemble(logBody, logTimezoneIsUtc, applyCheck, separator, zones: null, PgLogErrorVerbosity.Unknown, out foreignZoneLines), logLinePrefix);
+            Assemble(logBody, logTimezoneIsUtc, applyCheck, separator, zones: null, PgLogErrorVerbosity.Unknown, MayHoldSqlState(logLinePrefix), out foreignZoneLines), logLinePrefix);
     }
 
     /// <summary>
@@ -263,7 +294,7 @@ public static class PgLogEntryAssembler
     {
         var (applyCheck, separator) = ForgeryCheckFor(logLinePrefix);
         return WithPrefixFields(
-            Assemble(logBody, logTimezoneIsUtc, applyCheck, separator, zones, verbosity, out foreignZoneLines), logLinePrefix);
+            Assemble(logBody, logTimezoneIsUtc, applyCheck, separator, zones, verbosity, MayHoldSqlState(logLinePrefix), out foreignZoneLines), logLinePrefix);
     }
 
     /// <summary>
@@ -418,7 +449,7 @@ public static class PgLogEntryAssembler
     /// <exception cref="PgLogTimezoneUnsupportedException">Only when <paramref name="logTimezoneIsUtc"/> is false: see
     /// <see cref="Assemble(string?)"/>.</exception>
     public static List<PgLogEntry> Assemble(string? logBody, bool logTimezoneIsUtc, out int foreignZoneLines) =>
-        Assemble(logBody, logTimezoneIsUtc, applyForgeryCheck: true, separator: null, zones: null, PgLogErrorVerbosity.Unknown, out foreignZoneLines);
+        Assemble(logBody, logTimezoneIsUtc, applyForgeryCheck: true, separator: null, zones: null, PgLogErrorVerbosity.Unknown, mayHoldSqlState: true, out foreignZoneLines);
 
     /// <summary>
     /// Where the last entry of a slab begins: the start of its last primary line, or -1 when there is none (#7186). The end of
@@ -499,7 +530,7 @@ public static class PgLogEntryAssembler
     /// prefix-aware overload above share one implementation.</summary>
     private static List<PgLogEntry> Assemble(
         string? logBody, bool logTimezoneIsUtc, bool applyForgeryCheck, string? separator, PgLogZoneMap? zones,
-        PgLogErrorVerbosity verbosity, out int foreignZoneLines)
+        PgLogErrorVerbosity verbosity, bool mayHoldSqlState, out int foreignZoneLines)
     {
         var entries = new List<PgLogEntry>();
         foreignZoneLines = 0;
@@ -597,7 +628,7 @@ public static class PgLogEntryAssembler
                     entries.Add(current.Build());
                 }
 
-                current = Builder.Start(match, line, provenUtc, verbosity);
+                current = Builder.Start(match, line, provenUtc, verbosity, mayHoldSqlState);
                 continue;
             }
 
@@ -649,6 +680,7 @@ public static class PgLogEntryAssembler
 
         /* #12075: the target's log_error_verbosity, when the caller read it. It decides Build()'s strip. */
         private readonly PgLogErrorVerbosity _verbosity;
+        private readonly bool _mayHoldSqlState;
 
         /* Whether the DETAIL is proven whole (#3996's review): another companion followed it, and nothing cut
            into its lines on the way. */
@@ -657,9 +689,10 @@ public static class PgLogEntryAssembler
 
         public string Pid { get; }
 
-        private Builder(Match match, string line, DateTime? provenUtc, PgLogErrorVerbosity verbosity)
+        private Builder(Match match, string line, DateTime? provenUtc, PgLogErrorVerbosity verbosity, bool mayHoldSqlState)
         {
             _verbosity = verbosity;
+            _mayHoldSqlState = mayHoldSqlState;
             _stamp = match.Groups["stamp"].Value;
             _zone = match.Groups["zone"].Value;
             Pid = match.Groups["pid"].Value;
@@ -693,8 +726,8 @@ public static class PgLogEntryAssembler
             _raw.Append(line).Append('\n');
         }
 
-        public static Builder Start(Match match, string line, DateTime? provenUtc, PgLogErrorVerbosity verbosity) =>
-            new(match, line, provenUtc, verbosity);
+        public static Builder Start(Match match, string line, DateTime? provenUtc, PgLogErrorVerbosity verbosity, bool mayHoldSqlState) =>
+            new(match, line, provenUtc, verbosity, mayHoldSqlState);
 
         public void Continue(string text)
         {
@@ -792,8 +825,8 @@ public static class PgLogEntryAssembler
 
         public PgLogEntry Build()
         {
-            var userMatch = s_userAtDatabase.Match(_prefixRest);
-            var stateMatch = s_sqlState.Match(_prefixRest);
+            var (userName, databaseName) = UserAndDatabase(_prefixRest);
+            var stateMatch = _mayHoldSqlState ? s_sqlState.Match(_prefixRest) : Match.Empty;
             var message = _message.ToString();
             var sqlState = stateMatch.Success ? stateMatch.Groups["state"].Value : null;
 
@@ -823,8 +856,8 @@ public static class PgLogEntryAssembler
                 Hint: _hint?.ToString(),
                 Statement: _statement?.ToString(),
                 Context: _context?.ToString(),
-                UserName: userMatch.Success ? userMatch.Groups["user"].Value : FieldValue(s_userField, _prefixRest),
-                DatabaseName: userMatch.Success ? userMatch.Groups["db"].Value : FieldValue(s_databaseField, _prefixRest),
+                UserName: userName,
+                DatabaseName: databaseName,
                 SqlState: sqlState,
                 RawText: _raw.ToString(),
                 DetailComplete: _detailFollowed && !_detailInterrupted,
