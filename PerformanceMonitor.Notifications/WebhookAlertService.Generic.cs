@@ -449,6 +449,7 @@ public partial class WebhookAlertService
             SeverityOverride = context.SeverityOverride,
             WaitType = context.WaitType,
             CollectorName = context.CollectorName,
+            CollectorAddedMsPerRun = context.CollectorAddedMsPerRun,
             External = context.External,
             /* #5641: transient and never serialized, but a copy that drops a member is the drift this census-pinned type guards against. */
             EscalationBypassesCooldown = context.EscalationBypassesCooldown

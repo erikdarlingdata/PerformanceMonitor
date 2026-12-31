@@ -167,9 +167,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
             foreach (var (key, fire) in open)
             {
-                /* The row holds the cost per run, not the added cost. It was above the factor times the baseline, so this is the least
-                   that was added, and a smaller added cost only makes the clear wait for more runs. */
-                var addedMsPerRun = fire.CurrentValue * (1 - 1 / CostRegressionFactor);
+                /* A row without the added cost: it was above the factor times the baseline, so this is the least that was added,
+                   and a smaller added cost only makes the clear wait for more runs. */
+                var addedMsPerRun = AlertContextSerializer.TryReadCollectorAddedMsPerRun(fire.ContextJson)
+                    ?? fire.CurrentValue * (1 - 1 / CostRegressionFactor);
                 if (_activeCostRegression.TryAdd(key, ($"server {key.Split(':', 3)[1]}", addedMsPerRun)))
                 {
                     _lastCostRegressionAlert.TryAdd(key, fire.FireAtUtc);
@@ -278,7 +279,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     /* #4223 self-monitor notebook: the collector this firing is about, as structured data,
                        so the notebook template can scope its collection-log/cost/stall-probe reads to it
                        instead of showing every collector's log. */
-                    context: new AlertContext { CollectorName = regression.CollectorName });
+                    context: new AlertContext
+                    {
+                        CollectorName = regression.CollectorName,
+                        CollectorAddedMsPerRun = regression.LatestMsPerRun - regression.BaselineMsPerRun
+                    });
                 if (AfterSelfFire(CostRegressionMetric, _lastCostRegressionAlert, key, now, SharedCooldown, delivery))
                 {
                     /* #4795: the data point was marked reported before the send. Put it back to what it was (or to
