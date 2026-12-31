@@ -921,7 +921,10 @@ WHERE c.usable";
         var asked = AskedServers(duckDb, nowUtc);
         bool IsRemoved(int serverId, DateTime day) => boundState.Removed.TryGetValue(serverId, out var last) && last.On == today && day <= last.Day;
         var roomWeight = bound.PerWeight is { } unitBytes ? target / unitBytes : double.PositiveInfinity;
-        var sizes = new DaySizes(cataloged, roomWeight * NewestDayShare, neededFrom);
+        /* No pass removes these days, at any age, so a first day of another server has only the room they leave. */
+        var kept = NewestSummedDays(cataloged, asked);
+        var firstDayCap = Math.Min(roomWeight * NewestDayShare, Math.Max(0, roomWeight - kept.Sum(k => cataloged[k].Weight)) / 2);
+        var sizes = new DaySizes(cataloged, firstDayCap, neededFrom);
         var neededDays = cataloged.Where(c => asked.ContainsKey(c.Key.ServerId) && c.Key.Day >= neededFrom).ToDictionary(c => c.Key, c => c.Value.Weight);
         foreach (var (serverId, day, rows) in due.Where(d => asked.ContainsKey(d.ServerId) && d.Day >= neededFrom))
         {
@@ -934,8 +937,6 @@ WHERE c.usable";
             neededDays.Remove(key);
         }
 
-        /* A kept day takes its place in the target at any age. */
-        var kept = NewestSummedDays(cataloged, asked);
         foreach (var key in kept)
         {
             neededDays.TryAdd(key, cataloged[key].Weight);
@@ -1073,7 +1074,7 @@ WHERE c.usable";
                 }
             }
 
-            /* The next day is sized with what this one really took, so a pass ends at most one wrongly sized day past the target (#14207). */
+            /* The next day is sized with what this one really took, so a pass ends past the target by at most the first day of each server that had none (#14207). */
             if (dayBuilt && bound.PerWeight is not null)
             {
                 try
