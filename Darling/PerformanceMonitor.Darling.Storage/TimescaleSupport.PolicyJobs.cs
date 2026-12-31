@@ -829,37 +829,6 @@ AND   j.scheduled";
     }
 
     /// <summary>
-    /// The number of every background job in the store, paused, failing and never-run ones included, or null when the read
-    /// failed (#14333). The readings above leave such jobs out, so only this list shows that a job was dropped.
-    /// </summary>
-    public static async Task<IReadOnlyCollection<long>?> ReadStoreJobIdsAsync(
-        NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
-    {
-        if (connection is null)
-        {
-            throw new ArgumentNullException(nameof(connection));
-        }
-
-        var jobIds = new HashSet<long>();
-        try
-        {
-            using var command = new NpgsqlCommand("SELECT job_id FROM timescaledb_information.jobs", connection) { CommandTimeout = JobCatalogReadTimeoutSeconds };
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                jobIds.Add(Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture));
-            }
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            logger?.LogDebug("Dropped-job check: could not read the job list: {Message}", ex.Message);
-            return null;
-        }
-
-        return jobIds;
-    }
-
-    /// <summary>
     /// The projection, join and filters shared by <see cref="HeaviestRefreshRuntimeSql"/> and
     /// <see cref="OtherHourlyRefreshRuntimesSql"/>. A wrong join reads back empty, not wrong (#3182). It ends inside the
     /// <c>WHERE</c> so a caller appends its own <c>AND</c>.

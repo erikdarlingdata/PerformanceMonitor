@@ -324,57 +324,6 @@ WHERE NOT EXISTS
         return keys;
     }
 
-    /// <summary>
-    /// <see cref="IAlertHistoryStore.GetOpenAlertKeysAsync"/> over the <c>server_id</c> 0 bucket (#14333). A key is open when no
-    /// resolution row is as new as its newest fire row.
-    /// </summary>
-    public async Task<System.Collections.Generic.IReadOnlyList<string>> GetOpenAlertKeysAsync(
-        string alertKeyPrefix, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
-        DateTime untilUtc)
-    {
-        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
-        using var command = new NpgsqlCommand(@"
-SELECT fires.alert_key
-FROM
-(
-    SELECT alert_key, max(alert_time) AS fired_at
-    FROM config_alert_log
-    WHERE server_id = 0
-    AND   metric_name = $1
-    AND   alert_time < $2
-    AND   starts_with(alert_key, $3)"
-            + AlertHistoryEscalationSeed.KeepUnlessEveryChannelFailedFilter
-            + AlertHistoryEscalationSeed.ExcludeDigestFilter + @"
-    GROUP BY alert_key
-) AS fires
-WHERE NOT EXISTS
-(
-    SELECT 1
-    FROM config_alert_log AS cleared
-    WHERE cleared.server_id = 0
-    AND   cleared.metric_name = ANY($4)
-    AND   cleared.alert_key = fires.alert_key
-    AND   cleared.alert_time >= fires.fired_at
-)", connection) { CommandTimeout = _commandTimeoutSeconds };
-        command.Parameters.AddWithValue(metricName);
-        command.Parameters.Add(new NpgsqlParameter
-        {
-            NpgsqlDbType = NpgsqlDbType.Timestamp,
-            Value = DateTime.SpecifyKind(AlertHistoryEscalationSeed.TruncateToMicroseconds(untilUtc), DateTimeKind.Unspecified),
-        });
-        command.Parameters.AddWithValue(alertKeyPrefix);
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = System.Linq.Enumerable.ToArray(resolutionMetricNames) });
-
-        var keys = new System.Collections.Generic.List<string>();
-        await using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
-        {
-            keys.Add(reader.GetString(0));
-        }
-
-        return keys;
-    }
-
     private async Task<AlertHistoryStanding> ReadStandingAsync(
         int? sidValue, string? alertKey, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
         DateTime? sinceUtc, DateTime? untilUtc, bool countMuted)
