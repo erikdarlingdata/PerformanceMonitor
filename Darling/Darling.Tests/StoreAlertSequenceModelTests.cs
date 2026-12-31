@@ -63,12 +63,13 @@ public sealed class StoreAlertSequenceModelTests
     }
 
     /// <summary>Store Disk Pressure: one alert at the start, another when free space fell a whole point more and the cooldown passed,
-    /// one clear. Not in the docs: the cooldown also spaces two incidents, so a short second one can end untold.</summary>
+    /// one clear. Not in the docs: the cooldown also spaces two incidents, so a short second one can end untold. A restart keeps the
+    /// cooldown only while the incident still stands.</summary>
     private sealed class DiskModel(TimeSpan cooldown)
     {
         private readonly Backoff _backoff = new(cooldown);
         private DateTime _next;
-        private bool _open, _told;
+        private bool _open, _told, _restarted;
         private (DateTime At, int Percent)? _reported;
 
         public string? Check(World w)
@@ -77,10 +78,13 @@ public sealed class StoreAlertSequenceModelTests
             {
                 var ended = !_open ? null : _told ? "clear" : UntoldClear;
                 (_open, _told, _reported) = (false, false, null);
+                _next = _restarted ? default : _next;
+                _restarted = false;
                 return ended;
             }
 
             _open = true;
+            _restarted = false;
             if (w.Now < _next || (_reported is { } last && w.Percent > last.Percent - 1))
             {
                 return null;
@@ -102,6 +106,7 @@ public sealed class StoreAlertSequenceModelTests
         public void Restart()
         {
             _backoff.Reset();
+            _restarted = true;
             _open = _reported is not null;
             _next = _reported?.At + cooldown ?? default;
         }
