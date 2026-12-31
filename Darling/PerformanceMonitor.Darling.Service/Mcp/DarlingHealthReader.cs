@@ -641,11 +641,29 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND collection
             }
         }
 
+        /* #14310: a read with an explicit end is not cached, and the warmer (skipOpenDayTail) drops the rows. */
+        async Task<List<DailySummaryReadRow>> ReadMonthWithLiveAlertsAsync()
+        {
+            var rows = await ReadMonthAsync();
+            if (!asOfNow || skipOpenDayTail || fromDate >= toDate)
+            {
+                return rows;
+            }
+
+            return DailySummaryAlertCounts.LayOver(
+                rows,
+                await DailySummaryAlertCounts.ReadAsync(postgres, serverId, fromDate, toDate, McpCommandDeadlines.ReadSeconds, cancellationToken),
+                day: row => row.SummaryDate,
+                hasOtherEvidence: row => DailySummaryAlertCounts.HasOtherEvidence(row.CollectionRuns, row.SignalSourcesPresent, row.UniqueQueries, row.BlockingEvents),
+                withCount: (row, count) => row with { AlertCount = count },
+                alertOnlyDay: (day, count) => new DailySummaryReadRow(day, 0m, "", 0, 0, 0, 0, 0, 0, 0, count, 0, HasData: true));
+        }
+
         /* #13018: judged on every read and never cached. The warmer (skipOpenDayTail) drops the rows, so it does not ask. */
         var reference = referenceUtc ?? DateTime.UtcNow;
         var daysToJudge = skipOpenDayTail ? [] : CardWatchReader.DaysToJudge(fromDate, toDate, horizon, reference);
         var (rawResults, watches) = await CardWatchReader.JudgeBesideAsync(
-            ReadMonthAsync,
+            ReadMonthWithLiveAlertsAsync,
             ct => CardWatchReader.JudgeDaysAsync(
                 postgres, serverId, daysToJudge, reference, McpCommandDeadlines.ReadSeconds,
                 onFailure: ex => logger?.LogWarning(ex, "Daily summary for server {ServerId}: which part of each day was watched could not be read", serverId),
