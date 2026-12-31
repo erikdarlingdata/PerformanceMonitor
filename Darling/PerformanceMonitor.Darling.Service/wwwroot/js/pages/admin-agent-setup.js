@@ -59,7 +59,7 @@ export const SLACK_BOT_SETUP_TEXT = [
   "After reinstalling the app with new scopes, check that alert webhooks still post.",
   "With data detail Full, the default, everyone in the channel can read literals such as names and values.",
   "Use one Slack app per store. Two stores listening on one app lose each other's events. On a shared app, set the app-level token on one store only.",
-  "The app-level token turns on buttons and mentions. Save it only here or in the desktop Settings window, never through an agent or MCP, where it stays in the transcript. Setup: docs/darling/slack-bot.md.",
+  "The app-level token turns on buttons and mentions. Save it only here or in the desktop Settings window, never through an agent or MCP, where it stays in the transcript. Setup: https://docs.erikdarling.com/darling/slack-bot/.",
 ];
 
 export const routesListOnly = (managed, adminWritesOff) => adminListOnlyNote(managed, "routes are listed only", "To add, edit or delete a route", adminWritesOff);

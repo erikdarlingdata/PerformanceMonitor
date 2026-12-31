@@ -9,7 +9,7 @@
 /* #12817: the body of the PostgreSQL log page, drawn from get_pg_log_summary and get_pg_log_events. It takes its reads and colors
    through `deps`, so it draws without the chart module. Log text reaches the page as text only. */
 
-import { el, mount, errorStrip, emptyStrip, replyStrip, claimBlockedBy, claimStrip, noticeStrip, loadingStrip, windowFloorStrip, fmtInt, fmtMs, fmtBytes, localTime, axisTime, parseUtc } from "../util.js";
+import { el, mount, namedWhenScrolling, errorStrip, emptyStrip, replyStrip, claimBlockedBy, claimStrip, noticeStrip, loadingStrip, windowFloorStrip, fmtInt, fmtMs, fmtBytes, localTime, axisTime, parseUtc } from "../util.js";
 import { PG_LOG_FILTERS, NO_CLIENT, pgLogsHref, pgLogsReadParams } from "./pg-logs-link.js";
 import { logFamilyWord } from "../pg-grid-text.js";
 
@@ -173,17 +173,18 @@ function listSpecs(d, route) {
   ];
 }
 
-function table(columns, rows) {
-  return el("div", { class: "table-wrap" }, [
+function table(name, columns, rows) {
+  const wrap = el("div", { class: "table-wrap" }, [
     el("table", { class: "data" }, [
       el("thead", {}, [el("tr", {}, columns.map((c) => el("th", { class: c.num ? "num" : null, text: c.label })))]),
       el("tbody", {}, rows.map((row) => el("tr", {}, columns.map((c) => {
         /* A count of zero errors is not drawn in the error color. */
         const isError = c.error ? c.error(row) : false;
-        return el("td", { class: [c.wrap && "wrap", c.num && "num", isError && "error-text"].filter(Boolean).join(" ") || null, style: isError ? "color:var(--error, #e5534b)" : null }, [c.cell(row)]);
+        return el("td", { class: [c.wrap && "wrap", c.num && "num", isError && "error-text"].filter(Boolean).join(" ") || null }, [c.cell(row)]);
       })))),
     ]),
   ]);
+  return namedWhenScrolling(wrap, name);
 }
 
 /** The strip that says when the log was last read, when that is too long before the end of the range. */
@@ -200,7 +201,7 @@ export function buildLists(d, route) {
       return el("section", { class: "card", "data-part": s.key, style: s.wide ? "grid-column:1/-1" : null }, [
         el("h3", { class: "section-title", text: s.title }),
         extra > 0 ? el("div", { class: "muted", text: rows.length + " of " + (rows.length + extra) }) : null,
-        table(s.columns, rows),
+        table(s.title, s.columns, rows),
       ]);
     });
   const av = d.autovacuum || {};
@@ -268,7 +269,7 @@ export function buildEvents(res, route) {
     windowFloorStrip(d, { viz: "table" }),
     lastReadStrip(d),
     /* Detail and Context show only when a line has one. */
-    table(EVENT_COLUMNS.filter((c) => !c.key || rows.some((r) => r[c.key])), rows),
+    table("Events", EVENT_COLUMNS.filter((c) => !c.key || rows.some((r) => r[c.key])), rows),
   ]);
 }
 

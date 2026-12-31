@@ -8,6 +8,7 @@
 
 using System;
 using System.Globalization;
+using System.Linq;
 
 namespace PerformanceMonitor.Common
 {
@@ -22,6 +23,24 @@ namespace PerformanceMonitor.Common
     /// </summary>
     public static class AlertMetricClassifier
     {
+        private const string ExternalPrefix = "External:";
+        private const string ExternalResolvedEnding = " Resolved";
+        private const string ExternalDeliveredAgain = "External Alerts Delivered Again";
+        private const string InstanceRestarted = "Instance Restarted";
+
+        private static readonly string[] s_resolutionWords =
+            ["Cleared", "Resolved", "Restored", "Resumed", "Restarted", "Recovered", "Reconnected", "Renewed"];
+
+        /// <summary>
+        /// <see cref="IsResolution"/> negated, as a predicate over <paramref name="column"/> (a NOT NULL text column) that PostgreSQL
+        /// and DuckDB both run. A rule added to one is added to the other.
+        /// </summary>
+        public static string NotResolutionSql(string column) =>
+            $"(CASE WHEN {column} LIKE '{ExternalPrefix}%' THEN {column} NOT LIKE '%{ExternalResolvedEnding}'"
+            + $" WHEN {column} = '{ExternalDeliveredAgain}' THEN FALSE"
+            + $" WHEN {column} = '{InstanceRestarted}' THEN TRUE"
+            + $" ELSE {string.Join(" AND ", s_resolutionWords.Select(word => $"{column} NOT LIKE '%{word}%'"))} END)";
+
         /// <summary>
         /// Whether the metric name is a resolution notice, by its suffix (Cleared, Resolved, Restored, Resumed, Restarted,
         /// Recovered, Reconnected, Renewed, #1225). No actionable metric name contains any of these words.
@@ -35,26 +54,19 @@ namespace PerformanceMonitor.Common
                service's own spelling, so a fire for a key like "backup_resolved" must not read as a resolution.
                Only the row Darling writes when a clear arrives, "<name> Resolved", is one. The self-alert pair's
                recovery, "External Alerts Delivered Again", has none of the words below and is named here. */
-            if (metricName.StartsWith("External:", StringComparison.Ordinal))
-                return metricName.EndsWith(" Resolved", StringComparison.Ordinal);
+            if (metricName.StartsWith(ExternalPrefix, StringComparison.Ordinal))
+                return metricName.EndsWith(ExternalResolvedEnding, StringComparison.Ordinal);
 
-            if (string.Equals(metricName, "External Alerts Delivered Again", StringComparison.Ordinal))
+            if (string.Equals(metricName, ExternalDeliveredAgain, StringComparison.Ordinal))
                 return true;
 
             /* #9583 (the alert is #8884): "Instance Restarted" is a Warning fire, an event that says the instance restarted. The word
                "Restarted" below is there for "Agent Restarted", the recovery that follows "Agent Not Running". Named here, as the
                exact name above is, so the fire is styled, counted and badged as the warning it fires at. */
-            if (string.Equals(metricName, "Instance Restarted", StringComparison.Ordinal))
+            if (string.Equals(metricName, InstanceRestarted, StringComparison.Ordinal))
                 return false;
 
-            return metricName.Contains("Cleared", StringComparison.Ordinal)
-                || metricName.Contains("Resolved", StringComparison.Ordinal)
-                || metricName.Contains("Restored", StringComparison.Ordinal)
-                || metricName.Contains("Resumed", StringComparison.Ordinal)
-                || metricName.Contains("Restarted", StringComparison.Ordinal)
-                || metricName.Contains("Recovered", StringComparison.Ordinal)
-                || metricName.Contains("Reconnected", StringComparison.Ordinal)
-                || metricName.Contains("Renewed", StringComparison.Ordinal);
+            return s_resolutionWords.Any(word => metricName.Contains(word, StringComparison.Ordinal));
         }
 
         /// <summary>
@@ -219,7 +231,7 @@ namespace PerformanceMonitor.Common
                family joins here under the 0-gate below: a stored 0 reads as no value, any other number is the submitted
                measurement. The cost is a submitted value of exactly 0, which also reads as a dash. The literal is the
                prefix's twin: Common cannot see Notifications, and a Darling.Tests pin holds the two equal. */
-            if (metricName.StartsWith("External:", StringComparison.Ordinal))
+            if (metricName.StartsWith(ExternalPrefix, StringComparison.Ordinal))
                 return true;
 
             return metricName switch

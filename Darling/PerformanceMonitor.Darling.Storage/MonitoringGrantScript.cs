@@ -377,7 +377,7 @@ public static class MonitoringGrantScript
                     @"On the service's machine, run PerformanceMonitor.Darling.Service.exe --grant-script --host <host> to print this script with the real account.",
                     @"  NT SERVICE\PerformanceMonitor Darling   the default; a SQL Server on the same machine as the service",
                     @"  DOMAIN\MACHINE$   the machine account of the service's machine; a SQL Server on another machine",
-                    @"  DOMAIN\account or DOMAIN\gmsa$   when the service's Log On account was changed (see Darling/README.md)",
+                    $@"  DOMAIN\account or DOMAIN\gmsa$   when the service's Log On account was changed (see {DocsSite.DarlingInstall})",
                 },
                 IsPlaceholder: true);
         }
@@ -387,7 +387,7 @@ public static class MonitoringGrantScript
             @"Other accounts, if the service is configured differently:",
             $@"  NT SERVICE\PerformanceMonitor Darling   the default; a SQL Server on the same machine as the service",
             $@"  {machineAccount}   the machine account; a SQL Server on another machine (check the domain name)",
-            @"  DOMAIN\account or DOMAIN\gmsa$   when the service's Log On account was changed (see Darling/README.md)",
+            $@"  DOMAIN\account or DOMAIN\gmsa$   when the service's Log On account was changed (see {DocsSite.DarlingInstall})",
         };
 
         return local

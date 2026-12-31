@@ -594,6 +594,15 @@ OPTION(RECOMPILE);";
     /// </summary>
     public const string ErrorLogGrantStatement = "VIEW SERVER STATE";
 
+    /* What the login is told to add, from the error of the current log. sp_readerrorlog calls xp_readerrorlog, so a 229 can be about
+       either one: the object name in the message is the same in every language. 15003 is the role check of the procedure. */
+    private static string ErrorLogGrantFor(int? number, string? message) => number switch
+    {
+        229 => "EXECUTE ON sys." + (message?.Contains("xp_readerrorlog", StringComparison.OrdinalIgnoreCase) == true ? "xp_readerrorlog" : "sp_readerrorlog"),
+        15003 => "securityadmin membership or " + ErrorLogGrantStatement,
+        _ => ErrorLogGrantStatement,
+    };
+
     /* The numbers sp_readerrorlog raises when the caller may not read the log: 27219 observed live on 2019 and 2022 for a login without
        the grant; 15003 (the old "only members of ..." text), 229 (EXECUTE denied) and 300 (VIEW SERVER STATE denied) are the other
        permission errors a read of the log or a server DMV raises. Anything else is a failure, not a refusal. */
@@ -902,8 +911,7 @@ OPTION(RECOMPILE);";
             StageMarkers(context, Overwrite, markers, attempts, skipped);
         }
 
-        var (logState, message) = ErrorLogOutcome(status, plan);
-        var grant = logState == ErrorLogRefused ? ErrorLogGrantStatement : null;
+        var (logState, message, grant) = ErrorLogOutcome(status, plan);
         var skippedText = skipped.Count > 0 ? DatabaseProtectionErrorLogState.FormatDates(skipped) : null;
         var backfillComplete = BackfillCompleteFor(plan, markers);
         for (var i = 0; i < rows.Count; i++)
@@ -933,19 +941,24 @@ OPTION(RECOMPILE);";
     }
 
     /* The state of the current log decides the row's state: it is the log every cycle reads, and an archive that fails is only a note. */
-    private static (string State, string? Message) ErrorLogOutcome(
+    private static (string State, string? Message, string? Grant) ErrorLogOutcome(
         Dictionary<int, (bool Ok, int? ErrorNumber, string? Message)> status, DatabaseProtectionErrorLogState.ErrorLogPlan plan)
     {
         if (!status.TryGetValue(0, out var current))
         {
-            return (ErrorLogFailed, ErrorLogDidNotComplete);
+            return (ErrorLogFailed, ErrorLogDidNotComplete, null);
         }
 
         if (!current.Ok)
         {
-            return IsPermissionError(current.ErrorNumber)
-                ? (ErrorLogRefused, "The login may not read the SQL Server error log. Grant " + ErrorLogGrantStatement + " to the monitoring login.")
-                : (ErrorLogFailed, "The current error log could not be read: " + (current.Message ?? "unknown error") + ".");
+            if (!IsPermissionError(current.ErrorNumber))
+            {
+                return (ErrorLogFailed, "The current error log could not be read: " + (current.Message ?? "unknown error") + ".", null);
+            }
+
+            var grant = ErrorLogGrantFor(current.ErrorNumber, current.Message);
+            return (ErrorLogRefused, "The login may not read the SQL Server error log. Grant " + grant + " to the monitoring login"
+                + (current.ErrorNumber == 229 ? ", in the master database." : "."), grant);
         }
 
         /* #8865: a list refused for want of a grant is the documented current-log-only fallback and says nothing; one that failed for
@@ -954,13 +967,13 @@ OPTION(RECOMPILE);";
         {
             return (ErrorLogRead, plan.EnumerateError is { } number
                 ? string.Create(CultureInfo.InvariantCulture, $"The list of older error logs could not be read (error {number}); only the current log was read, and the older ones are read once the list works.")
-                : "The list of older error logs could not be read; only the current log was read, and the older ones are read once the list works.");
+                : "The list of older error logs could not be read; only the current log was read, and the older ones are read once the list works.", null);
         }
 
         var failedArchives = plan.Read.Count(a => a.Archive > 0 && !(status.TryGetValue(a.Archive, out var s) && s.Ok));
         return failedArchives > 0
-            ? (ErrorLogRead, string.Create(CultureInfo.InvariantCulture, $"{failedArchives} older error log(s) could not be read; they are retried in the next cycle."))
-            : (ErrorLogRead, null);
+            ? (ErrorLogRead, string.Create(CultureInfo.InvariantCulture, $"{failedArchives} older error log(s) could not be read; they are retried in the next cycle."), null)
+            : (ErrorLogRead, null, null);
     }
 
     /* #8865: a list that was refused or failed says nothing about which archives exist, so the markers, attempts and skips stay as they

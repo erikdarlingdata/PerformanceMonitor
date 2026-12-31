@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service;
@@ -189,7 +190,7 @@ public static class DarlingSecretSource
         return path.StartsWith(ComposeSecretsMount, StringComparison.Ordinal)
             ? lead + facts + "If this install ran as root before, run these once on the host, in the compose folder: "
                 + $"{ComposeSecretsModeFix}, then {DarlingManagedRoles.ComposeVolumeOwnershipCommand(euid)}; "
-                + "then restart the service (docker compose restart darling). See Container user in docs/darling/security.md."
+                + $"then restart the service (docker compose restart darling). See Container user in {DocsSite.DarlingSecurity}."
             : lead + facts + $"Give that user read access to '{path}', then restart the service.";
     }
 

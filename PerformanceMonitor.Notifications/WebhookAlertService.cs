@@ -303,7 +303,7 @@ public partial class WebhookAlertService
                correct one. #3297's null-when-redundant behaviour is unchanged. #3430's roster rides through
                the same call for the same reason, and because that function owns the delivery-scoped copy. */
             var render = IncidentDeliveryFilter.ForDelivery(
-                context, detailText, decision.DeliverableDedupKeys, budget.Roster);
+                context, detailText, decision.DeliverableDedupKeys, budget.Roster, budget.OwnRoster);
             var renderContext = render.Context;
             var prose = render.Prose;
             /* #10433: the headline a card that held incidents back reads over the sessions it kept, on all four channels. */
@@ -350,6 +350,9 @@ public partial class WebhookAlertService
                generic, PagerDuty. A post can wait on its destination's pacing or on the hold an HTTP 429 left, and one
                channel's wait must not delay another's page for the same firing. The per-channel health tallies are
                concurrent-safe, the pacing tables take one lock, and Record runs on this thread only once every post is in. */
+            var teamsShown = new DetailsShown();
+            var slackShown = new DetailsShown();
+            var pagerDutyShown = new DetailsShown();
             Task<string?>? teamsSend = null;
             Task<string?>? slackSend = null;
             Task<string?>? genericSend = null;
@@ -358,13 +361,13 @@ public partial class WebhookAlertService
             if (route.Teams.Destination is { } teamsUrl)
             {
                 attempted = true;
-                teamsSend = TrySendTeamsAlertAsync(delivery, teamsUrl, metricName, serverName, deliveredCurrentValue, thresholdValue, renderContext, triageUrl, prose, nowUtc, displayName, postSpacing: spacing, cancellationToken: cancellationToken);
+                teamsSend = TrySendTeamsAlertAsync(delivery, teamsUrl, metricName, serverName, deliveredCurrentValue, thresholdValue, renderContext, triageUrl, prose, nowUtc, displayName, postSpacing: spacing, detailsShown: teamsShown, cancellationToken: cancellationToken);
             }
 
             if (route.Slack.Destination is { } slackUrl)
             {
                 attempted = true;
-                slackSend = TrySendSlackAlertAsync(delivery, slackUrl, metricName, serverName, deliveredCurrentValue, thresholdValue, renderContext, triageUrl, prose, nowUtc, displayName, postSpacing: spacing, cancellationToken: cancellationToken);
+                slackSend = TrySendSlackAlertAsync(delivery, slackUrl, metricName, serverName, deliveredCurrentValue, thresholdValue, renderContext, triageUrl, prose, nowUtc, displayName, postSpacing: spacing, detailsShown: slackShown, cancellationToken: cancellationToken);
             }
 
             if (route.Generic.Destination is { } genericUrl)
@@ -388,7 +391,7 @@ public partial class WebhookAlertService
                    value. The deliverer records it, so the resolve closes the incident this trigger opened even when the
                    filter dropped the alert's first incident. */
                 pagerDutyDedupKey = DerivePagerDutyDedupKey(serverId, metricName, renderContext, autoResolveFlag);
-                pagerDutySend = TrySendPagerDutyAlertAsync(delivery, autoResolveFlag, pagerDutyKey, metricName, serverName, deliveredCurrentValue, thresholdValue, serverId, renderContext, triageUrl, prose, nowUtc, displayName, dedupKeyOverride: pagerDutyDedupKey, cancellationToken: cancellationToken, postSpacing: spacing);
+                pagerDutySend = TrySendPagerDutyAlertAsync(delivery, autoResolveFlag, pagerDutyKey, metricName, serverName, deliveredCurrentValue, thresholdValue, serverId, renderContext, triageUrl, prose, nowUtc, displayName, dedupKeyOverride: pagerDutyDedupKey, detailsShown: pagerDutyShown, cancellationToken: cancellationToken, postSpacing: spacing);
             }
 
             var otherResolves = new List<Task<bool>>(otherResolveKeys.Count);
@@ -481,20 +484,24 @@ public partial class WebhookAlertService
 
                 /* #3430: settles only what this card's roster held, so a pair that folded while the posts were in flight is named by
                    the next carrier. #14179: a generic body template may leave the roster out, and Slack cuts a long list, so an entry
-                   that no delivered message showed is not named.
+                   that no delivered message showed is not named. A channel that left the whole list out to fit its limit showed none of it.
                    Logged at Information because it is the once-per-window aggregate. */
-                var list = budget.RosterList;
-                var listShown = channelOutcomes.Where(static o => o.Value == AlertChannelOutcome.Delivered).Select(o => o.Key switch
-                {
-                    NotificationRouter.SlackChannel => SlackFieldValueShown(RepeatDeliveryBudget.RosterListFactName, list),
-                    NotificationRouter.GenericChannel when !TemplateShowsDetails(delivery.GenericWebhookBodyTemplate) => 0,
-                    _ => list.Length
-                }).DefaultIfEmpty(0).Max();
-                _repeatBudget.Commit(budget, listShown);
-                if (listShown > 0)
+                int Shown(AlertDetailItem? section, string factName, string list) =>
+                    channelOutcomes.Where(static o => o.Value == AlertChannelOutcome.Delivered).Select(o => o.Key switch
+                    {
+                        NotificationRouter.TeamsChannel when !teamsShown.Includes(renderContext, section) => 0,
+                        NotificationRouter.SlackChannel => slackShown.Includes(renderContext, section) ? SlackFieldValueShown(factName, list) : 0,
+                        NotificationRouter.PagerDutyChannel when !pagerDutyShown.Includes(renderContext, section) => 0,
+                        NotificationRouter.GenericChannel when !TemplateShowsDetails(delivery.GenericWebhookBodyTemplate) => 0,
+                        _ => list.Length
+                    }).DefaultIfEmpty(0).Max();
+                var listShown = Shown(budget.Roster, RepeatDeliveryBudget.RosterListFactName, budget.RosterList);
+                var ownListShown = Shown(budget.OwnRoster, RepeatDeliveryBudget.OwnRosterListFactName, budget.OwnRosterList);
+                _repeatBudget.Commit(budget, listShown, ownListShown);
+                if (listShown > 0 || ownListShown > 0)
                 {
                     _logger.LogInformation(
-                        "Webhook post for {Metric} on {Server} carried {Entries} already-reported incident(s) from other servers",
+                        "Webhook post for {Metric} on {Server} carried {Entries} folded incident(s) from this and other servers",
                         metricName, serverName, budget.RosterEntryCount);
                 }
             }
@@ -753,7 +760,7 @@ public readonly record struct WebhookFanoutResult(
     /// <summary>A cooldown window was still open, so nothing was attempted.</summary>
     public static WebhookFanoutResult Throttled { get; } = new(AlertChannelOutcome.Throttled, null);
 
-    /// <summary>The metric's per-fleet repeat budget folded this delivery onto another server's.</summary>
+    /// <summary>The metric's per-fleet repeat budget folded this delivery onto a later one for the metric.</summary>
     public static WebhookFanoutResult Folded { get; } = new(AlertChannelOutcome.Folded, null);
 
     /// <summary>Delivered on at least one channel.</summary>

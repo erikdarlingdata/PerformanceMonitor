@@ -42,13 +42,14 @@ public partial class WebhookAlertService
         DateTime nowUtc,
         string? displayName = null,
         TimeSpan postSpacing = default,
+        DetailsShown? detailsShown = null,
         CancellationToken cancellationToken = default)
     {
         var entries = EntriesNaming(settings, NotificationRouter.TeamsChannel, webhookUrl);
         try
         {
             var payload = BuildTeamsPayload(metricName, serverName, currentValue, thresholdValue, _branding, context: context, triageUrl: triageUrl,
-                detailText: detailText, displayName: displayName, nowUtc: nowUtc);
+                detailText: detailText, displayName: displayName, nowUtc: nowUtc, detailsShown: detailsShown);
             var error = await PostPacedAsync(
                 NotificationRouter.TeamsChannel, webhookUrl, webhookUrl, payload, settings.TeamsProxyAddress, headers: null, signing: null, postSpacing, cancellationToken);
 
@@ -405,7 +406,8 @@ public partial class WebhookAlertService
         string? triageUrl = null,
         string? detailText = null,
         string? displayName = null,
-        DateTime? nowUtc = null)
+        DateTime? nowUtc = null,
+        DetailsShown? detailsShown = null)
     {
         /* One instant for every build below, so a card rebuilt to fit carries the same stamps. */
         var utcNow = nowUtc ?? DateTime.UtcNow;
@@ -416,6 +418,7 @@ public partial class WebhookAlertService
         var whole = Build(detailCount);
         if (detailCount == 0 || Encoding.UTF8.GetByteCount(whole) <= TeamsPayloadFitBytes)
         {
+            detailsShown?.Set(detailCount);
             return whole;
         }
 
@@ -436,6 +439,7 @@ public partial class WebhookAlertService
             }
         }
 
+        detailsShown?.Set(low);
         return fitted;
     }
 

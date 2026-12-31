@@ -85,7 +85,7 @@ public sealed class RingBufferLossNoteTests
         Assert.Contains("long-query session is recreated with the setting once, after its next read", text);
         Assert.Contains("only in the databases its sessions are created in", text);
         Assert.Contains("--drop-xe-sessions", text);
-        Assert.Contains("lite-extended-events.md", text);
+        Assert.Contains("https://docs.erikdarling.com/lite-extended-events/", text);
         Assert.Contains("the next ensure recreates it with the setting", text);
         Assert.Contains("another install", text);
 

@@ -117,6 +117,14 @@ try {
     // A day: its detail comes from get_daily_summary and names the reasons and the drills.
     click(root.every((n) => n.getAttribute("data-day") === "2026-10-03")[0]);
     await settle();
+    const days = root.every((n) => n.getAttribute("data-day"));
+    out.spoken = {
+      pressed: days.filter((n) => n.getAttribute("aria-pressed") !== null).length,
+      selected: days.filter((n) => n.getAttribute("aria-selected") === "true").map((n) => n.getAttribute("data-day")),
+      hidesText: root.every((n) => n.tag === "button" && /[a-z0-9]/i.test(n.textContent) && n.getAttribute("aria-label"))
+        .filter((n) => !(n.children.length ? n.children.map((c) => c.textContent) : [n.textContent]).every((t) => n.getAttribute("aria-label").toLowerCase().includes(t.toLowerCase())))
+        .map((n) => n.textContent),
+    };
     out.detail = { reasons: root.every((n) => n.tag === "li").map((n) => n.textContent), drills: root.every((n) => n.className === "daycal-btn" && /^View /.test(n.textContent)).map((n) => n.textContent), read: reads[reads.length - 1] };
     const viewDeadlocks = named("View Deadlocks");
     click(viewDeadlocks);

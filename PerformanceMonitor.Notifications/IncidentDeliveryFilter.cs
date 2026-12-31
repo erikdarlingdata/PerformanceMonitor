@@ -62,17 +62,20 @@ public static class IncidentDeliveryFilter
     /// #3430's roster item (<see cref="RepeatDeliveryBudget.Decision.Roster"/>) or null. Appended here, not by callers, so
     /// it never reaches the <c>config_alert_log</c> row. Goes last, on every path with a context.
     /// </param>
+    /// <param name="ownRoster">The item for the card's own server (<see cref="RepeatDeliveryBudget.Decision.OwnRoster"/>) or null, placed
+    /// before the other servers.</param>
     public static Render ForDelivery(
         AlertContext? context,
         string? detailText,
         IReadOnlyList<string>? deliverableDedupKeys,
-        AlertDetailItem? aggregateRoster = null)
+        AlertDetailItem? aggregateRoster = null,
+        AlertDetailItem? ownRoster = null)
     {
         var prose = AlertDetailText.ProseForDelivery(detailText, context);
 
         if (context is null || deliverableDedupKeys is null || context.Incidents is not { Count: > 0 } incidents)
         {
-            return new Render(WithRoster(context, aggregateRoster), prose, 0);
+            return new Render(WithRoster(context, aggregateRoster, ownRoster), prose, 0);
         }
 
         var deliverable = new HashSet<string>(deliverableDedupKeys, StringComparer.Ordinal);
@@ -102,7 +105,7 @@ public static class IncidentDeliveryFilter
            than delivering an empty card. */
         if (suppressedKeys.Count == 0 || kept.Count == 0)
         {
-            return new Render(WithRoster(context, aggregateRoster), prose, 0);
+            return new Render(WithRoster(context, aggregateRoster, ownRoster), prose, 0);
         }
 
         var suppressedCount = incidents.Count - kept.Count;
@@ -128,6 +131,8 @@ public static class IncidentDeliveryFilter
             AgReplicaIdentity = context.AgReplicaIdentity,
             External = context.External,
             ValueUnit = context.ValueUnit,
+            WaitType = context.WaitType,
+            CollectorName = context.CollectorName,
             NewestSample = context.NewestSample,
             /* #5641: a tier escalation's cooldown bypass is about the firing, not one incident, so the filtered copy
                keeps it. The email and webhook sends read the flag off the context they are handed, which is this
@@ -168,10 +173,7 @@ public static class IncidentDeliveryFilter
             }
         });
 
-        if (aggregateRoster is not null)
-        {
-            rendered.Details.Add(aggregateRoster);
-        }
+        AddRosters(rendered, aggregateRoster, ownRoster);
 
         if (prose is not null &&
             string.Equals(
@@ -179,7 +181,7 @@ public static class IncidentDeliveryFilter
                 AlertDetailText.StripSampleAge(AlertDetailText.Flatten(rendered) ?? string.Empty),
                 StringComparison.Ordinal))
         {
-            return new Render(WithRoster(context, aggregateRoster), prose, 0);
+            return new Render(WithRoster(context, aggregateRoster, ownRoster), prose, 0);
         }
 
         /* #10433: a builder that counts per-fingerprint items in its headline says how that headline reads for the
@@ -205,14 +207,14 @@ public static class IncidentDeliveryFilter
     }
 
     /// <summary>
-    /// <paramref name="context"/> with <paramref name="roster"/> appended as a copy, or the input when there is none.
+    /// <paramref name="context"/> with the roster items appended as a copy, or the input when there is none.
     /// <para>A null context becomes roster-only (metric-level fan-out has no context). Members are enumerated because
     /// <see cref="AlertContext"/> has no copy ctor, and <see cref="AlertContext.AgReplicaIdentity"/> must ride along or
     /// the PagerDuty key re-keys per server. <c>Lite.Tests</c>' member-count pin catches a new member.</para>
     /// </summary>
-    private static AlertContext? WithRoster(AlertContext? context, AlertDetailItem? roster)
+    private static AlertContext? WithRoster(AlertContext? context, AlertDetailItem? roster, AlertDetailItem? ownRoster)
     {
-        if (roster is null)
+        if (roster is null && ownRoster is null)
         {
             return context;
         }
@@ -225,6 +227,8 @@ public static class IncidentDeliveryFilter
             AgReplicaIdentity = context?.AgReplicaIdentity,
             External = context?.External,
             ValueUnit = context?.ValueUnit,
+            WaitType = context?.WaitType,
+            CollectorName = context?.CollectorName,
             NewestSample = context?.NewestSample,
             /* #5641: the same cooldown bypass the filtered copy keeps (see ForDelivery's render copy). */
             EscalationBypassesCooldown = context?.EscalationBypassesCooldown ?? false,
@@ -236,8 +240,21 @@ public static class IncidentDeliveryFilter
             copy.Details.AddRange(context.Details);
         }
 
-        copy.Details.Add(roster);
+        AddRosters(copy, roster, ownRoster);
         return copy;
+    }
+
+    private static void AddRosters(AlertContext target, AlertDetailItem? roster, AlertDetailItem? ownRoster)
+    {
+        if (ownRoster is not null)
+        {
+            target.Details.Add(ownRoster);
+        }
+
+        if (roster is not null)
+        {
+            target.Details.Add(roster);
+        }
     }
 
     private static bool NamesAnyOf(AlertDetailItem item, HashSet<string> dedupKeys)
