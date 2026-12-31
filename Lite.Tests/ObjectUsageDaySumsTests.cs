@@ -164,7 +164,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     };
 
     /// <summary>A whole reply as text, every list in a canonical order: the reads' row order is the engine's, the rows are the answer.</summary>
-    private static string Canon<T>(T reply) => CanonNode(JsonSerializer.SerializeToNode(reply, typeof(T)));
+    internal static string Canon<T>(T reply) => CanonNode(JsonSerializer.SerializeToNode(reply, typeof(T)));
 
     /// <summary>Reads one window both ways, asserts the two replies are equal, and returns the plan the sums read took.</summary>
     private async Task<ObjectUsageDayPlan> AssertSameReplyAsync(LocalDataService service, string database, DateTime windowStart)

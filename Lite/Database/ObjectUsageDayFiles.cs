@@ -325,12 +325,63 @@ internal static class ObjectUsageDayFiles
             : 0;
     }
 
+    /// <summary>
+    /// Deletes the server's day files of each month in which a day names a text that no text file of the month holds: the next builds write it
+    /// again. Cancelled, it throws and deletes nothing. The caller holds no lock: the read has its own connection. Returns how many went.
+    /// </summary>
+    internal static int DeleteDaysOfMonthsMissingTexts(
+        string archivePath, int serverId, IEnumerable<DateOnly> months, ILogger? logger, CancellationToken cancellationToken)
+    {
+        /* The days are listed first: a day's texts are in place before the day, so the second listing has the texts of every day here. */
+        var days = ListServer(archivePath, serverId).Days.Values.Where(d => !d.IsMarker).ToLookup(d => MonthOf(d.Day), d => d.Path);
+        var texts = ListServer(archivePath, serverId).Texts.ToLookup(t => t.Month, t => t.Path);
+        var missing = new List<DateOnly>();
+        using (var connection = new DuckDBConnection("DataSource=:memory:"))
+        {
+            connection.Open();
+            Execute(connection, "SET threads = 1");
+            foreach (var month in months.Distinct().Where(m => days[m].Any()))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    using var command = connection.CreateCommand();
+                    command.CommandText = $@"
+SELECT count(*) FROM {RowsOf(days[month])} AS d
+WHERE d.has_text
+AND   NOT EXISTS (SELECT 1 FROM {TextsOf([.. texts[month]])} AS t WHERE t.text_hash = d.text_hash)";
+                    using var cancel = cancellationToken.Register(command.Cancel);
+                    if (Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture) > 0)
+                    {
+                        missing.Add(month);
+                    }
+                }
+                catch (DuckDBException ex)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    logger?.LogWarning(ex, "Could not check the object usage texts of {Month:yyyy-MM} for server {ServerId}", month, serverId);
+                }
+            }
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return missing.Sum(month => DeleteDaysOfMonth(archivePath, serverId, month, logger));
+    }
+
+    /// <summary>The relation over one or more files of one kind.</summary>
+    internal static string RowsOf(IEnumerable<string> paths) => $"read_parquet([{string.Join(", ", paths.Select(SqlPath))}])";
+
+    /// <summary>The relation over text files. With none it is empty and has the same columns.</summary>
+    internal static string TextsOf(IReadOnlyCollection<string> paths) => paths.Count == 0
+        ? "(SELECT CAST(NULL AS UBIGINT) AS text_hash, CAST(NULL AS VARCHAR) AS query_text WHERE false)"
+        : RowsOf(paths);
+
     private static string CopyTextsSql(string relation, int serverId, DateOnly day, List<string> heldPaths, string targetPath)
     {
         var held = heldPaths.Count == 0
             ? ""
             : $@"
-    AND   NOT EXISTS (SELECT 1 FROM read_parquet([{string.Join(", ", heldPaths.Select(SqlPath))}]) AS h WHERE h.text_hash = hash(r.query_text))";
+    AND   NOT EXISTS (SELECT 1 FROM {RowsOf(heldPaths)} AS h WHERE h.text_hash = hash(r.query_text))";
         return $@"
 COPY
 (

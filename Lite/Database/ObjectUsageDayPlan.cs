@@ -33,7 +33,7 @@ internal sealed class ObjectUsageDayPlan
     internal const int MaxRawRanges = 14;
 
     /// <summary>
-    /// The fingerprint of every day of a server's rows from $2 on (the window floor $2 less a day), in the form the catalog stores it, and
+    /// The fingerprint of every day of a server's rows from $2 on (the window floor $2 less a day), in the form a day file's name carries it, and
     /// how many rows of the day have no interval start.
     /// </summary>
     internal const string FingerprintSql = @"
@@ -41,7 +41,7 @@ SELECT
     CAST(COALESCE(interval_start_time_utc, collection_time) AS DATE) AS day,
     count(*) AS row_count,
     max(collection_id) AS max_collection_id,
-    sum(execution_count) AS exec_sum,
+    CAST(sum(execution_count) AS HUGEINT) AS exec_sum,
     min(collection_time) AS min_ct,
     max(collection_time) AS max_ct,
     count(*) FILTER (WHERE interval_start_time_utc IS NULL) AS null_starts
@@ -52,7 +52,7 @@ AND   collection_time >= $2 - INTERVAL '1 day'
 GROUP BY 1";
 
     /// <summary>The days of a window holding a row that shares the dedup key (the seven columns the reads group on) with a row that has no interval
-    /// start: its interval's other snapshots can sit on any day, so a summed day would count it twice. Run when <see cref="PlanSql"/> finds a
+    /// start: its interval's other snapshots can sit on any day, so a summed day would count it twice. Run when <see cref="FingerprintSql"/> finds a
     /// row with no start. $1 server_id, $2 the window start.</summary>
     internal const string TiedDaysSql = @"
 WITH starless AS
@@ -105,7 +105,7 @@ SELECT count(*) FROM
     LIMIT 1
 )";
 
-    /// <summary>Builds the plan of a window from the days <see cref="PlanSql"/> returned: (day, min_ct, max_ct, summed).</summary>
+    /// <summary>Builds the plan of a window from its days: (day, min_ct, max_ct, summed).</summary>
     internal static ObjectUsageDayPlan BuildPlan(IReadOnlyList<(DateTime Day, DateTime MinCt, DateTime MaxCt, bool Summed)> days)
     {
         var summed = days.Where(d => d.Summed).Select(d => DateOnly.FromDateTime(d.Day)).ToList();
