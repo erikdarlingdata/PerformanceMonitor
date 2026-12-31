@@ -172,18 +172,29 @@ public sealed class EveryWebGetRouteLiveTests
 
             var answers = new List<Answer>();
             var askedForASecond = new List<string>();
-            foreach (var address in routes.SelectMany(route => AddressesOf(route, seed)))
+            /* Some statements run only when no collector run is logged, others only when one is, so every address is called in both states. */
+            foreach (var runsLogged in new[] { false, true })
             {
-                answers.Add(await CallWithNeededParametersAsync(server, log, address, ct));
-                askedForASecond.AddRange(oneConnection.TakeFailures().Select(failure => address + ": " + failure));
+                if (runsLogged)
+                {
+                    await SeedCollectorRunsAsync(owner, SqlServerId, SqlServerName, CollectorTargetEngine.SqlServer, ct);
+                    await SeedCollectorRunsAsync(owner, PostgresServerId, PostgresServerName, CollectorTargetEngine.PostgreSql, ct);
+                }
+
+                foreach (var address in routes.SelectMany(route => AddressesOf(route, seed)))
+                {
+                    answers.Add(await CallWithNeededParametersAsync(server, log, address, ct));
+                    askedForASecond.AddRange(oneConnection.TakeFailures().Select(failure => address + ": " + failure));
+                }
             }
 
             Assert.True(askedForASecond.Count == 0,
                 $"{askedForASecond.Count} read(s) asked the store for a second connection while they held one:{Environment.NewLine}"
                 + string.Join(Environment.NewLine, askedForASecond));
 
-            var failures = answers.Where(answer => answer.Error is not null).ToList();
-            var refused = answers.Where(answer => answer.Status is >= 400 and < 500 && !answer.Address.StartsWith(TokensRoute, StringComparison.Ordinal)).ToList();
+            var failures = answers.Where(answer => answer.Error is not null).DistinctBy(answer => answer.Address).ToList();
+            var refused = answers.Where(answer => answer.Status is >= 400 and < 500 && !answer.Address.StartsWith(TokensRoute, StringComparison.Ordinal))
+                .DistinctBy(answer => answer.Address).ToList();
             Assert.True(failures.Count == 0 && refused.Count == 0,
                 $"{routes.Count} GET routes, {answers.Count} calls: {failures.Count} failed, {refused.Count} refused before the read ran.{Environment.NewLine}"
                 + string.Join(Environment.NewLine, failures.Select(f => $"FAILED {f.Status?.ToString(CultureInfo.InvariantCulture) ?? "no answer"} {f.Address}: {OneLine(f.Error!)}")
@@ -357,8 +368,6 @@ public sealed class EveryWebGetRouteLiveTests
                 v.usr, v.app, v.n, 0, 0, v.n, 1, 10, false
             FROM (VALUES (900001, true, NULL, NULL, NULL, NULL, 3), (900002, false, 'active', 'sales', 'app', 'web', 3)) AS v (id, total, state, db, usr, app, n)
             """, ct);
-        await SeedCollectorRunsAsync(owner, SqlServerId, SqlServerName, CollectorTargetEngine.SqlServer, ct);
-        await SeedCollectorRunsAsync(owner, PostgresServerId, PostgresServerName, CollectorTargetEngine.PostgreSql, ct);
         var tagId = await ScalarAsync(owner, "INSERT INTO config.query_tags (name) VALUES ('every-route') RETURNING id", ct);
 
         return new Seed(
@@ -373,7 +382,7 @@ public sealed class EveryWebGetRouteLiveTests
             await CommandAsync(owner, "analyze_now", ct));
     }
 
-    /// <summary>One good run of every collector of the engine: a read that first looks for a run stops there when it finds none.</summary>
+    /// <summary>One good run of every collector of the engine. The names come from the catalog, so a new collector is covered.</summary>
     private static async Task SeedCollectorRunsAsync(NpgsqlDataSource owner, int serverId, string serverName, CollectorTargetEngine engine, CancellationToken ct)
     {
         var collectors = CollectorCatalog.All.Where(c => c.TargetEngine == engine).Select(c => c.Name).Distinct(StringComparer.Ordinal).ToArray();
