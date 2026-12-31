@@ -2163,7 +2163,12 @@ WHERE c.is_enabled";
         {
             if (!report.IsBehind)
             {
-                SawStateClear(FleetGateMetric, FleetGateKey);
+                /* An alert the history could not be asked about may still be in its quiet hour, so only an answered read settles it. */
+                if (_endedEpisodeChecked.ContainsKey(StateRetryKey(FleetGateMetric, FleetGateKey)))
+                {
+                    SawStateClear(FleetGateMetric, FleetGateKey);
+                }
+
                 return;
             }
 

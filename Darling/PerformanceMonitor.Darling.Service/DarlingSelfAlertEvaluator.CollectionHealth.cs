@@ -734,8 +734,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
         }
         else if (SawStateClear(AgentDownMetric, key)
-            && await EpisodeEndedAsync(_activeAgentDown, key, AgentDownMetric, key, cancellationToken)
-            && !IsStaleSweep(serverId, sweepGeneration))
+            && await EpisodeEndedAsync(_activeAgentDown, key, AgentDownMetric, key, cancellationToken, (serverId, sweepGeneration)))
         {
             EndStateAlert(_lastAgentDownAlert, key, AgentDownMetric, key);
             await RecordResolutionAsync(new AlertResolution(
@@ -812,8 +811,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
         }
         else if (SawStateClear(AgentAlertSetupMetric, key)
-            && await EpisodeEndedAsync(_activeAgentAlertGaps, key, AgentAlertSetupMetric, key, cancellationToken)
-            && !IsStaleSweep(serverId, sweepGeneration))
+            && await EpisodeEndedAsync(_activeAgentAlertGaps, key, AgentAlertSetupMetric, key, cancellationToken, (serverId, sweepGeneration)))
         {
             EndStateAlert(_lastAgentAlertGapAlert, key, AgentAlertSetupMetric, key);
             await RecordResolutionAsync(new AlertResolution(
@@ -903,7 +901,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
         {
             waiting.UnionWith(items.Select(i => i.Database));
             _activeDatabaseProtection[stateKey] = waiting;
-            await SeedStandingStateAsync(_lastDatabaseProtectionAlert, stateKey, key, key, metric, cancellationToken);
+            if (await SeedStandingStateAsync(_lastDatabaseProtectionAlert, stateKey, key, key, metric, cancellationToken))
+            {
+                /* The history does not say which databases the open alert named, so it waits for every one this read did not judge. */
+                waiting.UnionWith(unread);
+            }
+
             var decision = DecideStateAlert(_lastDatabaseProtectionAlert, stateKey, metric, key, now, out var refire);
             if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
             {
@@ -946,10 +949,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
             _activeDatabaseProtection[stateKey] = waiting;
         }
         /* After a restart the names the open alert waits for are not in memory, so any database this read did not judge holds it open. */
-        else if (SawStateClear(metric, stateKey)
-            && (unread.Count == 0 || _activeDatabaseProtection.ContainsKey(stateKey))
-            && await EpisodeEndedAsync(_activeDatabaseProtection.TryRemove(stateKey, out _), key, metric, key, cancellationToken)
-            && !IsStaleSweep(serverId, sweepGeneration))
+        else if ((unread.Count == 0 || _activeDatabaseProtection.ContainsKey(stateKey))
+            && SawStateClear(metric, stateKey)
+            && await EpisodeEndedAsync(
+                _activeDatabaseProtection.TryRemove(stateKey, out _), key, metric, key, cancellationToken, (serverId, sweepGeneration)))
         {
             EndStateAlert(_lastDatabaseProtectionAlert, stateKey, metric, key);
             await RecordResolutionAsync(new AlertResolution(
@@ -1098,8 +1101,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             _activeIdentityCapacity[key] = waiting;
         }
         else if (SawStateClear(IdentityCapacityMetric, key)
-            && await EpisodeEndedAsync(_activeIdentityCapacity.TryRemove(key, out _), key, IdentityCapacityMetric, key, cancellationToken)
-            && !IsStaleSweep(serverId, sweepGeneration))
+            && await EpisodeEndedAsync(_activeIdentityCapacity.TryRemove(key, out _), key, IdentityCapacityMetric, key, cancellationToken, (serverId, sweepGeneration)))
         {
             EndStateAlert(_lastIdentityCapacityAlert, key, IdentityCapacityMetric, key);
             await RecordResolutionAsync(new AlertResolution(
@@ -1193,8 +1195,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         try
         {
             var endedWhileDown = online && decision != ConnectionAlertDecision.Restored
-                && await EpisodeEndedAsync(false, key, ServerUnreachableMetric, key, cancellationToken)
-                && !IsStaleSweep(serverId, generation);
+                && await EpisodeEndedAsync(false, key, ServerUnreachableMetric, key, cancellationToken, (serverId, generation));
             if (decision == ConnectionAlertDecision.Restored || endedWhileDown)
             {
                 /* Severity null → the shared AlertSeverity map renders "Server Restored" green/RESOLVED. */

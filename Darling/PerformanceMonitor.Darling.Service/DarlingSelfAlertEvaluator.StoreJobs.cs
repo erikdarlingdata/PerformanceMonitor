@@ -1801,6 +1801,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private bool IsStaleSweep(int serverId, int? sweepGeneration) =>
         sweepGeneration.HasValue && sweepGeneration.Value != GenerationOf(serverId);
 
+    private bool IsStaleSweep((int ServerId, int? Generation)? sweep) =>
+        sweep is { } s && IsStaleSweep(s.ServerId, s.Generation);
+
     /// <summary>
     /// A daily rollup behind its source (#8302): one Warning, repeated per <c>connection_refire_minutes</c> (#5493). Never
     /// re-arms, since the job is not stuck. Returns whether anything was sent.
@@ -2029,31 +2032,40 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
     /// <summary>
     /// #12628: true when a resolution row is owed on a clean reading: this process's standing alert, or on the first such
-    /// reading an open fire row left across a restart. A failed history read retries next pass.
+    /// reading an open fire row left across a restart. A failed history read retries next pass. A per-server alert passes its
+    /// <paramref name="sweep"/>: a stale one is owed nothing.
     /// </summary>
     private Task<bool> EpisodeEndedAsync(
-        ConcurrentDictionary<string, bool> active, string key, string metric, string historyKey, CancellationToken cancellationToken) =>
-        EpisodeEndedAsync(active.TryRemove(key, out var was) && was, key, metric, historyKey, cancellationToken);
+        ConcurrentDictionary<string, bool> active, string key, string metric, string historyKey, CancellationToken cancellationToken,
+        (int ServerId, int? Generation)? sweep = null) =>
+        EpisodeEndedAsync(active.TryRemove(key, out var was) && was, key, metric, historyKey, cancellationToken, sweep);
 
     /// <summary>The same answer for an alert whose standing state the caller took out of memory itself.</summary>
     private async Task<bool> EpisodeEndedAsync(
-        bool wasStanding, string key, string metric, string historyKey, CancellationToken cancellationToken)
+        bool wasStanding, string key, string metric, string historyKey, CancellationToken cancellationToken,
+        (int ServerId, int? Generation)? sweep = null)
     {
+        if (IsStaleSweep(sweep))
+        {
+            return false;
+        }
+
         if (wasStanding)
         {
             _endedEpisodeChecked[StateRetryKey(metric, key)] = true;
             return true;
         }
 
-        return await ReadFireLeftOpenAsync(key, metric, historyKey, cancellationToken) is not null;
+        return await ReadFireLeftOpenAsync(key, metric, historyKey, cancellationToken, sweep) is not null;
     }
 
     /// <summary>
     /// The fire row an earlier process left open, or null. Answers from the history once per start, then always null. A failed
-    /// read is null too, and the next call reads again.
+    /// read is null too, and so is one whose server was removed or disabled meanwhile: the next call reads again.
     /// </summary>
     private async Task<AlertHistoryFire?> ReadFireLeftOpenAsync(
-        string key, string metric, string historyKey, CancellationToken cancellationToken)
+        string key, string metric, string historyKey, CancellationToken cancellationToken,
+        (int ServerId, int? Generation)? sweep = null)
     {
         var doneKey = StateRetryKey(metric, key);
         if (_endedEpisodeChecked.ContainsKey(doneKey) || !StateAlertResolutionTitles.TryGetValue(metric, out var titles))
@@ -2067,6 +2079,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
             var rows = await (KeyedFleetMetrics.Contains(metric)
                 ? _historyStore.GetKeyedStandingAsync(historyKey, metric, titles, null, _serviceStartUtc)
                 : _historyStore.GetStandingAsync(historyKey, metric, titles, null, _serviceStartUtc));
+            if (IsStaleSweep(sweep))
+            {
+                return null;
+            }
+
             _endedEpisodeChecked[doneKey] = true;
             return rows.OpenFor(_ => true, null);
         }
