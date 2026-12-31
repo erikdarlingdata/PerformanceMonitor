@@ -260,6 +260,37 @@ public sealed class PgQueryPinnedReadsLiveTests
         });
     }
 
+    /// <summary>Each counter rises by its own amount, so a figure read from another counter's place is wrong.</summary>
+    [Fact]
+    public async Task KernelStats_EachFigureIsTheRiseOfItsOwnCounter()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var start = new DateTime(2026, 6, 20, 10, 0, 0, DateTimeKind.Utc);
+            var end = start.AddHours(1);
+            foreach (var (at, user, system, plan, read, write, minor, major) in new (DateTime, int, int, int, long, long, long, long)[]
+            {
+                (start.AddMinutes(10), 100, 20, 5, 1000, 2000, 40, 3),
+                (start.AddMinutes(40), 400, 90, 18, 9192, 6096, 640, 14),
+            })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO pg_kernel_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, exec_user_time_ms, exec_system_time_ms, plan_cpu_time_ms, exec_read_bytes, exec_write_bytes, minor_faults, major_faults, stats_since) "
+                    + "VALUES ($1, $2, $3, $4, 'app', $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, Heavy, user, system, plan, read, write, minor, major, DarlingMcpTestData.Naive(start.AddDays(-9)));
+            }
+
+            var row = Assert.Single((await DarlingPgKernelStatsReader.GetPgKernelStatsPageAsync(postgres, ServerId, start, end, 10, ct)).Rows);
+            Assert.False(row.CounterReset);
+            Assert.Equal(300.0, row.ExecUserTimeMs);
+            Assert.Equal(70.0, row.ExecSystemTimeMs);
+            Assert.Equal(370.0, row.TotalCpuMs);
+            Assert.Equal(8192L, row.ExecReadBytes);
+            Assert.Equal(4096L, row.ExecWriteBytes);
+            Assert.Equal(11L, row.MajorFaults);
+        });
+    }
+
     [Fact]
     public async Task PredicateStats_PinnedId_IsReturnedBelowTheLimit()
     {
