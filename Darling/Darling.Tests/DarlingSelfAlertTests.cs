@@ -8006,9 +8006,17 @@ VALUES ($1, $2, $3, $4, $5, 0, $6, NULL, 0, 0, 0)", connection);
         await e.ApplyCostRegressionsAsync(new[] { Regression() }, Ct);
         Assert.Single(h.Deliverer.Outcomes);
 
-        /* 3) no longer regressing -> exactly one resolution history row, nothing new to the deliverer. */
-        await e.ApplyCostRegressionsAsync(
-            System.Array.Empty<PerformanceMonitor.Darling.Service.Mcp.DarlingCollectorCostReader.CostRegression>(), Ct);
+        /* 3) not in the list, but nothing says that enough runs were read (#14256) -> still open. 60 ms added per run needs 250 runs. */
+        var none = System.Array.Empty<PerformanceMonitor.Darling.Service.Mcp.DarlingCollectorCostReader.CostRegression>();
+        DarlingSelfAlertEvaluator.CostClearEvidence Runs(long runs) =>
+            new(new HashSet<string>(), new Dictionary<string, long> { ["cost:7:query_store"] = runs });
+        await e.ApplyCostRegressionsAsync(none, Ct);
+        await e.ApplyCostRegressionsAsync(none, Ct, Runs(249));
+        Assert.Empty(h.History.Records);
+
+        /* 4) enough runs, no longer regressing -> exactly one resolution history row, nothing new to the deliverer. */
+        await e.ApplyCostRegressionsAsync(none, Ct, Runs(250));
+        await e.ApplyCostRegressionsAsync(none, Ct, Runs(250));
         var cleared = Assert.Single(h.History.Records);
         Assert.Equal("Cost Regression Cleared", cleared.MetricName);
         Assert.Single(h.Deliverer.Outcomes);

@@ -247,6 +247,33 @@ ORDER BY (sc.latest_ms_per_run - sc.baseline_ms_per_run) DESC";
         return rows;
     }
 
+    /// <summary>The run count of each pair's latest UTC day (#14256). $1 = window start (naive UTC), the same as <see cref="RegressionSql"/>.</summary>
+    public const string LatestDayRunsSql = @"
+SELECT DISTINCT ON (cc.server_id, cc.collector_name)
+       cc.server_id, cc.collector_name, sum(cc.run_count)::bigint AS runs
+FROM collect.collector_cost AS cc
+JOIN collect.servers AS s ON s.server_id = cc.server_id
+WHERE cc.metric_time >= $1
+GROUP BY cc.server_id, cc.collector_name, date_trunc('day', cc.metric_time)
+ORDER BY cc.server_id, cc.collector_name, date_trunc('day', cc.metric_time) DESC";
+
+    public static async Task<List<(int ServerId, string CollectorName, long Runs)>> GetLatestDayRunsAsync(
+        NpgsqlDataSource postgres, DateTime sinceUtc, CancellationToken cancellationToken = default)
+    {
+        var rows = new List<(int ServerId, string CollectorName, long Runs)>();
+        await using var command = postgres.CreateCommand(LatestDayRunsSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        command.Parameters.AddWithValue(sinceUtc);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add((reader.GetInt32(0), reader.GetString(1), reader.GetInt64(2)));
+        }
+
+        return rows;
+    }
+
     /// <summary>
     /// The digest read (#3443): every (server, collector) pair whose per-run cost moved materially either way, ranked by
     /// collection time added or removed per day. It ranks instead of deciding: no factor or dispersion bound, so it sees

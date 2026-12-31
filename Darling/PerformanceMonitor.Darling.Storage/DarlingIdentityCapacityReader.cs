@@ -225,17 +225,25 @@ ORDER BY lower(d.database_name), d.database_name";
     /// <see cref="ScanSql"/>. <see cref="IdentityCapacityRead.NotYetScanned"/> and <see cref="IdentityCapacityRead.SkippedOnPurpose"/>
     /// are null, so a caller that needs them uses <see cref="ReadAsync"/>.
     /// </summary>
+    /// <param name="alerted">Databases with an open alert (#14256). One without a scan in the window is still named in
+    /// <see cref="IdentityCapacityRead.Omitted"/> when it is dropped or OFFLINE.</param>
     public static async Task<IdentityCapacityRead> ReadNewestScansAsync(
         NpgsqlDataSource postgres, int serverId, DatabaseFilter databases, DateTime start, DateTime end,
         int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds,
         ILogger? logger = null,
+        IReadOnlySet<string>? alerted = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
         var (scanned, columns) = await ReadScansAsync(postgres, serverId, databases, start, end, commandTimeoutSeconds, cancellationToken);
         var current = await ReadCurrentDatabasesAsync(postgres, serverId, databases, end, logger, cancellationToken);
         var notOnline = await ReadNotOnlineDatabasesAsync(postgres, serverId, databases, end, logger, cancellationToken);
+        /* An alerted database with no scan takes part in the dropped and OFFLINE check only, then leaves the scanned list again. */
+        var unscanned = (alerted ?? new HashSet<string>()).Where(name => scanned.TryAdd(name, DateTime.MinValue)).ToList();
         var gone = OmitGone(scanned, columns, current, notOnline);
+        foreach (var name in unscanned)
+            scanned.Remove(name);
+
         await MarkExcludedAsync(postgres, serverId, columns, commandTimeoutSeconds, cancellationToken);
         return Assemble(scanned, columns, null, null, gone);
     }
