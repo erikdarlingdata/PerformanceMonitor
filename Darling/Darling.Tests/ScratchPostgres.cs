@@ -636,7 +636,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
     private static string QuoteIdentifier(string identifier) => "\"" + identifier.Replace("\"", "\"\"") + "\"";
 
     /// <summary>
-    /// Makes an UPDATE that changes a hypertable row's <c>collection_time</c> fail in every test store. TimescaleDB refuses
+    /// Makes an UPDATE that changes the time column of a hypertable row (<c>collection_time</c> in most tables) fail in every test store. TimescaleDB refuses
     /// one only when the new time is in another chunk (23514), so a test that does it would fail only near midnight UTC.
     /// </summary>
     private static async Task RefuseMovedRowsAsync(NpgsqlConnection connection)
@@ -644,14 +644,15 @@ internal sealed class ScratchPostgres : IAsyncDisposable
         var sql = new System.Text.StringBuilder($@"
 CREATE FUNCTION public.test_refuse_moved_row() RETURNS trigger LANGUAGE plpgsql AS $body$
 BEGIN
-    RAISE EXCEPTION 'An UPDATE may not change collection_time of %.%: a hypertable row cannot move to another chunk. Use {nameof(DarlingMcpTestData)}.{nameof(DarlingMcpTestData.MoveRowsAsync)}.', TG_TABLE_SCHEMA, TG_TABLE_NAME;
+    RAISE EXCEPTION 'An UPDATE may not change the time column of %.%: a hypertable row cannot move to another chunk. Use {nameof(DarlingMcpTestData)}.{nameof(DarlingMcpTestData.MoveRowsAsync)}.', TG_TABLE_SCHEMA, TG_TABLE_NAME;
 END
 $body$;");
-        foreach (var table in PerformanceMonitor.Darling.Storage.TimescaleSupport.HypertableTables.Select(t => t.TargetTable).Append("collection_log"))
+        foreach (var (table, time) in PerformanceMonitor.Darling.Storage.TimescaleSupport.HypertableTables
+            .Select(t => (Name: t.TargetTable, Time: t.PrefixTimeColumnName)).Append((Name: "collection_log", Time: "collection_time")))
         {
             sql.Append($@"
-CREATE TRIGGER test_refuse_moved_row BEFORE UPDATE OF collection_time ON collect.{QuoteIdentifier(table)}
-FOR EACH ROW WHEN (OLD.collection_time IS DISTINCT FROM NEW.collection_time) EXECUTE FUNCTION public.test_refuse_moved_row();");
+CREATE TRIGGER test_refuse_moved_row BEFORE UPDATE OF {time} ON collect.{QuoteIdentifier(table)}
+FOR EACH ROW WHEN (OLD.{time} IS DISTINCT FROM NEW.{time}) EXECUTE FUNCTION public.test_refuse_moved_row();");
         }
 
         await using var command = new NpgsqlCommand(sql.ToString(), connection);
