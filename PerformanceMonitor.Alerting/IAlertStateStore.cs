@@ -33,19 +33,19 @@ public interface IAlertStateStore
     Task SaveEdgeTriggerWatermarkAsync(string serverKey, string metricName, int watermark);
 
     /// <summary>
-    /// Loads the failed-job watermark, when the newest already-alerted failure ended (#10162), or <c>null</c>.
-    /// Server-local, never coerced to UTC: it compares against <see cref="FailedJobInfo.FailureInstant"/>, and mixed
-    /// bases re-fire or eat alerts by the timezone offset.
+    /// Loads the failed-job watermark (<see cref="FailedJobWatermark"/>: failure end and msdb history row id), or <c>null</c>.
+    /// The time is server-local, never coerced to UTC: it compares against <see cref="FailedJobInfo.FailureInstant"/>, and
+    /// mixed bases re-fire or eat alerts by the timezone offset. A row with no saved id loads as id 0.
     /// <para>#7295: <c>null</c> means "read and holds no row" only. An unreadable store THROWS.</para>
     /// </summary>
-    Task<DateTime?> LoadFailedJobWatermarkAsync(string serverKey);
+    Task<FailedJobWatermark?> LoadFailedJobWatermarkAsync(string serverKey);
 
     /// <summary>
     /// Upserts the failed-job watermark for one server (time basis: see <see cref="LoadFailedJobWatermarkAsync"/>).
     /// Called on-change only, after a failed-job alert fires and not when every channel failed to deliver it (#4752),
     /// so a saved value never covers an undelivered failure.
     /// </summary>
-    Task SaveFailedJobWatermarkAsync(string serverKey, DateTime watermark);
+    Task SaveFailedJobWatermarkAsync(string serverKey, FailedJobWatermark watermark);
 
     /// <summary>
     /// Records the state a database was just alerted about (#2166). Persistence is required: a database parked OFFLINE

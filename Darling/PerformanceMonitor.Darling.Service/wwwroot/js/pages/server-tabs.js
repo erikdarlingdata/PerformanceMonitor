@@ -2146,7 +2146,12 @@ export const POSTGRES_TABS = [
         null,
         null,
         null,
-        "pg_stat_kcache is not installed on this server, so per-query OS CPU is not collected. Install the extension (it needs shared_preload_libraries and a restart) to fill this panel."
+        "pg_stat_kcache is not installed on this server, so per-query OS CPU is not collected. Install the extension (it needs shared_preload_libraries and a restart) to fill this panel.",
+        false,
+        null,
+        false,
+        /* #14334: why a row has no figures, or why the total leaves a statement out. */
+        { noteFrom: (data) => (data && data.series_without_figures_note) || null, noteQuiet: true }
       ),
       /* #2663 the first PostgreSQL time series. The single-window panels above rank what this server waits
          on; this follows ONE of them over time, which is the question they cannot answer. Parameterised by

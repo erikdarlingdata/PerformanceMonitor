@@ -353,8 +353,11 @@ public static class PgQueryDetailRead
         {
             await Seam("kcache");
             var k = await GetPgKernelStatsSummaryAsync(postgres, serverId, startUtc, endUtc, queryId, database, cancellationToken);
+            var withoutFigures = WithoutFiguresNote(k.DatabasesWithoutFigures, "database");
             kcache = k.Databases > 0
-                ? new(PgQueryDetailStatus.Ok, null, new PgQueryDetailKcache(k.ExecUserTimeMs, k.ExecSystemTimeMs, k.ExecReadBytes, k.ExecWriteBytes, k.Databases))
+                ? new(PgQueryDetailStatus.Ok, withoutFigures, new PgQueryDetailKcache(k.ExecUserTimeMs, k.ExecSystemTimeMs, k.ExecReadBytes, k.ExecWriteBytes, k.Databases))
+                : withoutFigures is not null
+                ? new(PgQueryDetailStatus.Unavailable, withoutFigures, null)
                 : await Miss<PgQueryDetailKcache?>("pg_kernel_stats", null, $"No kernel CPU or device bytes of queryid {queryId} in this window.");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

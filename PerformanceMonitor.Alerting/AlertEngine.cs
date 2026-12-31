@@ -428,9 +428,9 @@ public sealed partial class AlertEngine
        the backoff over, which is the safe direction. */
     private readonly FailedSendBackoff _failedSends = new();
 
-    /* Newest already-alerted failed-job run time (SERVER-LOCAL) — Lite's MainWindow.xaml.cs:96;
-       persisted through IAlertStateStore on change (#1145 parity). */
-    private readonly ConcurrentDictionary<string, DateTime> _lastAlertedFailedJobTime = new();
+    /* What the failed-job alert has already reported per server (a SERVER-LOCAL failure end and an msdb row id),
+       persisted through IAlertStateStore on change (#1145). */
+    private readonly ConcurrentDictionary<string, FailedJobWatermark> _lastAlertedFailedJob = new();
 
     /* Database-state alert (offline/unhealthy) — a PER-DATABASE standing condition. The active set is
        the databases currently alerting on this server (outer keyed serverKey; the inner set is only

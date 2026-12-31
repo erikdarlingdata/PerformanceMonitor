@@ -102,7 +102,8 @@ public class FailedJobsQueryTests
             "Load fact table",
             "Executed as user: NT SERVICE\\SQLSERVERAGENT. The step failed.",
             -240,
-            3844
+            3844,
+            90210
         });
 
         var items = await FailedJobsQuery.ReadAsync(reader, CancellationToken.None);
@@ -115,6 +116,7 @@ public class FailedJobsQueryTests
         Assert.Equal(-240, job.UtcOffsetMinutes);
         Assert.Equal(runTime.AddMinutes(240), job.RunDateTimeUtc);
         Assert.Equal("2026-07-01 03:45:12Z", job.RunDateTimeFormatted);
+        Assert.Equal(90210, job.InstanceId);
         Assert.Equal(3, job.StepId);
         Assert.Equal("Load fact table", job.StepName);
         Assert.Equal("Executed as user: NT SERVICE\\SQLSERVERAGENT. The step failed.", job.Message);
@@ -134,6 +136,7 @@ public class FailedJobsQueryTests
             DBNull.Value,
             DBNull.Value,
             DBNull.Value,
+            DBNull.Value,
             DBNull.Value
         });
 
@@ -141,6 +144,7 @@ public class FailedJobsQueryTests
 
         var job = Assert.Single(items);
         Assert.Equal("", job.JobId);
+        Assert.Equal(0, job.InstanceId);
         Assert.Equal(0, job.StepId);
         Assert.Equal("", job.StepName);
         Assert.Equal("", job.Message);
@@ -172,6 +176,7 @@ public class FailedJobsQueryTests
         table.Columns.Add("message", typeof(string));
         table.Columns.Add("utc_offset_minutes", typeof(int));
         table.Columns.Add("run_duration", typeof(int));
+        table.Columns.Add("instance_id", typeof(int));
         foreach (var row in rows)
         {
             table.Rows.Add(row.Select(v => v ?? DBNull.Value).ToArray());
@@ -185,9 +190,9 @@ public class FailedJobsQueryTests
     {
         var start = new DateTime(2026, 11, 16, 1, 0, 0);
         var reader = ReaderOf(
-            ["Nightly ETL", "job-1", start, 2, "Load", "boom", -300, 3844],
-            ["Quick Job", "job-2", start, 0, "(Job outcome)", "no step", -300, 0],
-            ["No Duration", "job-3", start, 1, "Step", "x", -300, null]);
+            ["Nightly ETL", "job-1", start, 2, "Load", "boom", -300, 3844, 7],
+            ["Quick Job", "job-2", start, 0, "(Job outcome)", "no step", -300, 0, 6],
+            ["No Duration", "job-3", start, 1, "Step", "x", -300, null, 5]);
 
         var items = await FailedJobsQuery.ReadAsync(reader, CancellationToken.None);
 
