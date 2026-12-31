@@ -33,6 +33,11 @@ public sealed partial class AlertEngine
 
     private readonly ConcurrentDictionary<string, List<AlertResolution>> _owedClears = new();
 
+    /// <summary>True when the clear of a server-wide alert was sent since the start, or is owed. The history before the start shows it open.</summary>
+    private bool ClearedOrOwedSinceStart(string key, string metric) =>
+        _clearedSinceStart.ContainsKey((key, metric, null))
+        || (_owedClears.TryGetValue(key, out var owed) && owed.Any(o => o.MetricName == metric));
+
     /// <summary>
     /// The one way a check reports that its incident ended. While the server is silenced the clear of a delivered alert is held,
     /// and saved, until <see cref="SendOwedClearsAsync"/>. The clear of an alert that reached nobody is never held.

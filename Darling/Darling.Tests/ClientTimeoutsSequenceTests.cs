@@ -364,10 +364,10 @@ public sealed class ClientTimeoutsSequenceTests
 
     [Theory]
     /* The alert ends after a restart, by a quiet run or by 30 minutes without one. */
-    [InlineData(Warned + " restart run:0 run:0 run:0 run:0")]
-    [InlineData(Warned + " restart pass:15 pass:15")]
+    [InlineData(Warned + " pass:15 restart run:0")]
+    [InlineData(Warned + " pass:15 restart pass:15 pass:15")]
     /* No run reads the database after the restart. */
-    [InlineData(Warned + " restart unread:0 unread:0 unread:0 unread:0 run:0")]
+    [InlineData(Warned + " pass:15 restart unread:0 unread:0 run:0")]
     /* The reads fail for 30 minutes. */
     [InlineData(Warned + " readfails pass:15 pass:15")]
     /* A second alert inside the cooldown of the first one rises from Warning to Critical. */
