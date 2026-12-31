@@ -1469,5 +1469,7 @@ END $$;";
         new Migration(AgentActivityTable.Version, "agent-activity", AgentActivityTable.MigrationSql),
         /* V422 (#14043): config.config_alert_settings.agent_alert_fired_enabled, one boolean column that defaults to off, a catalog change only. An older build never names the column, so a rollback reads nothing differently. */
         new Migration(AgentAlertFiredSwitch.Version, "agent-alert-fired-switch", AgentAlertFiredSwitch.MigrationSql),
+        /* V423 (#14177): collect.query_store_text.first_compiled, a nullable column with no default, a catalog change only. An older build never names the column, so a rollback reads nothing differently. */
+        new Migration(QueryStoreTextStore.FirstCompiledVersion, "query-store-text-first-compiled", QueryStoreTextStore.AddFirstCompiledSql),
     };
 }

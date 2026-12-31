@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Controls;
@@ -180,6 +181,75 @@ public sealed class FailedReadClearsChartsTests : IDisposable
         AssertGood();
         if (note is not null) Assert.Equal(goodText, TextOf(note));
     });
+
+    /// <summary>#14206: the pressure card says one sentence at a time: the reason when there is one, else what its samples say.</summary>
+    [Fact]
+    public Task TheMemoryPressureCard_ShowsOneSentence_InEachState() => WithTabAsync(async tab =>
+    {
+        Show(tab, 5, 3);
+        var chart = (WpfPlot)tab.FindName("MemoryPressureEventsChart");
+        var serverId = (int)typeof(ServerTab).GetField("_serverId", Private)!.GetValue(tab)!;
+        string[] plain = [MemoryPressureBars.EmptyText(0), MemoryPressureBars.EmptyText(1)];
+        async Task<List<string>> SaidAsync()
+        {
+            await LoadAsync(tab, "RefreshMemoryAsync");
+            return SentencesOf(chart);
+        }
+
+        Assert.Empty(await SaidAsync());
+
+        Execute("UPDATE memory_pressure_events SET memory_indicators_process = 1, memory_indicators_system = 1");
+        Assert.DoesNotContain(Assert.Single(await SaidAsync()), plain); // no run is logged, so nothing watched the range
+
+        Execute($"""
+            INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+            SELECT 900000 + m, {serverId}, 'FailedReadServer', 'memory_pressure_events', TIMESTAMP '{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}' - to_minutes(m), 10, 'SUCCESS', 0
+            FROM (SELECT CAST(range AS INTEGER) AS m FROM range(0, 1600))
+            """);
+        Assert.Equal([plain[1]], await SaidAsync());
+
+        Execute("DELETE FROM memory_pressure_events");
+        Assert.Equal([plain[0]], await SaidAsync());
+
+        Break("memory_pressure_events");
+        Assert.Contains("failed", Assert.Single(await SaidAsync()), StringComparison.Ordinal);
+        Mend("memory_pressure_events");
+        Assert.Equal([plain[0]], await SaidAsync());
+
+        var edition = typeof(ServerTab).GetField("_engineEdition", Private)!;
+        var known = edition.GetValue(tab);
+        edition.SetValue(tab, PerformanceMonitor.Collectors.CollectorEngineCapability.AzureSqlDatabaseEngineEdition);
+        Assert.DoesNotContain(Assert.Single(await SaidAsync()), plain);
+        edition.SetValue(tab, known);
+        Assert.Equal([plain[0]], await SaidAsync());
+    });
+
+    /// <summary>The sentences on screen in the card's cell: the chart's own text, the card's, and the page's message. Hidden parents hide theirs.</summary>
+    private static List<string> SentencesOf(WpfPlot chart)
+    {
+        var found = new List<string>();
+        Walk((Grid)((ChartPanel)chart.Parent).Parent);
+        return found;
+
+        void Walk(DependencyObject at)
+        {
+            if (at is UIElement { Visibility: not Visibility.Visible })
+            {
+                return;
+            }
+
+            if (at is TextBlock text && !string.IsNullOrWhiteSpace(text.Text)
+                && (text.Name == "PART_Empty" || text.Name.StartsWith(EmptyState.ElementName, StringComparison.Ordinal) || text.Name.EndsWith("Message", StringComparison.Ordinal)))
+            {
+                found.Add(text.Text);
+            }
+
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(at); i++)
+            {
+                Walk(VisualTreeHelper.GetChild(at, i));
+            }
+        }
+    }
 
     /// <summary>A tick in a picker reads by itself, so it puts its failure on the status line and takes it off again.</summary>
     [Theory]

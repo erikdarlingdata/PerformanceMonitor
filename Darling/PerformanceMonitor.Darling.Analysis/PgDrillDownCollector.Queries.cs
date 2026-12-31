@@ -1154,7 +1154,7 @@ plan_dedup AS
 ";
 
     /// <summary>Everything from <c>latest</c> down, shared by both regressed-queries reads.</summary>
-    private const string RegressedQueriesTail = @"latest AS
+    private static string RegressedQueriesTail => @"latest AS
 (
     -- The most recently executed plan per query. DISTINCT ON instead of the old self-referential rank,
     -- so plan_dedup is materialized ONCE rather than the whole pipeline running twice (once per side).
@@ -1189,6 +1189,7 @@ scored AS
         -- best plan can be up to two weeks old; the operator text states its age and the unattended force bot
         -- gates on it (ForcePlanBotPolicy.MaxBestPlanAgeDays).
         b.last_exec AS best_plan_last_seen,
+        l.last_exec AS latest_last_exec,
         -- #2138: the SAME CPU-primary scoring as the PLAN_REGRESSION fact (PgFactCollector.QueryPerf.cs,
         -- where the rationale lives). The drill-down must agree with the fact that displays it: under the
         -- old GREATEST a duration-only regression could appear here that the fact never counted.
@@ -1241,9 +1242,8 @@ scored AS
       ON  x.server_id = $1
       AND x.database_name = l.database_name
       AND x.query_id = l.query_id
-      -- #10262: as the fact's text join. After a renumbering the text row holds the newer statement, so a row of another known statement
-      -- hash takes no text from it.
-      AND (x.query_hash IS NULL OR l.query_hash IS NULL OR x.query_hash = l.query_hash)
+      -- #10262, #14177: as the fact's text join, by the last run of the latest plan.
+      AND " + QueryStoreTextStore.OfThisStatement("x", "l.last_exec", "l.query_hash") + @"
     WHERE l.query_plan_hash <> b.query_plan_hash
 ),
 top_five AS
@@ -1261,6 +1261,7 @@ AND   NOT EXISTS (SELECT 1 FROM query_store_text AS x
                       WHERE x.server_id = $1
                         AND x.database_name = scored.database_name
                         AND x.query_id = scored.query_id
+                        AND " + QueryStoreTextStore.OfThisStatement("x", "scored.latest_last_exec") + @"
                         AND (lower(x.query_sql_text) ~ '" + PerformanceMonitor.Common.InternalStatements.LowerTextPattern + @"'
                           -- #6665: or the monitor's own statement (its collector-side drop never fires on Darling)
                           OR " + PerformanceMonitor.Darling.Storage.QueryStoreSelfStatement.SelfOfStoredText + @"))
@@ -1498,7 +1499,7 @@ plan_dedup AS
 
     /// <summary>The daily twin from <c>latest</c> down (#5794): the shared tail's ranking, with the hash and the fallback
     /// text looked up for the five output rows, since the totals carry neither.</summary>
-    private const string RegressedQueriesDailyTail = @"latest AS
+    private static string RegressedQueriesDailyTail => @"latest AS
 (
     -- As in the shared tail: the most recently executed plan per query and replica, a plan with no time the oldest, a tie broken on the hash.
     SELECT DISTINCT ON (database_name, query_id, query_hash, replica_role) *
@@ -1526,6 +1527,7 @@ scored AS
         b.cpu_per_exec AS best_cpu,
         b.dur_per_exec AS best_dur,
         b.last_exec AS best_plan_last_seen,
+        l.last_exec AS latest_last_exec,
         CASE
             WHEN l.cpu_per_exec / NULLIF(b.cpu_per_exec, 0) >= 2
                 THEN l.cpu_per_exec / NULLIF(b.cpu_per_exec, 0)
@@ -1561,6 +1563,7 @@ top_five AS
                           WHERE x.server_id = $1
                             AND x.database_name = scored.database_name
                             AND x.query_id = scored.query_id
+                            AND " + QueryStoreTextStore.OfThisStatement("x", "scored.latest_last_exec") + @"
                             AND (lower(x.query_sql_text) ~ '" + PerformanceMonitor.Common.InternalStatements.LowerTextPattern + @"'
                           -- #6665: or the monitor's own statement (its collector-side drop never fires on Darling)
                           OR " + PerformanceMonitor.Darling.Storage.QueryStoreSelfStatement.SelfOfStoredText + @"))
@@ -1643,8 +1646,8 @@ LEFT JOIN query_store_text AS x
   ON  x.server_id = $1
   AND x.database_name = t.database_name
   AND x.query_id = t.query_id
-  -- #10262: as the fact's text join, on the row's statement hash (NULL while a built day it reads is marked, as the fact's is).
-  AND (x.query_hash IS NULL OR t.query_hash IS NULL OR x.query_hash = t.query_hash)
+  -- #10262, #14177: as the fact's text join, by the last run of the latest plan.
+  AND " + QueryStoreTextStore.OfThisStatement("x", "t.latest_last_exec", "t.query_hash") + @"
 -- #9353: the top five's tail again, so the rows leave in the order the five were cut by.
 ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", t.database_name, t.query_id, t.query_hash NULLS LAST, t.replica_role NULLS LAST";
 

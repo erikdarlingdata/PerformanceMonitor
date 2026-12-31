@@ -93,6 +93,9 @@ OPTION(RECOMPILE);";
     /// </summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => target.IsAzureSqlDb;
 
+    /// <summary>Readers take the newest snapshot as the whole server, so a run is stored in one write (#14196).</summary>
+    public override bool StoresPassAsOneBatch => true;
+
     /// <summary>
     /// The Azure SQL DB per-database query (#3755): the shared payload, bare, against the connected database. It throws on
     /// any other target rather than silently collecting the connection's own catalog as if it were the whole instance.

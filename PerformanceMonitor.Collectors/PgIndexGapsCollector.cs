@@ -279,6 +279,9 @@ ORDER BY 2, 3, 4, 5, 9";
     /// <summary>Per-database: the catalogs describe the connected database only.</summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => true;
 
+    /// <summary>Readers take the newest snapshot as the whole server, so a run is stored in one write (#14196).</summary>
+    public override bool StoresPassAsOneBatch => true;
+
     public override CollectorQuery BuildQuery(CollectorContext context)
         => new(BuildQueryText(context.Target.PostgresMajorVersion));
 

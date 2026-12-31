@@ -279,9 +279,8 @@ public sealed class DarlingMcpPgPatroniToolsLiveTests
         Assert.Equal("pg2", fresh.GetProperty("promotions")[0].GetProperty("new_leader").GetString());
         Assert.False(fresh.GetProperty("stale").GetBoolean());
 
-        await DarlingMcpTestData.ExecAsync(
-            connection, TestContext.Current.CancellationToken,
-            "UPDATE collect.pg_patroni_cluster SET collection_time = collection_time - INTERVAL '6 minutes' WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.AgeRowsAsync(
+            connection, TestContext.Current.CancellationToken, "collect.pg_patroni_cluster", minutes: 6, $"server_id = {ServerId}");
         await RunAsync(connection, "ERROR", "Patroni did not answer. address 1: HTTP 503.");
 
         var old = await ReadAsync(postgres);

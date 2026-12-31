@@ -500,9 +500,9 @@ public partial class ServerTab : UserControl
             ShowChartLegend(MemoryPressureEventsChart);
         }
 
-        /* #13855: empty axes read as a chart that failed to draw. An unwatched range replaces this sentence with its own. */
-        EmptyState.Show(MemoryPressureEventsChart, !hasData, MemoryPressureBars.EmptyText(data.Count), clearOfBaseline: true);
         MemoryPressureEventsChart.Refresh();
+        /* #13855, #14206: the note is the card's one sentence. An engine gap, an unwatched range or a failed read replaces these words. */
+        MemoryPressureEventsNoDataMessage.Tag = MemoryPressureBars.EmptyText(data.Count);
         ShowEngineGap(MemoryPressureEventsNoDataMessage, "memory_pressure_events", pressureRows.Count, keepsOwnEmptyText: true);
         /* #12805: the text stands in the plot's place, as on every other empty card, not over its gridlines. */
         MemoryPressureEventsChart.Visibility = MemoryPressureEventsNoDataMessage.Visibility == System.Windows.Visibility.Visible

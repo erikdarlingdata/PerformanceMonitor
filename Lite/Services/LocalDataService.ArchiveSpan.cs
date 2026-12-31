@@ -86,46 +86,11 @@ public sealed partial class LocalDataService
         return await read(table => "v_" + table);
     }
 
-    /// <summary>
-    /// <see cref="ReadWindowSkippingEmptyArchiveAsync{T}"/> that opens only the archive files the window can reach (#11695).
-    /// <paramref name="read"/> gets the hot table when the archive holds nothing at or after <paramref name="floorUtc"/>, else
-    /// hot UNION ALL BY NAME those files (<see cref="DuckDbInitializer.ArchiveFilesRelationFrom"/>), else the <c>v_</c> view,
-    /// with no lock held. It reruns over the view if the generation moved by its end, or if it threw and the generation
-    /// moved. Other failures reach the caller. It can run twice and must not add to state outside its return value.
-    /// </summary>
-    internal async Task<T> ReadWindowOverArchiveFilesAsync<T>(
-        string table, string timeColumn, DateTime floorUtc, Func<string, Task<T>> read, CancellationToken cancellationToken)
-    {
-        var generation = _duckDb.ArchiveViewGeneration;
-        var hot = await _duckDb.GetHotOnlyArchiveTablesAsync(
-            [new ArchiveWindow(table, timeColumn, floorUtc)], cancellationToken,
+    /// <summary><see cref="DuckDbInitializer.ReadWindowOverArchiveFilesAsync{T}"/> on this service's limiter and connection seams.</summary>
+    internal Task<T> ReadWindowOverArchiveFilesAsync<T>(
+        string table, string timeColumn, DateTime floorUtc, Func<string, Task<T>> read, CancellationToken cancellationToken) =>
+        _duckDb.ReadWindowOverArchiveFilesAsync(table, timeColumn, floorUtc, read, cancellationToken,
             _archiveReadLimiter, (timer, token) => OpenConnectionAsync(timer, token));
-
-        var relation = hot.Contains(table) ? LiteTextDimensions.HotSource(table) : _duckDb.ArchiveFilesRelationFrom(table, floorUtc);
-        if (relation is not null)
-        {
-            T result;
-            try
-            {
-                result = await read(relation);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException && _duckDb.ArchiveViewGeneration != generation)
-            {
-                /* An archive pass removed a listed file (a compaction merge deleted its inputs, or retention deleted an expired file) before the
-                   read opened it, and the read throws on the missing path. The pass rebuilds the views under its write lock and moves the
-                   generation, and the view resolves its files under the read lock, so the view's answer stands. */
-                AppLogger.Warn("ArchiveSpan", $"The {table} archive changed under a read of its listed files ({ex.GetType().Name}); reading the archive view instead");
-                return await read("v_" + table);
-            }
-
-            if (_duckDb.ArchiveViewGeneration == generation)
-            {
-                return result;
-            }
-        }
-
-        return await read("v_" + table);
-    }
 
     /// <summary>The plan for a reader that opens its own connection (#7256): which archived tables of <paramref name="windows"/>
     /// it can read as the hot table, taken with no lock held and on this service's limiter and connection seams. Pass each

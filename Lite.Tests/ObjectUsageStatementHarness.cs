@@ -137,11 +137,25 @@ public sealed class ObjectUsageStatementHarness
                     times.Add(sw.Elapsed.TotalMilliseconds);
                     rows = 0;
                     var lines = new List<string>();
+                    var merge = name == "NEW" ? new ObjectUsageStatementMerge("Db0") : null;
                     while (has)
                     {
                         rows++;
-                        lines.Add(string.Join("|", Enumerable.Range(0, 4).Select(n => reader.IsDBNull(n) ? "<null>" : Convert.ToString(reader.GetValue(n), CultureInfo.InvariantCulture))));
+                        if (merge is null)
+                        {
+                            lines.Add(string.Join("|", Enumerable.Range(0, 4).Select(n => reader.IsDBNull(n) ? "<null>" : Convert.ToString(reader.GetValue(n), CultureInfo.InvariantCulture))));
+                        }
+                        else
+                        {
+                            merge.Add(reader);
+                        }
+
                         has = await reader.ReadAsync();
+                    }
+
+                    foreach (var s in merge?.Statements() ?? [])
+                    {
+                        lines.Add(string.Join("|", new object?[] { s.DatabaseName, s.Executions, s.LastExecution, s.Text }.Select(v => v is null ? "<null>" : Convert.ToString(v, CultureInfo.InvariantCulture))));
                     }
 
                     lines.Sort(StringComparer.Ordinal);

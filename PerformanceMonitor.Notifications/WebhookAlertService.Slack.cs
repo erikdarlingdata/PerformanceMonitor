@@ -555,7 +555,7 @@ public partial class WebhookAlertService
                 unit.Append("\n_").Append(SlackEscape(label)).Append('_');
             }
 
-            unit.Append("\n```\n").Append(SlackBoundedText(string.Empty, text, share)).Append("\n```");
+            unit.Append("\n```\n").Append(SlackBoundedText(string.Empty, text, share, out _)).Append("\n```");
         }
 
         return unit.ToString();
@@ -623,19 +623,29 @@ public partial class WebhookAlertService
     /// where the whole value is. The count is in text elements, not UTF-16 units.
     /// </summary>
     private static string SlackFieldText(string label, string value) =>
-        SlackBoundedText($"*{SlackEscape(label)}:*\n", value, SlackFieldTextLimit);
+        SlackBoundedText(SlackFieldPrefix(label), value, SlackFieldTextLimit, out _);
+
+    /// <summary>How many characters of <paramref name="value"/> <see cref="SlackFieldText"/> shows.</summary>
+    private static int SlackFieldValueShown(string label, string value)
+    {
+        SlackBoundedText(SlackFieldPrefix(label), value, SlackFieldTextLimit, out var shown);
+        return shown;
+    }
+
+    private static string SlackFieldPrefix(string label) => $"*{SlackEscape(label)}:*\n";
 
     /// <summary>
     /// <paramref name="prefix"/> over <paramref name="value"/> within <paramref name="limit"/>, stating any cut, shared
-    /// by field and record text (#3644).
+    /// by field and record text (#3644). <paramref name="shown"/> is the length of the leading stretch it keeps.
     /// </summary>
-    private static string SlackBoundedText(string prefix, string rawValue, int limit)
+    private static string SlackBoundedText(string prefix, string rawValue, int limit, out int shown)
     {
         /* The value arrives raw and is escaped after it is cut (see SlackEscapedBounded), so the cut never
            lands inside an entity and the omitted count is in the characters the reader would count. */
         var escapedValue = SlackEscape(rawValue);
         if (prefix.Length + escapedValue.Length <= limit)
         {
+            shown = rawValue.Length;
             return prefix + escapedValue;
         }
 
@@ -656,6 +666,7 @@ public partial class WebhookAlertService
            drill-down text at 300 characters; the longest measured field is 318), so the tail is short in
            practice and the cost is the value's own length in the worst case (review note on #3625). */
         var note = Note(new StringInfo(rawValue[keep..]).LengthInTextElements);
+        shown = keep;
         return prefix + SlackEscape(rawValue[..keep]) + note;
     }
 

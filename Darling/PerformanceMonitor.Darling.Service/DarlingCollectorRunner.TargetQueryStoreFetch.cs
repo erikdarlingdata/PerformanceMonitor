@@ -1915,7 +1915,8 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                         fetched.Add(new FetchedQueryText(
                             reader.GetInt64(0),
                             text,
-                            reader.IsDBNull(1) ? null : reader.GetString(1)));
+                            reader.IsDBNull(1) ? null : reader.GetString(1),
+                            reader.IsDBNull(3) ? null : reader.GetDateTime(3)));
                         if (text is not null)
                         {
                             shippedBytes += (long)text.Length * 2;

@@ -402,6 +402,120 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,825,0,$2,$8,$9,$9)",
         Assert.Equal(3, rig.Sent.Count);
     });
 
+    /// <summary>A channel in Summary mode on the test's clock, with the real repeat budget, where every server was announced before.</summary>
+    private sealed class Budgeted(Func<DateTime> now) : IAlertDeliverer
+    {
+        private readonly RepeatDeliveryBudget _budget = new();
+
+        public Task DeliverAsync(AlertOutcome outcome, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task<AlertDelivery?> DeliverAndReportAsync(AlertOutcome outcome, CancellationToken cancellationToken = default) =>
+            Task.FromResult<AlertDelivery?>(Send(outcome.ServerName, outcome.Context!.Incidents!.Select(static i => i.DedupKey).ToArray()));
+
+        /// <summary>How many folded pairs the last message that went out carried.</summary>
+        public int Carried { get; private set; }
+
+        public AlertDelivery Send(string serverName, params string[] dedupKeys)
+        {
+            var decision = _budget.Evaluate(
+                Metric, serverName,
+                new IncidentCooldown.Decision(true, dedupKeys.Select(static k => "webhook:" + k).ToList(), now(), dedupKeys, false),
+                TimeSpan.FromMinutes(20), aggregateRepeats: true);
+            if (decision.ShouldSend)
+            {
+                Carried = decision.RosterEntryCount;
+                _budget.Commit(decision);
+                return Webhook(AlertChannelOutcome.Delivered);
+            }
+
+            return AlertDelivery.FromFanout(
+                new EmailFanoutResult(AlertChannelOutcome.NotAttempted, null, AlertChannelOutcome.Folded, null, AnyChannelConfigured: true)
+                {
+                    WebhookTickets = decision.FoldedTickets
+                },
+                muted: false, trayChannelPresent: false);
+        }
+    }
+
+    [Fact]
+    public Task AFoldedFiring_ThatAnotherServersMessageNamed_IsNotTriedAgain() => WithStoreAsync(async rig =>
+    {
+        var channel = new Budgeted(() => rig.H.Now);
+        rig.H.Deliverer.Inner = channel;
+        await rig.Next(5);
+        var start = await rig.Mark();
+        Assert.True(channel.Send("OTHER-SRV", "other-key").Sent);
+        await rig.Next(6);
+        Assert.Single(rig.Sent);
+        Assert.Equal(start, await rig.Mark());
+
+        rig.H.Now = rig.H.Now.AddMinutes(6);
+        Assert.True(channel.Send("OTHER-SRV", "other-key").Sent);
+        await rig.Sweep();
+        Assert.Single(rig.Sent);
+        Assert.True(await rig.Mark() > start);
+
+        rig.H.Now = rig.H.Now.AddMinutes(6);
+        await rig.Sweep();
+        Assert.Single(rig.Sent);
+
+        await rig.Next(8);
+        Assert.Equal(2, rig.Sent.Count);
+        Assert.Equal(2, rig.Sent[^1].NumericCurrentValue);
+    });
+
+    [Fact]
+    public Task OfTwoAlertsOnOneServer_AMessageForOne_NamesTheOtherOnlyOnceItWasFolded() => WithStoreAsync(async rig =>
+    {
+        var channel = new Budgeted(() => rig.H.Now);
+        rig.H.Deliverer.Inner = channel;
+        rig.H.Now = rig.H.Now.AddMinutes(15);
+        await rig.Capture(("Read retry", 5, 0, true), ("Disk error", 5, 0, true));
+        await rig.Sweep();
+        var start = await rig.Mark();
+
+        rig.H.Now = rig.H.Now.AddMinutes(15);
+        await rig.Capture(("Read retry", 6, 0, true), ("Disk error", 6, 0, true));
+        await rig.Sweep();
+        Assert.Equal(2, rig.Sent.Count);
+        Assert.Equal(0, channel.Carried);
+        Assert.Equal(start, await rig.Mark());
+        var keys = rig.Sent.Select(static o => Assert.Single(o.Context!.Incidents!).DedupKey).ToList();
+        Assert.NotEqual(keys[0], keys[1]);
+
+        rig.H.Now = rig.H.Now.AddMinutes(21);
+        Assert.True(channel.Send(Name, keys[0]).Sent);
+        Assert.Equal(1, channel.Carried);
+        await rig.Sweep();
+        Assert.Equal(2, rig.Sent.Count);
+        Assert.True(await rig.Mark() > start);
+    });
+
+    [Fact]
+    public Task AFiringCapturedAfterTheNamedOne_IsStillReported_AndTriedAgainWhileNoMessageNamesIt() => WithStoreAsync(async rig =>
+    {
+        var channel = new Budgeted(() => rig.H.Now);
+        rig.H.Deliverer.Inner = channel;
+        await rig.Next(5);
+        var start = await rig.Mark();
+        Assert.True(channel.Send("OTHER-SRV", "other-key").Sent);
+        await rig.Next(6);
+        Assert.Single(rig.Sent);
+
+        rig.H.Now = rig.H.Now.AddMinutes(6);
+        Assert.True(channel.Send("OTHER-SRV", "other-key").Sent);
+        await rig.Capture(9);
+        await rig.Sweep();
+        Assert.Equal(2, rig.Sent.Count);
+        Assert.Equal(3, rig.Sent[^1].NumericCurrentValue);
+        Assert.Equal(start, await rig.Mark());
+
+        rig.H.Now = rig.H.Now.AddMinutes(6);
+        await rig.Sweep();
+        Assert.Equal(3, rig.Sent.Count);
+        Assert.Equal(3, rig.Sent[^1].NumericCurrentValue);
+    });
+
     [Fact]
     public Task WhileOneAlertWaits_TheOthersAreNotSentAgain() => WithStoreAsync(async rig =>
     {

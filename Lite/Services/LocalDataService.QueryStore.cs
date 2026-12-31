@@ -502,6 +502,8 @@ ORDER BY p.page_ord";
         command.Parameters.Add(new DuckDBParameter { Value = collectionFloorTime });
 
         var candidateRows = new List<QueryStoreRow>();
+        /* One key per candidate row, same index. The hash is in it: a cleared Query Store gives a query_id to another statement (#14177). */
+        var candidateKeys = new List<(string DatabaseName, long QueryId, string? QueryHash)>();
         using (var reader = await command.ExecuteProfiledReaderAsync("query-store-top-rank", ct))
         {
         while (await reader.ReadAsync(ct))
@@ -563,17 +565,17 @@ ORDER BY p.page_ord";
                 ReplicaRole = reader.IsDBNull(52) ? null : reader.GetString(52)
             };
             candidateRows.Add(candidate);
+            candidateKeys.Add((candidate.DatabaseName, candidate.QueryId, reader.IsDBNull(3) ? null : reader.GetString(3)));
         }
         }
 
-        /* #5381: the row that holds each candidate's text (the latest row of its database and query_id over ALL history,
-           as the old lateral picked), then the text of those rows, both by key and for the candidates only. */
+        /* #5381: the row that holds each candidate's text (the latest row of its database, query_id and query_hash over ALL
+           history), then the text of those rows, both by key and for the candidates only. */
         /* #7256: with the window read from the hot table alone, a candidate's newest row is in the hot table (it has a row in the window,
            and the archive holds nothing that new), so the latest row and its text are read there. */
-        var candidateKeys = candidateRows.Select(r => (r.DatabaseName, r.QueryId)).ToList();
         /* #9195: every candidate has a row collected at or after this floor (the ranking's own, #10959), so its newest row is too. */
         DateTime? latestFloor = collectionFloorTime;
-        var latestRows = new Dictionary<(string DatabaseName, long QueryId), (long CollectionId, DateTime CollectionTime)>();
+        var latestRows = new Dictionary<(string DatabaseName, long QueryId, string? QueryHash), (long CollectionId, DateTime CollectionTime)>();
         var texts = new Dictionary<(long CollectionId, DateTime CollectionTime), string?>();
         var remainingKeys = candidateKeys;
         if (archiveNewest is DateTime newestArchived)
@@ -600,18 +602,20 @@ ORDER BY p.page_ord";
         }
 
         var items = new List<QueryStoreRow>();
-        foreach (var row in candidateRows)
+        for (var i = 0; i < candidateRows.Count; i++)
         {
+            var row = candidateRows[i];
+            var key = candidateKeys[i];
             string? text = null;
-            if (latestRows.TryGetValue((row.DatabaseName, row.QueryId), out var textRow))
+            if (latestRows.TryGetValue(key, out var textRow))
             {
                 texts.TryGetValue(textRow, out text);
                 /* The old lateral skipped NULL texts: a latest row with no text resolves to the latest row WITH one. */
-                text ??= await ReadQueryStoreLatestNonNullTextAsync(connection, serverId, row.DatabaseName, row.QueryId, relation, ct);
+                text ??= await ReadQueryStoreLatestNonNullTextAsync(connection, serverId, key.DatabaseName, key.QueryId, key.QueryHash, relation, ct);
                 /* #7256: only a candidate with no text anywhere in the hot table goes to the archive for it. */
                 if (text is null && relation != "v_query_store_stats")
                 {
-                    text = await ReadQueryStoreLatestNonNullTextAsync(connection, serverId, row.DatabaseName, row.QueryId, cancellationToken: ct);
+                    text = await ReadQueryStoreLatestNonNullTextAsync(connection, serverId, key.DatabaseName, key.QueryId, key.QueryHash, cancellationToken: ct);
                 }
             }
 

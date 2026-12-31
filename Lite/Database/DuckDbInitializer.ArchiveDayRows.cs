@@ -18,10 +18,12 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>What one Query Store archive file holds for one server, database and UTC day (#12953): the columns the object usage plan and
-/// span aggregate. The day is the interval start's, or the collection time's for a row without one.</summary>
+/// span aggregate, and the span of <c>first_execution_time</c> that places the file in the slices (#12739). The day is the interval start's, or the
+/// collection time's for a row without one.</summary>
 internal sealed record ArchiveDayRow(
     int ServerId, string? Database, DateTime Day, long Rows, long? NewestId, BigInteger? Executions,
-    DateTime OldestCollected, DateTime NewestCollected, long NoStartRows, DateTime OldestStart);
+    DateTime OldestCollected, DateTime NewestCollected, long NoStartRows, DateTime OldestStart,
+    DateTime? LowestFirstExecution, DateTime? HighestFirstExecution, long NoFirstExecutionRows);
 
 /// <summary>The day rows of every listed Query Store archive file (#12953), and the SQL that reads them beside the hot table.</summary>
 internal sealed class ArchiveDayRows(IReadOnlyList<(ArchiveFileStamp File, IReadOnlyList<ArchiveDayRow> Rows)> files)
@@ -36,17 +38,36 @@ internal sealed class ArchiveDayRows(IReadOnlyList<(ArchiveFileStamp File, IRead
 
     /// <summary>
     /// The files that hold a row of the server on a day from the window start's on, collected inside the window's bounds, leaving out
-    /// <paramref name="summedDays"/> and, with a <paramref name="database"/>, the other databases. The caller's statement keeps its own filters.
+    /// <paramref name="summedDays"/>, the files with no row in <paramref name="slice"/> and, with a <paramref name="database"/>, the other databases.
+    /// The caller's statement keeps its own filters.
     /// </summary>
     internal List<ArchiveFileStamp> FilesHolding(
-        int serverId, DateTime windowStartUtc, DateTime? throughUtc, IReadOnlyCollection<DateOnly> summedDays, string? database = null)
+        int serverId, DateTime windowStartUtc, DateTime? throughUtc, IReadOnlyCollection<DateOnly> summedDays, ObjectUsageSlice slice, string? database)
+    {
+        var isRead = ReadRaw(serverId, windowStartUtc, throughUtc, summedDays, database);
+        return files
+            .Where(f => f.Rows.Any(r => isRead(r) && slice.CanHold(r.LowestFirstExecution, r.HighestFirstExecution, r.NoFirstExecutionRows)))
+            .Select(f => f.File)
+            .ToList();
+    }
+
+    /// <summary>The midnights that cut the archived days read raw into slices of one day each (#12739). Days only in the hot table are in the last slice.</summary>
+    internal List<DateTime> SliceCuts(
+        int serverId, DateTime windowStartUtc, DateTime? throughUtc, IReadOnlyCollection<DateOnly> summedDays, string? database) =>
+        files.SelectMany(f => f.Rows)
+            .Where(ReadRaw(serverId, windowStartUtc, throughUtc, summedDays, database))
+            .Select(r => r.Day)
+            .Distinct()
+            .Order()
+            .Skip(1)
+            .ToList();
+
+    private static Func<ArchiveDayRow, bool> ReadRaw(
+        int serverId, DateTime windowStartUtc, DateTime? throughUtc, IReadOnlyCollection<DateOnly> summedDays, string? database)
     {
         var summed = summedDays.ToHashSet();
         var start = DuckDbInitializer.CutToMicrosecond(windowStartUtc);
-        return files
-            .Where(f => f.Rows.Any(r => InReach(r, serverId, database, start, throughUtc) && !summed.Contains(DateOnly.FromDateTime(r.Day))))
-            .Select(f => f.File)
-            .ToList();
+        return r => InReach(r, serverId, database, start, throughUtc) && !summed.Contains(DateOnly.FromDateTime(r.Day));
     }
 
     /// <summary>The window's rows as groups, more than one per day: the hot table read live, the kept rows of each day that lies whole inside
@@ -119,7 +140,7 @@ public partial class DuckDbInitializer
 {
     private const string DayRowsTable = "query_store_stats";
 
-    /// <summary>The most day rows kept in memory, about 15 MB (#12953). A store with more keeps none, and its reads use the archive view.</summary>
+    /// <summary>The most day rows kept in memory, about 20 MB (#12953). A store with more keeps none, and its reads use the archive view.</summary>
     internal const int MaxArchiveDayRows = 100_000;
 
     /// <summary>The kept rows per archive file. The dictionary is replaced, never changed, so a reader needs no lock of its own.</summary>
@@ -237,8 +258,10 @@ public partial class DuckDbInitializer
         var databases = new Dictionary<string, string>(StringComparer.Ordinal);
         using var command = connection.CreateCommand();
         /* A row with no time is outside every window. The sum is read as text: it is wider than a long. */
-        command.CommandText = "SELECT filename, server_id, database_name, CAST(day AS TIMESTAMP), row_count, max_collection_id, CAST(exec_sum AS VARCHAR), min_ct, max_ct, null_starts, min_start"
+        command.CommandText = "SELECT filename, server_id, database_name, CAST(day AS TIMESTAMP), row_count, max_collection_id, CAST(exec_sum AS VARCHAR), min_ct, max_ct, null_starts, min_start,"
+            + " min_first, max_first, null_firsts"
             + " FROM (SELECT filename, server_id, database_name, CAST(COALESCE(interval_start_time_utc, collection_time) AS DATE) AS day, " + ArchiveDayRows.Aggregates
+            + ", min(first_execution_time) AS min_first, max(first_execution_time) AS max_first, count(*) FILTER (WHERE first_execution_time IS NULL) AS null_firsts"
             + " FROM " + ArchiveDayRows.FilesSql(files, ", filename=true")
             + " WHERE server_id IS NOT NULL AND collection_time IS NOT NULL GROUP BY ALL)"
             + " LIMIT " + (room + 1).ToString(CultureInfo.InvariantCulture);
@@ -271,7 +294,10 @@ public partial class DuckDbInitializer
                 reader.GetDateTime(7),
                 reader.GetDateTime(8),
                 reader.GetInt64(9),
-                reader.GetDateTime(10)));
+                reader.GetDateTime(10),
+                reader.IsDBNull(11) ? null : reader.GetDateTime(11),
+                reader.IsDBNull(12) ? null : reader.GetDateTime(12),
+                reader.GetInt64(13)));
         }
 
         return rows;

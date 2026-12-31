@@ -427,9 +427,8 @@ internal sealed class ObjectUsageChainBuilder
         var times = await ReadTimesAsync(serverId, databaseName, watermark, _trimFloor, cancellationToken);
         await YieldBetweenHoldsAsync(cancellationToken);
 
-        /* #9596: only a snapshot whose collection run has finished. The collector appends a database's rows through one appender with no explicit
-           transaction, which may flush part of a snapshot before the rest lands, and a snapshot folded short would never be folded again. A run's
-           collection_log row is written when it ends and is stamped with its start, a little before the rows' own time, so a snapshot is whole when
+        /* #9596: only a snapshot whose collection run has finished. A run is stored in one transaction (#14196), but a store can hold the part an
+           older version left, and a snapshot folded short would never be folded again. A run's collection_log row is written when it ends and is stamped with its start, a little before the rows' own time, so a snapshot is whole when
            some row of the log ends at or after it: its own, or a later run's when its own was never written (a crash). A server with no log row
            for the collector has no whole snapshot yet. */
         var horizon = await ReadRunHorizonAsync(serverId, cancellationToken);

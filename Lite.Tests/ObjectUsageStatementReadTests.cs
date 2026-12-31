@@ -155,6 +155,29 @@ GROUP BY
             _nextId--, at, ServerId, database, queryId, planId, executionType, executions, last, intervalId, intervalStart, firstExecution, text, replicaRole, module);
     }
 
+    /// <summary>Holds the merged statements of the read to the rows of <see cref="OldSql"/>, and returns how many there are.</summary>
+    private static async Task<int> AssertSameStatementsAsync(DuckDbInitializer store, DuckDBConnection connection, string name, DateTime windowStart)
+    {
+        var expected = new List<ObjectUsageStatement>();
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = OldSql;
+            command.Parameters.Add(new DuckDBParameter { Value = ServerId });
+            command.Parameters.Add(new DuckDBParameter { Value = name });
+            command.Parameters.Add(new DuckDBParameter { Value = windowStart });
+            using var reader = await command.ExecuteReaderAsync(TestContext.Current.CancellationToken);
+            while (await reader.ReadAsync(TestContext.Current.CancellationToken))
+            {
+                expected.Add(new ObjectUsageStatement(
+                    reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetInt64(1), reader.IsDBNull(2) ? null : reader.GetDateTime(2), reader.IsDBNull(3) ? null : reader.GetString(3)));
+            }
+        }
+
+        var actual = await new LocalDataService(store).ReadObjectUsageStatementTextsForTestsAsync(ServerId, name, windowStart);
+        Assert.Equal(expected.Select(s => s.ToString()).Order(StringComparer.Ordinal), actual.Select(s => s.ToString()).Order(StringComparer.Ordinal));
+        return actual.Count;
+    }
+
     private string StorePath => Path.Combine(_root, "monitor.duckdb");
 
     /// <summary>Seeds the store, archives what is older than <paramref name="archiveOlderThanDays"/> days into a parquet file, and opens a plain connection to read it.</summary>
@@ -182,7 +205,6 @@ GROUP BY
     [Fact]
     public async Task TheDistinctTextRead_ReturnsTheRowsThePerSnapshotTextTestDid_ForNamesWithRegexAndLikeCharacters()
     {
-        var ct = TestContext.Current.CancellationToken;
         var texts = new[]
         {
             "select 1 from Sa_es.dbo.v", "select 1 from SA_ES.dbo.v", "select 1 from [sa_ES].dbo.v", "select 1 from SaXes.dbo.v",
@@ -221,9 +243,7 @@ GROUP BY
         var found = 0;
         foreach (var name in new[] { "Sales", "sa_es", "Sa%", "SA.es", "sa(ES", @"sa\ES", "[sa_es]", "Caf\u00e9", "a.b", "nomatch" })
         {
-            found += await StoreQueryDifferential.AssertSameRowsAsync(
-                connection, OldSql, LocalDataService.ObjectUsageStatementsSql, new object?[] { ServerId, name, windowStart },
-                new StoreDifferentialOptions { Unordered = true }, ct);
+            found += await AssertSameStatementsAsync(store, connection, name, windowStart);
         }
 
         Assert.True(found > 10, "the seed must return rows for the names, or the comparison is vacuous");
@@ -238,7 +258,6 @@ GROUP BY
     [Fact]
     public async Task TheAggregatePick_ReturnsTheRowsTheWindowDid_ForTiesNullCountsNullQueryIdsAndEveryPartitionColumn()
     {
-        var ct = TestContext.Current.CancellationToken;
         var hour = new DateTime(_end.Year, _end.Month, _end.Day, _end.Hour, 0, 0, DateTimeKind.Unspecified);
         var first = hour.AddDays(-2);
         const string Regular = "Regular";
@@ -300,9 +319,7 @@ GROUP BY
             },
             archiveOlderThanDays: 5);
 
-        var rows = await StoreQueryDifferential.AssertSameRowsAsync(
-            connection, OldSql, LocalDataService.ObjectUsageStatementsSql, new object?[] { ServerId, "Sales", _end.AddDays(-30) },
-            new StoreDifferentialOptions { Unordered = true }, ct);
+        var rows = await AssertSameStatementsAsync(store, connection, "Sales", _end.AddDays(-30));
 
         /* Not vacuous: Sales queries 1 to 5 and the NULL query_id, and the two statements of Other that name it. */
         Assert.True(rows >= 8, "the seed returned only " + rows + " rows");
@@ -426,29 +443,15 @@ GROUP BY
             },
             archiveOlderThanDays: 5);
 
-        var data = new LocalDataService(store);
-        using var read = await data.OpenConnectionAsync();
-        using var command = read.CreateCommand();
-        command.CommandText = LocalDataService.ObjectUsageStatementsSql;
-        command.Parameters.Add(new DuckDBParameter { Value = ServerId });
-        command.Parameters.Add(new DuckDBParameter { Value = "Sales" });
-        command.Parameters.Add(new DuckDBParameter { Value = _end.AddDays(-30) });
-        var rows = new List<(string Database, long Executions, string? Text)>();
-        using (var reader = await command.ExecuteReaderAsync(TestContext.Current.CancellationToken))
-        {
-            while (await reader.ReadAsync(TestContext.Current.CancellationToken))
-            {
-                rows.Add((reader.GetString(0), reader.GetInt64(1), reader.IsDBNull(3) ? null : reader.GetString(3)));
-            }
-        }
+        var rows = await new LocalDataService(store).ReadObjectUsageStatementTextsForTestsAsync(ServerId, "Sales", _end.AddDays(-30));
 
         Assert.Equal(
             new[]
             {
-                ("Sales", 9L, (string?)null),
+                ("Sales", (long?)9L, (string?)null),
                 ("Other", 12L, "select 1 from Sales.dbo.vArchived"),
                 ("Other", 14L, "select 1 from [SALES].dbo.vHot"),
             },
-            rows.OrderBy(r => r.Executions).Select(r => (r.Database, r.Executions, r.Text)).ToArray());
+            rows.OrderBy(r => r.Executions).Select(r => (r.DatabaseName, r.Executions, r.Text)).ToArray());
     }
 }

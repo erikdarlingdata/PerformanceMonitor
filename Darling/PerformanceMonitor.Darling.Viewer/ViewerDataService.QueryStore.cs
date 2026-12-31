@@ -105,7 +105,7 @@ public sealed partial class ViewerDataService
     /// Postgres has no <c>MAX(boolean)</c>, so the forced-plan flag folds through <c>bool_or</c>.
     /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 top.
     /// </summary>
-    public const string QueryStoreTopSql = QueryStoreTopRawPrefix + QueryStoreTopSuffix;
+    public static readonly string QueryStoreTopSql = QueryStoreTopRawPrefix + QueryStoreTopSuffix;
 
     /// <summary>#7776: the collection_time bounds beside the interval-start window on the raw top read and the slicer. The floor is the
     /// clock-skew slack below the window and the ceiling is the longest a row's collection trails its interval's start
@@ -383,7 +383,7 @@ public sealed partial class ViewerDataService
     /// <summary>The raw read's <c>keys</c>, <c>wide</c>, <c>ranked</c> and everything below them: <see cref="QueryStoreTopRawRankedHead"/>, then
     /// <see cref="QueryStoreTopTail"/>. References $1, $4 and $6, plus $2/$3 (#5420: the inline-text fallback's window bound, the same $2/$3
     /// the raw prefix binds). The interval-table read has its own head (<see cref="QueryStoreTopTableRankedHead"/>, #8549).</summary>
-    private const string QueryStoreTopSuffix = QueryStoreTopRawRankedHead + "\n" + QueryStoreTopTail;
+    private static string QueryStoreTopSuffix => QueryStoreTopRawRankedHead + "\n" + QueryStoreTopTail;
 
     /// <summary>
     /// #8549: the raw read's <c>ranked</c> in two steps, so the sort carries narrow rows and does not spill to temp files.
@@ -522,13 +522,13 @@ public sealed partial class ViewerDataService
     private const string QueryStoreTopTableRankedHead = QueryStoreTopTableKeysCte + ",\n" + QueryStoreTopTableRankedCte + ",\n";
 
     /// <summary>The page and its candidate count, from <c>page AS (</c> down, shared by the raw and the interval-table reads.</summary>
-    private const string QueryStoreTopTail = $$"""
+    private static string QueryStoreTopTail => $$"""
         /* #10417: the text of every candidate key, resolved once for the whole set, not once for each row the page reaches.
            txt is the collect.query_store_text row by key, and fb is the newest inline text collected inside the read's own window for the
            keys txt has none for (see the #2150 note below for the two sources). Both are MATERIALIZED so each runs once. A key with neither
            stays NULL. Twins the MCP reader's QueryStoreTopTail; keep them matching. */
         txt AS MATERIALIZED (
-            SELECT k.database_name, k.query_id, x.query_sql_text AS t1
+            SELECT k.database_name, k.query_id, x.query_sql_text AS t1, x.first_compiled
             FROM (SELECT DISTINCT database_name, query_id FROM ranked) AS k
             LEFT JOIN query_store_text AS x
                    ON x.server_id = $1
@@ -626,14 +626,16 @@ public sealed partial class ViewerDataService
                it would blank the text on all existing history. A key with a NULL database or query id matches nothing in either, so its
                text is NULL. */
             LEFT JOIN (
-                SELECT txt.database_name, txt.query_id, COALESCE(txt.t1, fb.query_text) AS query_text
+                SELECT txt.database_name, txt.query_id, COALESCE(txt.t1, fb.query_text) AS query_sql_text, txt.first_compiled
                 FROM txt
                 LEFT JOIN fb
                        ON fb.database_name = txt.database_name
                       AND fb.query_id = txt.query_id
-            ) AS t
-                   ON t.database_name = r.database_name
-                  AND t.query_id = r.query_id
+            ) AS s
+                   ON s.database_name = r.database_name
+                  AND s.query_id = r.query_id
+            /* #14177: a row that last ran before the stored statement was first compiled is of an earlier statement of its query id. */
+            CROSS JOIN LATERAL (SELECT {{QueryStoreTextStore.TextFor("s", "r.last_execution_time")}} AS query_text) AS t
             /* #6665: the monitor's own statement is left out here too, before the LIMIT, by the shared read-side predicate
                (QueryStoreSelfStatement): on Darling its row is stored, because the collector's drop tests an inline text column
                that the separate text fetch leaves empty, and the marker is only in the text resolved above. */
@@ -1535,6 +1537,7 @@ public sealed partial class ViewerDataService
                 avg_duration_us,
                 avg_cpu_time_us,
                 avg_logical_io_reads,
+                last_execution_time,
                 ROW_NUMBER() OVER
                 (
                     PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
@@ -1562,6 +1565,7 @@ public sealed partial class ViewerDataService
                 avg_duration_us,
                 avg_cpu_time_us,
                 avg_logical_io_reads,
+                last_execution_time,
                 ROW_NUMBER() OVER
                 (
                     PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
@@ -1595,6 +1599,7 @@ public sealed partial class ViewerDataService
                    SUM(qs.execution_count * qs.avg_duration_us::double precision) AS duration_weight,
                    SUM(qs.execution_count * qs.avg_cpu_time_us::double precision) AS cpu_weight,
                    SUM(qs.execution_count * qs.avg_logical_io_reads::double precision) AS reads_weight,
+                   MAX(qs.last_execution_time) AS last_exec,
                    MAX(qs.query_text) AS inline_text
             FROM deduped_current qs
             WHERE qs.rn = 1
@@ -1608,6 +1613,7 @@ public sealed partial class ViewerDataService
                    SUM(qs.execution_count * qs.avg_duration_us::double precision) AS duration_weight,
                    SUM(qs.execution_count * qs.avg_cpu_time_us::double precision) AS cpu_weight,
                    SUM(qs.execution_count * qs.avg_logical_io_reads::double precision) AS reads_weight,
+                   MAX(qs.last_execution_time) AS last_exec,
                    MAX(qs.query_text) AS inline_text
             FROM deduped_baseline qs
             WHERE qs.rn = 1
@@ -1662,7 +1668,9 @@ public sealed partial class ViewerDataService
                       by primary key). The COALESCE keeps pre-cutover rows, whose text is still inline, reading exactly as they used to:
                       a query_id with a side-table text reads that text on every row, so COALESCE(side text, MAX of its inline texts)
                       is the per-row COALESCE's MAX. */
-                   MAX(COALESCE(x.query_sql_text, k.inline_text)) AS query_text
+                   /* #14177: an id that last ran before its stored text's statement was first compiled gives no stored text, so another id's text shows. */
+                   MAX(COALESCE(CASE WHEN {{QueryStoreTextStore.OfThisStatement("x", "k.last_exec")}} THEN x.query_sql_text END, k.inline_text)) AS query_text,
+                   bool_or(NOT {{QueryStoreTextStore.OfThisStatement("x", "k.last_exec")}}) AS text_left_out
             FROM current_kept k
             LEFT JOIN query_store_text AS x
               ON  x.server_id = $1
@@ -1688,7 +1696,9 @@ public sealed partial class ViewerDataService
                    /* #2150: same resolution as current_period above. Both arms need it because the final projection takes
                       COALESCE(c.query_text, b.query_text): converting only one arm would leave a GONE row (present in baseline only)
                       with no text to fall back to. */
-                   MAX(COALESCE(x.query_sql_text, k.inline_text)) AS query_text
+                   /* #14177: an id that last ran before its stored text's statement was first compiled gives no stored text, so another id's text shows. */
+                   MAX(COALESCE(CASE WHEN {{QueryStoreTextStore.OfThisStatement("x", "k.last_exec")}} THEN x.query_sql_text END, k.inline_text)) AS query_text,
+                   bool_or(NOT {{QueryStoreTextStore.OfThisStatement("x", "k.last_exec")}}) AS text_left_out
             FROM baseline_kept k
             LEFT JOIN query_store_text AS x
               ON  x.server_id = $1
@@ -1698,7 +1708,7 @@ public sealed partial class ViewerDataService
         )
         SELECT COALESCE(c.database_name, b.database_name) AS database_name,
                COALESCE(c.query_hash, b.query_hash) AS query_hash,
-               COALESCE(c.query_text, b.query_text) AS query_text,
+               COALESCE(c.query_text, b.query_text, CASE WHEN c.text_left_out OR b.text_left_out THEN '{{QueryStoreTextStore.TextNotKept}}' END) AS query_text,
                c.exec_count, c.avg_duration_ms, c.avg_cpu_ms, c.avg_reads,
                b.exec_count AS baseline_exec_count,
                b.avg_duration_ms AS baseline_avg_duration_ms,
@@ -1748,7 +1758,7 @@ public sealed partial class ViewerDataService
     {
         var margin = QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin);
         var upperSlack = QueryStoreIntervalWide.FirstExecUpperSlackSql;
-        const string select = "database_name, query_id, query_hash, query_text, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads, 1 AS rn";
+        const string select = "database_name, query_id, query_hash, query_text, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads, last_execution_time, 1 AS rn";
 
         /* The table is aliased query_store_stats so the self-statement key test (QueryStoreSelfStatement.WithComparisonKeyTest), which names
            that relation, applies to this arm unchanged.

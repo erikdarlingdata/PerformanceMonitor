@@ -164,10 +164,10 @@ function severityCell(a) {
 
 /* Deep-link into the #2710 triage page for this row — the SAME route the alert webhooks link to, anchored at
  * this row's own firing instant, so the in-app path and the delivered link land on an identical page.
- * It names the server by its connection name when the page knows it, because two servers can share a display name. */
+ * The server's id goes with it, because a display name can be another server's display or connection name. */
 function triageCell(a) {
   return el("a", {
-    href: storeHash("#/triage") + buildQuery({ server: serverKeyOf(a) || a.server_name, metric: a.metric_name, at: a.alert_time }),
+    href: storeHash("#/triage") + buildQuery({ server: serverKeyOf(a) || a.server_name, metric: a.metric_name, at: a.alert_time, sid: a.server_id }),
     text: "Open",
   });
 }

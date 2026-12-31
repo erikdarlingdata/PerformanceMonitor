@@ -172,10 +172,17 @@ public partial class DuckDbInitializer
     /* The parquet source each table's view was last built over, "" with no files. No entry: the view leaves files out. */
     private readonly ConcurrentDictionary<string, string> _viewSources = new();
 
+    /* The tables whose view was last built without files the archive holds. A table whose view was never built is not here. */
+    private readonly ConcurrentDictionary<string, bool> _viewsLeavingFilesOut = new();
+
     /// <summary>False when the <c>v_</c> view of <paramref name="table"/> does not read all of <paramref name="globs"/>: it leaves files out
     /// (#12596, or the table-only fallback), or the table's first file came after it. A read of the files can then see rows the pages do not show.</summary>
     internal bool ArchiveViewReads(string table, List<string> globs)
         => _viewSources.TryGetValue(table, out var source) && source == (globs.Count == 0 ? "" : ParquetSourceSql(globs));
+
+    /// <summary>True when a read of <paramref name="table"/> keeps the <c>v_</c> view and never lists files itself: the view removes copies, or it was
+    /// built without the files that cannot be read (#12596), which a list of the folder would open again (#14192).</summary>
+    private bool ArchiveReadKeepsTheView(string table) => ArchiveViewDedups(table) || _viewsLeavingFilesOut.ContainsKey(table);
 
     private async Task CreateArchiveViewsBodyAsync()
     {
@@ -258,12 +265,14 @@ public partial class DuckDbInitializer
                     ? ArchiveViewSql(table, hot, source)
                     : TableOnlyViewSql(table, hot));
                 _viewSources[table] = source;
+                _viewsLeavingFilesOut.TryRemove(table, out _);
                 failure = null;
                 break;
             }
             catch (Exception ex)
             {
                 _viewSources.TryRemove(table, out _);
+                _viewsLeavingFilesOut[table] = true;
                 failure = ex;
             }
 

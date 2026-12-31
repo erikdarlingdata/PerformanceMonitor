@@ -98,7 +98,7 @@ public sealed class QueryStoreDedupReadTests : IClassFixture<SharedDuckDbFixture
         long avgCpuUs,
         long avgDurationUs,
         long avgReads,
-        string queryHash,
+        string? queryHash,
         long? intervalId = null,
         DateTime? intervalStart = null,
         DateTime? intervalEnd = null,
@@ -107,7 +107,9 @@ public sealed class QueryStoreDedupReadTests : IClassFixture<SharedDuckDbFixture
         string executionType = "Regular",
         string? moduleName = null,
         string? replicaRole = null,
-        string databaseName = Db)
+        string databaseName = Db,
+        string? queryText = null,
+        bool withoutText = false)
     {
         using var readLock = _duckDb.AcquireReadLock();
         var connection = await SeedConnectionAsync();
@@ -132,8 +134,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)firstExecutionTime ?? DBNull.Value });
         cmd.Parameters.Add(new DuckDBParameter { Value = collectionTime });
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)moduleName ?? DBNull.Value });
-        cmd.Parameters.Add(new DuckDBParameter { Value = $"SELECT {queryId}" });
-        cmd.Parameters.Add(new DuckDBParameter { Value = queryHash });
+        cmd.Parameters.Add(new DuckDBParameter { Value = withoutText ? DBNull.Value : queryText ?? $"SELECT {queryId}" });
+        cmd.Parameters.Add(new DuckDBParameter { Value = (object?)queryHash ?? DBNull.Value });
         cmd.Parameters.Add(new DuckDBParameter { Value = executionCount });
         cmd.Parameters.Add(new DuckDBParameter { Value = avgCpuUs });
         cmd.Parameters.Add(new DuckDBParameter { Value = avgDurationUs });
@@ -280,6 +282,29 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         Assert.Equal(2.0, a.AvgDurationMs, precision: 6);
         Assert.Equal(7.0, b.AvgDurationMs, precision: 6);
         Assert.Equal(0.3, b.AvgCpuTimeMs, precision: 6);
+    }
+
+    /// <summary>#14177: a cleared Query Store gives a query_id to another statement. Each hash of the id shows its own text, also when its
+    /// newest row holds none and when the hash is NULL.</summary>
+    [Fact]
+    public async Task TopQueries_AReusedQueryId_ShowsEachHashWithItsOwnText()
+    {
+        Task RowAsync(int minute, long planId, string? hash, string? text) =>
+            SeedAsync(BucketStart.AddMinutes(minute), 5, planId, BucketStart.AddMinutes(minute - 1), 10, 100, 1_000, 1, hash,
+                intervalId: 9200 + minute, intervalStart: BucketStart, queryText: text, withoutText: text is null);
+
+        await RowAsync(5, 51, "0xOLD", "SELECT old_statement");
+        await RowAsync(10, 51, "0xOLD", null);
+        await RowAsync(15, 52, null, "SELECT no_hash");
+        await RowAsync(20, 53, "0xNEW", "SELECT new_statement");
+
+        var rows = await new LocalDataService(_duckDb).GetQueryStoreTopQueriesAsync(ServerId, hoursBack: 24);
+
+        var texts = rows.ToDictionary(r => r.QueryHash, r => r.QueryText);
+        Assert.Equal(3, texts.Count);
+        Assert.Equal("SELECT old_statement", texts["0xOLD"]);
+        Assert.Equal("SELECT no_hash", texts[""]);
+        Assert.Equal("SELECT new_statement", texts["0xNEW"]);
     }
 
     /// <summary>#13415: the store holds 0 for three Query Store figures that SQL Server 2016 does not have. The grid and the history give null

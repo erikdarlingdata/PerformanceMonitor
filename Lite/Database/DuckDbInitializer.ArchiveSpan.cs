@@ -417,7 +417,7 @@ public partial class DuckDbInitializer
     /// <summary>
     /// For each opted-in table of <paramref name="windows"/> not read as the hot table, the relation over the hot table and only the
     /// archive files that can hold a row at or after the table's earliest start (#11617). The folder is listed once per table,
-    /// after the generation is sampled. A view that removes copies, and a listing that throws, keep the view.
+    /// after the generation is sampled. A view that removes copies or leaves out files, and a listing that throws, keep the view.
     /// <paramref name="optedIn"/> holds the plan's decision for every opted-in table, with the files listed and kept (#11657).
     /// </summary>
     private Dictionary<string, (DateTime Start, string Relation)> ArchiveFileSourcesFor(
@@ -437,6 +437,12 @@ public partial class DuckDbInitializer
             if (ArchiveViewDedups(group.Key))
             {
                 optedIn[group.Key] = new ArchiveTableFiles(group.Key, ArchiveFilesOutcome.DedupView);
+                continue;
+            }
+
+            if (ArchiveReadKeepsTheView(group.Key))
+            {
+                optedIn[group.Key] = new ArchiveTableFiles(group.Key, ArchiveFilesOutcome.UnreadableFiles);
                 continue;
             }
 
@@ -466,7 +472,7 @@ public partial class DuckDbInitializer
     /// </summary>
     internal string? ArchiveFilesRelationFrom(string table, DateTime floorUtc)
     {
-        if (ArchiveViewDedups(table))
+        if (ArchiveReadKeepsTheView(table))
         {
             return null;
         }
@@ -484,13 +490,55 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
+    /// Runs <paramref name="read"/> over only the archive files the window can reach (#11695). It gets the hot table when the archive
+    /// holds nothing at or after <paramref name="floorUtc"/>, else hot UNION ALL BY NAME those files
+    /// (<see cref="ArchiveFilesRelationFrom"/>), else the <c>v_</c> view, with no lock held. It reruns over the view if the generation
+    /// moved by its end, or if it threw and the generation moved. Other failures reach the caller. It can run twice and must not add to
+    /// state outside its return value. A read of anything but the hot table takes an archive slot and then the read lock (#5377).
+    /// <para><paramref name="limiter"/> and <paramref name="open"/> are passed to <see cref="GetArchiveSpanAsync"/>.</para>
+    /// </summary>
+    internal async Task<T> ReadWindowOverArchiveFilesAsync<T>(
+        string table, string timeColumn, DateTime floorUtc, Func<string, Task<T>> read, CancellationToken cancellationToken,
+        ArchiveReadLimiter? limiter = null, Func<ReadPhaseTimer?, CancellationToken, Task<LockedConnection>>? open = null)
+    {
+        var generation = ArchiveViewGeneration;
+        var hot = await GetHotOnlyArchiveTablesAsync(
+            [new ArchiveWindow(table, timeColumn, floorUtc)], cancellationToken, limiter, open);
+
+        var relation = hot.Contains(table) ? LiteTextDimensions.HotSource(table) : ArchiveFilesRelationFrom(table, floorUtc);
+        if (relation is not null)
+        {
+            T result;
+            try
+            {
+                result = await read(relation);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && ArchiveViewGeneration != generation)
+            {
+                /* An archive pass removed a listed file (a compaction merge deleted its inputs, or retention deleted an expired file) before the
+                   read opened it, and the read throws on the missing path. The pass rebuilds the views under its write lock and moves the
+                   generation, and the view resolves its files under the read lock, so the view's answer stands. */
+                AppLogger.Warn("ArchiveSpan", $"The {table} archive changed under a read of its listed files ({ex.GetType().Name}); reading the archive view instead");
+                return await read("v_" + table);
+            }
+
+            if (ArchiveViewGeneration == generation)
+            {
+                return result;
+            }
+        }
+
+        return await read("v_" + table);
+    }
+
+    /// <summary>
     /// The files <see cref="ArchiveFilesRelationFrom"/> reads at <paramref name="floorUtc"/>, each with name, length and last write,
     /// in name order (#11757). A kept Query Store answer compares this list with the one it was read at. Null in the cases that send
     /// the read to the <c>v_</c> view (the view removes copies, or the folder could not be listed).
     /// </summary>
     internal List<ArchiveFileStamp>? ArchiveFilesPickedAt(string table, DateTime floorUtc)
     {
-        if (ArchiveViewDedups(table))
+        if (ArchiveReadKeepsTheView(table))
         {
             return null;
         }
@@ -664,6 +712,9 @@ internal enum ArchiveFilesOutcome
 
     /// <summary>The archive view: the folder could not be listed.</summary>
     ListingFailed,
+
+    /// <summary>The archive view: it was built without the files that cannot be read.</summary>
+    UnreadableFiles,
 }
 
 /// <summary>
@@ -707,11 +758,12 @@ internal sealed class ArchiveTableFiles(string table, ArchiveFilesOutcome outcom
             ArchiveFilesOutcome.Cut => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{Table} {Kept} of {Listed} files"),
             ArchiveFilesOutcome.HotOnly => $"{Table} hot only",
             ArchiveFilesOutcome.DedupView => $"{Table} view (the view removes copies)",
+            ArchiveFilesOutcome.UnreadableFiles => $"{Table} view (it leaves out files that cannot be read)",
             _ => $"{Table} view (listing failed)",
         };
 
         /* A table that keeps the view anyway has nothing a statement could add to that. */
-        if (Outcome is ArchiveFilesOutcome.DedupView or ArchiveFilesOutcome.ListingFailed)
+        if (Outcome is ArchiveFilesOutcome.DedupView or ArchiveFilesOutcome.ListingFailed or ArchiveFilesOutcome.UnreadableFiles)
         {
             return text;
         }

@@ -33,6 +33,15 @@ public partial class RemoteCollectorService
     /// <summary>Throws from directly before a database's store write, on both per-database paths. Null in production.</summary>
     internal Action<string>? PerDatabaseWriteFaultForTests { get; set; }
 
+    /// <summary>The same fault for a run that is stored in one write: asked for each database the write holds.</summary>
+    private void InvokePassWriteFaultForTests(List<string> databases)
+    {
+        if (PerDatabaseWriteFaultForTests is { } fault)
+        {
+            databases.ForEach(fault);
+        }
+    }
+
     /* #13667: each database's last session rows, for a pass that did not read every database. */
     private readonly PassRowMemory _passRowMemory = new();
 
@@ -106,21 +115,8 @@ public partial class RemoteCollectorService
     internal const string CancelledStatus = "CANCELLED";
 
     /// <summary>
-    /// #14060: the snapshots that are stored database by database and read as the server's newest stamp.
-    /// </summary>
-    private static readonly HashSet<string> s_wholeServerSnapshots = new(StringComparer.Ordinal)
-    {
-        IndexObjectStatsCollector.Instance.Name,
-        DatabaseScopedConfigCollector.Instance.Name,
-        QueryStoreHealthCollector.Instance.Name,
-        DatabaseSizeStatsCollector.Instance.Name,
-        PvsStatsCollector.Instance.Name,
-    };
-
-    /// <summary>
-    /// Runs a shared collector definition (PerformanceMonitor.Collectors) against one server. A stop or a failure part way through
-    /// one of <see cref="s_wholeServerSnapshots"/> removes the databases it had stored, so the snapshot before it stays the newest
-    /// (#14060, #14124).
+    /// Runs a shared collector definition (PerformanceMonitor.Collectors) against one server. The SQL phase and the storage phase
+    /// (appender write with the standard prefix columns) are timed separately (#1180).
     /// </summary>
     internal async Task<int> RunCollectorDefinitionAsync<TRow>(
         ICollectorDefinition<TRow> definition,
@@ -134,53 +130,6 @@ public partial class RemoteCollectorService
            store two different snapshots under one collection_time, making "the newest reading" ambiguous
            for every reader downstream. Darling's twin is DarlingCollectorRunner.RunAsync. */
         var collectionTime = CollectionTimeClock.NextStrictlyAfter(serverId, definition.Name, DateTime.UtcNow);
-        try
-        {
-            return await RunCollectorDefinitionAtAsync(definition, server, serverId, collectionTime, cancellationToken);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException && s_wholeServerSnapshots.Contains(definition.Name))
-        {
-            await RemovePartialSnapshotAsync(definition, serverId, collectionTime);
-            throw;
-        }
-    }
-
-    /// <summary>
-    /// Deletes what a stopped or failed run stored under its stamp. It runs before the run's <c>collection_log</c> row is written, so the object
-    /// usage chain has not read the rows. A failure is logged and leaves them.
-    /// </summary>
-    private async Task RemovePartialSnapshotAsync(ICollectorSchemaInfo definition, int serverId, DateTime collectionTime)
-    {
-        try
-        {
-            /* No token: the run's own may be cancelled. The read lock is the one the log row takes next. */
-            using var readLock = _duckDb.AcquireReadLock();
-            using var connection = _duckDb.CreateConnection();
-            await connection.OpenAsync();
-            using var command = connection.CreateCommand();
-            command.CommandText = $"DELETE FROM {definition.TargetTable} WHERE server_id = $1 AND {definition.PrefixTimeColumnName} = $2";
-            command.Parameters.Add(new DuckDBParameter { Value = serverId });
-            command.Parameters.Add(new DuckDBParameter { Value = collectionTime });
-            await command.ExecuteNonQueryAsync();
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Warn("Collector", $"The part a stopped or failed {definition.Name} run stored could not be removed, so its newest snapshot misses databases until the next run: {ex.Message}");
-            _duckDb.ReportFailure(ex);
-        }
-    }
-
-    /// <summary>
-    /// One run under its stamp. The SQL phase and the storage phase (appender write with the standard prefix columns) are timed
-    /// separately (#1180).
-    /// </summary>
-    private async Task<int> RunCollectorDefinitionAtAsync<TRow>(
-        ICollectorDefinition<TRow> definition,
-        ServerConnection server,
-        int serverId,
-        DateTime collectionTime,
-        CancellationToken cancellationToken)
-    {
         /* #12648: a Query Store run writes one batch per database under one stamp. Its stamp is in flight from here to every exit of
            this method, so a read bounded by the newest stamp leaves it out until the last batch has landed. */
         using var inFlight = string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)
@@ -450,7 +399,7 @@ public partial class RemoteCollectorService
                CycleProbeFailures for why neither generalizes from the single-read plain path. */
             var cycleProbeFailures = new CycleProbeFailures(CollectorTargetInfo.ServiceWithoutConnectAnyDatabase(context.Target));
 
-            /* One DuckDB connection for the whole body; one appender per database on it (disposing an
+            /* One DuckDB connection for the whole body; one appender per database on it, or one per run (StoresPassAsOneBatch) (disposing an
                appender flushes that database — commit-1..N-1 semantics on abort). */
             using var duckConnection = _duckDb.CreateConnection();
             await duckConnection.OpenAsync(cancellationToken);
@@ -522,7 +471,6 @@ public partial class RemoteCollectorService
                    timed region; sliceFolded means the straight path already added it. Mirrors Darling. */
                 Stopwatch? sqlSlice = null;
                 var sliceFolded = false;
-                var writingBatch = false;
                 try
                 {
                     /* The authoritative database_name for XE rows read on this path — see
@@ -719,10 +667,8 @@ public partial class RemoteCollectorService
                     else if (batch.Count > 0)
                     {
                         var storageSlice = Stopwatch.StartNew();
-                        writingBatch = true;
                         PerDatabaseWriteFaultForTests?.Invoke(databaseName);
                         rowsWritten += WriteBatch(duckConnection, definition, batch, serverId, context.ServerName, collectionTime, context);
-                        writingBatch = false;
                         dbStorageMs = storageSlice.ElapsedMilliseconds;
                         storageMs += dbStorageMs;
                     }
@@ -791,13 +737,6 @@ public partial class RemoteCollectorService
                        from its server and then fail to store. The run ends here and closes its connection, which
                        the reopen waits for, and RunCollectorAsync reports the error. Ahead of the budget arm for
                        the same reason as the OOM arm above. */
-                    throw;
-                }
-                catch (Exception) when (writingBatch && !cancellationToken.IsCancellationRequested
-                                        && s_wholeServerSnapshots.Contains(definition.Name))
-                {
-                    /* #14124: a failed local write ends the run, as on the enumerated path, so the databases before it are removed.
-                       A database that could not be read is still skipped below and named in the note. */
                     throw;
                 }
                 catch (Exception ex) when (EnumeratedCollectorDriver.ItemBudgetExpired(dbBudget, cancellationToken))
@@ -896,16 +835,18 @@ public partial class RemoteCollectorService
                 passRows = mayStore ? [.. passRows, .. remembered] : [];
             }
 
-            if (passRows is { Count: > 0 })
+            /* #10202: a run that ends as a missing grant below stores nothing, master's rows included. */
+            if (passRows is { Count: > 0 } && grantFanout.EveryUserDatabaseLacksGrant is null)
             {
                 passRows = definition.MergePassRows(passRows);
                 var passStorage = Stopwatch.StartNew();
+                InvokePassWriteFaultForTests(passReached);
                 rowsWritten += WriteBatch(duckConnection, definition, passRows, serverId, context.ServerName, collectionTime, context);
                 storageMs += passStorage.ElapsedMilliseconds;
             }
 
-            /* An empty list is no read at all for an event collector. */
-            if (passRows is not null || databases.Count > 0)
+            /* An empty list is no read for an event collector, except the two that sample what runs now. */
+            if (databases.Count > 0 || definition.Name is "query_snapshots" or "dmv_blocking_snapshot")
             {
                 reach?.PassEnded(serverId, databases, passReached, collectionTime, storedRows: passRows is { Count: > 0 });
             }
@@ -1132,6 +1073,10 @@ public partial class RemoteCollectorService
                 var decisions = new Dictionary<string, QueryStoreRouteDecision>(StringComparer.OrdinalIgnoreCase);
                 var itemReads = new Dictionary<string, QueryStoreItemRead>(StringComparer.OrdinalIgnoreCase);
                 string? currentItem = null;
+
+                /* #14196: the rows of every item, held for the one write after the loop. */
+                List<TRow>? passRows = definition.StoresPassAsOneBatch ? [] : null;
+                var passItems = new List<string>();
                 qsState?.Guard.RetainDatabases(items);
 
                 QueryStoreRoutingInput RoutingInputFor(string item, bool unavailable) => new(
@@ -1149,7 +1094,7 @@ public partial class RemoteCollectorService
 
                 var itemTimeout = definition.CommandTimeoutSecondsOverride ?? CommandTimeoutSeconds;
 
-                /* One DuckDB connection for the whole body; the driver writes one appender per database
+                /* One DuckDB connection for the whole body; unless the run is one write (StoresPassAsOneBatch), the driver writes one appender per database
                    on it, flushing each before reading the next. */
                 using var duckConnection = _duckDb.CreateConnection();
                 await duckConnection.OpenAsync(cancellationToken);
@@ -1453,6 +1398,13 @@ public partial class RemoteCollectorService
                     },
                     writeBatch: async (batch, ct) =>
                     {
+                        if (passRows is not null)
+                        {
+                            passRows.AddRange(batch);
+                            passItems.Add(currentItem!);
+                            return;
+                        }
+
                         try
                         {
                             PerDatabaseWriteFaultForTests?.Invoke(currentItem!);
@@ -1612,6 +1564,15 @@ public partial class RemoteCollectorService
                 rowsWritten = driverResult.Rows;
                 sqlMs += driverResult.SqlMs;
                 storageMs += driverResult.StorageMs;
+
+                if (passRows is { Count: > 0 })
+                {
+                    var passStorage = Stopwatch.StartNew();
+                    InvokePassWriteFaultForTests(passItems);
+                    rowsWritten = WriteBatch(
+                        duckConnection, definition, definition.MergePassRows(passRows), serverId, context.ServerName, collectionTime, context);
+                    storageMs += passStorage.ElapsedMilliseconds;
+                }
             }
             else
             {
@@ -2001,12 +1962,17 @@ public partial class RemoteCollectorService
                 PerformanceMonitorLite.Database.QueryStoreIntervalNewest.MarkNotReadyIfReady(duckConnection);
             }
 
+            /* #14196: a large appender flushes part of its rows before the end, and outside a transaction each flush is a commit.
+               A snapshot that is read as complete must be visible whole or not at all. */
+            using var transaction = definition.StoresPassAsOneBatch ? duckConnection.BeginTransaction() : null;
             using (var appender = duckConnection.CreateAppender(definition.TargetTable))
             {
                 AppendRows(appender, definition, rows, serverId, serverName, collectionTime, context, false, ref rowsWritten);
             }
+
+            transaction?.Commit();
         }
-        catch when (rowsWritten == 0)
+        catch when (rowsWritten == 0 || definition.StoresPassAsOneBatch)
         {
             /* #7419: a read that advanced baselines for rows it then failed to store (the appender never opened, or the first
                row failed) hands them back, so the next run's delta covers both intervals. Once a row is appended the

@@ -80,14 +80,14 @@ FROM ";
     }
 
     /// <summary><paramref name="sql"/> over the hot table and only the archive files that hold the days <paramref name="plan"/> reads raw (#12953),
-    /// those of one <paramref name="database"/> when it is given. Null with no kept rows.</summary>
+    /// and can hold a row of <paramref name="slice"/>, those of one <paramref name="database"/> when it is given. Null with no kept rows.</summary>
     private static string? OverKeptFiles(
-        string sql, ArchiveDayRows? kept, int serverId, DateTime windowStartUtc, ObjectUsageDayPlan plan, DateTime? throughUtc, string? database = null) =>
+        string sql, ArchiveDayRows? kept, int serverId, DateTime windowStartUtc, ObjectUsageDayPlan plan, DateTime? throughUtc, ObjectUsageSlice slice, string? database) =>
         kept is null
             ? null
             : sql.Replace(
                 "v_query_store_stats",
-                DuckDbInitializer.HotWithArchiveFilesSql("query_store_stats", kept.FilesHolding(serverId, windowStartUtc, throughUtc, plan.SummedDays, database)),
+                DuckDbInitializer.HotWithArchiveFilesSql("query_store_stats", kept.FilesHolding(serverId, windowStartUtc, throughUtc, plan.SummedDays, slice, database)),
                 StringComparison.Ordinal);
 
     /// <summary>The plan of <see cref="PlanObjectUsageDaysAsync"/> and the fingerprint of each day it was built from (none when it read no day).</summary>
@@ -198,8 +198,9 @@ FROM ";
     }
 
     /// <summary>
-    /// The executions and references reads of one window and their plan (#12402), each in its own read-lock hold so a writer gets in between them (#12566).
+    /// The executions and references reads of one window and their plan (#12402), in short read-lock holds so a writer gets in between them (#12566, #12739).
     /// A changed summed day or archive view, or a Query Store write (#12715), reruns the split read once, then the one-transaction read runs.
+    /// A finished write or an archive change seen between two holds of one read ends the try at once.
     /// Both reads take their raw rows up to the newest finished Query Store run (#12648, #12758).
     /// <paramref name="afterPlan"/>, <paramref name="betweenReads"/> and <paramref name="betweenBoundReads"/> are test seams.
     /// </summary>
@@ -229,22 +230,38 @@ FROM ";
                 continue;
             }
 
+            bool IsCurrent() => generation == _duckDb.ArchiveViewGeneration && _duckDb.QueryStoreRuns.NoWriteSince(serverId, writes);
+
+            /* A write that still runs does not end the try: the next one would start inside it and fail as well, and the one-transaction read holds the lock longest. */
+            bool CanGoOn() => generation == _duckDb.ArchiveViewGeneration
+                && (_duckDb.QueryStoreRuns.NoWriteSince(serverId, writes) || _duckDb.QueryStoreRuns.Mark(serverId).Writing);
+
             await _duckDb.YieldToPollingWriterAsync(token);
-            var executions = await GetObjectExecutionsAsync(serverId, databaseName, windowStartUtc, phases, plan, throughUtc: through);
+            var executions = await TryGetObjectExecutionsAsync(serverId, databaseName, windowStartUtc, phases, plan, open: null, through, CanGoOn);
+            if (executions is null)
+            {
+                continue;
+            }
+
             await _duckDb.YieldToPollingWriterAsync(token);
             if (betweenReads is not null)
             {
                 await betweenReads();
             }
 
-            var references = await GetObjectReferencesAsync(serverId, databaseName, windowStartUtc, executions, phases, scanCache, plan, throughUtc: through);
+            var references = await TryGetObjectReferencesAsync(serverId, databaseName, windowStartUtc, executions, phases, scanCache, plan, open: null, through, CanGoOn);
+            if (references is null)
+            {
+                continue;
+            }
+
             await _duckDb.YieldToPollingWriterAsync(token);
 
             /* The catalog is read again under its own short hold: the reads took the days the plan named, so an equal row means no day moved. */
             var cataloged = phases is null
                 ? await SummedDaysStillCatalogedAsync(serverId, planned)
                 : await phases.TimeAsync("day sums plan", () => SummedDaysStillCatalogedAsync(serverId, planned));
-            if (cataloged && generation == _duckDb.ArchiveViewGeneration && _duckDb.QueryStoreRuns.NoWriteSince(serverId, writes))
+            if (cataloged && IsCurrent())
             {
                 return (executions, references);
             }
@@ -411,47 +428,21 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*//*RECENT*/";
         return (executions, references);
     }
 
-    /// <summary>
-    /// <see cref="ObjectUsageStatementsSql"/> with the plan's summed days read from the sums tables: the raw rows are limited to the plan's
-    /// days, the summed days' distinct texts join the window's texts, and their executions join the deduped snapshots' counts. The sums
-    /// hold executions per text hash, which counts only for an id with several texts, as in the raw form (#14155).
-    /// </summary>
-    internal static string ObjectUsageStatementsSqlFor(ObjectUsageDayPlan? plan, DateTime? throughUtc = null)
+    /// <summary><paramref name="sql"/> with its raw rows limited to the slice, the plan's raw days and <paramref name="throughUtc"/>.</summary>
+    private static string ObjectUsageRawRowsSqlFor(string sql, ObjectUsageDayPlan plan, DateTime? throughUtc, ObjectUsageSlice slice)
     {
-        if (plan is null || !plan.UsesSums)
-        {
-            return ObjectUsageThroughSqlFor(ObjectUsageStatementsSql, throughUtc);
-        }
-
-        var days = plan.DayList;
-        return ObjectUsageRawDaysSqlFor(ObjectUsageStatementsSql, plan, throughUtc)
-            .Replace(
-                "/*SUMS_TEXTS*/",
-                " UNION ALL SELECT t.database_name, t.query_id, t.text_hash, d.query_text"
-                + " FROM (SELECT DISTINCT database_name, query_id, text_hash FROM object_usage_day_texts WHERE server_id = $1 AND day IN (" + days + ")) AS t"
-                + " LEFT JOIN object_usage_text_dim AS d ON d.text_hash = t.text_hash",
-                StringComparison.Ordinal)
-            .Replace(
-                "/*SUMS_FROM*/deduped",
-                "(SELECT database_name, query_id, text_key, newest FROM deduped UNION ALL"
-                + " SELECT st.database_name, st.query_id, CASE WHEN w.text_count > 1 THEN st.text_hash END,"
-                + " struct_pack(execution_count := st.executions, last_execution_time := st.last_execution_time)"
-                + " FROM object_usage_day_statements AS st"
-                + " JOIN wanted AS w ON w.database_name = st.database_name AND w.query_id IS NOT DISTINCT FROM st.query_id"
-                + " WHERE st.server_id = $1 AND st.day IN (" + days + ")) AS deduped",
-                StringComparison.Ordinal);
+        var sliced = sql.Replace("/*RESIDUAL*/", slice.Predicate + "/*RESIDUAL*/", StringComparison.Ordinal);
+        return plan.UsesSums ? ObjectUsageRawDaysSqlFor(sliced, plan, throughUtc) : ObjectUsageThroughSqlFor(sliced, throughUtc);
     }
 
-    /// <summary><see cref="ObjectUsageExecutionsSql"/> with the plan's summed days' module sums in place of their snapshots.</summary>
-    internal static string ObjectUsageExecutionsSqlFor(ObjectUsageDayPlan? plan, DateTime? throughUtc = null)
+    /// <summary><see cref="ObjectUsageExecutionsSql"/> over one slice. The first slice also takes the module sums of the plan's summed days, in
+    /// place of their snapshots.</summary>
+    private static string ObjectUsageExecutionsSqlFor(ObjectUsageDayPlan plan, DateTime? throughUtc, ObjectUsageSlice slice)
     {
-        if (plan is null || !plan.UsesSums)
-        {
-            return ObjectUsageThroughSqlFor(ObjectUsageExecutionsSql, throughUtc);
-        }
-
-        return ObjectUsageRawDaysSqlFor(ObjectUsageExecutionsSql, plan, throughUtc)
-            .Replace(
+        var sql = ObjectUsageRawRowsSqlFor(ObjectUsageExecutionsSql, plan, throughUtc, slice);
+        return !plan.UsesSums || slice.FromUtc is not null
+            ? sql
+            : sql.Replace(
                 "/*SUMS_FROM*/deduped",
                 "(SELECT newest FROM deduped UNION ALL"
                 + " SELECT struct_pack(module_name := m.module_name, execution_count := m.executions, last_execution_time := m.last_execution_time)"
