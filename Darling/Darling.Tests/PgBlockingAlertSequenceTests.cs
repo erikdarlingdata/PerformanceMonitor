@@ -75,7 +75,8 @@ public sealed class PgBlockingAlertSequenceTests
         /* The roots a page covered, by the bar they reached. */
         private readonly HashSet<long> _pagedForCount = [], _pagedForWait = [];
         private int _countAtLastPage, _failures;
-        private DateTime _nextSend, _lastFailure, _counted, _heldAt, _heldCapture, _channelOpensAt;
+        private DateTime _nextSend, _lastFailure, _counted, _heldAt, _heldCapture;
+        private readonly Dictionary<long, DateTime> _sentAt = [];
         private bool _open, _told, _handled, _restarted;
 
         /* Unclear in the docs: a restart forgets the cooldown, the last held row and an alert that no page carried. */
@@ -135,7 +136,10 @@ public sealed class PgBlockingAlertSequenceTests
                 return null;
             }
 
-            var result = w.Muted ? "muted" : w.Now < _channelOpensAt ? "throttled" : w.Failing ? "failed" : "told";
+            /* The message names the first ten roots, and the channel's cooldown is kept for those. */
+            var shown = roots.Take(10).ToList();
+            var isHeld = shown.TrueForAll(r => _sentAt.TryGetValue(r.Id, out var at) && w.Now - at < cooldown);
+            var result = w.Muted ? "muted" : isHeld ? "throttled" : w.Failing ? "failed" : "told";
             if (result == "throttled")
             {
                 /* A page that the channel's cooldown held told nobody. It is tried again after a full cooldown. */
@@ -158,7 +162,8 @@ public sealed class PgBlockingAlertSequenceTests
                 _pagedForWait.UnionWith(roots.Where(r => r.Start <= newestLongStart).Select(r => r.Id));
                 if (result == "told")
                 {
-                    (_told, _channelOpensAt) = (true, w.Now + cooldown);
+                    _told = true;
+                    shown.ForEach(r => _sentAt[r.Id] = w.Now);
                 }
             }
 
@@ -244,17 +249,19 @@ public sealed class PgBlockingAlertSequenceTests
         }
 
         var cooldown = TimeSpan.FromMinutes(cooldownMinutes);
-        /* The channel's cooldown is saved, so a restart does not end it. */
-        var channelOpensAt = default(DateTime);
+        /* The channel's cooldown is saved, so a restart does not end it. It holds a send when every incident was sent inside it. */
+        var sentAt = new Dictionary<string, DateTime>();
         PgBlockingAlert Build() => new(
             (o, _) =>
             {
                 var sends = !o.Muted && o.Hold is null;
-                var answer = !sends ? null : w.Now < channelOpensAt ? Throttled : w.Failing ? Failed : null;
+                var incidents = o.Context!.Incidents!.Select(incident => incident.DedupKey).ToList();
+                var isHeld = incidents.TrueForAll(id => sentAt.TryGetValue(id, out var at) && w.Now - at < cooldown);
+                var answer = !sends ? null : isHeld ? Throttled : w.Failing ? Failed : null;
                 var result = o.Muted ? "muted" : !sends ? "held" : answer is null ? "told" : answer == Failed ? "failed" : "throttled";
                 if (result == "told")
                 {
-                    channelOpensAt = w.Now + cooldown;
+                    incidents.ForEach(id => sentAt[id] = w.Now);
                 }
 
                 got.Add($"{result} {o.NumericCurrentValue}");
@@ -322,7 +329,11 @@ public sealed class PgBlockingAlertSequenceTests
             WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
         muted: false, trayChannelPresent: false);
 
-    private static readonly AlertDelivery Throttled = AlertDelivery.FromLegacyStoredColumns(false, AlertDelivery.ChannelThrottled, null);
+    private static readonly AlertDelivery Throttled = AlertDelivery.FromFanout(
+        new EmailFanoutResult(
+            EmailOutcome: AlertChannelOutcome.Throttled, SendError: null,
+            WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
+        muted: false, trayChannelPresent: false);
 
     private static async Task<string> ShrinkAsync(List<Step> steps, int cooldownMinutes)
     {
@@ -374,11 +385,11 @@ public sealed class PgBlockingAlertSequenceTests
         Assert.Null(await RunAsync(steps, 5));
     }
 
-    /// <summary>The channel's cooldown outlives a restart and the alert's own does not, so the second page is held.</summary>
+    /// <summary>Paged for the count, then the same root reaches the wait bar after a restart, inside the channel's cooldown.</summary>
     [Fact]
-    public async Task ABlockWhosePageTheChannelCooldownHeld_IsPagedAfterTheCooldownWhileItStands() =>
+    public async Task ALongWaitWhosePageTheChannelCooldownHeld_IsPagedAfterTheCooldown() =>
         Assert.Null(await RunAsync(
-            [new("blocked", 1, 70), new("restart"), new("blocked", 1, 70), new("goeson"), new("goeson"), new("goeson")], 5));
+            [new("blocked", 3, 20), new("restart"), new("goeson"), new("goeson"), new("goeson"), new("goeson")], 5));
 
     [Fact]
     public async Task AClearThatWaitsForACollectorRun_IsSentAfterARestart() =>
