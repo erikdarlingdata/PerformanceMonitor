@@ -413,6 +413,8 @@ LIMIT 1";
             inputs.Add(ReadIndexObjectStatsRow(reader));
         }
 
+        await reader.CloseAsync(); // #13139: the next read takes its own connection
+
         /* #5633 item 4: a database the server no longer has (absent from the newest database_states snapshot) keeps its last
            index snapshot in the store, and listed in the analysis, the compression recommendation and the rollups as if it
            were current. Its rows are left out here, at the one read every consumer shares. Unknown (no snapshot) keeps all. */

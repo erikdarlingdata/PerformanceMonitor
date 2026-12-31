@@ -2249,6 +2249,8 @@ public static class DarlingPgTrendReader
                 !reader.IsDBNull(31) && reader.GetBoolean(31)));
         }
 
+        await reader.CloseAsync(); // #13139: the next read takes its own connection
+
         /* #8092: on an Aurora target the write side is unmeasured whatever the engine wrote into the counter, the
            same gate GetPgIoPageAsync applies to its rows. */
         return points.Count > 0 && await DarlingPgIoReader.IsAuroraTargetAsync(postgres, serverId, cancellationToken)

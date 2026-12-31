@@ -2234,6 +2234,8 @@ ORDER BY object_kind, object_name, metric_time DESC";
                 reader.IsDBNull(16) ? null : reader.GetBoolean(16)));
         }
 
+        await reader.CloseAsync(); // #13139: the next read takes its own connection
+
         /* #5857: the day's newest estimate row, attached to the points that kept an EXACT row. A point that is itself an
            estimate (a day with no exact row) is its own newest estimate. */
         var estimates = new Dictionary<(string Kind, string Name, DateTime Day), (long? Bytes, DateTime Time)>();

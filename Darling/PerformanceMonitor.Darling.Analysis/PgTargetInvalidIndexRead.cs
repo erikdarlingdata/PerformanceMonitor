@@ -80,12 +80,12 @@ FROM config_collector_schedules
 WHERE collector_name = $1
 AND   (server_id = $2 OR server_id IS NULL)";
 
-    /// <summary>A collector's effective interval on this server: the server's override, else the fleet's, else the default.</summary>
-    private async Task<int> ReadCollectorIntervalMinutesAsync(string collectorName, AnalysisContext context)
+    /// <summary>A collector's effective interval on this server: the server's override, else the fleet's, else the default. Read on <paramref name="connection"/> when the caller holds one (#13139).</summary>
+    private async Task<int> ReadCollectorIntervalMinutesAsync(string collectorName, AnalysisContext context, NpgsqlConnection? connection = null)
     {
         int? perServer = null;
         int? fleet = null;
-        await using (var schedule = _postgres.CreateCommand(InvalidIndexScheduleSql))
+        await using (var schedule = connection is null ? _postgres.CreateCommand(InvalidIndexScheduleSql) : new NpgsqlCommand(InvalidIndexScheduleSql, connection))
         {
             schedule.CommandTimeout = PgFactCollector.FactCommandTimeoutSeconds;
             schedule.Parameters.AddWithValue(collectorName);
