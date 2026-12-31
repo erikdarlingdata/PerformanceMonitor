@@ -99,22 +99,21 @@ public sealed class DuckDbInitializerRebuildNoticeTests : IDisposable
         Assert.Equal(exportDir, outcome.ExportFolder);
     }
 
-    /// <summary>The day-sums catalog vouches for the other sums tables, so an import that fails at one of them must not leave it loaded (#14178).</summary>
+    /// <summary>An import that fails at one table must leave none of the tables loaded before it (#14178).</summary>
     [Fact]
-    public async Task ImportFailingAtTheUsageTexts_LeavesNoneOfTheDaySumsTables()
+    public async Task ImportFailingAtOneTable_LeavesNoneOfTheOthers()
     {
         var path = Path.Combine(_dir, "sums.duckdb");
         using (var conn = new DuckDBConnection($"Data Source={path}"))
         {
             conn.Open();
-            foreach (var sql in ObjectUsageDaySums.TableStatements().Concat(
-            [
-                "INSERT INTO object_usage_day_catalog VALUES (1, DATE '2026-11-10', 1, 1, 5, NULL, NULL, true)",
-                "INSERT INTO object_usage_day_statements (server_id, day, database_name, query_id, executions, text_hash) VALUES (1, DATE '2026-11-10', 'Db', 1, 5, 7)",
-                "INSERT INTO object_usage_day_modules (server_id, day, database_name, module_name, executions) VALUES (1, DATE '2026-11-10', 'Db', 'dbo.p', 5)",
-                "INSERT INTO object_usage_day_texts VALUES (1, DATE '2026-11-10', 'Db', 1, 7)",
+            foreach (var sql in new[]
+            {
+                "CREATE TABLE object_usage_day_catalog (server_id INTEGER, day DATE)",
+                "CREATE TABLE object_usage_text_dim (text_hash UBIGINT, query_text VARCHAR)",
+                "INSERT INTO object_usage_day_catalog VALUES (1, DATE '2026-11-10')",
                 "INSERT INTO object_usage_text_dim VALUES (7, 'SELECT a FROM dbo.v')",
-            ]))
+            })
             {
                 using var cmd = conn.CreateCommand();
                 cmd.CommandText = sql;
@@ -139,7 +138,7 @@ public sealed class DuckDbInitializerRebuildNoticeTests : IDisposable
         using var after = new DuckDBConnection($"Data Source={path}");
         after.Open();
         using var present = after.CreateCommand();
-        present.CommandText = ObjectUsageDaySums.TablesPresentSql;
+        present.CommandText = "SELECT count(*) FROM duckdb_tables() WHERE table_name IN ('object_usage_day_catalog', 'object_usage_text_dim')";
         Assert.Equal(0L, (long)present.ExecuteScalar()!);
     }
 

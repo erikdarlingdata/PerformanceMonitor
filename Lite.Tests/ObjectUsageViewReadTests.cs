@@ -218,7 +218,7 @@ public sealed class ObjectUsageViewReadTests : IDisposable
             .Select(d => (Day: _today.AddDays(d - 10), MinCt: _today.AddDays(d - 10).AddHours(1), MaxCt: _today.AddDays(d - 10).AddHours(20), Summed: d == 4))
             .ToList();
 
-        var plan = ObjectUsageDaySums.BuildPlan(days);
+        var plan = ObjectUsageDayPlan.BuildPlan(days);
 
         Assert.Equal(
             new[] { (days[0].MinCt, days[2].MaxCt), (days[4].MinCt, days[5].MaxCt) },

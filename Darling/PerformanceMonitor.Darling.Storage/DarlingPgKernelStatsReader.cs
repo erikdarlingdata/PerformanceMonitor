@@ -61,81 +61,79 @@ public static class DarlingPgKernelStatsReader
         : $"{CountText.Plural(count, noun)} {(count == 1 ? "has" : "have")} no figures and {(count == 1 ? "is" : "are")} in no total, because the counters were reset "
           + "and what is left started before this time range, so it includes older CPU.";
 
-    /* Newest and oldest per (database, query) in the window, then differenced. The reset arm takes the
-       newest value WHOLE rather than clamping to zero: GREATEST(new - old, 0) reports "no CPU" across a
-       restart, which reads as a quiet server rather than as a reset. When those newest counters started
-       before the window ($2, naive UTC like stats_since) they are not the window's, so the figures are NULL.
+    /* A reset takes the newest value whole: GREATEST(new - old, 0) would report "no CPU" across a restart. When those counters started
+       before the window ($2, naive UTC like stats_since), the figures are NULL (#14334).
 
-       #3541 A7: window_total_cpu_ms is the WHOLE window's user + system CPU, on every row. A window aggregate
-       over the differenced result - evaluated before ORDER BY / LIMIT - so it sums every series the window
-       holds rather than the rows the cap admits. The tool used to divide each row by the sum of the rows it
-       had fetched, so a three-row page summed to 100% of "total" CPU by construction.
+       window_total_cpu_ms sums every series of the window, not the page: the window aggregate runs before LIMIT (#3541 A7).
 
-       THE ORDER BY, AND WHY THERE IS A `differenced` LAYER. This read shipped `ORDER BY 3 + 4 DESC`, meant as
-       "ordinal 3 plus ordinal 4" - user_ms plus system_ms. PostgreSQL reads a bare integer in ORDER BY as an
-       output-column ordinal, but `3 + 4` is an EXPRESSION, so it is the constant 7, and a constant sort key
-       orders nothing: the planner dropped it and the rows came back sorted by the tiebreak alone,
-       (database_name, query_id). Verified with EXPLAIN on PostgreSQL 18 - `ORDER BY 1 + 2 DESC, x` plans as
-       `Sort Key: x`. So "ranked by total CPU" was never true, and every page this read served under a limit
-       was the alphabetically-first series rather than the hottest, which the A7 work found the moment a
-       three-row page's shares came back 60 / 10 / 30. Found by executing the statement, not by reading it;
-       a dozen string assertions on this SQL passed throughout. An ORDER BY cannot name a select-list alias
-       inside an expression either, so the CASEs are given names one layer down and the outer query sorts
-       by `user_ms + system_ms` - which also lets the window aggregate reference them by name instead of
-       repeating both CASEs.
+       ORDER BY needs the named columns of `differenced`: in an ORDER BY expression PostgreSQL reads `3 + 4` as the constant 7
+       and cannot see a select-list alias.
 
-       #7428: the statement text is joined AFTER the cap, in a wrapper over the ranked page, so only the page's
-       rows look anything up. The text store is keyed on (server_id, queryid) with that pair as its PRIMARY KEY
-       (#2219), so the join is an index lookup per row on every store and cannot multiply a row, including when
-       one query id appears under two databases: both rows carry the same text. */
+       The statement text is joined after the cap, so only the page's rows look it up, by its primary key (#7428). */
+
     /// <summary>The newest-minus-oldest differencing of every (database, query) series in the window, the CTEs both the ranked read and the #12291 summary read build on. $1 server_id, $2/$3 window.</summary>
+    /// <remarks>#14350: arrays compare from the left, so with the time first <c>max</c> and <c>min</c> pick a series' whole newest and oldest row
+    /// in one scan with no sort and no join. The aggregates are core PostgreSQL, because a store can run without TimescaleDB.</remarks>
     private const string DifferencedCtes = """
-        newest AS (
-            SELECT DISTINCT ON (database_name, query_id)
-                   database_name, query_id, exec_user_time_ms, exec_system_time_ms,
-                   exec_read_bytes, exec_write_bytes, major_faults, stats_since, collection_time
-            FROM pg_kernel_stats
-            WHERE server_id = $1
-            AND   collection_time > $2
-            AND   collection_time <= $3
-            ORDER BY database_name, query_id, collection_time DESC
-        ),
-        oldest AS (
-            SELECT DISTINCT ON (database_name, query_id)
-                   database_name, query_id, exec_user_time_ms, exec_system_time_ms,
-                   exec_read_bytes, exec_write_bytes, major_faults, stats_since
+        pair AS (
+            SELECT
+                database_name,
+                query_id,
+                max(ARRAY[
+                    (extract(epoch FROM collection_time) * 1000000)::float8, (extract(epoch FROM stats_since) * 1000000)::float8,
+                    exec_user_time_ms::float8, exec_system_time_ms::float8, exec_read_bytes::float8, exec_write_bytes::float8, major_faults::float8]) AS n,
+                min(ARRAY[
+                    (extract(epoch FROM collection_time) * 1000000)::float8, (extract(epoch FROM stats_since) * 1000000)::float8,
+                    exec_user_time_ms::float8, exec_system_time_ms::float8, exec_read_bytes::float8, exec_write_bytes::float8, major_faults::float8]) AS o
             FROM pg_kernel_stats
             WHERE server_id = $1
             AND   collection_time >= $2
             AND   collection_time <= $3
-            ORDER BY database_name, query_id, collection_time ASC
+            GROUP BY database_name, query_id
+            HAVING max(collection_time) > $2
+        ),
+        ends AS (
+            SELECT
+                database_name,
+                query_id,
+                timestamp '1970-01-01' + (n[1])::bigint * interval '1 microsecond' AS collection_time,
+                timestamp '1970-01-01' + (n[2])::bigint * interval '1 microsecond' AS stats_since,
+                timestamp '1970-01-01' + (o[2])::bigint * interval '1 microsecond' AS o_since,
+                n[3] AS n_user,
+                n[4] AS n_system,
+                n[5]::bigint AS n_reads,
+                n[6]::bigint AS n_writes,
+                n[7]::bigint AS n_majflts,
+                o[3] AS o_user,
+                o[4] AS o_system,
+                o[5]::bigint AS o_reads,
+                o[6]::bigint AS o_writes,
+                o[7]::bigint AS o_majflts
+            FROM pair
         ),
         paired AS (
             SELECT
-                n.database_name,
-                n.query_id,
-                n.collection_time,
-                n.stats_since,
-                (n.stats_since IS DISTINCT FROM o.stats_since)
-                    OR n.exec_user_time_ms   < o.exec_user_time_ms
-                    OR n.exec_system_time_ms < o.exec_system_time_ms
-                    OR n.exec_read_bytes     < o.exec_read_bytes
-                    OR n.exec_write_bytes    < o.exec_write_bytes
-                    OR n.major_faults        < o.major_faults             AS counter_reset,
-                n.exec_user_time_ms   AS n_user,
-                n.exec_system_time_ms AS n_system,
-                n.exec_read_bytes     AS n_reads,
-                n.exec_write_bytes    AS n_writes,
-                n.major_faults        AS n_majflts,
-                coalesce(o.exec_user_time_ms, 0)   AS o_user,
-                coalesce(o.exec_system_time_ms, 0) AS o_system,
-                coalesce(o.exec_read_bytes, 0)     AS o_reads,
-                coalesce(o.exec_write_bytes, 0)    AS o_writes,
-                coalesce(o.major_faults, 0)        AS o_majflts
-            FROM newest AS n
-            LEFT JOIN oldest AS o
-              ON  o.database_name IS NOT DISTINCT FROM n.database_name
-              AND o.query_id = n.query_id
+                database_name,
+                query_id,
+                collection_time,
+                stats_since,
+                (stats_since IS DISTINCT FROM o_since)
+                    OR n_user    < o_user
+                    OR n_system  < o_system
+                    OR n_reads   < o_reads
+                    OR n_writes  < o_writes
+                    OR n_majflts < o_majflts AS counter_reset,
+                n_user,
+                n_system,
+                n_reads,
+                n_writes,
+                n_majflts,
+                coalesce(o_user, 0)    AS o_user,
+                coalesce(o_system, 0)  AS o_system,
+                coalesce(o_reads, 0)   AS o_reads,
+                coalesce(o_writes, 0)  AS o_writes,
+                coalesce(o_majflts, 0) AS o_majflts
+            FROM ends
         ),
         dated AS (
             SELECT *, coalesce(counter_reset AND stats_since < $2, false) AS counters_older_than_window
