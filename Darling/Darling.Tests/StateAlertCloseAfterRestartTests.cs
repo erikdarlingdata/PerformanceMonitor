@@ -241,13 +241,13 @@ public sealed class StateAlertCloseAfterRestartTests
         await LookAsync(h.Build(), metric, h.Now, broken: true);
         Assert.Single(h.Deliverer.Outcomes);
 
-        h.Now = T0.AddMinutes(h.CooldownMinutes - 1);
+        h.Now = T0.AddMinutes(h.Settings.CooldownMinutes - 1);
         h.HoldSelfHealth = true;
         var restarted = h.Build();
         await LookAsync(restarted, metric, h.Now, broken: true);
         Assert.Single(h.Deliverer.Outcomes);
 
-        h.Now = T0.AddMinutes(h.CooldownMinutes + 1);
+        h.Now = T0.AddMinutes(h.Settings.CooldownMinutes + 1);
         await LookAsync(restarted, metric, h.Now, broken: true);
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
         Assert.Null(h.Deliverer.Outcomes[1].Hold);
