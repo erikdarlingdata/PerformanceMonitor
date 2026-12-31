@@ -271,6 +271,15 @@ public sealed class DarlingSelfAlertTests
             return StandingFor(serverId, metricName);
         }
 
+        /// <summary>#14333: the keys the history holds an open fire row for.</summary>
+        public List<string> OpenKeys { get; } = new();
+
+        public Task<IReadOnlyList<string>> GetOpenAlertKeysAsync(
+            string alertKeyPrefix, string metricName, IReadOnlyList<string> resolutionMetricNames, DateTime untilUtc) =>
+            OpenFireThrows
+                ? throw new InvalidOperationException("history is down")
+                : Task.FromResult<IReadOnlyList<string>>(OpenKeys.Where(k => k.StartsWith(alertKeyPrefix, StringComparison.Ordinal)).ToList());
+
         /// <summary>#12592: the server keys whose <see cref="StandingFor"/> answers the read across servers holds together.</summary>
         public string[] ServerKeysWithHistory { get; set; } = { "424242" };
 

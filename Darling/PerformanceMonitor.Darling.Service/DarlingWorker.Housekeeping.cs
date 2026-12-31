@@ -383,6 +383,18 @@ public sealed partial class DarlingWorker
                this tick's raw rows are the exact ones EvaluateRetentionHoldsAsync and the cadence merge just
                judged. */
             await _selfAlerts!.EvaluateRawPurgeOverHorizonAsync(rawPurgeOverHorizon, cancellationToken);
+            readClock.Restart();
+
+            /* #14333: read after the readings above, so a job created during this pass is on the list. */
+            var storeJobIds = await TimescaleSupport.ReadStoreJobIdsAsync(connection, _logger, cancellationToken);
+            readClock.Restart();
+            await _selfAlerts!.EvaluateDroppedStoreJobsAsync(storeJobIds, cancellationToken);
+            readClock.Restart();
+
+            /* #14333: read after the readings above, so a job created during this pass is on the list. */
+            var storeJobIds = await TimescaleSupport.ReadStoreJobIdsAsync(connection, _logger, cancellationToken);
+            readClock.Restart();
+            await _selfAlerts!.EvaluateDroppedStoreJobsAsync(storeJobIds, cancellationToken);
             stepRan = true;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

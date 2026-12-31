@@ -1962,7 +1962,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
     /// <summary>#12628: what a closing row may say about a job that left the stuck list: a paused or removed one is not running.</summary>
     private static string PolicyJobEndedText(PolicyJobRunReading? job) =>
-        job is null ? "is no longer in the store's job list"
+        job is null ? JobNotListedText
         : job.Held ? "is paused, so it is no longer judged as stuck"
         : "is running on schedule again";
 
