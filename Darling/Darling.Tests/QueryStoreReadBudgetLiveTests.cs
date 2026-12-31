@@ -1704,7 +1704,7 @@ public sealed class QueryStoreReadBudgetLiveTests
     /// <summary>What one plan counts against the byte budget: the runner counts nvarchar length times 2.</summary>
     private static long PlanBytes(Target target) => (long)PlanXml(target).Length * 2;
 
-    /// <summary>The plan fetch's rows (plan_id, plan hash, plan XML); each takes <see cref="Target.ShipPerPlan"/> to arrive.</summary>
+    /// <summary>The plan fetch's rows (plan_id, plan hash, plan XML), or the text fetch's with an unknown first compile time; each takes <see cref="Target.ShipPerPlan"/> to arrive.</summary>
     private sealed class PlanReader(Target target, long[] ids, bool text = false) : DbDataReader
     {
         private int _row = -1;
@@ -1740,9 +1740,9 @@ public sealed class QueryStoreReadBudgetLiveTests
             : text
                 ? "SELECT " + ids[_row].ToString(System.Globalization.CultureInfo.InvariantCulture)
                 : PlanXml(target);
-        public override bool IsDBNull(int o) => false;
-        public override object GetValue(int o) => o == 0 ? ids[_row] : GetString(o);
-        public override int FieldCount => 3;
+        public override bool IsDBNull(int o) => o == 3 && text;
+        public override object GetValue(int o) => IsDBNull(o) ? DBNull.Value : o == 0 ? ids[_row] : GetString(o);
+        public override int FieldCount => text ? 4 : 3;
         public override bool HasRows => ids.Length > 0;
         public override bool IsClosed => false;
         public override int Depth => 0;
