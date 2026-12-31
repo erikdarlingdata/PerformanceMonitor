@@ -23,14 +23,15 @@ namespace PerformanceMonitor.Darling.Storage.FinOps;
 /// </summary>
 public static class DarlingPgAwsCostReader
 {
-    /* The newest snapshot's members, each with the newest role or class change and the newest capacity range change (a NULL is not a change). */
+    /* The newest snapshot's members, each with the newest role or class change and the newest capacity range change (a NULL is not a change).
+       'instance' beside 'writer' or 'reader' is the same member without its cluster's description, so only roles of one kind are compared. */
     public const string MembersSql = """
 WITH m AS (
     SELECT collection_time, item_id, role, instance_class, storage_type, min_acu, max_acu
     FROM collect.pg_instance_cluster
     WHERE server_id = $1 AND row_kind = 'member' AND collection_time >= $2),
 roles AS (
-    SELECT collection_time, role <> lag(role) OVER (PARTITION BY item_id ORDER BY collection_time) AS changed
+    SELECT collection_time, role <> lag(role) OVER (PARTITION BY item_id, role IN ('writer', 'reader') ORDER BY collection_time) AS changed
     FROM m),
 classes AS (
     SELECT collection_time, instance_class <> lag(instance_class) OVER (PARTITION BY item_id ORDER BY collection_time) AS changed

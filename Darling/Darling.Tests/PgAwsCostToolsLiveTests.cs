@@ -189,6 +189,7 @@ public sealed class PgAwsCostToolsLiveTests
         var root = await AnswerAsync("aurora-postgres", async (connection, now, ct) =>
         {
             await DarlingMcpTestData.ExecAsync(connection, ct, ServerlessCpu, DarlingMcpTestData.Naive(now), ServerId, ServerName, 25.0);
+            await MemberAsync(connection, now.AddDays(-1), "solo", "instance", 4, 32, ct);
             await MemberAsync(connection, now, "solo", role, 4, 32, ct);
         });
 
