@@ -197,17 +197,17 @@ public sealed class ObjectUsageSlicesTests : IDisposable
         Assert.Equal(["Elsewhere 70"], Names(other.References));
         Assert.Equal((3L, 0L), (other.References.Statements, other.References.StatementsWithoutText));
 
-        /* On a caller's connection the read is one slice over the archive view. */
+        /* On a caller's connection the read takes the calendar days too, over the archive view. */
         var held = _store.AcquireReadLock();
         var connection = _store.CreateConnection();
         await connection.OpenAsync(TestContext.Current.CancellationToken);
         using var open = new LockedConnection(connection, held);
         foreach (var (database, sliced) in new[] { ("Sales", sales), ("Other", other), ("Sales", salesByCalendar), ("Other", otherByCalendar) })
         {
-            var whole = await ReadAsync(database, open);
-            Assert.Equal(0, whole.Holds);
-            Assert.Equal(Canon(whole.Executions), Canon(sliced.Executions));
-            Assert.Equal(Canon(whole.References), Canon(sliced.References));
+            var onOne = await ReadAsync(database, open, Day(16, 3, 20));
+            Assert.Equal(8, onOne.Holds);
+            Assert.Equal(Canon(onOne.Executions), Canon(sliced.Executions));
+            Assert.Equal(Canon(onOne.References), Canon(sliced.References));
         }
     }
 

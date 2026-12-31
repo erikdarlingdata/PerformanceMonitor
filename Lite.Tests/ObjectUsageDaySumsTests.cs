@@ -967,6 +967,8 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         var fired = 0;
         var phases = new ReadPhaseSplit();
         var inTheTransaction = TimeSpan.FromMilliseconds(1500);
+        var statementReads = 0;
+        service.InObjectUsageHoldForTests = (read, _) => statementReads += fired == 3 && read == LocalDataService.ObjectUsageStatementsReadName ? 1 : 0;
 
         var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, phases, afterPlan: () =>
         {
@@ -981,6 +983,8 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         });
 
         Assert.Equal(3, fired);
+        /* The days -3, -2 and -1 are raw by then, and one statement over several days with their texts can need more memory than DuckDB may take. */
+        Assert.True(statementReads >= 3, $"{statementReads} statements read the raw days");
         /* The transaction is one hold, and the slow-read line names it when it is the longest (#14220). */
         var longest = Regex.Match(phases.Describe(phases.Total), @"longest hold (\d+) ms");
         Assert.True(longest.Success && long.Parse(longest.Groups[1].Value, CultureInfo.InvariantCulture) >= inTheTransaction.TotalMilliseconds - 50, longest.Value);

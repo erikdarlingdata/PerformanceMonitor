@@ -12,6 +12,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitorLite.Database;
@@ -276,6 +277,72 @@ public sealed class ObjectUsageArchiveDayRowsTests : IDisposable
         _store.ArchiveListingForTests = null;
 
         Assert.Equal(1, await WarmAsync());
+        Assert.True(HasKeptRows());
+        await AssertSameAnswersAsync();
+    }
+
+    /// <summary>#14220: the fill reads a few files per hold, so a writer that waits during the first hold gets in before the last file is read.</summary>
+    [Fact]
+    public async Task AWriterThatWaitsDuringTheFill_HasTheLockBeforeEveryFileIsRead()
+    {
+        var hang = TimeSpan.FromSeconds(60);
+        Seed();
+        for (var day = Today.AddDays(-9); day < Today; day = day.AddDays(1))
+        {
+            Archive(day.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture) + "_1200_query_store_stats.parquet", day.AddHours(12));
+            Archive(day.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture) + "_2359_query_store_stats.parquet", day.AddDays(1));
+        }
+
+        await BuildSumsAsync();
+        _store.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
+        _store.NotesNoMeasuredReadHoldForTests = true;
+        var listings = 0;
+        bool? everyFileKept = null;
+        Exception? writerFailure = null;
+        Thread? writer = null;
+        _store.ArchiveListingForTests = table =>
+        {
+            /* The fill's second listing is the first one under its read lock. */
+            if (++listings == 2)
+            {
+                writer = new Thread(() =>
+                {
+                    try
+                    {
+                        using (_store.AcquireWriteLock(hang))
+                        {
+                            everyFileKept = _store.ArchiveDayRowsNow() is not null;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        writerFailure = ex;
+                    }
+                }) { IsBackground = true };
+                writer.Start();
+                Assert.True(SpinWait.SpinUntil(() => _store.PollingWriterCountForTests > 0, hang), "the writer never asked for the lock");
+            }
+
+            return _store.ArchiveParquetFiles(table);
+        };
+
+        var shippedBound = DuckDbInitializer.PollingWriterYieldBoundForTests;
+        DuckDbInitializer.PollingWriterYieldBoundForTests = hang;
+        int read;
+        try
+        {
+            read = await WarmAsync();
+            Assert.True(writer!.Join(hang), "the writer never ended");
+        }
+        finally
+        {
+            DuckDbInitializer.PollingWriterYieldBoundForTests = shippedBound;
+        }
+
+        Assert.Null(writerFailure);
+        Assert.Equal(18, read);
+        Assert.False(everyFileKept);
+        _store.ArchiveListingForTests = null;
         Assert.True(HasKeptRows());
         await AssertSameAnswersAsync();
     }

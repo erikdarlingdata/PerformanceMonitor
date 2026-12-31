@@ -28,7 +28,7 @@ public partial class LocalDataService
     /// <summary>Test seam: runs with no lock held before each hold of a read but its first, with the read's name and the hold's number from 0.</summary>
     internal Func<string, int, Task>? BeforeObjectUsageHoldForTests { get; set; }
 
-    /// <summary>Test seam: runs inside each hold before its statement, with the read's name and the hold's number from 0.</summary>
+    /// <summary>Test seam: runs before each statement of a read with the lock held, the caller's lock included, with the read's name and the statement's number from 0.</summary>
     internal Action<string, int>? InObjectUsageHoldForTests { get; set; }
 
     /// <summary>Test seam: how long a call waits for the archive's day rows, or null for the shipped limit.</summary>
@@ -91,6 +91,8 @@ public partial class LocalDataService
     {
         if (holds.Open is { } open)
         {
+            InObjectUsageHoldForTests?.Invoke(holds.Read, holds.Count);
+            holds.Count++;
             await work(open);
             return true;
         }
