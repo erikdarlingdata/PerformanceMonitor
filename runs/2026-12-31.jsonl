@@ -596,3 +596,4 @@
 {"kind":"classes","run_id":53039732459,"attempt":2,"created_at":"2026-12-31T21:17:11Z","classes_ran":null,"skipped_artifacts":0}
 {"run_id":53044455998,"attempt":1,"workflow":"PR CI","event":"push","branch":"dev","head_sha":"10768c67f3ca0e8c5bb3f678fb28d8fe9e3f6b28","pr":null,"fork":false,"conclusion":"success","created_at":"2026-12-31T21:55:03Z","finished_at":"2026-12-31T22:07:26Z","failed_jobs":[],"failed":[],"logs":"none"}
 {"kind":"classes","run_id":53044455998,"attempt":1,"created_at":"2026-12-31T21:55:03Z","classes_ran":null,"skipped_artifacts":0}
+{"run_id":53045161886,"attempt":1,"workflow":"PR CI","event":"pull_request","branch":"fix/14374-capture-down-restart","head_sha":"a609bd5e3c9edf3e270a561f9b2f21c49ea6cf85","pr":14380,"fork":false,"conclusion":"success","created_at":"2026-12-31T22:00:57Z","finished_at":"2026-12-31T22:11:00Z","failed_jobs":[],"failed":[],"logs":"none"}
