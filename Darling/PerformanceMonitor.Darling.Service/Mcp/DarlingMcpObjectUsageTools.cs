@@ -137,20 +137,22 @@ public sealed class DarlingMcpObjectUsageTools
                         + $"{windowStart:yyyy-MM-dd}. Check the name against get_database_sizes: it matches exactly, and an excluded or renamed "
                         + "database looks the same as one never collected. Index/object stats are collected daily.");
 
-                    /* #10250: a server where neither collector has a run ever logged looked at nothing, so the empty answer is unavailable. The empty arm
-                       above also covers the object list, so a run of object_inventory means the server was looked at and the name check
-                       (a misspelled database) is the useful answer: it stays empty. A failed probe gives no verdict, so the empty answer stands. Lite's
-                       twin has no object_inventory collector and asks index_object_stats alone. */
-                    var indexAnswer = await DarlingRuntimePrecondition.NeverRanAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "index_object_stats", empty, cancellationToken);
+                    /* #10250: a server where neither collector has a run that succeeded looked at nothing, so the empty answer is unavailable. One success of
+                       either means the server was looked at, and the name check (a misspelled database) is the useful answer: it stays empty. A failed probe
+                       gives no verdict, so the empty answer stands. Lite's twin has no object_inventory collector and asks index_object_stats alone. */
+                    var indexAnswer = await UnlessNothingSucceededAsync("index_object_stats");
                     if (McpHelpers.IsEmptyEnvelope(indexAnswer))
                     {
                         return indexAnswer;
                     }
 
-                    var inventoryAnswer = await DarlingRuntimePrecondition.NeverRanAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "object_inventory", empty, cancellationToken);
+                    var inventoryAnswer = await UnlessNothingSucceededAsync("object_inventory");
                     return McpHelpers.IsEmptyEnvelope(inventoryAnswer) ? inventoryAnswer : indexAnswer;
+
+                    async Task<string> UnlessNothingSucceededAsync(string collector) =>
+                        await DarlingRuntimePrecondition.NoRunSucceededAsync(postgres, resolved.ServerId, resolved.DisplayName, collector,
+                            await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, collector, empty, cancellationToken),
+                            cancellationToken);
                 }
 
                 evidence = new ObjectUsageEvidence(windowStart, nowUtc, sides);

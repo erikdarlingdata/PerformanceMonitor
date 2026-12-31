@@ -172,7 +172,7 @@ public sealed class FinOpsIndexAnalysisViewLiveTests
     }
 
     [Fact]
-    public async Task ServerWithNoIndexRows_AnswersEmpty_AndAPostgresTargetAnswersNotCollected()
+    public async Task ServerWithNoIndexRows_AnswersUnavailable_AndAPostgresTargetAnswersNotCollected()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(Cs), "Set DARLING_TEST_PG to run the live index_analysis view test.");
         var ct = TestContext.Current.CancellationToken;
@@ -181,8 +181,8 @@ public sealed class FinOpsIndexAnalysisViewLiveTests
 
         using (var doc = await ToolAsync(pg, ServerNameB, ct: ct))
         {
-            Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
-            Assert.Contains("No index statistics were collected", doc.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Equal("unavailable", doc.RootElement.GetProperty("status").GetString());
+            Assert.Contains("get_collection_health", doc.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
         }
 
         /* index_object_stats is a SQL Server collector, so a PostgreSQL target is a permanent gap, not an empty window. */
@@ -195,6 +195,28 @@ public sealed class FinOpsIndexAnalysisViewLiveTests
         using var gated = await ToolAsync(pg, ServerNameB, ct: ct);
         Assert.Equal("not_collected", gated.RootElement.GetProperty("status").GetString());
         Assert.Contains("index_object_stats", gated.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>A clean run that found no table is a true negative, so the view answers <c>empty</c> and names the collector.</summary>
+    [Fact]
+    public async Task ServerWhoseCleanRunFoundNoTable_AnswersEmpty()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(Cs), "Set DARLING_TEST_PG to run the live index_analysis view test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SeedAsync(Cs!, ct);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1, $2, $3, 'index_object_stats', $4, 10, 'SUCCESS', 0)",
+                CollectionIdGenerator.Next(), ServerIdB, ServerNameB, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-5)));
+        }
+        await using var pg = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        using var doc = await ToolAsync(pg, ServerNameB, ct: ct);
+        Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+        Assert.Contains("index_object_stats", doc.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]

@@ -258,12 +258,11 @@ VALUES ($1, $2, $3, $4, 'Db', NULL, $5, 'ROWS', $6, NULL, $7, $8)",
     });
 
     [Fact]
-    public Task ServerWithoutMemory_AnswersEmpty() => WithStoreAsync(async (ds, ct) =>
+    public Task ServerWithoutMemory_AnswersUnavailable() => WithStoreAsync(async (ds, ct) =>
     {
         using var doc = await CallAsync(ds, FinOpsUtilizationGoldenLiveTests.ServerNameE, ct: ct);
-        Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
-        Assert.Equal("No memory statistics were collected for this server in the last 24 hours, so there is no utilization summary.",
-            doc.RootElement.GetProperty("message").GetString());
+        Assert.Equal("unavailable", doc.RootElement.GetProperty("status").GetString());
+        Assert.Contains("get_collection_health", doc.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
     });
 
     [Fact]
