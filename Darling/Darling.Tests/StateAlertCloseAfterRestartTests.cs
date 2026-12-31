@@ -611,6 +611,28 @@ public sealed class StateAlertCloseAfterRestartTests
     }
 
     [Fact]
+    public async Task AStoreSettingsConditionTheOpenAlertDidNotName_IsSentAfterARestart()
+    {
+        static DarlingSelfAlertEvaluator.StoreSettingsReport Look(bool lastGood, params string[] rejected) =>
+            new(true, lastGood, HandEdited: true, rejected);
+
+        var h = NewHarness();
+        await h.Build().ApplyStoreSettingsAsync(Look(lastGood: false, "work_mem"), Ct);
+        h.Now = h.Now.AddHours(1);
+        await h.Build().ApplyStoreSettingsAsync(Look(lastGood: false, "work_mem"), Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        var restarted = h.Build();
+        await restarted.ApplyStoreSettingsAsync(Look(lastGood: true, "work_mem"), Ct);
+        await restarted.ApplyStoreSettingsAsync(Look(lastGood: true, "work_mem"), Ct);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+
+        await h.Build().ApplyStoreSettingsAsync(Look(lastGood: true, "work_mem", "jit"), Ct);
+        Assert.Equal(3, h.Deliverer.Outcomes.Count);
+        Assert.Empty(h.History.Records);
+    }
+
+    [Fact]
     public async Task AFleetGateAlertOpenInTheHistory_IsNotSentAgain_AfterAQuietLookWhoseHistoryReadFailed()
     {
         var h = NewHarness();
