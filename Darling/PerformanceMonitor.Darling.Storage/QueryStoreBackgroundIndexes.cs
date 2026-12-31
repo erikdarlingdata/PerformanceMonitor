@@ -1083,6 +1083,7 @@ ORDER BY c.relname;";
     }
 
     /* The sessions that hold a granted lock on the statement's target relations (#9313), for the timed-out attempt's log line.
+       pg_locks covers the whole cluster, and another database can use the same relation number.
        Never reads query text: pid, backend type, application name, state, the lock modes and the transaction age only. */
     internal const string LockHoldersSql = @"
 SELECT l.pid,
@@ -1095,6 +1096,7 @@ FROM pg_locks AS l
 LEFT JOIN pg_stat_activity AS a ON a.pid = l.pid
 WHERE l.granted
 AND   l.locktype = 'relation'
+AND   l.database = (SELECT d.oid FROM pg_database AS d WHERE d.datname = current_database())
 AND   l.pid <> pg_backend_pid()
 AND   l.relation IN (SELECT to_regclass(t)::oid FROM unnest($1::text[]) AS t WHERE to_regclass(t) IS NOT NULL)
 GROUP BY l.pid, a.backend_type, a.application_name, a.state, a.xact_start, a.state_change

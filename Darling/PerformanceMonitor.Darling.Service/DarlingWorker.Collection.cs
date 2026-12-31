@@ -70,12 +70,8 @@ public sealed partial class DarlingWorker
            shared SQL's bare table names to the V8 schemas from its very first use — deterministic
            and independent of the pool's connection-open timing relative to PgMigrations'
            best-effort ALTER DATABASE ... SET search_path. Without this a FRESH bring-your-own
-           store silently collects nothing until the service is restarted; see
-           EnsureStoreSearchPath for the pool-timing root cause. Managed mode already sets it, so
-           this is a no-op there. The pin has to sit OUTSIDE EnsureStoreSearchPath (wrapping its
-           result rather than the two being one call), so the census below only has to look for the
-           pin on the Create line itself — no reassignment in between for a future edit to slip
-           an unpinned read behind. */
+           store silently collects nothing until the service is restarted. PinStoreSession adds it,
+           and managed mode already sets it. */
 
         /* A string Npgsql cannot use throws from the Create below, leaves this method and ExecuteAsync, and the
            host logs that exception to the console, the Event Log and the file log with its message and its inner
@@ -108,8 +104,7 @@ public sealed partial class DarlingWorker
         DarlingSelfAlertEvaluator.CollectionGapReport? collectionGapReport = null;
         await using var postgres = PostgresTlsChainPolicy.CreateDataSource(
             DarlingStoreConnection.PinStoreSession(
-                DarlingStoreConnection.WithApplicationName(
-                    DarlingStoreConnection.EnsureStoreSearchPath(storeConnectionString), DarlingManagedPostgres.ServiceApplicationName)));
+                DarlingStoreConnection.WithApplicationName(storeConnectionString, DarlingManagedPostgres.ServiceApplicationName)));
         _postgres = postgres;
         _ownerSource?.Publish(postgres);
         /* #2936: a failure here is triaged rather than uniformly terminal. A store that is unreachable for
@@ -931,8 +926,7 @@ public sealed partial class DarlingWorker
         await using var investigationPostgres = PostgresTlsChainPolicy.CreateDataSource(
             InvestigationDispatcher.WithLockTimeout(
                 DarlingStoreConnection.PinStoreSession(
-                    DarlingStoreConnection.WithApplicationName(
-                        DarlingStoreConnection.EnsureStoreSearchPath(storeConnectionString), StoreSessionNames.Investigation))));
+                    DarlingStoreConnection.WithApplicationName(storeConnectionString, StoreSessionNames.Investigation))));
         var investigationStore = new InvestigationRequestStore(
             investigationPostgres, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds);
         /* #5821: the generic webhook's {{investigation_json}} masks the stored brief at the level the MCP tools serve; an

@@ -17,26 +17,23 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #4277: pins every STORE session's <c>timezone</c> to UTC client-side (the v9 conf block reaches only a managed
-/// store). Timestamps are naive UTC, so a naive-to-<c>timestamptz</c> comparison shifts under a non-UTC session.
+/// Gives every STORE session its UTC <c>timezone</c> (#4277) and the store's search path (#14295) client-side, because the
+/// server's own defaults reach only some stores. Timestamps are naive UTC, so a naive-to-<c>timestamptz</c> comparison shifts under a non-UTC session.
 /// <para>A MONITORED target's string is never pinned: its zone is read on purpose
-/// (<c>PgTargetBaselineProvider.Clock.cs</c>). This overwrites a caller's <c>Timezone</c>, unlike
-/// <see cref="EnsureStoreSearchPath"/>.</para>
+/// (<c>PgTargetBaselineProvider.Clock.cs</c>). This overwrites a caller's <c>Timezone</c> and keeps a caller's
+/// search path.</para>
 /// </summary>
 public static class DarlingStoreConnection
 {
     /// <summary>
-    /// Forces <c>Timezone=UTC</c> by APPENDING, never through a builder round trip, which turns an explicit empty value
+    /// Forces <c>Timezone=UTC</c> and adds <see cref="StoreSearchPath"/> when the string names no path, by APPENDING, never through a builder round trip, which turns an explicit empty value
     /// (<c>Password=''</c>) into "not set" and lets Npgsql fall back to <c>PG*</c> variables (#4285). Npgsql keeps the
     /// last repeat of a keyword.
     /// </summary>
     public static string PinStoreSession(string connectionString)
     {
-        /* Parse once, so a malformed string fails here exactly as Npgsql's own constructor would — the
-           discarded builder exists only for that validation, never for re-serializing the string. */
-        _ = new NpgsqlConnectionStringBuilder(connectionString);
-
-        return connectionString + ";Timezone=UTC";
+        /* The parse in EnsureStoreSearchPath makes a malformed string fail here exactly as Npgsql's own constructor would. */
+        return EnsureStoreSearchPath(connectionString) + ";Timezone=UTC";
     }
 
     /// <summary>
@@ -49,7 +46,8 @@ public static class DarlingStoreConnection
 
     /// <summary>
     /// Adds the collect/config search path if ABSENT, so an operator's own path wins. <c>ALTER DATABASE ... SET
-    /// search_path</c> misses connections opened before it and non-owner logins (#6630).
+    /// search_path</c> misses connections opened before it and non-owner logins (#6630). <see cref="PinStoreSession"/> calls it, so
+    /// only code that shows or compares the string calls it directly.
     /// <para>APPENDS, for the reason in <see cref="PinStoreSession"/>.</para>
     /// </summary>
     public static string EnsureStoreSearchPath(string connectionString)

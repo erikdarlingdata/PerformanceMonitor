@@ -495,10 +495,9 @@ public static partial class DarlingCliCommands
     /// <summary>The one place a CLI verb turns darling.json's <c>postgres</c> section into the store connection string (#4744).
     /// An unreadable managed credential or an unparseable bring-your-own string is caught here: a verb prints <paramref name="unusable"/> and exits with its own code.
     /// A <c>true</c> return means nothing threw and the string may still be blank. A non-blank string is proved by building it the way the verb will,
-    /// repeated here because the connection census tests want the pin and the name on that call.
-    /// <paramref name="ensureStoreSearchPath"/> (#6630) gives a bring-your-own string the worker's search path BEFORE the proof.</summary>
+    /// with the session pin and the name on that call.</summary>
     private static bool TryBuildStoreConnectionString(
-        PostgresConfig? postgres, out string? connectionString, out string? unusable, bool ensureStoreSearchPath = true)
+        PostgresConfig? postgres, out string? connectionString, out string? unusable)
     {
         connectionString = null;
         unusable = null;
@@ -510,10 +509,8 @@ public static partial class DarlingCliCommands
                 return true;
             }
 
-            var managedCredential = false;
             if (postgres.Managed && OperatingSystem.IsWindows())
             {
-                managedCredential = true;
                 readingCredential = true;
                 connectionString = DarlingManagedPostgres.TryBuildConnectionStringFromStoredCredential(postgres);
                 readingCredential = false;
@@ -526,11 +523,6 @@ public static partial class DarlingCliCommands
             if (string.IsNullOrWhiteSpace(connectionString))
             {
                 return true;
-            }
-
-            if (ensureStoreSearchPath && !managedCredential)
-            {
-                connectionString = DarlingStoreConnection.EnsureStoreSearchPath(connectionString);
             }
 
             using var proof = PostgresTlsChainPolicy.CreateConnection(
@@ -643,7 +635,7 @@ public static partial class DarlingCliCommands
             return DiagnosticsBundleExitCode.ConfigError;
         }
 
-        if (!TryBuildStoreConnectionString(postgres, out var connectionString, out var unusable, ensureStoreSearchPath: true))
+        if (!TryBuildStoreConnectionString(postgres, out var connectionString, out var unusable))
         {
             error.WriteLine(unusable);
             return DiagnosticsBundleExitCode.ConfigError;
