@@ -538,6 +538,9 @@ OPTION(RECOMPILE);" + NoDatabaseAccessNote.ScopeResults;
     /// <summary>Azure SQL DB rejects three-part names, so the host connects per database there instead.</summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => target is not null && target.IsAzureSqlDb;
 
+    /// <summary>Readers take the newest snapshot as the whole server, so a run is stored in one write (#14215).</summary>
+    public override bool StoresPassAsOneBatch => true;
+
     /// <summary>
     /// #2673: bounds the per-server wall-clock (execute + DRAIN). On a bloated Query Store the recommendation read once scanned
     /// the whole plan store (fixed by staging, see <see cref="PayloadBodyText"/>), and the 60s command timeout covers only

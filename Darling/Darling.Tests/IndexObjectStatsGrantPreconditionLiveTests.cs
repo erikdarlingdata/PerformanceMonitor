@@ -13,6 +13,7 @@ using System.Data.Common;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PerformanceMonitor.Collectors;
@@ -119,6 +120,9 @@ public sealed class IndexObjectStatsGrantPreconditionLiveTests
         /* (b) every user database lacks the grant: PERMISSIONS whatever master answers. */
         ["master,alpha,zeta", "alpha:lack,zeta:lack,master:grant", true, null!],
         ["master,alpha,zeta", "alpha:lack,zeta:lack,master:lack", true, null!],
+        /* A user database whose read times out before another is found to lack the grant hides neither the grant nor the failure (#14214). */
+        ["master,alpha,zeta", "alpha:timeout,zeta:lack,master:grant", true, null!],
+        ["master,alpha,zeta", "alpha:timeout,zeta:lack,master:lack", true, null!],
         /* (c) some user databases lack it: a success that keeps the rows and names only those databases. */
         ["master,alpha,zeta", "alpha:rows,zeta:lack,master:lack", false, "zeta"],
     ];
@@ -185,6 +189,94 @@ public sealed class IndexObjectStatsGrantPreconditionLiveTests
         }
     }
 
+    /// <summary>#14214: a lost connection ends the run ahead of a missing grant, so the worker drops the runtime and reconnects.</summary>
+    [Theory]
+    [InlineData("alpha:lack,zeta:reset,master:lack")]
+    [InlineData("alpha:reset,zeta:lack,master:lack")]
+    [InlineData("alpha:lack,zeta:reset,master:grant")]
+    [InlineData("alpha:lack,zeta:lack,master:reset")]
+    public async Task ALostConnection_EndsTheRunAheadOfAMissingGrant(string answers)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live grant precondition test.");
+
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator())
+        {
+            TargetProviderOverrideForTests = _ => new BatchProvider(ParseAnswers(answers)),
+            AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "master", "alpha", "zeta" }),
+        };
+        var server = new ServerRuntime
+        {
+            Config = new MonitoredServer { Name = "t", Host = "h" },
+            ConnectionString = "Server=azure;Database=master",
+            Target = new CollectorTargetInfo { IsAzureSqlDb = true, Engine = CollectorTargetEngine.SqlServer },
+            StorageName = "h",
+            ServerId = RunnerServerId,
+        };
+
+        var ex = await Assert.ThrowsAsync<SqlException>(
+            () => runner.RunAsync(IndexObjectStatsCollector.Instance, server, TestContext.Current.CancellationToken));
+
+        Assert.Equal(10054, ex.Number);
+    }
+
+    /// <summary>#14214: a database that outlives its wall-clock budget is as unread as one whose statement times out.</summary>
+    [Fact]
+    public async Task ADatabaseOverItsBudget_AndOneWithoutTheGrant_EndTheRunAsTheMissingGrant()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live grant precondition test.");
+
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator())
+        {
+            TargetProviderOverrideForTests = _ => new BatchProvider(ParseAnswers("alpha:grant,zeta:grant,master:grant")),
+            AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "master", "alpha", "zeta" }),
+        };
+        var server = new ServerRuntime
+        {
+            Config = new MonitoredServer { Name = "t", Host = "h" },
+            ConnectionString = "Server=azure;Database=master",
+            Target = new CollectorTargetInfo { IsAzureSqlDb = true, Engine = CollectorTargetEngine.SqlServer },
+            StorageName = "h",
+            ServerId = RunnerServerId,
+        };
+
+        var ex = await Assert.ThrowsAsync<AzureDatabaseGrantMissingException>(
+            () => runner.RunAsync(new BudgetProbe(), server, TestContext.Current.CancellationToken));
+
+        Assert.Equal("zeta", ex.DatabaseName);
+    }
+
+    /// <summary>A per-database collector whose read of alpha outlives its budget, whose read of zeta finds no grant, and that finds nothing in master.</summary>
+    private sealed class BudgetProbe : CollectorDefinitionBase<int>
+    {
+        public override string Name => "budget_probe";
+
+        public override string TargetTable => "budget_probe";
+
+        public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = [new CollectorColumn("value", CollectorColumnType.Integer)];
+
+        public override TimeSpan? PerItemWallClockBudget => TimeSpan.FromMilliseconds(200);
+
+        public override bool RunsPerDatabase(CollectorTargetInfo target) => true;
+
+        public override CollectorQuery BuildQuery(CollectorContext context) => new("SELECT value = 1;");
+
+        public override async ValueTask<List<int>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
+        {
+            if (context.CurrentDatabaseName == "alpha")
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+
+            return context.CurrentDatabaseName == "zeta" ? throw new AzureDatabaseGrantMissingException("zeta", "monitor_user") : [];
+        }
+
+        public override void WritePayload(int row, ICollectorRowWriter writer, CollectorContext context) => throw new NotSupportedException();
+    }
+
     private static Dictionary<string, string> ParseAnswers(string answers)
     {
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -230,6 +322,16 @@ public sealed class IndexObjectStatsGrantPreconditionLiveTests
     /// </summary>
     private static DbDataReader Batch(string answer, string database)
     {
+        if (answer == "timeout")
+        {
+            throw new TimeoutException("the read timed out");
+        }
+
+        if (answer == "reset")
+        {
+            throw LongQueryTraceReadOnlyIntentTests.SqlExceptionFactory.Create(10054, 20, "the connection was reset");
+        }
+
         var set = new DataSet();
         var rows = set.Tables.Add("rows");
         for (var i = 0; i < 60; i++)

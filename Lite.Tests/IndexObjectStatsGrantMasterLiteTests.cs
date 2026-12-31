@@ -9,10 +9,12 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Data.Common;
 using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Data.SqlClient;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
@@ -61,6 +63,16 @@ public sealed class IndexObjectStatsGrantMasterLiteTests : IDisposable
     /// <summary>The batch an Azure database answers: the index rows (none, or one row), then the grant probe.</summary>
     private static DataTableReader Batch(string answer, string database)
     {
+        if (answer == "timeout")
+        {
+            throw new TimeoutException("the read timed out");
+        }
+
+        if (answer == "reset")
+        {
+            throw SqlExceptionFactory.Create(10054);
+        }
+
         var set = new DataSet();
         var rows = set.Tables.Add("rows");
         for (var i = 0; i < 60; i++)
@@ -127,15 +139,18 @@ public sealed class IndexObjectStatsGrantMasterLiteTests : IDisposable
     }
 
     [Theory]
-    [InlineData("grant")]
-    [InlineData("lack")]
-    [InlineData("rows")]
-    public async Task EveryUserDatabaseLacksTheGrant_IsRaisedWhateverMasterAnswers(string masterAnswer)
+    [InlineData("grant", "lack")]
+    [InlineData("lack", "lack")]
+    [InlineData("rows", "lack")]
+    /* A read that times out before another database is found to lack the grant (#14214). */
+    [InlineData("rows", "timeout")]
+    [InlineData("lack", "timeout")]
+    public async Task NoUserDatabaseIsRead_AndOneLacksTheGrant_IsRaisedWhateverMasterAnswers(string masterAnswer, string alphaAnswer)
     {
         var (service, server, serverId) = await BuildAsync(new()
         {
             ["master"] = masterAnswer,
-            ["alpha"] = "lack",
+            ["alpha"] = alphaAnswer,
             ["zeta"] = "lack",
         });
 
@@ -144,6 +159,62 @@ public sealed class IndexObjectStatsGrantMasterLiteTests : IDisposable
 
         Assert.NotEqual("master", ex.DatabaseName);
         Assert.Empty(await new LocalDataService(_initializers[0]).GetIndexUsageAsync(serverId));
+    }
+
+    /// <summary>#14214: a lost connection ends the run ahead of a missing grant.</summary>
+    [Theory]
+    [InlineData("lack", "lack", "reset")]
+    [InlineData("lack", "reset", "lack")]
+    [InlineData("grant", "lack", "reset")]
+    [InlineData("reset", "lack", "lack")]
+    public async Task ALostConnection_EndsTheRunAheadOfAMissingGrant(string masterAnswer, string alphaAnswer, string zetaAnswer)
+    {
+        var (service, server, _) = await BuildAsync(new() { ["master"] = masterAnswer, ["alpha"] = alphaAnswer, ["zeta"] = zetaAnswer });
+
+        var ex = await Assert.ThrowsAsync<SqlException>(
+            () => service.RunCollectorDefinitionAsync(IndexObjectStatsCollector.Instance, server, CancellationToken.None));
+
+        Assert.Equal(10054, ex.Number);
+    }
+
+    /// <summary>#14214: a database that outlives its wall-clock budget is as unread as one whose statement times out.</summary>
+    [Fact]
+    public async Task ADatabaseOverItsBudget_AndOneWithoutTheGrant_EndTheRunAsTheMissingGrant()
+    {
+        var (service, server, _) = await BuildAsync(new() { ["master"] = "grant", ["alpha"] = "grant", ["zeta"] = "grant" });
+
+        var ex = await Assert.ThrowsAsync<AzureDatabaseGrantMissingException>(
+            () => service.RunCollectorDefinitionAsync(new BudgetProbe(), server, CancellationToken.None));
+
+        Assert.Equal("zeta", ex.DatabaseName);
+    }
+
+    /// <summary>A per-database collector whose read of alpha outlives its budget, whose read of zeta finds no grant, and that finds nothing in master.</summary>
+    private sealed class BudgetProbe : CollectorDefinitionBase<int>
+    {
+        public override string Name => "budget_probe";
+
+        public override string TargetTable => "budget_probe";
+
+        public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = [new CollectorColumn("value", CollectorColumnType.Integer)];
+
+        public override TimeSpan? PerItemWallClockBudget => TimeSpan.FromMilliseconds(200);
+
+        public override bool RunsPerDatabase(CollectorTargetInfo target) => true;
+
+        public override CollectorQuery BuildQuery(CollectorContext context) => new("SELECT value = 1;");
+
+        public override async ValueTask<List<int>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
+        {
+            if (context.CurrentDatabaseName == "alpha")
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+
+            return context.CurrentDatabaseName == "zeta" ? throw new AzureDatabaseGrantMissingException("zeta", "monitor_user") : [];
+        }
+
+        public override void WritePayload(int row, ICollectorRowWriter writer, CollectorContext context) => throw new NotSupportedException();
     }
 
     [Fact]
@@ -205,6 +276,49 @@ public sealed class IndexObjectStatsGrantMasterLiteTests : IDisposable
         Assert.StartsWith("alpha,zeta at ", first, StringComparison.Ordinal);
         Assert.StartsWith("alpha,zeta at ", Shown(data, serverId), StringComparison.Ordinal);
         Assert.NotEqual(first, Shown(data, serverId));
+    }
+
+    /// <summary>#14215: the Automatic Tuning grid shows the whole snapshot before a run until that run ends.</summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(3)]
+    public async Task TuningReadsDuringARun_ShowTheWholeSnapshotBeforeIt_AndTheNewOneAfterItsEnd(int engineEdition)
+    {
+        var (service, server, serverId) = await BuildAsync(new() { ["alpha"] = "", ["zeta"] = "" }, engineEdition);
+        var data = new LocalDataService(_initializers[0]);
+        var state = "ON";
+        var during = new List<string>();
+        DataTableReader Answer(string database)
+        {
+            if (database == "zeta")
+            {
+                during.Add(ShownTuning());
+            }
+
+            var table = new DataTable();
+            for (var i = 0; i < 38; i++)
+            {
+                table.Columns.Add("c" + i, typeof(object));
+            }
+
+            table.Rows.Add(state, state);
+            return table.CreateDataReader();
+        }
+
+        /* On a worker thread, because the run's own thread waits for it. */
+        string ShownTuning() => string.Join(",", Task.Run(() => data.GetLatestAutomaticTuningAsync(serverId)).GetAwaiter().GetResult()
+            .Select(r => r.DatabaseName + " " + r.ActualState));
+
+        service.AzureDatabaseReaderOverrideForTests = (database, _) => Answer(database);
+        service.ServerReaderOverrideForTests = query => EnumeratedAnswer(query, Answer);
+
+        await service.RunCollectorDefinitionAsync(PlanCorrectionCollector.Instance, server, CancellationToken.None);
+        Assert.Equal("alpha ON,zeta ON", ShownTuning());
+        state = "OFF";
+        await service.RunCollectorDefinitionAsync(PlanCorrectionCollector.Instance, server, CancellationToken.None);
+
+        Assert.Equal(["", "alpha ON,zeta ON"], during);
+        Assert.Equal("alpha OFF,zeta OFF", ShownTuning());
     }
 
     /// <summary>The databases the index page lists and the time of their snapshot, or nothing. On a worker thread, because the run's own thread waits for it.</summary>
@@ -293,13 +407,15 @@ public sealed class IndexObjectStatsGrantMasterLiteTests : IDisposable
     }
 
     /// <summary>The enumerated path's answers: each database's rows for its own statement, else the list of databases.</summary>
-    private static DataTableReader EnumeratedAnswer(CollectorQuery query)
+    private static DataTableReader EnumeratedAnswer(CollectorQuery query) => EnumeratedAnswer(query, database => Batch("rows", database));
+
+    private static DataTableReader EnumeratedAnswer(CollectorQuery query, Func<string, DataTableReader> batch)
     {
         foreach (var database in new[] { "alpha", "zeta" })
         {
             if (query.Text.Contains($"[{database}]", StringComparison.Ordinal))
             {
-                return Batch("rows", database);
+                return batch(database);
             }
         }
 

@@ -7,10 +7,13 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Data.Common;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Collectors;
 
@@ -149,13 +152,16 @@ public sealed class AzureDatabaseGrantMissingException : Exception
 
 /// <summary>
 /// The per-database loop's grant accounting, shared by both hosts (#10202). The loop skips master's missing grant
-/// (<see cref="IsMastersMissingGrant"/>), and <see cref="EveryUserDatabaseLacksGrant"/> gives the failure for an all-failed run
+/// (<see cref="IsMastersMissingGrant"/>), and <see cref="RunFailure"/> gives the failure for a run that read no user database
 /// even when master answered, because master's empty answer is no evidence about the user databases.
 /// </summary>
-public sealed class AzureGrantFanout
+/// <param name="errorNumbersOf">Reads the SQL error numbers off an exception. Each app supplies it: no SqlClient here.</param>
+public sealed class AzureGrantFanout(Func<Exception, IEnumerable<int>> errorNumbersOf)
 {
     private int _userAttempted;
+    private int _userFailed;
     private int _userLackingGrant;
+    private Exception? _lostConnection;
     private AzureDatabaseGrantMissingException? _firstUserFailure;
 
     /// <summary>True for the grant failure of master: not a failed database and not an attempt (it holds no user objects to hide).</summary>
@@ -171,10 +177,21 @@ public sealed class AzureGrantFanout
         }
     }
 
-    /// <summary>Records a failed database, so the all-lacking answer below knows how many failed for the grant.</summary>
+    /// <summary>Records a database whose read failed, for any reason (#14214).</summary>
     public void Failed(string databaseName, Exception failure)
     {
-        if (failure is AzureDatabaseGrantMissingException grant && !AzureSweepScope.IsMaster(databaseName))
+        if (_lostConnection is null && errorNumbersOf(failure).Any(SqlErrorClassification.IsConnectionLost))
+        {
+            _lostConnection = failure;
+        }
+
+        if (AzureSweepScope.IsMaster(databaseName))
+        {
+            return;
+        }
+
+        _userFailed++;
+        if (failure is AzureDatabaseGrantMissingException grant)
         {
             _userLackingGrant++;
             _firstUserFailure ??= grant;
@@ -182,9 +199,12 @@ public sealed class AzureGrantFanout
     }
 
     /// <summary>
-    /// The first user database's grant failure when at least one user database was read and every one of them lacked the grant,
-    /// else null. The run rethrows it when the ordinary all-failed check did not fire because master's read succeeded.
+    /// What ends a run that read no user database when at least one lacked the grant, else null: a lost connection of any database,
+    /// which the host must see to reconnect, or the first missing grant. A pass its budget stopped did not ask every database
+    /// (#13661), so there every user database it asked must have lacked the grant.
     /// </summary>
-    public AzureDatabaseGrantMissingException? EveryUserDatabaseLacksGrant =>
-        _userAttempted > 0 && _userLackingGrant == _userAttempted ? _firstUserFailure : null;
+    public Exception? RunFailure(bool passStopped) =>
+        _firstUserFailure is not null && (passStopped ? _userLackingGrant : _userFailed) == _userAttempted
+            ? _lostConnection ?? _firstUserFailure
+            : null;
 }
