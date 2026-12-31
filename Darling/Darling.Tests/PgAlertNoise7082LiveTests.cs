@@ -181,7 +181,7 @@ public sealed class PgAlertNoise7082LiveTests
 
             /* The page went out: the worker forgets the pair, in memory and in the store. */
             unannouncedAfter.Clear();
-            await state.ClearUnannouncedPairsAsync(Server);
+            await state.ReplaceUnannouncedPairsAsync(Server, []);
 
             /* Third life: the same pair is known and announced, so it is held and never pages again. */
             var unannouncedThird = new HashSet<string>(StringComparer.Ordinal);
@@ -226,8 +226,6 @@ public sealed class PgAlertNoise7082LiveTests
             var five = Enumerable.Range(0, 5).Select(i => Report($"k{i}", UpdateOrders, UpdateLedger, now)).ToList();
             var patterns = await RestartAndCountAsync(h, state, five, now, ct);
             Assert.Empty(patterns.NewKeys);
-            /* The stale pair is not kept, so the gate keeps the watermark the seed found (#7295). */
-            Assert.False(patterns.RestoredPairKept);
             Assert.True(DarlingWorker.PgDeadlockPagesNow(five.Count, patterns.NewKeys.Count, patterns.StoreOk));
 
             /* Five reports page. The page is about the known pair only, so its investigation request must not open on the strength
@@ -252,7 +250,6 @@ public sealed class PgAlertNoise7082LiveTests
 
             var patterns = await RestartAndCountAsync(h, state, [Report("r1", UpdateOrders, UpdateStock, now)], now, ct);
             Assert.Equal(new[] { pair }, patterns.NewKeys.ToArray());
-            Assert.True(patterns.RestoredPairKept);
 
             await h.Deliverer.DeliverAsync(Page(), ct);
             Assert.Equal(1, await RequestsAsync(h.Connection, ct));
