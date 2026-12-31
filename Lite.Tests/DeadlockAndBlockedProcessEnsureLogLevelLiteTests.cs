@@ -755,6 +755,40 @@ public sealed class DeadlockAndBlockedProcessEnsureLogLevelLiteTests : IDisposab
     }
 
     /// <summary>
+    /// #14254: a run that could not connect says nothing about the capture session, which goes on recording. The next run reads what it
+    /// recorded, so a gap in the range hides nothing. A server that refused the session recorded nothing, and the gap is named.
+    /// </summary>
+    [Theory]
+    [InlineData(53, 20, false)]
+    [InlineData(11001, 20, false)]
+    [InlineData(-2, 11, false)]
+    [InlineData(1105, 17, true)]
+    public async Task ARunThatCouldNotConnect_DoesNotMakeAGapUnwatched(int errorNumber, int errorClass, bool namesTheGap)
+    {
+        var rig = await BuildRigAsync();
+        rig.ListFailure = SqlExceptionFactory.Create(errorNumber, (byte)errorClass, "The server said no.");
+        rig.Readable["master"] = () => DeadlockReader(DateTime.UtcNow.AddMinutes(-1), "alpha", "<deadlock id=\"telemetry\"/>");
+        var start = DateTime.UtcNow.AddMinutes(-90);
+        using (var connection = rig.DuckDb.CreateConnection())
+        {
+            await connection.OpenAsync();
+            using var command = connection.CreateCommand();
+            command.CommandText = $@"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT -m, {rig.ServerId}, '{rig.Server.DisplayName}', 'deadlocks', TIMESTAMP '{start.AddMinutes(90):yyyy-MM-dd HH:mm:ss}' - to_minutes(CAST(m AS INTEGER)), 20, 'SUCCESS', 0
+FROM range(5, 121, 5) r(m)
+WHERE m = 5 OR m > 40";
+            await command.ExecuteNonQueryAsync();
+        }
+
+        await RunCollectorAsync(rig, Deadlock);
+
+        Assert.Contains(await ReadRunsAsync(rig, Deadlock), run => run.Error?.Contains("The server said no.", StringComparison.Ordinal) == true);
+        var verdict = await new LocalDataService(rig.DuckDb).JudgeWatchedRangeAsync(rig.ServerId, "deadlocks", start, DateTime.UtcNow);
+        Assert.Equal(namesTheGap, verdict.Sentence is not null);
+    }
+
+    /// <summary>
     /// #7639: the session was refused in one database and made in the others. The others are read and stored, and the run's
     /// note names the database that is missing, with the server's reason and the grant that fixes it, so a short grid is not
     /// read as a quiet server.
