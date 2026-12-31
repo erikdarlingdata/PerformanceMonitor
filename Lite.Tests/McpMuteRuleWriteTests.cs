@@ -55,6 +55,18 @@ public sealed class McpMuteRuleWriteTests : IDisposable
         string? waitType = null) =>
         await McpAlertTools.CreateMuteRuleAsync(_service, Archive, server, metric, database, null, waitType, null, null, reason, expires);
 
+    [Fact]
+    public async Task Create_ForAServerRenamedSince_RepeatsNothing()
+    {
+        Task<string> Create(string name) => McpAlertTools.CreateMuteRuleAsync(_service, Archive, null, "Blocking Detected", null, null, null, null, null, null, null,
+            server_id: 7, serverNames: new System.Collections.Generic.Dictionary<int, string> { [7] = name });
+
+        Assert.Equal("created", Status(await Create("Orders")));
+        await Create("Invoices");
+
+        Assert.Equal(7, (await OnlyStoredRuleAsync()).ServerId);
+    }
+
     private async Task<MuteRule> OnlyStoredRuleAsync() => Assert.Single(await _store.LoadAllAsync());
 
     [Fact]

@@ -14,6 +14,16 @@ using Microsoft.Extensions.Logging;
 
 namespace PerformanceMonitor.Notifications;
 
+/// <summary>What <see cref="MuteRuleService.UpdateRuleAsync"/> did with an edit.</summary>
+public enum MuteRuleEditResult
+{
+    Saved,
+    /// <summary>The store refused the write. The cache is unchanged.</summary>
+    NotSaved,
+    /// <summary>The rule changed or was removed after the edit was opened, so nothing was written.</summary>
+    Changed
+}
+
 /// <summary>
 /// Manages alert mute rules, persisting through <see cref="IMuteRuleStore"/>.
 /// Rules are cached in memory for fast matching. Thread-safe: in-memory operations take _lock.
@@ -24,6 +34,8 @@ public class MuteRuleService
     private readonly IMuteRuleStore _store;
     private readonly ILogger<MuteRuleService> _logger;
     private readonly object _lock = new object();
+    /* The rules an edit is writing now: the cache shows that edit only after its store write, so a second one is refused. */
+    private readonly HashSet<string> _editsInProgress = new();
     private List<MuteRule> _rules = new();
     private readonly Func<DateTime> _utcNow;
 
@@ -138,32 +150,94 @@ public class MuteRuleService
         return true;
     }
 
-    /// <returns>True once the store saved the edit; false when it was refused (cache unchanged).</returns>
-    public async Task<bool> UpdateRuleAsync(MuteRule updated)
+    /// <summary>Saves an edit, unless the rule no longer has the settings of <paramref name="opened"/>, the rule the edit was made on.</summary>
+    public async Task<MuteRuleEditResult> UpdateRuleAsync(MuteRule updated, MuteRule opened)
     {
+        lock (_lock)
+        {
+            var cached = _rules.Find(r => r.Id == updated.Id);
+            if (cached == null || !SameSettings(cached, opened) || !_editsInProgress.Add(updated.Id))
+            {
+                return MuteRuleEditResult.Changed;
+            }
+        }
+
         try
         {
-            await _store.UpdateAsync(updated);
+            try
+            {
+                await _store.UpdateAsync(updated);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to update mute rule");
+                return MuteRuleEditResult.NotSaved;
+            }
+
+            lock (_lock)
+            {
+                var index = _rules.FindIndex(r => r.Id == updated.Id);
+                if (index >= 0)
+                {
+                    /* The store's update leaves enabled alone, so the cache does too (#13493). */
+                    updated.Enabled = _rules[index].Enabled;
+                    _rules[index] = updated;
+                }
+            }
+
+            return MuteRuleEditResult.Saved;
         }
-        catch (Exception ex)
+        finally
         {
-            _logger.LogWarning(ex, "Failed to update mute rule");
-            return false;
+            lock (_lock)
+            {
+                _editsInProgress.Remove(updated.Id);
+            }
+        }
+    }
+
+    /// <summary>Points the rules for one server id at another, when an edit gives the server a new id.</summary>
+    /// <returns>True when no rule has the old id any more; false when a rule kept it because its write was refused.</returns>
+    public async Task<bool> MoveServerRulesAsync(int fromServerId, int toServerId)
+    {
+        List<MuteRule> opened;
+        lock (_lock)
+        {
+            opened = _rules.Where(r => r.ServerId == fromServerId).Select(r => r.Clone()).ToList();
+        }
+
+        foreach (var rule in opened)
+        {
+            var moved = rule.Clone();
+            moved.ServerId = toServerId;
+            await UpdateRuleAsync(moved, rule);
         }
 
         lock (_lock)
         {
-            var index = _rules.FindIndex(r => r.Id == updated.Id);
-            if (index >= 0)
-            {
-                /* The store's update leaves enabled alone, so the cache does too (#13493). */
-                updated.Enabled = _rules[index].Enabled;
-                _rules[index] = updated;
-            }
+            return !_rules.Any(r => r.ServerId == fromServerId);
         }
-
-        return true;
     }
+
+    /// <summary>Whether two copies of a rule hold the same settings. Enabled is left out: an edit never writes it.</summary>
+    public static bool SameSettings(MuteRule a, MuteRule b) =>
+        string.Equals(a.Action, b.Action, StringComparison.Ordinal)
+        && a.ExpiresAtUtc == b.ExpiresAtUtc
+        && a.StartsAtUtc == b.StartsAtUtc
+        && a.RecurDays == b.RecurDays
+        && a.RecurStartTime == b.RecurStartTime
+        && a.RecurEndTime == b.RecurEndTime
+        && string.Equals(a.RecurTimeZone, b.RecurTimeZone, StringComparison.Ordinal)
+        && string.Equals(a.Reason, b.Reason, StringComparison.Ordinal)
+        && string.Equals(a.ServerName, b.ServerName, StringComparison.Ordinal)
+        && a.ServerId == b.ServerId
+        && string.Equals(a.ExternalSource, b.ExternalSource, StringComparison.Ordinal)
+        && string.Equals(a.MetricName, b.MetricName, StringComparison.Ordinal)
+        && string.Equals(a.DatabasePattern, b.DatabasePattern, StringComparison.Ordinal)
+        && string.Equals(a.QueryTextPattern, b.QueryTextPattern, StringComparison.Ordinal)
+        && string.Equals(a.WaitTypePattern, b.WaitTypePattern, StringComparison.Ordinal)
+        && string.Equals(a.JobNamePattern, b.JobNamePattern, StringComparison.Ordinal)
+        && string.Equals(a.ClientAppPattern, b.ClientAppPattern, StringComparison.Ordinal);
 
     /// <returns>True once the store saved the change; false when it was refused (cache unchanged).</returns>
     public async Task<bool> SetRuleEnabledAsync(string ruleId, bool enabled)

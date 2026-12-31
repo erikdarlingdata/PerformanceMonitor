@@ -31,10 +31,17 @@ public sealed class MuteRuleDialogSaveTests
     private sealed class Store : IMuteRuleStore
     {
         public bool Refuses { get; set; }
+        public Task Writing { get; set; } = Task.CompletedTask;
+        public List<string?> Written { get; } = [];
 
         public Task<IReadOnlyList<MuteRule>> LoadAllAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<MuteRule>>([]);
         public Task InsertAsync(MuteRule rule) => Task.CompletedTask;
-        public Task UpdateAsync(MuteRule rule) => Refuses ? throw new InvalidOperationException("driver text") : Task.CompletedTask;
+        public Task UpdateAsync(MuteRule rule)
+        {
+            if (Refuses) throw new InvalidOperationException("driver text");
+            Written.Add(rule.Reason);
+            return Writing;
+        }
         public Task SetEnabledAsync(string ruleId, bool enabled) => Task.CompletedTask;
         public Task DeleteAsync(string ruleId) => Task.CompletedTask;
         public Task DeleteExpiredAsync(IReadOnlyList<string> expiredIds) => Task.CompletedTask;
@@ -51,8 +58,9 @@ public sealed class MuteRuleDialogSaveTests
 
         var saved = StaTestThread.Run(() => DialogWalkTestHost.WithTheme(() =>
         {
-            var dialog = new MuteRuleDialog(service.GetRules()[0]);
-            dialog.Save = () => PendingRestoreNotice.MuteSaveRefusalAsync(() => service.UpdateRuleAsync(dialog.Rule));
+            var opened = service.GetRules()[0].Clone();
+            var dialog = new MuteRuleDialog(opened);
+            dialog.Save = () => PendingRestoreNotice.MuteEditRefusalAsync(service, dialog.Rule, opened);
             ((TextBox)dialog.FindName("ReasonBox")).Text = "typed";
             var button = (Button)dialog.FindName("SaveButton");
             dialog.ContentRendered += (_, _) =>
@@ -70,6 +78,60 @@ public sealed class MuteRuleDialogSaveTests
         Assert.Equal(new[] { "True " + PendingRestoreNotice.SaveFailedText, "typed stored" }, seen);
         Assert.True(saved);
         Assert.Equal("typed", service.GetRules()[0].Reason);
+    }
+
+    private static MuteRule With(MuteRule rule, string reason)
+    {
+        var copy = rule.Clone();
+        copy.Reason = reason;
+        return copy;
+    }
+
+    /// <summary>#14260: an edit opened before another change, or before a delete, is refused and writes nothing. A pause is no change.</summary>
+    [Fact]
+    public async Task AnEditOfARuleThatChangedSinceItWasOpened_IsRefused_AndAFreshOneSaves()
+    {
+        var store = new Store();
+        var service = new MuteRuleService(store, new AppLoggerAdapter<MuteRuleService>());
+        await service.AddRuleAsync(new MuteRule { Id = "r1", ServerName = "sql01", Reason = "stored" });
+        var opened = service.GetRules()[0].Clone();
+        Assert.Equal(MuteRuleEditResult.Saved, await service.UpdateRuleAsync(With(opened, "other"), opened.Clone()));
+
+        var refusal = await PendingRestoreNotice.MuteEditRefusalAsync(service, With(opened, "typed"), opened);
+
+        Assert.NotNull(refusal);
+        Assert.NotEqual(PendingRestoreNotice.SaveFailedText, refusal);
+        Assert.Equal("other", service.GetRules()[0].Reason);
+        Assert.Equal(new[] { "other" }, store.Written);
+
+        opened = service.GetRules()[0].Clone();
+        await service.SetRuleEnabledAsync("r1", false);
+        Assert.Null(await PendingRestoreNotice.MuteEditRefusalAsync(service, With(opened, "typed"), opened));
+        Assert.Equal(("typed", false), (service.GetRules()[0].Reason, service.GetRules()[0].Enabled));
+
+        opened = service.GetRules()[0].Clone();
+        await service.RemoveRuleAsync("r1");
+        Assert.NotNull(await PendingRestoreNotice.MuteEditRefusalAsync(service, With(opened, "late"), opened));
+        Assert.DoesNotContain("late", store.Written);
+    }
+
+    /// <summary>Two edits of the same opened rule at once: the second is refused, since the first one is being written.</summary>
+    [Fact]
+    public async Task ASecondEditThatStartsDuringTheFirstOnesWrite_IsRefused()
+    {
+        var write = new TaskCompletionSource();
+        var store = new Store { Writing = write.Task };
+        var service = new MuteRuleService(store, new AppLoggerAdapter<MuteRuleService>());
+        await service.AddRuleAsync(new MuteRule { Id = "r1", ServerName = "sql01", Reason = "stored" });
+        var opened = service.GetRules()[0].Clone();
+
+        var first = service.UpdateRuleAsync(With(opened, "first"), opened);
+        var second = service.UpdateRuleAsync(With(opened, "second"), opened);
+        write.SetResult();
+
+        Assert.Equal(MuteRuleEditResult.Saved, await first);
+        Assert.Equal(MuteRuleEditResult.Changed, await second);
+        Assert.Equal("first", service.GetRules()[0].Reason);
     }
 
     [Fact]

@@ -49,6 +49,9 @@ public partial class AddServerDialog : Window
 
     /// <summary>The server being edited; null when adding one.</summary>
     private readonly ServerConnection? _editing;
+
+    /// <summary>A copy of <see cref="_editing"/> as this window opened it. A save is refused when the entry changed since.</summary>
+    private readonly ServerConnection? _opened;
     private bool _closed;
 
     /// <summary>The saved password or client secret the dialog put in its box when it opened (null when it put none), so a
@@ -94,6 +97,7 @@ public partial class AddServerDialog : Window
         HeaderText.Text = "Edit SQL Server Connection";
         _originalHost = existing.ServerName;
         _editing = existing;
+        _opened = existing.CopyForEdit();
         _hostChange = serverManager.HostChange(existing);
         if (_hostChange != null)
         {
@@ -1062,7 +1066,14 @@ public partial class AddServerDialog : Window
                 edited.CredentialProfileId = useProfile ? selectedProfile!.Id : null;
 
                 /* #9640: the write Save makes is shared with the edit_server MCP tool, so the two store an edit the same way. */
-                ServerEditSave.Persist(_serverManager, edited, useProfile, username, password);
+                var muteRulesMove = ServerEditSave.Persist(_serverManager, edited, _opened!, useProfile, username, password);
+                IsEnabled = false;
+                var muteRulesMoved = await muteRulesMove;
+                IsEnabled = true;
+                if (!muteRulesMoved)
+                {
+                    PendingRestoreNotice.Show(this, PendingRestoreNotice.MuteMoveFailedText, "Mute rules not moved");
+                }
             }
             else
             {
@@ -1124,6 +1135,10 @@ public partial class AddServerDialog : Window
 
             DialogResult = true;
             Close();
+        }
+        catch (ServerChangedException ex)
+        {
+            StatusText.Text = ex.Message;
         }
         catch (Exception ex)
         {

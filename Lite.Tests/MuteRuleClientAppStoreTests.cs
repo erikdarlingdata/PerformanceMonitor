@@ -78,10 +78,11 @@ public class MuteRuleClientAppStoreTests : IDisposable
         var rule = new MuteRule { Id = "r", ServerName = "srv", MetricName = "High CPU" };
         await service.AddRuleAsync(rule);
         var opened = rule.Clone();
+        var edited = rule.Clone();
 
         Assert.True(await service.SetRuleEnabledAsync("r", false));
-        opened.Reason = "edited";
-        Assert.True(await service.UpdateRuleAsync(opened));
+        edited.Reason = "edited";
+        Assert.Equal(MuteRuleEditResult.Saved, await service.UpdateRuleAsync(edited, opened));
 
         var stored = (await store.LoadAllAsync()).Single();
         Assert.Equal(("edited", false), (stored.Reason, stored.Enabled));

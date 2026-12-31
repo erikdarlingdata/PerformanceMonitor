@@ -15,6 +15,8 @@ using System.Threading.Tasks;
 using Lite.Tests;
 using ModelContextProtocol.Server;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Notifications;
+using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
@@ -68,10 +70,12 @@ public sealed class McpServerAdminToolsTests : IDisposable
         public string? LastPassword;
         public string? LastHost;
         public int EngineEdition;
+        public Action? DuringTest;
 
         public Task<string?> RunAsync(ServerConnection server, string? user, string? password, CancellationToken token)
         {
             Calls++;
+            DuringTest?.Invoke();
             LastUser = user;
             LastPassword = password;
             LastHost = server.ServerName;
@@ -113,6 +117,116 @@ public sealed class McpServerAdminToolsTests : IDisposable
         Assert.True(moved["status"]!.GetValue<string>() == "updated", moved.ToJsonString());
         Assert.Contains("no history and no tags", moved["note"]!.GetValue<string>(), StringComparison.Ordinal);
         Assert.Equal(2, changes);
+    }
+
+    private static int StoreId(ServerConnection server) =>
+        RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+
+    private static bool Muted(MuteRuleService service, int serverId) =>
+        service.IsAlertMuted(new AlertMuteContext { ServerId = serverId, ServerName = "Orders", MetricName = "High CPU" });
+
+    /// <summary>A host edit gives the server a new id, and its mute rules follow it.</summary>
+    [Fact]
+    public async Task Edit_OfTheHost_MovesTheMuteRules_InMemoryAndInTheStore()
+    {
+        var manager = Seeded();
+        using var duck = new DuckDbInitializer(Path.Combine(_root, "lite.duckdb"));
+        await duck.InitializeFromTemplateAsync();
+        var service = new MuteRuleService(new DuckDbMuteRuleStore(duck), new AppLoggerAdapter<MuteRuleService>());
+        manager.MuteRules = service;
+        var oldId = StoreId(Reread("Orders"));
+        Assert.True(await service.AddRuleAsync(new MuteRule { ServerId = oldId, ServerName = "Orders" }));
+
+        var answer = await Edit(manager, "Orders", "{\"host\":\"sql09\",\"password\":\"" + NewSecret + "\"}", new Probe());
+
+        Assert.True(Status(answer) == "updated", answer);
+        var newId = StoreId(Reread("Orders"));
+        Assert.NotEqual(oldId, newId);
+        Assert.Equal((true, false), (Muted(service, newId), Muted(service, oldId)));
+        await service.LoadAsync();
+        Assert.Equal((true, false), (Muted(service, newId), Muted(service, oldId)));
+    }
+
+    /// <summary>Two entries for one host share an id, so its rules stay for the one that keeps the host.</summary>
+    [Fact]
+    public async Task AHostEdit_LeavesTheMuteRules_WhenAnotherServerHasTheOldId()
+    {
+        var manager = SeededRaw(
+            new ServerConnection { Id = "a", ServerName = "sql02", DisplayName = "Orders" },
+            new ServerConnection { Id = "b", ServerName = "sql02", DisplayName = "Twin" });
+        using var duck = new DuckDbInitializer(Path.Combine(_root, "lite.duckdb"));
+        await duck.InitializeFromTemplateAsync();
+        var service = new MuteRuleService(new DuckDbMuteRuleStore(duck), new AppLoggerAdapter<MuteRuleService>());
+        manager.MuteRules = service;
+        var opened = manager.GetServerById("a")!.CopyForEdit();
+        var oldId = StoreId(opened);
+        Assert.True(await service.AddRuleAsync(new MuteRule { ServerId = oldId }));
+        var edited = opened.CopyForEdit();
+        edited.ServerName = "sql09";
+
+        Assert.True(await ServerEditSave.Persist(manager, edited, opened, useProfile: false, null, null));
+
+        Assert.Equal("sql09", Reread("Orders").ServerName);
+        Assert.True(Muted(service, oldId));
+        Assert.False(Muted(service, StoreId(edited)));
+    }
+
+    [Fact]
+    public async Task Edit_OfTheHost_SaysSo_WhenTheStoreRefusesTheMuteRuleMove_AndTheServerStaysSaved()
+    {
+        var manager = Seeded();
+        using var duck = new DuckDbInitializer(Path.Combine(_root, "lite.duckdb"));
+        await duck.InitializeFromTemplateAsync();
+        var service = new MuteRuleService(new DuckDbMuteRuleStore(duck), new AppLoggerAdapter<MuteRuleService>());
+        manager.MuteRules = service;
+        var oldId = StoreId(Reread("Orders"));
+        Assert.True(await service.AddRuleAsync(new MuteRule { ServerId = oldId }));
+        using (var connection = duck.CreateConnection())
+        {
+            await connection.OpenAsync();
+            using var drop = connection.CreateCommand();
+            drop.CommandText = "DROP TABLE config_mute_rules";
+            await drop.ExecuteNonQueryAsync();
+        }
+
+        var answer = Parse(await Edit(manager, "Orders", "{\"host\":\"sql09\",\"password\":\"" + NewSecret + "\"}", new Probe()));
+
+        Assert.Equal("updated", answer["status"]!.GetValue<string>());
+        Assert.Equal("sql09", Reread("Orders").ServerName);
+        Assert.Contains("mute rules", answer["note"]!.GetValue<string>(), StringComparison.OrdinalIgnoreCase);
+        Assert.True(Muted(service, oldId));
+    }
+
+    /// <summary>An edit made elsewhere while the call reads the credential or tests the connection is kept, and the call says so.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Edit_WhenTheServerChangesDuringTheCall_IsRefused_AndTheOtherEditStays(bool duringCredentialRead)
+    {
+        var manager = Seeded();
+        void EditElsewhere()
+        {
+            var other = manager.GetAllServers().Single(s => s.DisplayName == "Orders").CopyForEdit();
+            other.Description = "edited elsewhere";
+            manager.UpdateServer(other);
+        }
+
+        var probe = new Probe();
+        if (duringCredentialRead)
+        {
+            _store.OnNextRead = EditElsewhere;
+        }
+        else
+        {
+            probe.DuringTest = EditElsewhere;
+        }
+
+        var answer = await Edit(manager, "Orders", "{\"multi_subnet_failover\":true,\"password\":\"" + NewSecret + "\"}", probe);
+
+        Assert.Equal("edited elsewhere", Reread("Orders").Description);
+        Assert.False(Reread("Orders").MultiSubnetFailover);
+        Assert.Equal("refused", Status(answer));
+        Assert.Equal(1, probe.Calls);
     }
 
     [Fact]
