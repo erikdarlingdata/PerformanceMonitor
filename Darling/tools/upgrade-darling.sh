@@ -305,7 +305,7 @@ if [ ! -f "${INSTALL_ROOT}/${SERVICE_DLL}" ]; then
     mv -T "${PREVIOUS_ROOT}" "${INSTALL_ROOT}" || die "Could not move ${PREVIOUS_ROOT} back to ${INSTALL_ROOT}. Nothing else was changed."
     note "An earlier upgrade stopped half way: moved ${PREVIOUS_ROOT} back to ${INSTALL_ROOT} before this upgrade."
 fi
-[ -e "${CONFIG_FILE}" ] || die "${CONFIG_FILE} does not exist. This script upgrades the install that docs/darling/linux.md and install-darling.sh make."
+[ -e "${CONFIG_FILE}" ] || die "${CONFIG_FILE} does not exist. This script upgrades the install that https://docs.erikdarling.com/darling/linux/ and install-darling.sh make."
 
 resolve_source "${source_arg}" "${SCRIPT_DIR}"
 
