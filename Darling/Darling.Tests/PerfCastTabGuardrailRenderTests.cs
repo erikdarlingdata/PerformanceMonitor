@@ -27,10 +27,10 @@ public sealed class PerfCastTabGuardrailRenderTests
 {
     private static readonly DateTime AsOf = new(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
 
-    /// <summary>The guardrail's own result for 3 misses of the last 5, as the shared read gives it.</summary>
-    private static readonly PerfCastGuardrailResult Tripped = PerfCastGuardrail.Evaluate([true, true, true, false, false], 2);
+    /// <summary>The guardrail's own result when every hour it reads missed, as the shared read gives it.</summary>
+    private static readonly PerfCastGuardrailResult Tripped = PerfCastGuardrail.Evaluate([true, true, true, true, true, true], 2);
 
-    private static readonly PerfCastGuardrailResult Clear = PerfCastGuardrail.Evaluate([false, false, false, false, false], 2);
+    private static readonly PerfCastGuardrailResult Clear = PerfCastGuardrail.Evaluate([false, false, false, false, false, false], 2);
 
     private static CpuProjection Seed(PerfCastHeadroomState state, string? quiet = null, int hours = 48, bool bandMeasured = true)
     {

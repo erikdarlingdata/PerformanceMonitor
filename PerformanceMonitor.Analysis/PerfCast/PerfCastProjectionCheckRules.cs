@@ -210,21 +210,15 @@ public static class PerfCastProjectionCheckRules
 }
 
 /// <summary>What the guardrail read: whether it tripped, how many of the last checks missed, how many checks there are, and the tolerance.</summary>
-public sealed record PerfCastGuardrailResult(bool Tripped, int MissedOfLast5, int Checks, double ToleranceCpuPoints, string Sentence);
+public sealed record PerfCastGuardrailResult(bool Tripped, int Missed, int Checks, double ToleranceCpuPoints, string Sentence);
 
-/// <summary>
-/// The PerfCast guardrail (#10531): when 3 or more of a server's last 5 checked CPU hours (cpu_p95, across its saved projections that have a
-/// decision) missed the 80% band by more than the tolerance, get_headroom_projection is low confidence and shows the 95% band (none when the
-/// projection's band was not measured, <see cref="SentenceFor"/>). It never hides or drops the projection. With under 5 checks it is not
-/// tripped and says how many checks exist.
-/// </summary>
+/// <summary>The PerfCast guardrail (#10531, #11641): when each of a server's newest <see cref="Window"/> checked cpu_p95 hours missed the 80%
+/// band by more than the tolerance, get_headroom_projection is low confidence and shows the 95% band (<see cref="SentenceFor"/>). It never
+/// hides the projection, and with fewer checks it is not tripped and says how many exist.</summary>
 public static class PerfCastGuardrail
 {
-    /// <summary>How many of the newest checks the guardrail reads.</summary>
-    public const int Window = 5;
-
-    /// <summary>How many misses among them trip it.</summary>
-    public const int TripAt = 3;
+    /// <summary>How many of the newest checks the guardrail reads. It trips when every one of them missed.</summary>
+    public const int Window = 6;
 
     /// <summary>Judges the newest checks, <paramref name="newestMissed"/> newest first (at most <see cref="Window"/> are read).</summary>
     public static PerfCastGuardrailResult Evaluate(IReadOnlyList<bool> newestMissed, double toleranceCpuPoints)
@@ -239,12 +233,12 @@ public static class PerfCastGuardrail
                 $"{last.Count} CPU hour{(last.Count == 1 ? " has" : "s have")} been checked against this server's saved projections, under the {Window} the guardrail reads, so it is not tripped."));
         }
 
-        var tripped = missed >= TripAt;
+        var tripped = missed == Window;
         return new PerfCastGuardrailResult(tripped, missed, last.Count, toleranceCpuPoints, tripped
             ? string.Create(CultureInfo.InvariantCulture,
-                $"{missed} of the last {Window} checked CPU hours missed their saved projection's 80% band by more than {tolerance} points, so this projection is low confidence.")
+                $"The last {Window} checked CPU hours all missed their saved projection's 80% band by more than {tolerance} points, so this projection is low confidence.")
             : string.Create(CultureInfo.InvariantCulture,
-                $"{missed} of the last {Window} checked CPU hours missed their saved projection's 80% band by more than {tolerance} points, under the {TripAt} that trip the guardrail."));
+                $"{missed} of the last {Window} checked CPU hours missed their saved projection's 80% band by more than {tolerance} points. The guardrail trips when all {Window} miss."));
     }
 
     /// <summary>The sentence a tripped guardrail adds for the band (#10653): the 95% band when the projection's band was measured, else
