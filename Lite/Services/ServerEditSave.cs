@@ -33,12 +33,16 @@ internal static class ServerEditSave
     /// <returns>Runs after the save: false when the server's mute rules could not follow it to a new id. The server is saved all the same.</returns>
     internal static Task<bool> Persist(ServerManager manager, ServerConnection server, ServerConnection opened, bool useProfile, string? username, string? password)
     {
+        /* Read first: the update puts the saved settings on opened. */
+        var oldId = RemoteCollectorService.GetServerId(opened);
+        Task<bool> muteRulesMove;
         if (useProfile)
         {
             server.AzureClientId = null;
             server.AzureTenantId = null;
             server.ManagedIdentityClientId = null;
             manager.UpdateServer(server, null, null, opened);
+            muteRulesMove = MoveMuteRules(manager, oldId, RemoteCollectorService.GetServerId(server));
             if (ServerCredentialIds.Allows(server.Id, server.DisplayName))
             {
                 manager.CredentialService.DeleteCredential(server.Id);
@@ -47,15 +51,16 @@ internal static class ServerEditSave
         else
         {
             manager.UpdateServer(server, username, password, opened);
+            muteRulesMove = MoveMuteRules(manager, oldId, RemoteCollectorService.GetServerId(server));
         }
 
         manager.ConfirmHost(server);
-        return MoveMuteRules(manager, StoreId(opened), StoreId(server));
+        return muteRulesMove;
     }
 
     private static Task<bool> MoveMuteRules(ServerManager manager, int oldId, int newId)
     {
-        if (manager.MuteRules is not { } rules || oldId == newId || manager.GetAllServers().Any(s => StoreId(s) == oldId))
+        if (manager.MuteRules is not { } rules || oldId == newId || manager.GetAllServers().Any(s => RemoteCollectorService.GetServerId(s) == oldId))
         {
             return Task.FromResult(true);
         }
@@ -63,7 +68,4 @@ internal static class ServerEditSave
         /* The store write waits for the write lock an archival can hold, so it stays off the UI thread. */
         return Task.Run(() => rules.MoveServerRulesAsync(oldId, newId));
     }
-
-    private static int StoreId(ServerConnection server) =>
-        RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
 }
