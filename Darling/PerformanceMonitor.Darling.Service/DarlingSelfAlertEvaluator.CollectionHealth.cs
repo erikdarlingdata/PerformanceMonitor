@@ -733,7 +733,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 NoteStateSend(AgentDownMetric, key, delivery);
             }
         }
-        else if (SawStateClear(AgentDownMetric, key) && _activeAgentDown.TryRemove(key, out var was) && was)
+        else if (SawStateClear(AgentDownMetric, key)
+            && await EpisodeEndedAsync(_activeAgentDown, key, AgentDownMetric, key, cancellationToken)
+            && !IsStaleSweep(serverId, sweepGeneration))
         {
             EndStateAlert(_lastAgentDownAlert, key, AgentDownMetric, key);
             await RecordResolutionAsync(new AlertResolution(
@@ -809,7 +811,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 NoteStateSend(AgentAlertSetupMetric, key, delivery);
             }
         }
-        else if (SawStateClear(AgentAlertSetupMetric, key) && _activeAgentAlertGaps.TryRemove(key, out var was) && was)
+        else if (SawStateClear(AgentAlertSetupMetric, key)
+            && await EpisodeEndedAsync(_activeAgentAlertGaps, key, AgentAlertSetupMetric, key, cancellationToken)
+            && !IsStaleSweep(serverId, sweepGeneration))
         {
             EndStateAlert(_lastAgentAlertGapAlert, key, AgentAlertSetupMetric, key);
             await RecordResolutionAsync(new AlertResolution(
@@ -941,7 +945,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
         {
             _activeDatabaseProtection[stateKey] = waiting;
         }
-        else if (SawStateClear(metric, stateKey) && _activeDatabaseProtection.TryRemove(stateKey, out _))
+        /* After a restart the names the open alert waits for are not in memory, so any database this read did not judge holds it open. */
+        else if (SawStateClear(metric, stateKey)
+            && (unread.Count == 0 || _activeDatabaseProtection.ContainsKey(stateKey))
+            && await EpisodeEndedAsync(_activeDatabaseProtection.TryRemove(stateKey, out _), key, metric, key, cancellationToken)
+            && !IsStaleSweep(serverId, sweepGeneration))
         {
             EndStateAlert(_lastDatabaseProtectionAlert, stateKey, metric, key);
             await RecordResolutionAsync(new AlertResolution(
@@ -1089,7 +1097,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
         {
             _activeIdentityCapacity[key] = waiting;
         }
-        else if (SawStateClear(IdentityCapacityMetric, key) && _activeIdentityCapacity.TryRemove(key, out _))
+        else if (SawStateClear(IdentityCapacityMetric, key)
+            && await EpisodeEndedAsync(_activeIdentityCapacity.TryRemove(key, out _), key, IdentityCapacityMetric, key, cancellationToken)
+            && !IsStaleSweep(serverId, sweepGeneration))
         {
             EndStateAlert(_lastIdentityCapacityAlert, key, IdentityCapacityMetric, key);
             await RecordResolutionAsync(new AlertResolution(
@@ -1100,9 +1110,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
     /* ---------------- connection lost / restored (connect-edge driven) ---------------- */
 
+    internal const string ServerUnreachableMetric = "Server Unreachable";
+
     /// <summary>
     /// Applies one connect outcome and fires the edge: "Server Unreachable" only online to offline, "Server Restored" only
-    /// offline to online, and the first outcome is a silent baseline. State is tracked even with alerts off, and only
+    /// offline to online, and the first outcome is a silent baseline unless it is online and an earlier process left a
+    /// "Server Unreachable" open in the history, which sends the one "Server Restored". State is tracked even with alerts off, and only
     /// delivery is gated (master switch and <see cref="DarlingAlertSettings.NotifyConnectionChanges"/>).
     /// Delivery is failure-isolated so a throw cannot stop the fleet sweep. State advances first.
     /// </summary>
@@ -1131,6 +1144,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
                that no channel delivered. Cleared here rather than inside the delivery gate below so a restore
                seen while alerts were off cannot leave the old outage's due time to fire a StillDown in the next. */
             _connectionRetries.Clear(key);
+        }
+        else
+        {
+            /* This process saw the outage itself, so its own offline-to-online edge reports the end. */
+            _endedEpisodeChecked[StateRetryKey(ServerUnreachableMetric, key)] = true;
         }
 
         /* The shared policy (#1659) replaces the inline edge machine: same edge-only semantics by default,
@@ -1174,7 +1192,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
            Cancellation still propagates. */
         try
         {
-            if (decision == ConnectionAlertDecision.Restored)
+            var endedWhileDown = online && decision != ConnectionAlertDecision.Restored
+                && await EpisodeEndedAsync(false, key, ServerUnreachableMetric, key, cancellationToken)
+                && !IsStaleSweep(serverId, generation);
+            if (decision == ConnectionAlertDecision.Restored || endedWhileDown)
             {
                 /* Severity null → the shared AlertSeverity map renders "Server Restored" green/RESOLVED. */
                 await FireAsync(
@@ -1215,7 +1236,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     _ => reason,
                 };
                 var delivery = await FireAsync(
-                    key, serverName, "Server Unreachable", reason, "Online",
+                    key, serverName, ServerUnreachableMetric, reason, "Online",
                     detail: detail,
                     severity: AlertSeverityLevel.Critical,
                     shortMessage: reason,
@@ -1235,7 +1256,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 }
 
                 _lastConnectionDownAlertUtc[key] = _utcNow();
-                NoteRetrySend(_connectionRetries, key, "Server Unreachable", delivery);
+                NoteRetrySend(_connectionRetries, key, ServerUnreachableMetric, delivery);
             }
             /* None → steady state or silent baseline. */
         }

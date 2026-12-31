@@ -1098,7 +1098,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 NoteStateSend(CustomRuleHealthMetric, CustomRuleHealthKey, delivery);
             }
         }
-        else if (SawStateClear(CustomRuleHealthMetric, CustomRuleHealthKey) && _activeCustomRuleHealth.TryRemove(CustomRuleHealthKey, out var was) && was)
+        else if (SawStateClear(CustomRuleHealthMetric, CustomRuleHealthKey) && await EpisodeEndedAsync(
+            _activeCustomRuleHealth, CustomRuleHealthKey, CustomRuleHealthMetric, StoreKey(CustomRuleHealthKey), cancellationToken))
         {
             EndStateAlert(_lastCustomRuleHealthAlert, CustomRuleHealthKey, CustomRuleHealthMetric, CustomRuleHealthKey);
             _customRuleHealthIds.TryRemove(CustomRuleHealthKey, out _);
@@ -1230,7 +1231,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 NoteStateSend(ExternalAlertsUndeliveredMetric, ExternalAlertsKey, delivery);
             }
         }
-        else if (SawStateClear(ExternalAlertsUndeliveredMetric, ExternalAlertsKey) && _activeExternalAlerts.TryRemove(ExternalAlertsKey, out var was) && was)
+        else if (SawStateClear(ExternalAlertsUndeliveredMetric, ExternalAlertsKey) && await EpisodeEndedAsync(
+            _activeExternalAlerts, ExternalAlertsKey, ExternalAlertsUndeliveredMetric, StoreKey(ExternalAlertsKey), cancellationToken))
         {
             EndStateAlert(_lastExternalAlertsAlert, ExternalAlertsKey, ExternalAlertsUndeliveredMetric, ExternalAlertsKey);
             await RecordResolutionAsync(new AlertResolution(
@@ -2110,7 +2112,7 @@ WHERE c.is_enabled";
         catch (Exception ex)
         {
             /* NOT counted by #3013's swallowed-read counter: the report is a parameter built from the worker's
-               in-memory gate counts, and this method performs no store read. */
+               in-memory gate counts, and the history reads count their own failures. */
             _logger?.LogError(ex, "Fleet gate self-alert failed: {Message}", ex.Message);
         }
 
@@ -2148,6 +2150,15 @@ WHERE c.is_enabled";
         var now = _utcNow();
         var standing = _activeFleetGate.TryGetValue(FleetGateKey, out var was) && was;
 
+        /* An alert an earlier process left open stands until its quiet hour is over, like one this process sent. */
+        if (!standing && !report.IsBehind
+            && await ReadFireLeftOpenAsync(FleetGateKey, FleetGateMetric, StoreKey(FleetGateKey), cancellationToken) is { } leftOpen)
+        {
+            _activeFleetGate[FleetGateKey] = true;
+            _lastFleetGateAlert[FleetGateKey] = leftOpen.FireAtUtc;
+            standing = true;
+        }
+
         if (!standing)
         {
             if (!report.IsBehind)
@@ -2158,6 +2169,7 @@ WHERE c.is_enabled";
 
             await SeedStandingStateAsync(_lastFleetGateAlert, FleetGateKey, FleetGateKey, StoreKey(FleetGateKey), FleetGateMetric, cancellationToken);
             _activeFleetGate[FleetGateKey] = true;
+            _endedEpisodeChecked[StateRetryKey(FleetGateMetric, FleetGateKey)] = true;
             _fleetGateQuietSince.TryRemove(FleetGateKey, out _);
         }
         else if (report.IsQuiet)

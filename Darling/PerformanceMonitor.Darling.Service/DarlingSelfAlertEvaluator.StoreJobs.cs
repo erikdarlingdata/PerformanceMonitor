@@ -2031,19 +2031,34 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// #12628: true when a resolution row is owed on a clean reading: this process's standing alert, or on the first such
     /// reading an open fire row left across a restart. A failed history read retries next pass.
     /// </summary>
+    private Task<bool> EpisodeEndedAsync(
+        ConcurrentDictionary<string, bool> active, string key, string metric, string historyKey, CancellationToken cancellationToken) =>
+        EpisodeEndedAsync(active.TryRemove(key, out var was) && was, key, metric, historyKey, cancellationToken);
+
+    /// <summary>The same answer for an alert whose standing state the caller took out of memory itself.</summary>
     private async Task<bool> EpisodeEndedAsync(
-        ConcurrentDictionary<string, bool> active, string key, string metric, string historyKey, CancellationToken cancellationToken)
+        bool wasStanding, string key, string metric, string historyKey, CancellationToken cancellationToken)
     {
-        var doneKey = StateRetryKey(metric, key);
-        if (active.TryRemove(key, out var was) && was)
+        if (wasStanding)
         {
-            _endedEpisodeChecked[doneKey] = true;
+            _endedEpisodeChecked[StateRetryKey(metric, key)] = true;
             return true;
         }
 
+        return await ReadFireLeftOpenAsync(key, metric, historyKey, cancellationToken) is not null;
+    }
+
+    /// <summary>
+    /// The fire row an earlier process left open, or null. Answers from the history once per start, then always null. A failed
+    /// read is null too, and the next call reads again.
+    /// </summary>
+    private async Task<AlertHistoryFire?> ReadFireLeftOpenAsync(
+        string key, string metric, string historyKey, CancellationToken cancellationToken)
+    {
+        var doneKey = StateRetryKey(metric, key);
         if (_endedEpisodeChecked.ContainsKey(doneKey) || !StateAlertResolutionTitles.TryGetValue(metric, out var titles))
         {
-            return false;
+            return null;
         }
 
         var readClock = Stopwatch.StartNew();
@@ -2053,7 +2068,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 ? _historyStore.GetKeyedStandingAsync(historyKey, metric, titles, null, _serviceStartUtc)
                 : _historyStore.GetStandingAsync(historyKey, metric, titles, null, _serviceStartUtc));
             _endedEpisodeChecked[doneKey] = true;
-            return rows.OpenFor(_ => true, null) is not null;
+            return rows.OpenFor(_ => true, null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -2062,8 +2077,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
         catch (Exception ex)
         {
             _logger?.LogWarning("Could not read the open {Metric} incident for {Key} from alert history after {ElapsedMs} ms; an ended incident may stay open until the next pass: {Message}", metric, historyKey, readClock.ElapsedMilliseconds, ex.Message);
-            _readFailures?.RecordReadFailure(null, "standing incident close self-alert", readClock.ElapsedMilliseconds);
-            return false;
+            /* A server's key keeps its own count; a store key is not a server, so it counts under the fleet bucket. */
+            var countKey = int.TryParse(historyKey, NumberStyles.Integer, CultureInfo.InvariantCulture, out _) ? historyKey : null;
+            _readFailures?.RecordReadFailure(countKey, "standing incident close self-alert", readClock.ElapsedMilliseconds);
+            return null;
         }
     }
 
