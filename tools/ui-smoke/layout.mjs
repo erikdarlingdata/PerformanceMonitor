@@ -225,7 +225,8 @@ function textProbe(textRows) {
   return { elements, tooltips };
 }
 
-export async function runLayout({ config, baseUrl, outDir, only, settle, browser, sessionCookie }) {
+/* onPage(page, spec, width), when given, gets each page after its measurements and picture are taken, before the next load. */
+export async function runLayout({ config, baseUrl, outDir, only, settle, browser, sessionCookie, onPage }) {
   const dir = join(outDir, "layout");
   mkdirSync(dir, { recursive: true });
   const started = Date.now();
@@ -278,6 +279,7 @@ export async function runLayout({ config, baseUrl, outDir, only, settle, browser
         } catch (e) {
           failures.push({ page: spec.name, width, check: "screenshot", selector: "", detail: String(e.message || e).split("\n")[0] });
         }
+        if (onPage) await onPage(page, spec, width);
       } catch (e) {
         failures.push({ page: spec.name, width, check: "did-not-settle", selector: "", detail: String(e && e.message ? e.message : e).split("\n")[0] });
       }
