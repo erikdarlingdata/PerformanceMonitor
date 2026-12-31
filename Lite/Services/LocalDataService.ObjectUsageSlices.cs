@@ -228,7 +228,7 @@ public partial class LocalDataService
     /// <summary>The merged statements of a window read from its raw rows, for the tests that compare them with another statement's rows.</summary>
     internal async Task<List<ObjectUsageStatement>> ReadObjectUsageStatementTextsForTestsAsync(int serverId, string databaseName, DateTime windowStartUtc) =>
         (await ReadObjectUsageStatementTextsAsync(
-            new ObjectUsageHolds(ObjectUsageStatementsReadName, null, null), serverId, databaseName, windowStartUtc, ObjectUsageDayPlan.None, null))!;
+            new ObjectUsageHolds(ObjectUsageStatementsReadName, null, null, null), serverId, databaseName, windowStartUtc, ObjectUsageDayPlan.None, null))!;
 }
 
 /// <summary>

@@ -210,9 +210,9 @@ FROM ";
         Func<Task>? afterPlan = null, Func<Task>? betweenReads = null, Func<Task>? betweenBoundReads = null)
     {
         var token = ReadScope.Effective(CancellationToken.None);
-        var waitStarted = Stopwatch.GetTimestamp();
+        var waitStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         await WaitForArchiveDayRowsAsync(token);
-        phases?.Add("day rows wait", Stopwatch.GetTimestamp() - waitStarted);
+        phases?.Add("day rows wait", System.Diagnostics.Stopwatch.GetTimestamp() - waitStarted);
         for (var attempt = 0; attempt < SplitReadTries; attempt++)
         {
             var generation = _duckDb.ArchiveViewGeneration;
