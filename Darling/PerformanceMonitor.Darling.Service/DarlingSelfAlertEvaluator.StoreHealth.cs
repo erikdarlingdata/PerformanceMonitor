@@ -1532,6 +1532,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <c>collect.managed_conf_verdicts</c>. Null means the read failed, so it neither fires nor resolves on its own.
     /// <paramref name="ConfWriteRan"/> is false when this start adopted a running store and never looked at the file, so
     /// <paramref name="UsedLastGoodConf"/> and <paramref name="HandEdited"/> say nothing about an earlier process's alert.
+    /// It is also false when this start finished a migration: there a <c>Verified</c> <paramref name="Verification"/> proves the file.
     /// </summary>
     internal sealed record StoreSettingsReport(
         bool IsManagedStore,
@@ -1666,7 +1667,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
         if (reasons.Count == 0)
         {
-            if ((report.ConfWriteRan || _activeStoreSettings.ContainsKey(StoreSettingsKey))
+            var confProven = report.ConfWriteRan || report.Verification?.Status == ManagedConfVerificationStatus.Verified;
+            if ((confProven || _activeStoreSettings.ContainsKey(StoreSettingsKey))
                 && SawStateClear(StoreSettingsMetric, StoreSettingsKey)
                 && await EpisodeEndedAsync(
                     _activeStoreSettings, StoreSettingsKey, StoreSettingsMetric, StoreKey(StoreSettingsKey), cancellationToken))
@@ -2411,7 +2413,8 @@ WHERE c.is_enabled";
     /// It fires on its own re-state stamp and ignores the blank dates.</para>
     /// <para>Re-states per <see cref="WebTlsCertRefire"/>. Resolves when renewed or <c>Configured=false</c>. The interval and the
     /// resolution hold over a restart, read from the alert history. The history does not say which arm fired, so it restores
-    /// only the family's stamp and a load refusal is announced again by each start. Gated on alerts.</para>
+    /// only the family's stamp and a load refusal is announced again by each start. A row below Critical does not hold back
+    /// the first Critical of a refused certificate. Gated on alerts.</para>
     /// </summary>
     internal async Task ApplyListenerTlsCertificateAsync(
         TlsListener listener, WebTlsCertReport report, CancellationToken cancellationToken)
@@ -2461,9 +2464,17 @@ WHERE c.is_enabled";
             return;
         }
 
+        /* No dates exist for a load refusal, and a blank NotAfter would read as expired: never derive it there. */
+        var expired = !loadRefused && report.NotAfterUtc.UtcDateTime <= now;
+
         _activeListenerTlsCert[tls.Key] = true;
-        await SeedStandingStateAsync(
+        var standing = await SeedStandingStateAsync(
             _lastListenerTlsCertAlert, tls.Key, tls.Key, StoreKey(tls.Key), tls.ExpiryMetric, cancellationToken);
+        if (standing is not null && (expired || refusedNotYetValid)
+            && AlertContextSerializer.TryReadSeverity(standing.ContextJson) != AlertSeverityLevel.Critical)
+        {
+            _lastListenerTlsCertAlert.TryRemove(tls.Key, out _);
+        }
 
         /* A load refusal keeps its own stamp beside the family's: a standing in-window warning (or a refusal the
            host made earlier) must not hold back the first Critical about a certificate that has just failed to
@@ -2481,8 +2492,6 @@ WHERE c.is_enabled";
 
         _lastListenerTlsCertAlert[stampKey] = now;
 
-        /* No dates exist for a load refusal, and a blank NotAfter would read as expired: never derive it there. */
-        var expired = !loadRefused && report.NotAfterUtc.UtcDateTime <= now;
         var (shortMessage, detail, currentValue) =
             RenderListenerTlsCert(tls, report, now, expired, refusedNotYetValid, loadRefusal);
 
