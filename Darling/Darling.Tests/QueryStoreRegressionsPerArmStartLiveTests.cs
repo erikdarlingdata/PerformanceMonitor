@@ -271,14 +271,16 @@ SELECT COALESCE(MAX(log_id), 0) + 1, @server_id, '{ServerName}', 'query_store_in
     }
 
     /// <summary>#14311: a young server's own floor on latest is its first interval, so the cost baseline starts a margin after the whole
-    /// table's floor.</summary>
-    [Fact]
-    public async Task At168Hours_AYoungServersLatestFloor_IsNotTakenAsAPurgeEdge()
+    /// table's floor. Latest keeps 15 days, so that also holds for a server older than the wide table's horizon.</summary>
+    [Theory]
+    [InlineData(9, 9.5)]
+    [InlineData(12, 14)]
+    public async Task At168Hours_AYoungServersLatestFloor_IsNotTakenAsAPurgeEdge(double addedDaysAgo, double olderDaysAgo)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var rig = await StartAsync(ct);
-        var added = rig.Now.AddDays(-9);
-        var olderServer = DateTime.SpecifyKind(rig.Now.AddDays(-9.5), DateTimeKind.Unspecified);
+        var added = rig.Now.AddDays(-addedDaysAgo);
+        var olderServer = DateTime.SpecifyKind(rig.Now.AddDays(-olderDaysAgo), DateTimeKind.Unspecified);
         await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(rig.Connection,
             "DELETE FROM collect.query_store_interval_latest WHERE server_id = @server_id AND first_execution_time < @cutoff", added, ct);
         await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(rig.Connection,
@@ -287,7 +289,8 @@ SELECT COALESCE(MAX(log_id), 0) + 1, @server_id, '{ServerName}', 'query_store_in
 
         var hit = JsonDocument.Parse(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(rig.Postgres, ServerName, 168)).RootElement;
         var start = Instant(hit, "cost_baseline_start");
-        Assert.True((start - (olderServer + QueryStoreIntervalWide.PurgeEdgeMargin)).Duration() < TimeSpan.FromSeconds(1), $"the cost baseline starts at {start:o}");
+        var pastTheEdge = olderServer + QueryStoreIntervalWide.PurgeEdgeMargin;
+        Assert.True((start - (pastTheEdge > added ? pastTheEdge : added)).Duration() < TimeSpan.FromSeconds(1), $"the cost baseline starts at {start:o}");
     }
 
     /// <summary>The Viewer's grid binds the same per-arm starts through the shared SQL, and carries the cost start for its banner.</summary>

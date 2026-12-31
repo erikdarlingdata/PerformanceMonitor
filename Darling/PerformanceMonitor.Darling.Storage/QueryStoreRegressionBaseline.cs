@@ -202,7 +202,7 @@ public static class QueryStoreRegressionBaseline
             await using var shared = new NpgsqlCommand(QueryStoreIntervalLatest.PlainTableFloorAllServersSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
             await using var reader = await shared.ExecuteReaderAsync(cancellationToken);
             await reader.ReadAsync(cancellationToken);
-            latestFloor = QueryStoreIntervalWide.PurgeCutoffBound(f, own, reader.IsDBNull(0) ? null : reader.GetDateTime(0), reader.GetDateTime(1));
+            latestFloor = QueryStoreIntervalWide.PurgeCutoffBound(f, own, reader.IsDBNull(0) ? null : reader.GetDateTime(0), reader.GetDateTime(1), QueryStoreIntervalPartitions.Latest.HorizonDays);
         }
 
         var below = QueryStoreIntervalWide.ExactBelowFloorStart(clamp, baselineStart.Date, f, latestFloor);

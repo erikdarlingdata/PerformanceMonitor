@@ -997,15 +997,15 @@ FROM (
 
     /// <summary>A bound at or above the last cutoff the purge applied to one server's rows. For a young server
     /// (<see cref="IsYoungFloor"/>) it is the lower of its own floor and the higher of the whole table's floor and the purge's
-    /// horizon at <paramref name="utcNow"/>. For any other server it is its own floor.</summary>
-    public static DateTime PurgeCutoffBound(DateTime filledSince, DateTime ownFloor, DateTime? tableFloorAllServers, DateTime? utcNow)
+    /// horizon (<paramref name="horizonDays"/>, the table's own) at <paramref name="utcNow"/>. For any other server it is its own floor.</summary>
+    public static DateTime PurgeCutoffBound(DateTime filledSince, DateTime ownFloor, DateTime? tableFloorAllServers, DateTime? utcNow, int horizonDays)
     {
         if (tableFloorAllServers is not DateTime all || utcNow is not DateTime now || !IsYoungFloor(filledSince, ownFloor))
         {
             return ownFloor;
         }
 
-        var horizon = TimeSpan.FromDays(QueryStoreIntervalPartitions.WideHorizonDays);
+        var horizon = TimeSpan.FromDays(horizonDays);
         var purgeHorizon = now - DateTime.MinValue >= horizon ? now - horizon : DateTime.MinValue;
         var shared = all < purgeHorizon ? purgeHorizon : all;
         return shared < ownFloor ? shared : ownFloor;
@@ -1078,7 +1078,7 @@ FROM (
            stops where this server's batches stopped while the purge keeps cutting, and a horizon taken from it sits below the purge's.
            A skewed row can lower H to the horizon and no further, and the clamp only ever raises the whole-table floor. A mature server
            keeps its own floor: another server's row cannot show the purge dropped nothing of its own. */
-        h = PurgeCutoffBound(f, h, tableFloorAllServers, utcNow);
+        h = PurgeCutoffBound(f, h, tableFloorAllServers, utcNow, QueryStoreIntervalPartitions.WideHorizonDays);
 
         var edgeFloor = windowStart - PurgeEdgeMargin;
         if (!((rawFloor is DateTime floor && floor >= h + PurgeEdgeMargin) || edgeFloor >= h))
@@ -1326,7 +1326,7 @@ FROM (
     internal static bool GapWindowSettled(DateTime floorDay) =>
         floorDay.AddDays(GapCacheWindowDays) <= GapCacheClock() - WatermarkPolicy.MaxCatchup - GapSettleMargin;
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string StoreKey, int ServerId, string Table, DateTime From, int CadenceMinutes), TimeSpan?> GapCache = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string StoreKey, int ServerId, string Table, DateTime From, DateTime WindowEnd, int CadenceMinutes), TimeSpan?> GapCache = new();
 
     private static int _gapReads;
 
@@ -1368,7 +1368,7 @@ FROM (
         /* No read starts before filled_since, and a server has no collections before it was added. */
         var from = filledSince is DateTime f && f > floorDay && f < windowEnd ? DateTime.SpecifyKind(f, DateTimeKind.Unspecified) : floorDay;
         var storeKey = GapStoreKey(connection);
-        var key = (storeKey, serverId, table, from, frequencyMinutes);
+        var key = (storeKey, serverId, table, from, windowEnd, frequencyMinutes);
         if (GapCache.TryGetValue(key, out var cached))
         {
             return cached;
@@ -1903,7 +1903,7 @@ FROM (
             {
                 /* #14311: the gate can pass on the server's own floor, and the start still needs the bound the gate uses for a young server. */
                 allServersFloor ??= await ReadTableFloorAllServersAsync(connection, storeWide, commandTimeoutSeconds, logger, cancellationToken);
-                purgeBound = PurgeCutoffBound(filledSince.Value, edge, allServersFloor, storeNow);
+                purgeBound = PurgeCutoffBound(filledSince.Value, edge, allServersFloor, storeNow, QueryStoreIntervalPartitions.WideHorizonDays);
             }
 
             var below = useTable
