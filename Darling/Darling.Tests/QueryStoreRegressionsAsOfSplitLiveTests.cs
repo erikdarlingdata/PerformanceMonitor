@@ -471,9 +471,8 @@ FROM generate_series(@from::timestamp, @to::timestamp, interval '6 hours') AS c(
         /* Query 30 has one old interval and no late row, so its raw rows can play the snapshot that is left. */
         await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(store.Connection,
             "DELETE FROM collect.query_store_stats WHERE server_id = @server_id AND collection_time <= @cutoff AND query_id <> 30", store.AsOf, ct);
-        await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(store.Connection,
-            $"UPDATE collect.query_store_stats SET database_name = '{survivor}', collection_time = @cutoff WHERE server_id = @server_id AND query_id = 30",
-            store.AsOf.AddMinutes(-2), ct);
+        await DarlingMcpTestData.MoveRowsAsync(store.Connection, ct, "collect.query_store_stats",
+            $"database_name = '{survivor}', collection_time = {DarlingMcpTestData.Literal(store.AsOf.AddMinutes(-2))}", $"server_id = {ServerId} AND query_id = 30");
 
         Assert.Equal(
             [
