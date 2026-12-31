@@ -208,7 +208,7 @@ public partial class LiteAlertForwardingTests : IDisposable
     private sealed class InMemoryStateStore : IAlertStateStore
     {
         public Dictionary<(string Key, string Metric), int> EdgeWatermarks { get; } = new();
-        public Dictionary<string, DateTime> FailedJobWatermarks { get; } = new();
+        public Dictionary<string, FailedJobWatermark> FailedJobWatermarks { get; } = new();
         public List<(string Key, string Metric, int Watermark)> SavedEdge { get; } = new();
 
         public Task<int?> LoadEdgeTriggerWatermarkAsync(string serverKey, string metricName) =>
@@ -221,10 +221,10 @@ public partial class LiteAlertForwardingTests : IDisposable
             return Task.CompletedTask;
         }
 
-        public Task<DateTime?> LoadFailedJobWatermarkAsync(string serverKey) =>
-            Task.FromResult(FailedJobWatermarks.TryGetValue(serverKey, out var w) ? (DateTime?)w : null);
+        public Task<FailedJobWatermark?> LoadFailedJobWatermarkAsync(string serverKey) =>
+            Task.FromResult(FailedJobWatermarks.TryGetValue(serverKey, out var w) ? (FailedJobWatermark?)w : null);
 
-        public Task SaveFailedJobWatermarkAsync(string serverKey, DateTime watermark)
+        public Task SaveFailedJobWatermarkAsync(string serverKey, FailedJobWatermark watermark)
         {
             FailedJobWatermarks[serverKey] = watermark;
             return Task.CompletedTask;
@@ -334,7 +334,7 @@ public partial class LiteAlertForwardingTests : IDisposable
             openFireReader: OpenFireReader);
 
         public DateTime? FailedJobWatermark() =>
-            StateStore.FailedJobWatermarks.TryGetValue(Key, out var w) ? w : (DateTime?)null;
+            StateStore.FailedJobWatermarks.TryGetValue(Key, out var w) ? w.FailureEnd : (DateTime?)null;
 
         /* #3282: distinct, increasing CPU sample instants by default — the realistic case, and the only
            default that does not quietly put every test on a degraded path (see the same helper in
@@ -1456,7 +1456,7 @@ public partial class LiteAlertForwardingTests : IDisposable
             await store.SaveEdgeTriggerWatermarkAsync("101", AlertEngine.BlockingWatermarkMetric, 3);
             await store.SaveEdgeTriggerWatermarkAsync("101", AlertEngine.DeadlockWatermarkMetric, 2);
             await store.SaveEdgeTriggerWatermarkAsync("101", AlertEngine.BlockingWatermarkMetric, 5); /* upsert */
-            var failedAt = new DateTime(2026, 7, 1, 11, 45, 0);
+            var failedAt = new FailedJobWatermark(new DateTime(2026, 7, 1, 11, 45, 0), 42);
             await store.SaveFailedJobWatermarkAsync("101", failedAt);
 
             Assert.Equal(5, await store.LoadEdgeTriggerWatermarkAsync("101", AlertEngine.BlockingWatermarkMetric));

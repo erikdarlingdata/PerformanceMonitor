@@ -23,6 +23,9 @@ public class FailedJobInfo
     public string JobName { get; set; } = "";
     public string JobId { get; set; } = "";
 
+    /// <summary>The outcome row's <c>sysjobhistory.instance_id</c>, which rises in the order msdb wrote the rows. 0 when unknown.</summary>
+    public int InstanceId { get; set; }
+
     /// <summary>Server-local time the failed run started (from run_date/run_time).</summary>
     public DateTime RunDateTime { get; set; }
     public int StepId { get; set; }
