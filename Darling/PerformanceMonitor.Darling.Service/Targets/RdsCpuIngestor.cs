@@ -520,7 +520,7 @@ public sealed class RdsCpuIngestor
             {
                 _logger?.LogDebug(
                     "The last CPU minutes of {Instance}, an earlier writer of {Server}, could not be read: {Message}",
-                    owned.Writer, storageName, ex.Message);
+                    owned.Writer, storageName, RdsControlPlaneUnavailableException.TextOf(ex));
             }
         }
 
@@ -543,7 +543,7 @@ public sealed class RdsCpuIngestor
             {
                 _logger?.LogWarning(
                     "Performance Insights CPU of {Instance}, the writer of {Server} before the failover, could not be read: {Message}",
-                    span.Writer, storageName, ex.Message);
+                    span.Writer, storageName, RdsControlPlaneUnavailableException.TextOf(ex));
                 unreadFrom = unreadStart;
             }
 
