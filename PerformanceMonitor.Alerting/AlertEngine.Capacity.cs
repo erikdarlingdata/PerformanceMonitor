@@ -1194,7 +1194,11 @@ public sealed partial class AlertEngine
             {
                 var worst = breached[0];
                 _activeFileGrowthAlert[key] = true;
-                _breachedFileGrowthDatabases[key] = breached.Select(f => f.DatabaseName).Distinct(StringComparer.Ordinal).ToList();
+                /* A database of the open alert that this read has no sizes for stays in it, so its clear does not call that one fine. */
+                var measured = files.Select(f => f.DatabaseName).ToHashSet(StringComparer.Ordinal);
+                _breachedFileGrowthDatabases[key] = breached.Select(f => f.DatabaseName)
+                    .Concat(_breachedFileGrowthDatabases.GetValueOrDefault(key, []).Where(d => !measured.Contains(d)))
+                    .Distinct(StringComparer.Ordinal).ToList();
 
                 /* #3636: the observation guard, per file. A file that leaves the breached set loses its memory
                    here (a later re-entry is a new episode, like a forced plan that recovers and fails again); a

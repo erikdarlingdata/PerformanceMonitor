@@ -392,6 +392,36 @@ public sealed class FileGrowthAlertSequenceModelTests
     public async Task AfterARestart_NoAlertAndNoClearIsLostOrRepeated(string steps) =>
         Assert.Null(await RunAllAsync(Parse(steps), cooldown: 30));
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADatabaseWithoutSizes_StaysInTheAlert_WhileAnotherOneStillGrows(bool restart)
+    {
+        var h = NewHarness(cooldownMinutes: 30);
+        var history = new SequenceAlertHistory(lite: false);
+        h.OpenFireReader = (q, _) => Task.FromResult(history.Answer(q));
+        var engine = h.Build();
+        var collectedAt = h.Now;
+
+        async Task LookAsync(params DatabaseFileGrowthInfo[] files)
+        {
+            h.Adapter.Files.Clear();
+            h.Adapter.Files.AddRange(files);
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+            h.Now = h.Now.AddMinutes(1);
+        }
+
+        await LookAsync(File("A", Kind.Growing, collectedAt), File("B", Kind.Growing, collectedAt));
+        history.Fires.AddRange(Rows(collectedAt, Assert.Single(h.Deliverer.Outcomes), "told", perEvent: false));
+        engine = restart ? h.Build() : engine;
+        await LookAsync(File("B", Kind.Growing, collectedAt));
+        await LookAsync(File("B", Kind.Quiet, h.Now));
+
+        var end = Assert.Single(h.Resolutions);
+        Assert.True(end.NotRechecked);
+        Assert.Contains("A", end.Message, StringComparison.Ordinal);
+    }
+
     /// <summary>The file's database is gone from the first sizes after the restart: the alert ends as not checked again.</summary>
     [Theory]
     [InlineData(false, false)]
