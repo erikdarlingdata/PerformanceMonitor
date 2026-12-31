@@ -162,6 +162,46 @@ public sealed class CardWatchChunksLiveTests
         return string.Join(", ", names.Order(StringComparer.Ordinal));
     }
 
+    /// <summary>#14243: the cards' read takes the runs of every server and collector in one scan, not in one per pair.</summary>
+    [Fact]
+    public async Task ManyPairs_ReadTheRunsOnce()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live watch bounds tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        var notices = new NoticeLog();
+        var builder = new NpgsqlDataSourceBuilder(scratch.ConnectionString).UseLoggerFactory(notices);
+        builder.ConnectionStringBuilder.Options =
+            "-c session_preload_libraries=auto_explain -c auto_explain.log_min_duration=0 -c auto_explain.log_analyze=on -c auto_explain.log_level=notice";
+        var end = DateTime.SpecifyKind(LiveClock.AnchoredEndNotAfterNow(), DateTimeKind.Utc).AddDays(-2);
+        var start = end.AddHours(-6);
+        int[] ids = [.. Enumerable.Range(Server, 8)];
+        await using (var seed = NpgsqlDataSource.Create(scratch.ConnectionString))
+        {
+            foreach (var id in ids)
+            {
+                await AddServerAsync(seed, id, end.AddDays(-20), ct);
+                foreach (var collector in new[] { "dmv_blocking_snapshot", "blocked_process_report", "deadlocks" })
+                {
+                    await RunsAsync(seed, id, collector, start.AddMinutes(-30), end.AddMinutes(30), 5, "SUCCESS", ct);
+                }
+            }
+
+            await using var analyze = seed.CreateCommand("ANALYZE collect.collection_log");
+            await analyze.ExecuteNonQueryAsync(ct);
+        }
+
+        await using var store = builder.Build();
+        var watched = await CardWatchReader.ReadAsync(store, ids, new HashSet<int>(), start, end, 30, ct);
+        Assert.Equal(ids.Length * 3, watched.Count);
+
+        var read = Assert.Single(notices.Messages,
+            m => m.Contains("Query Text:", StringComparison.Ordinal) && m.Contains("FROM collect.collection_log", StringComparison.Ordinal));
+        var loops = Regex.Matches(read, @"Scan[^\n]* on (?:collection_log|_hyper_\w+)[^\n]*loops=(\d+)").Select(m => m.Groups[1].Value).ToList();
+        Assert.Equal(["1"], loops);
+    }
+
     private static async Task AddServerAsync(NpgsqlDataSource store, int id, DateTime created, CancellationToken ct)
     {
         await using var command = store.CreateCommand("""
