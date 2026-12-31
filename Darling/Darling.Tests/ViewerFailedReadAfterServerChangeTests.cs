@@ -122,6 +122,10 @@ public sealed class ViewerFailedReadAfterServerChangeTests
             var grid = (DataGrid)tab.FindName("FinOpsRecommendationsDataGrid");
             var message = (TextBlock)tab.FindName("FinOpsRecommendationsNoDataMessage");
             var count = (TextBlock)tab.FindName("FinOpsRecommendationsCountIndicator");
+            var manager = typeof(FinOpsTab).GetField("_finopsRecommendationsFilterMgr", hidden)!.GetValue(tab)!;
+            var oneRow = OneRow(manager.GetType().GetGenericArguments()[0]);
+            void Bind(IList rows) => manager.GetType().GetMethod("UpdateData")!.Invoke(manager, [rows]);
+            Bind((IList)Activator.CreateInstance(oneRow.GetType())!);
             tab.MarkShown(grid, First);
             message.Visibility = Visibility.Visible;
             count.Text = "";
@@ -140,10 +144,10 @@ public sealed class ViewerFailedReadAfterServerChangeTests
             var load = Start();
             Assert.Equal(FinOpsRecommendationsCountText.Loading, count.Text);
             Assert.Equal(Visibility.Collapsed, message.Visibility);
+            Assert.DoesNotContain(((Grid)grid.Parent).Children.OfType<TextBlock>(), t => t.Visibility == Visibility.Visible && t.Text.Length > 0);
             await Record.ExceptionAsync(() => load);
 
-            var manager = typeof(FinOpsTab).GetField("_finopsRecommendationsFilterMgr", hidden)!.GetValue(tab)!;
-            manager.GetType().GetMethod("UpdateData")!.Invoke(manager, [OneRow(manager.GetType().GetGenericArguments()[0])]);
+            Bind(oneRow);
             load = Start();
             Assert.Single(grid.Items);
             await Record.ExceptionAsync(() => load);
