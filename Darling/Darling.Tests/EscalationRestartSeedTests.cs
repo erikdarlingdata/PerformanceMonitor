@@ -463,6 +463,43 @@ public sealed class EscalationRestartSeedTests
     }
 
     [Fact]
+    public async Task ACriticalIncident_PassesTheOldWarningsCooldowns_WhenTheOwedClearGoesOutFirst()
+    {
+        var h = Armed("High CPU");
+        h.Settings.CooldownMinutes = 30;
+        async Task CpuAsync(AlertEngine engine, double value, bool suppressed, int samples)
+        {
+            for (var i = 0; i < samples; i++)
+            {
+                await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot(sqlCpu: value, totalCpu: value, suppressed: suppressed));
+            }
+        }
+
+        var before = h.Build();
+        await CpuAsync(before, 90, suppressed: false, AlertEngine.SqlCpuBreachSamples);
+        Assert.Single(h.Deliverer.Outcomes);
+        h.Now = T0.AddMinutes(15);
+        await CpuAsync(before, 10, suppressed: true, (int)AlertEngine.SqlCpuClearHold.TotalMinutes + 1);
+        Assert.Empty(h.Resolutions);
+
+        const string context = "{\"Severity\":\"Warning\"}";
+        var store = new RowsStore();
+        store.Rows.Add((T0, "High CPU", context));
+        h.EscalationSeedReader = EscalationSeed.ReaderFor(store);
+        h.OpenFireReader = (_, _) => Task.FromResult(new AlertHistoryStanding([new AlertHistoryFire(T0, 90, context)], []));
+        h.Now = T0.AddMinutes(17);
+        var after = h.Build();
+        h.Now = T0.AddMinutes(22);
+        await CpuAsync(after, 97, suppressed: true, AlertEngine.SqlCpuBreachSamples);
+        h.Now = T0.AddMinutes(23);
+        await CpuAsync(after, 97, suppressed: false, 1);
+
+        Assert.Single(h.Resolutions);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.True(Last("High CPU", h).Context!.EscalationBypassesCooldown);
+    }
+
+    [Fact]
     public async Task ARead_ThatFailsAtFirst_ButSucceedsAfterThisProcessClosedAnIncident_SeedsNothing()
     {
         /* Deadlocks Detected closes its incident on every sweep that has none, so the first healthy sweep after a restart is

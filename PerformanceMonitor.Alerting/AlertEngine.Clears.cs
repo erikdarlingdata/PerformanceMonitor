@@ -76,12 +76,8 @@ public sealed partial class AlertEngine
 
         foreach (var resolution in owed)
         {
+            /* _cpuEarlierPage stays: this clear is a toast, so the earlier page still holds the email and webhook cooldowns. */
             _clearedSinceStart[(key, resolution.MetricName, resolution.Subject)] = true;
-            if (resolution.MetricName == CpuPersistenceMetric)
-            {
-                _cpuEarlierPage.TryRemove(key, out _);
-            }
-
             await NotifyResolutionAsync(resolution with
             {
                 Message = string.Create(CultureInfo.InvariantCulture,
