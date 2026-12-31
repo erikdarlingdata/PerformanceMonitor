@@ -72,12 +72,14 @@ public static class HypotheticalIndexExperiment
 
     /// <summary>
     /// Runs the experiment on an open connection to the monitored server. The caller owns the connection because it owns the choice of server.
+    /// <paramref name="serverSearchPath"/> reads the server's own search_path when no role or database setting names one.
     /// </summary>
     public static async Task<Result> RunAsync(
         NpgsqlConnection connection,
         string normalizedStatementText,
         string createIndexStatement,
         int postgresMajorVersion,
+        HypotheticalIndexServerSearchPath? serverSearchPath = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(connection);
@@ -135,7 +137,7 @@ public static class HypotheticalIndexExperiment
             /* #6143: the connection's search_path is pinned to pg_catalog like every monitoring connection, so hypopg is
                named by the schema it was created in, and the application statement is planned under the search_path
                the database itself gives this login (set inside the DO block, around the EXPLAIN only). */
-            (hypopgSchema, var applicationSearchPath) = await ReadExperimentNamesAsync(connection, transaction, cancellationToken);
+            (hypopgSchema, var applicationSearchPath) = await ReadExperimentNamesAsync(connection, transaction, serverSearchPath, cancellationToken);
             await ScalarTextAsync(connection, transaction,
                 "SELECT pg_catalog.set_config('pm.search_path', $1, true)", applicationSearchPath, cancellationToken);
 
@@ -243,8 +245,8 @@ public static class HypotheticalIndexExperiment
     /// <summary>
     /// #6143: the schema hypopg was created in (NULL when absent) and the search_path the database gives this login at sign-in: the
     /// <c>pg_db_role_setting</c> row for this role in this database, then this role, then this database, then every role
-    /// (<c>ALTER ROLE ALL</c>), the order PostgreSQL applies them in. NULL when none names one, and the caller uses
-    /// <see cref="DefaultSearchPath"/>. Every name in it is qualified under the pinned search_path anyway.
+    /// (<c>ALTER ROLE ALL</c>), the order PostgreSQL applies them in. NULL when none names one:
+    /// <see cref="ReadExperimentNamesAsync"/> then takes the server's own value, or <see cref="DefaultSearchPath"/>. Every name in it is qualified under the pinned search_path anyway.
     /// </summary>
     internal const string ExperimentNamesSql = """
         SELECT
@@ -271,7 +273,7 @@ public static class HypotheticalIndexExperiment
         """;
 
     internal static async Task<(string HypopgSchema, string ApplicationSearchPath)> ReadExperimentNamesAsync(
-        NpgsqlConnection connection, DbTransaction transaction, CancellationToken cancellationToken)
+        NpgsqlConnection connection, DbTransaction transaction, HypotheticalIndexServerSearchPath? serverSearchPath, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(PgOwnStatement.Mark(ExperimentNamesSql), connection, (NpgsqlTransaction)transaction)
         {
@@ -284,8 +286,13 @@ public static class HypotheticalIndexExperiment
         /* hypopg not created here: pg_catalog, where only a superuser can create a function, and the call fails with
            the "does not exist" error it always did. */
         var schema = reader.IsDBNull(0) ? "pg_catalog" : PgIdentifier.Quote(reader.GetString(0));
-        var searchPath = reader.IsDBNull(1) ? DefaultSearchPath : reader.GetString(1);
-        return (schema, searchPath);
+        if (!reader.IsDBNull(1))
+        {
+            return (schema, reader.GetString(1));
+        }
+
+        var serverPath = serverSearchPath is null ? null : await serverSearchPath.ReadAsync(cancellationToken);
+        return (schema, serverPath ?? DefaultSearchPath);
     }
 
     internal static async Task<string?> ScalarTextAsync(

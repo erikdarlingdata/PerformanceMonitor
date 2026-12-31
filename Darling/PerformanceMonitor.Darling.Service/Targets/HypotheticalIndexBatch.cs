@@ -81,12 +81,14 @@ public static class HypotheticalIndexBatch
     }
 
     /// <summary>Runs the batch on an OPEN connection that is the hypothetical-index login's. Returns one result per candidate, in order.
-    /// <paramref name="clock"/> is the time source of the budget (null for the system clock).</summary>
+    /// <paramref name="clock"/> is the time source of the budget (null for the system clock). <paramref name="serverSearchPath"/> is as in
+    /// <see cref="HypotheticalIndexExperiment.RunAsync"/>, and its read counts against the budget.</summary>
     public static async Task<IReadOnlyList<CandidateResult>> RunAsync(
         NpgsqlConnection connection,
         IReadOnlyList<CandidateInput> candidates,
         int postgresMajorVersion,
         TimeProvider? clock = null,
+        HypotheticalIndexServerSearchPath? serverSearchPath = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(connection);
@@ -120,7 +122,7 @@ public static class HypotheticalIndexBatch
             await HypotheticalIndexExperiment.ExecuteAsync(connection, transaction,
                 $"SET LOCAL statement_timeout = '{HypotheticalIndexExperiment.StatementTimeoutSeconds}s'", cancellationToken);
 
-            (hypopgSchema, var applicationSearchPath) = await HypotheticalIndexExperiment.ReadExperimentNamesAsync(connection, transaction, cancellationToken);
+            (hypopgSchema, var applicationSearchPath) = await HypotheticalIndexExperiment.ReadExperimentNamesAsync(connection, transaction, serverSearchPath, cancellationToken);
             await HypotheticalIndexExperiment.ScalarTextAsync(connection, transaction,
                 "SELECT pg_catalog.set_config('pm.search_path', $1, true)", applicationSearchPath, cancellationToken);
 
