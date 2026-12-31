@@ -16,6 +16,7 @@ using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using Microsoft.Data.SqlClient;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
 
 namespace PerformanceMonitorLite.Services;
@@ -50,10 +51,11 @@ public partial class RemoteCollectorService
 
     /// <summary>
     /// Seeds the capturing-secondary tracker once per process per server from the store: each database with a non-primary
-    /// <c>replica_role</c> row in the last 24 hours, with its newest <c>collection_time</c>, read through the view that unions the
-    /// archive. A failed read leaves the tracker to learn from the first reads and never blocks the run.
+    /// <c>replica_role</c> row in the last 24 hours, with its newest <c>collection_time</c>, read from the hot
+    /// table and only the archive files that can hold a row of those hours (#14192). A failed read leaves the tracker to learn from the
+    /// first reads and never blocks the run.
     /// </summary>
-    private async Task SeedQueryStoreTrackerAsync(int serverId, QueryStoreServerState state, DateTime nowUtc, CancellationToken cancellationToken)
+    internal async Task SeedQueryStoreTrackerAsync(int serverId, QueryStoreServerState state, DateTime nowUtc, CancellationToken cancellationToken)
     {
         if (Interlocked.Exchange(ref state.Seeded, 1) == 1)
         {
@@ -62,34 +64,48 @@ public partial class RemoteCollectorService
 
         try
         {
-            using var readLock = _duckDb.AcquireReadLock(cancellationToken);
-            using var connection = _duckDb.CreateConnection();
-            await connection.OpenAsync(cancellationToken);
-            using var command = connection.CreateCommand();
-            command.CommandText = @"
-                SELECT database_name, MAX(collection_time)
-                FROM v_query_store_stats
-                WHERE server_id = $1
-                AND   collection_time > $2
-                AND   replica_role IS NOT NULL
-                AND   lower(replica_role) <> 'primary'
-                GROUP BY database_name";
-            command.Parameters.Add(new DuckDBParameter { Value = serverId });
-            command.Parameters.Add(new DuckDBParameter { Value = nowUtc - QueryStoreCapturingSecondaryTracker.Lapse });
-
-            var seeds = new List<(string, DateTime)>();
-            using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                seeds.Add((reader.GetString(0), reader.GetDateTime(1)));
-            }
-
-            state.Tracker.Seed(seeds);
+            var windowStart = nowUtc - QueryStoreCapturingSecondaryTracker.Lapse;
+            state.Tracker.Seed(await _duckDb.ReadWindowOverArchiveFilesAsync("query_store_stats", "collection_time", windowStart,
+                relation => ReadCapturingSecondariesAsync(relation, serverId, windowStart, cancellationToken), cancellationToken, _archiveReadLimiter));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger?.LogDebug("Query Store capturing-secondary seed for server {ServerId} failed; learning from reads instead: {Error}", serverId, ex.Message);
         }
+    }
+
+    /// <summary>The databases of <paramref name="relation"/> with a non-primary row after <paramref name="windowStart"/>, each with its newest
+    /// one's time. A read that reaches the archive takes a slot first and the read lock after it (#5377).</summary>
+    private async Task<List<(string Database, DateTime LastSeen)>> ReadCapturingSecondariesAsync(
+        string relation, int serverId, DateTime windowStart, CancellationToken cancellationToken)
+    {
+        var readsArchive = relation != LiteTextDimensions.HotSource("query_store_stats");
+        using var slot = readsArchive ? await _archiveReadLimiter.EnterAsync(cancellationToken) : null;
+        if (readsArchive) ArchiveReadStepForTests?.Invoke("limiter");
+        using var readLock = _duckDb.AcquireReadLock(cancellationToken);
+        if (readsArchive) ArchiveReadStepForTests?.Invoke("readlock");
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+        using var command = connection.CreateCommand();
+        command.CommandText = $@"
+                SELECT database_name, MAX(collection_time)
+                FROM {relation}
+                WHERE server_id = $1
+                AND   collection_time > $2
+                AND   replica_role IS NOT NULL
+                AND   lower(replica_role) <> 'primary'
+                GROUP BY database_name";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = windowStart });
+
+        var seeds = new List<(string Database, DateTime LastSeen)>();
+        using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            seeds.Add((reader.GetString(0), reader.GetDateTime(1)));
+        }
+
+        return seeds;
     }
 
     /// <summary>One database's read, held from the read until its write succeeds (the ship guard commits then).</summary>
