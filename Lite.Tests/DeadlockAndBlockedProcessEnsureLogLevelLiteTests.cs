@@ -209,6 +209,29 @@ public sealed class DeadlockAndBlockedProcessEnsureLogLevelLiteTests : IDisposab
 
     private static string ListingLine(string session) => $"Failed to enumerate databases for {session} XE sessions";
 
+    /// <summary>A session created after the removal began would outlive the server (#14274).</summary>
+    [Theory]
+    [InlineData(Deadlock, 5)]
+    [InlineData(Deadlock, 3)]
+    [InlineData(BlockedProcess, 5)]
+    [InlineData(BlockedProcess, 3)]
+    public async Task AServerWhoseRemovalHasBegun_GetsNoSessionEnsured(string session, int engineEdition)
+    {
+        var rig = await BuildRigAsync();
+        using var spent = new CancellationTokenSource();
+        spent.Cancel();
+        await rig.Service.DropLongQueryTraceOfRemovedServerAsync(rig.Server, spent.Token);
+        rig.Calls.Clear();
+        rig.ServerCalls.Clear();
+
+        await (session == Deadlock
+            ? rig.Service.EnsureDeadlockXeSessionAsync(rig.Server, engineEdition, CancellationToken.None)
+            : rig.Service.EnsureBlockedProcessXeSessionAsync(rig.Server, engineEdition, CancellationToken.None));
+
+        Assert.Empty(rig.Calls);
+        Assert.Empty(rig.ServerCalls);
+    }
+
     /// <summary>
     /// The create is refused in every database on every cycle. The first cycle logs a Warning for each refusing database and
     /// an Error for the all-refused summary; the cycles after it log the same lines at Debug. The retry does not change:

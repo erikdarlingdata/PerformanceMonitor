@@ -466,7 +466,8 @@ public sealed partial class DarlingWorker
             {
                 var attentionEnabled = StoreConfigProvider.ResolveSchedule("attention", server.Config.ServerId, _scheduleOverrides).Enabled;
                 var captureOutcome = new DarlingXeSessions.CaptureEnsureOutcome();
-                var attentionFault = await DarlingXeSessions.EnsureAllAsync(runtime, runner, _logger, cancellationToken, attentionEnabled, captureOutcome, server.XeOpenFailures);
+                var attentionFault = await DarlingXeSessions.EnsureAllAsync(runtime, runner, _logger, cancellationToken, attentionEnabled, captureOutcome, server.XeOpenFailures,
+                    AttentionKeepersFor(server, runner));
                 server.AttentionXeEnsuredWhileEnabled = attentionEnabled;
                 server.XeSessionsEnsuredAtUtc = DateTime.UtcNow;
 
@@ -2059,7 +2060,8 @@ LIMIT 1";
 
                 server.XeSessionsEnsuredAtUtc = null;
                 await EnsureAlwaysOnXeSessionsAsync(
-                    server, runner, DateTime.UtcNow, _logger, cancellationToken, attentionEnabled: AttentionCollectorEnabled(server));
+                    server, runner, DateTime.UtcNow, _logger, cancellationToken, attentionEnabled: AttentionCollectorEnabled(server),
+                    attentionKeepers: AttentionKeepersFor(server, runner));
 
                 if (AttentionPermissionFaultFor(collectorName, server) is { } attentionFault)
                 {

@@ -532,6 +532,9 @@ IF EXISTS
 )
 BEGIN
     DROP EVENT SESSION [{name}] ON SERVER;
+
+    SELECT
+        dropped = 1;
 END;";
     }
 

@@ -144,6 +144,26 @@ ORDER BY server_name";
     }
 
     /// <summary>
+    /// The enabled server a web page names by id (#14262). A server outside the caller's web grant or pin answers as one that does not exist.
+    /// </summary>
+    internal static async Task<((int ServerId, string ServerName, string DisplayName) resolved, string? error)> ResolveIdOrErrorAsync(
+        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
+    {
+        var (servers, fault) = await LoadEnabledOrFaultAsync(postgres, cancellationToken);
+        if (fault is not null)
+        {
+            return (default, fault);
+        }
+
+        var row = servers.Find(s => s.ServerId == serverId);
+        return row is null
+            || (WebServerId.Value is int pinnedId && pinnedId != serverId)
+            || (WebAllowedServerIds is { } allowedIds && !allowedIds.Contains(serverId))
+            ? (default, McpHelpers.Refusal("server_id", $"Could not resolve server. No monitored server has the id {serverId}."))
+            : ((row.ServerId, row.ServerName, AnswerNameOf(servers, row)), null);
+    }
+
+    /// <summary>
     /// The resolution an alert or triage link takes (#12681). The product writes full names into its links, so a partial match is a miss here.
     /// A name a person types keeps <see cref="ResolveOrErrorAsync"/>, which accepts a part of one (#8741).
     /// </summary>

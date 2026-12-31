@@ -1269,7 +1269,7 @@ public sealed partial class DarlingWorker
             runner.RetainAwsRoles(servers.Select(state => state.Config.AwsRoleKey).OfType<Targets.AwsRoleKey>());
         }
 
-        /* #4961: a removed server's sessions of this install's go with it, awaited here, after the lock is released: the
+        /* #4961: a removed or moved server's sessions of this install's go with it, awaited here, after the lock is released: the
            servers' lock is never held across a connection. */
         await DropRemovedServerSessionsAsync(removedServers, runner, cancellationToken);
 
@@ -1313,9 +1313,16 @@ public sealed partial class DarlingWorker
         var remaining = _registryState.Read()?.Servers;
         bool TraceOn(int otherId) => StoreConfigProvider.ResolveSchedule("long_query_completions", otherId, _scheduleOverrides).Enabled;
         bool SchemaOn(int otherId) => SchemaObjectsOn(otherId);
-        bool AttentionOn(int otherId) => StoreConfigProvider.ResolveSchedule("attention", otherId, _scheduleOverrides).Enabled;
         foreach (var removed in removedServers)
         {
+            var serverId = removed.Runtime.ServerId;
+            var kept = await DarlingRemovedServerSessions.KeptByEditAsync(
+                removed,
+                runner,
+                collector => StoreConfigProvider.ResolveSchedule(collector, serverId, _scheduleOverrides).Enabled,
+                carrier => runner.GetCollectorStateAsync(serverId, carrier, stoppingToken),
+                _logger,
+                stoppingToken);
             using var sessionDrop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             sessionDrop.CancelAfter(DarlingRemovedServerSessions.Timeout);
             /* On premises the guard reads the other registrations' last-known instance names, inside the same timeout. */
@@ -1333,7 +1340,8 @@ public sealed partial class DarlingWorker
                     removed.Runtime.ServerId, remaining, SchemaOn, (otherId, carrier) => runner.GetCollectorStateAsync(otherId, carrier, token)),
                 token => LongQueryTraceInstanceGuardFor(
                     removed.Runtime.ServerId, remaining, AttentionOn, (otherId, carrier) => runner.GetCollectorStateAsync(otherId, carrier, token)),
-                (reached, token) => AgentActivityInstanceGuardFor(removed.Runtime.ServerId, reached, remaining, runner, token));
+                (reached, token) => AgentActivityInstanceGuardFor(removed.Runtime.ServerId, reached, remaining, runner, token),
+                kept);
         }
     }
 
