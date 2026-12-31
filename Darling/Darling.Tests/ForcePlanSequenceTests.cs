@@ -169,10 +169,9 @@ public sealed class ForcePlanSequenceTests
             }
 
             /* The docs do not say it: a page older than the 24 hours of the plan's memory opens nothing for a plan that is quiet.
-               Somebody was told of it, so the clear of the plan's next alert is sent. */
+               Its row has no clear, so it still counts when the plan fails again. */
             if (plan.Row is null && w.Now - page > TimeSpan.FromHours(24))
             {
-                _page = null;
                 return;
             }
 
