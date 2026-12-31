@@ -7,6 +7,8 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -67,16 +69,14 @@ public sealed class MuteRuleServerIdStoreTests : IDisposable
         await service.AddRuleAsync(new MuteRule { Id = "r", ServerName = SharedName, ServerId = ServerB, MetricName = Metric });
         Assert.Equal(ServerB, (await store.LoadAllAsync()).Single().ServerId);
 
-        /* An editor that does not know the id leaves it alone. */
-        Assert.True(await service.UpdateRuleAsync(new MuteRule { Id = "r", ServerName = SharedName.ToUpperInvariant(), MetricName = Metric, Reason = "edited" }));
-        var stored = (await store.LoadAllAsync()).Single();
-        Assert.Equal(("edited", (int?)ServerB), (stored.Reason, stored.ServerId));
+        var edited = SaveFrom(() => new MuteRuleDialog(service.GetRules().Single()), SharedName.ToUpperInvariant());
+        Assert.True(await service.UpdateRuleAsync(edited));
+        Assert.Equal((SharedName.ToUpperInvariant(), (int?)ServerB), await StoredServerAsync(store));
         Assert.Equal(ServerB, service.GetRules().Single().ServerId);
 
-        var renamed = stored.Clone();
-        renamed.ServerName = "another-server";
+        var renamed = SaveFrom(() => new MuteRuleDialog(service.GetRules().Single()), "another-server");
         Assert.True(await service.UpdateRuleAsync(renamed));
-        Assert.Null((await store.LoadAllAsync()).Single().ServerId);
+        Assert.Equal(("another-server", (int?)null), await StoredServerAsync(store));
         Assert.Null(service.GetRules().Single().ServerId);
     }
 
@@ -120,7 +120,7 @@ public sealed class MuteRuleServerIdStoreTests : IDisposable
         var store = new DuckDbMuteRuleStore(initializer);
         var row = new AlertHistoryRow { ServerId = rowServerId, ServerName = SharedName, StoredServerName = SharedName, MetricName = Metric };
 
-        await store.InsertAsync(SaveFrom(AlertsHistoryTab.MuteContextFor(row)));
+        await store.InsertAsync(SaveFrom(() => new MuteRuleDialog(AlertsHistoryTab.MuteContextFor(row))));
 
         var service = NewService(store);
         await service.LoadAsync();
@@ -152,11 +152,108 @@ public sealed class MuteRuleServerIdStoreTests : IDisposable
         var service = NewService(new DuckDbMuteRuleStore(initializer));
         await service.AddRuleAsync(new MuteRule { ServerName = SharedName, ServerId = ServerA, MetricName = Metric });
 
-        var answer = await McpAlertTools.CreateMuteRuleAsync(service, Path.Combine(_tempDir, "archive"), SharedName, Metric, null, null, null, null, null, null, null);
+        var answer = await McpAlertTools.CreateMuteRuleAsync(service, Archive, SharedName, Metric, null, null, null, null, null, null, null);
 
         using var doc = JsonDocument.Parse(answer);
         Assert.Equal("created", doc.RootElement.GetProperty("status").GetString());
         Assert.Equal((true, true), Muted(service));
+    }
+
+    /// <summary>A deleted rule for one of two servers with the same name comes back for that server only.</summary>
+    [Fact]
+    public async Task TheUndoOfADelete_SilencesTheSameServerOnly()
+    {
+        using var initializer = new DuckDbInitializer(_dbPath);
+        await initializer.InitializeFromTemplateAsync();
+        var service = NewService(new DuckDbMuteRuleStore(initializer));
+        await service.AddRuleAsync(new MuteRule { Id = "r", ServerName = SharedName, ServerId = ServerA, MetricName = Metric });
+
+        using var deleted = JsonDocument.Parse(await McpAlertTools.DeleteMuteRuleAsync(service, Archive, "r"));
+        Assert.Equal((false, false), Muted(service));
+        var args = deleted.RootElement.GetProperty("undo").GetProperty("arguments");
+        int? serverId = args.TryGetProperty("server_id", out var id) ? id.GetInt32() : null;
+        await McpAlertTools.CreateMuteRuleAsync(service, Archive, args.GetProperty("server_name").GetString(), args.GetProperty("metric_name").GetString(),
+            null, null, null, null, null, null, null, server_id: serverId, serverNames: Registered);
+
+        Assert.Equal((true, false), Muted(service));
+    }
+
+    [Fact]
+    public async Task TheUndoOfAChangedServerName_SilencesTheSameServerOnly()
+    {
+        using var initializer = new DuckDbInitializer(_dbPath);
+        await initializer.InitializeFromTemplateAsync();
+        var store = new DuckDbMuteRuleStore(initializer);
+        var service = NewService(store);
+        await service.AddRuleAsync(new MuteRule { Id = "r", ServerName = SharedName, ServerId = ServerA, MetricName = Metric });
+
+        using var updated = JsonDocument.Parse(await McpAlertTools.UpdateMuteRuleAsync(service, Archive, "r", "{\"server_name\":\"Other\"}", Registered));
+        Assert.Equal((false, false), Muted(service));
+        Assert.Equal(("Other", (int?)ServerC), await StoredServerAsync(store));
+
+        var args = updated.RootElement.GetProperty("undo").GetProperty("arguments");
+        await McpAlertTools.UpdateMuteRuleAsync(service, Archive, "r", args.GetProperty("changes_json").GetString()!, Registered);
+        Assert.Equal((true, false), Muted(service));
+    }
+
+    [Fact]
+    public async Task UpdateMuteRule_SetsAndClearsTheServerId_AndRefusesAnUnknownOne()
+    {
+        using var initializer = new DuckDbInitializer(_dbPath);
+        await initializer.InitializeFromTemplateAsync();
+        var store = new DuckDbMuteRuleStore(initializer);
+        var service = NewService(store);
+        await service.AddRuleAsync(new MuteRule { Id = "r", ServerName = SharedName, MetricName = Metric });
+
+        async Task<string> UpdateAsync(string value)
+        {
+            using var answer = JsonDocument.Parse(await McpAlertTools.UpdateMuteRuleAsync(service, Archive, "r", "{\"server_id\":" + value + "}", Registered));
+            return answer.RootElement.GetProperty("status").GetString()!;
+        }
+
+        Assert.Equal("updated", await UpdateAsync(ServerB.ToString(CultureInfo.InvariantCulture)));
+        Assert.Equal((false, true), Muted(service));
+        Assert.Equal("invalid", await UpdateAsync("999"));
+        Assert.Equal("invalid", await UpdateAsync("\"x\""));
+        Assert.Equal((SharedName, (int?)ServerB), await StoredServerAsync(store));
+        Assert.Equal("updated", await UpdateAsync("null"));
+        Assert.Equal((SharedName, (int?)null), await StoredServerAsync(store));
+        Assert.Equal((true, true), Muted(service));
+    }
+
+    [Fact]
+    public async Task CreateMuteRule_WithAServerId_TakesTheRegisteredName_AndRefusesAnUnknownOne()
+    {
+        using var initializer = new DuckDbInitializer(_dbPath);
+        await initializer.InitializeFromTemplateAsync();
+        var store = new DuckDbMuteRuleStore(initializer);
+        var service = NewService(store);
+
+        async Task<JsonElement> CreateAsync(int id)
+        {
+            using var answer = JsonDocument.Parse(await McpAlertTools.CreateMuteRuleAsync(service, Archive, null, Metric, null, null, null, null, null, null, null,
+                server_id: id, serverNames: Registered));
+            return answer.RootElement.Clone();
+        }
+
+        Assert.Equal("invalid", (await CreateAsync(999)).GetProperty("status").GetString());
+        Assert.Empty(await store.LoadAllAsync());
+
+        Assert.Equal(ServerA, (await CreateAsync(ServerA)).GetProperty("mute_rule").GetProperty("server_id").GetInt32());
+        Assert.Equal((SharedName, (int?)ServerA), await StoredServerAsync(store));
+        Assert.Equal((true, false), Muted(service));
+    }
+
+    private const int ServerC = 303;
+
+    private static readonly Dictionary<int, string> Registered = new() { [ServerA] = SharedName, [ServerB] = SharedName, [ServerC] = "Other" };
+
+    private string Archive => Path.Combine(_tempDir, "archive");
+
+    private static async Task<(string? Name, int? Id)> StoredServerAsync(DuckDbMuteRuleStore store)
+    {
+        var rule = (await store.LoadAllAsync()).Single();
+        return (rule.ServerName, rule.ServerId);
     }
 
     private static MuteRuleService NewService(IMuteRuleStore store) => new(store, new AppLoggerAdapter<MuteRuleService>());
@@ -166,10 +263,15 @@ public sealed class MuteRuleServerIdStoreTests : IDisposable
         service.IsAlertMuted(new AlertMuteContext { ServerName = SharedName, ServerId = ServerA, MetricName = Metric }),
         service.IsAlertMuted(new AlertMuteContext { ServerName = SharedName, ServerId = ServerB, MetricName = Metric }));
 
-    private static MuteRule SaveFrom(AlertMuteContext context) =>
+    private static MuteRule SaveFrom(Func<MuteRuleDialog> open, string? serverName = null) =>
         StaTestThread.Run(() => DialogWalkTestHost.WithTheme(() =>
         {
-            var dialog = new MuteRuleDialog(context);
+            var dialog = open();
+            if (serverName is not null)
+            {
+                dialog.ServerNameBox.Text = serverName;
+            }
+
             try
             {
                 typeof(MuteRuleDialog).GetMethod("Save_Click", BindingFlags.Instance | BindingFlags.NonPublic)!

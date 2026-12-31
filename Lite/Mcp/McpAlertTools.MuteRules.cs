@@ -105,7 +105,8 @@ public sealed partial class McpAlertTools
 
     internal static async Task<string> CreateMuteRuleAsync(
         MuteRuleService service, string archivePath, string? server_name, string? metric_name, string? database_pattern, string? query_text_pattern,
-        string? wait_type_pattern, string? job_name_pattern, string? client_app_pattern, string? reason, string? expires_at, DateTime? nowUtc = null)
+        string? wait_type_pattern, string? job_name_pattern, string? client_app_pattern, string? reason, string? expires_at, DateTime? nowUtc = null,
+        int? server_id = null, IReadOnlyDictionary<int, string>? serverNames = null)
     {
         try
         {
@@ -328,7 +329,8 @@ public sealed partial class McpAlertTools
         [Description("A JSON object with ONLY the mute-rule fields to change, in the shape get_mute_rules returns (e.g. {\"reason\":\"root cause found\"}). An explicit null clears a field; a field not sent does not change.")] string changes_json) =>
         UpdateMuteRuleAsync(muteRuleService, dataService.Database.ArchivePath, rule_id, changes_json);
 
-    internal static async Task<string> UpdateMuteRuleAsync(MuteRuleService service, string archivePath, string rule_id, string changes_json)
+    internal static async Task<string> UpdateMuteRuleAsync(MuteRuleService service, string archivePath, string rule_id, string changes_json,
+        IReadOnlyDictionary<int, string>? serverNames = null)
     {
         try
         {
