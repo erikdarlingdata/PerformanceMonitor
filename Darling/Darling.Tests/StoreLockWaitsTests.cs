@@ -588,7 +588,7 @@ public sealed class StoreLockWaitsLiveTests
             var once = await RawRowsAsync(s, ct);
             Assert.Equal(new[] { (StoreLockWaits.Granted, 9000L), (StoreLockWaits.Waiting, 1000L) }, once.Select(r => (r.Outcome, r.DurationMs)).ToArray());
 
-            await StoreLogSweep.SweepAsync(s.Owner, DateTime.UtcNow, null, new FixedLogs(("postgresql-Tue.log", again)), s.Map, ct);
+            await StoreLogSweep.SweepAsync(s.Owner, DateTime.UtcNow, null, new FixedLogs(("postgresql-Wed.log", again)), s.Map, ct);
 
             Assert.Equal(once, await RawRowsAsync(s, ct));
         });
