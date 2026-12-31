@@ -1144,7 +1144,7 @@ public sealed partial class DarlingManagedPostgres
     /// (#7191).
     /// </summary>
     [SupportedOSPlatform("windows")]
-    private async Task InitializeClusterAsync(string binDirectory, CancellationToken cancellationToken)
+    internal async Task InitializeClusterAsync(string binDirectory, CancellationToken cancellationToken)
     {
         _logger.LogInformation("Initializing managed Postgres cluster in {DataDirectory} (first run)", _dataDirectory);
 

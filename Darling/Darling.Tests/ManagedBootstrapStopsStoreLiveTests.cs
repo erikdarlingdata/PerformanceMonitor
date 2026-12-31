@@ -43,13 +43,16 @@ public sealed class ManagedBootstrapStopsStoreLiveTests
     [Fact]
     public Task AHealthyBootstrap_KeepsTheStoreRunning_UntilTheServiceStops_Gated() => RunAsync(cancel: false, healthy: true);
 
-    /* #14080: another program holds a DLL of the bundled PostgreSQL when the service starts, and lets it go. */
-    [Fact]
-    public Task AHeldRuntimeFile_IsWaitedOut_AndTheStoreComesUp_Gated() => RunAsync(cancel: false, healthy: true, holdRuntimeFile: true);
+    /* #14080: another program holds a file of the bundled PostgreSQL when the service starts, and lets it go. Every program
+       loads libpq.dll. Only initdb meets a held postgres.exe on a first start, and it answers with its own exit code (#14233). */
+    [Theory]
+    [InlineData("libpq.dll")]
+    [InlineData("postgres.exe")]
+    public Task AHeldRuntimeFile_IsWaitedOut_AndTheStoreComesUp_Gated(string file) => RunAsync(cancel: false, healthy: true, holdRuntimeFile: file);
 
     private static Task RunAsync(bool cancel) => RunAsync(cancel, healthy: false);
 
-    private static async Task RunAsync(bool cancel, bool healthy, bool holdRuntimeFile = false)
+    private static async Task RunAsync(bool cancel, bool healthy, string? holdRuntimeFile = null)
     {
         var runtimeRoot = Environment.GetEnvironmentVariable("DARLING_TEST_PGRUNTIME");
         Assert.SkipWhen(string.IsNullOrWhiteSpace(runtimeRoot), RuntimeGateMessage);
@@ -67,7 +70,7 @@ public sealed class ManagedBootstrapStopsStoreLiveTests
         var sawHeldFile = false;
         try
         {
-            if (holdRuntimeFile)
+            if (holdRuntimeFile is not null)
             {
                 /* A copy, because other test classes run the shared runtime at the same time. */
                 var copy = Path.Combine(root, "runtime");
@@ -77,7 +80,7 @@ public sealed class ManagedBootstrapStopsStoreLiveTests
                 }
 
                 runtimeRoot = copy;
-                held = new FileStream(Path.Combine(copy, "pgsql", "bin", "libpq.dll"), FileMode.Open, FileAccess.Read, FileShare.None);
+                held = new FileStream(Path.Combine(copy, "pgsql", "bin", holdRuntimeFile), FileMode.Open, FileAccess.Read, FileShare.None);
             }
 
             await File.WriteAllTextAsync(
@@ -145,7 +148,7 @@ public sealed class ManagedBootstrapStopsStoreLiveTests
             if (healthy)
             {
                 await storeReady.Task.WaitAsync(TimeSpan.FromMinutes(5), TestContext.Current.CancellationToken);
-                Assert.Equal(holdRuntimeFile, sawHeldFile);
+                Assert.Equal(holdRuntimeFile is not null, sawHeldFile);
                 Assert.NotNull(cluster);
                 Assert.True(cluster!.StartedByThisProcess, "the healthy bootstrap did not leave the started store owned by this process");
                 Assert.True(File.Exists(Path.Combine(dataDirectory, "postmaster.pid")), "the store was stopped while the service was healthy");
