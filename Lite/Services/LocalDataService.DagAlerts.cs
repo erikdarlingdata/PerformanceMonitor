@@ -107,15 +107,27 @@ ORDER BY dag_name, member_ag_name, database_name";
         return (newest, databases);
     }
 
+    /// <summary>The newest snapshot of <paramref name="table"/>, which is also its collector's name. Null when a later successful run found no row,
+    /// because such a run stores nothing (#14354).</summary>
     private static async Task<DateTime?> FindNewestDagInstantAsync(PerformanceMonitorLite.Database.LockedConnection connection, string table, int serverId)
     {
         using var findCommand = connection.CreateCommand();
         findCommand.CommandText = $@"
-SELECT collection_time
-FROM {table}
-WHERE server_id = $1
-ORDER BY collection_time DESC
-LIMIT 1";
+SELECT n.collection_time
+FROM (
+    SELECT collection_time
+    FROM {table}
+    WHERE server_id = $1
+    ORDER BY collection_time DESC
+    LIMIT 1
+) AS n
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM collection_log AS g
+    WHERE g.server_id = $1
+    AND   g.collection_time > n.collection_time
+    AND   g.collector_name = '{table}'
+    AND   {DistributedGroupRole.EmptyRunSql})";
         findCommand.Parameters.Add(new DuckDBParameter { Value = serverId });
         return await findCommand.ExecuteScalarAsync() is DateTime found
             ? DateTime.SpecifyKind(found, DateTimeKind.Utc)

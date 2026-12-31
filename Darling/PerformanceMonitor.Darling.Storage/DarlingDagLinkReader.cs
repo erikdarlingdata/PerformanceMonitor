@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -25,7 +26,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 public static class DarlingDagLinkReader
 {
-    public const string LinkNewestInstantSql = """
+    /// <summary>A run that finds no row stores none, so a later successful run without rows ends a server's snapshot (#14354). The log read is a
+    /// scalar with a LIMIT, so it stays one short index descent per server and never becomes a join over the whole log.</summary>
+    public const string LinkNewestInstantSql = $"""
         SELECT s.server_id, l.collection_time
         FROM servers AS s
         CROSS JOIN LATERAL
@@ -37,9 +40,20 @@ public static class DarlingDagLinkReader
             LIMIT 1
         ) AS l
         WHERE ($1::integer IS NULL OR s.server_id = $1)
+          AND
+          (
+              SELECT g.collection_time
+              FROM collection_log AS g
+              WHERE g.server_id = s.server_id
+                AND g.collector_name = 'dag_link_states'
+                AND g.collection_time > l.collection_time
+                AND {DistributedGroupRole.EmptyRunSql}
+              ORDER BY g.collection_time DESC
+              LIMIT 1
+          ) IS NULL
         """;
 
-    public const string DatabaseNewestInstantSql = """
+    public const string DatabaseNewestInstantSql = $"""
         SELECT s.server_id, l.collection_time
         FROM servers AS s
         CROSS JOIN LATERAL
@@ -51,10 +65,21 @@ public static class DarlingDagLinkReader
             LIMIT 1
         ) AS l
         WHERE ($1::integer IS NULL OR s.server_id = $1)
+          AND
+          (
+              SELECT g.collection_time
+              FROM collection_log AS g
+              WHERE g.server_id = s.server_id
+                AND g.collector_name = 'dag_link_db_states'
+                AND g.collection_time > l.collection_time
+                AND {DistributedGroupRole.EmptyRunSql}
+              ORDER BY g.collection_time DESC
+              LIMIT 1
+          ) IS NULL
         """;
 
     /// <summary>$1 the floor (naive UTC), $2 an optional server_id filter.</summary>
-    public const string LinkStatesSql = """
+    public const string LinkStatesSql = $"""
         SELECT
             r.server_id,
             r.server_name,
@@ -90,11 +115,21 @@ public static class DarlingDagLinkReader
             AND s.is_enabled
         WHERE r.collection_time >= $1
           AND ($2::integer IS NULL OR r.server_id = $2)
+          AND NOT EXISTS
+          (
+              SELECT 1
+              FROM collection_log AS g
+              WHERE g.server_id = r.server_id
+                AND g.collector_name = 'dag_link_states'
+                AND g.collection_time >= $1
+                AND g.collection_time > r.collection_time
+                AND {DistributedGroupRole.EmptyRunSql}
+          )
         ORDER BY r.server_name, r.dag_name, r.member_ag_name
         """;
 
     /// <summary>$1 the floor (naive UTC), $2 an optional server_id filter.</summary>
-    public const string DatabaseStatesSql = """
+    public const string DatabaseStatesSql = $"""
         SELECT
             d.server_id,
             d.server_name,
@@ -131,6 +166,16 @@ public static class DarlingDagLinkReader
             AND s.is_enabled
         WHERE d.collection_time >= $1
           AND ($2::integer IS NULL OR d.server_id = $2)
+          AND NOT EXISTS
+          (
+              SELECT 1
+              FROM collection_log AS g
+              WHERE g.server_id = d.server_id
+                AND g.collector_name = 'dag_link_db_states'
+                AND g.collection_time >= $1
+                AND g.collection_time > d.collection_time
+                AND {DistributedGroupRole.EmptyRunSql}
+          )
         ORDER BY d.server_name, d.dag_name, d.member_ag_name, d.database_name
         """;
 
