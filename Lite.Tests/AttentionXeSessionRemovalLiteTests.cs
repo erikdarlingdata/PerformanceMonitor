@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Collectors;
@@ -63,7 +64,69 @@ public sealed class AttentionXeSessionRemovalLiteTests : IDisposable
         public required RemoteCollectorService Service { get; init; }
         public required ServerManager Servers { get; init; }
         public required ServerConnection Server { get; init; }
+        public required ScheduleManager Schedules { get; init; }
+        public required DuckDbInitializer DuckDb { get; init; }
         public List<string> Drops { get; } = new();
+
+        /// <summary>The server name each client-timeout drop went to, in step with <see cref="Drops"/>.</summary>
+        public List<string> DropTargets { get; } = new();
+
+        /// <summary>The server names the client-timeout session was ensured on.</summary>
+        public List<string> Ensures { get; } = new();
+
+        /// <summary>The server, database and session of each drop the long-query trace's path ran.</summary>
+        public List<(string Server, string Database, string Session)> TraceDrops { get; } = new();
+
+        /// <summary>What a client-timeout drop throws, after it is recorded.</summary>
+        public Exception? DropFailure { get; set; }
+
+        public string OwnSession => Service.AlwaysOnOwnSessionName(AlwaysOnXeSessionKind.Attention)!;
+
+        /// <summary>One pass over the server, with the attention run it dispatches when that collector is on.</summary>
+        public async Task PassAsync()
+        {
+            await Service.ReconcileOwnXeSessionsAsync(Server, CancellationToken.None);
+            await Service.EnsureAttentionXeSessionAsync(Server, engineEdition: 3, CancellationToken.None);
+        }
+
+        /// <summary>Turns one collector on or off for one server.</summary>
+        public void Set(ServerConnection server, string collector, bool enabled)
+        {
+            var schedules = new[] { "attention", "long_query_completions" }
+                .Select(name => new CollectorSchedule
+                {
+                    Name = name,
+                    Enabled = name == collector ? enabled : Schedules.GetScheduleForServer(server.Id, name)?.Enabled ?? false,
+                })
+                .ToList();
+            Schedules.SetScheduleForServer(server.Id, schedules);
+        }
+
+        /// <summary>Saves an edit of the server the way the window and MCP do, keeping its id.</summary>
+        public void Edit(Action<ServerConnection> change)
+        {
+            var edited = Server.CopyForEdit();
+            change(edited);
+            Servers.UpdateServer(edited);
+        }
+
+        /// <summary>Records the instance name that a run of the server last read.</summary>
+        public async Task SeedInstanceNameAsync(ServerConnection server, string name)
+        {
+            using var conn = DuckDb.CreateConnection();
+            await conn.OpenAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "INSERT OR REPLACE INTO collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES ($1,$2,$3,$4,$5)";
+            cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = RemoteCollectorService.GetServerId(server) });
+            cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = "wait_stats" });
+            cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = ServerEpoch.IdentityStateKey });
+            cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter
+            {
+                Value = ServerEpoch.Serialize(new ServerEpoch.Stamp(new DateTime(2026, 10, 2, 8, 0, 0, DateTimeKind.Utc), name)),
+            });
+            cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = DateTime.UtcNow });
+            await cmd.ExecuteNonQueryAsync();
+        }
     }
 
     private async Task<Rig> BuildRigAsync(int engineEdition)
@@ -82,10 +145,26 @@ public sealed class AttentionXeSessionRemovalLiteTests : IDisposable
 
         var service = new RemoteCollectorService(
             duckDb, servers, schedules, installIdStore: new InstallIdStore(_configDir, "test-machine", null));
-        var rig = new Rig { Service = service, Servers = servers, Server = server };
-        service.AttentionSessionDropOverrideForTests = (_, sessionName, _) =>
+        var rig = new Rig { Service = service, Servers = servers, Server = server, Schedules = schedules, DuckDb = duckDb };
+        service.AttentionSessionDropOverrideForTests = (target, sessionName, _) =>
         {
             rig.Drops.Add(sessionName);
+            rig.DropTargets.Add(target.ServerName);
+            return rig.DropFailure is { } failure ? Task.FromException(failure) : Task.CompletedTask;
+        };
+        service.XeSessionServerEnsureOverrideForTests = (target, _, _) =>
+        {
+            rig.Ensures.Add(target.ServerName);
+            return Task.CompletedTask;
+        };
+        service.LongQueryTraceListOverrideForTests = (_, _, _) => Task.FromResult(new List<string> { "alpha", "beta" });
+        service.LongQueryTraceDatabaseOverrideForTests = (target, database, create, sessionName, _) =>
+        {
+            if (!create)
+            {
+                rig.TraceDrops.Add((target.ServerName, database, sessionName));
+            }
+
             return Task.CompletedTask;
         };
 
@@ -147,5 +226,112 @@ public sealed class AttentionXeSessionRemovalLiteTests : IDisposable
         await rig.Service.EnsureAttentionXeSessionAsync(other, engineEdition: 3, CancellationToken.None);
 
         Assert.Equal(1, ensures);
+    }
+
+    [Fact]
+    public async Task TurnedOff_DropsThisInstallsOwnSessionOnce_AndAgainAfterItWasOnInBetween()
+    {
+        var rig = await BuildRigAsync(engineEdition: 3);
+        await rig.PassAsync();
+        Assert.Empty(rig.Drops);
+
+        rig.Set(rig.Server, "attention", enabled: false);
+        await rig.PassAsync();
+        await rig.PassAsync();
+        Assert.Equal(rig.OwnSession, Assert.Single(rig.Drops));
+
+        rig.Set(rig.Server, "attention", enabled: true);
+        await rig.PassAsync();
+        rig.Set(rig.Server, "attention", enabled: false);
+        await rig.PassAsync();
+        Assert.Equal(new[] { rig.OwnSession, rig.OwnSession }, rig.Drops);
+    }
+
+    [Theory]
+    [InlineData("SQL01", 0)]
+    [InlineData("SQL02", 1)]
+    public async Task TurnedOff_IsKeptOnlyForAnotherEntryOfTheSameInstanceThatHasItOn(string otherInstance, int drops)
+    {
+        var rig = await BuildRigAsync(engineEdition: 3);
+        var other = new ServerConnection { ServerName = "attention-removal-alias", DisplayName = "attention-alias" };
+        rig.Servers.AddServer(other);
+        await rig.SeedInstanceNameAsync(rig.Server, "SQL01");
+        await rig.SeedInstanceNameAsync(other, otherInstance);
+
+        rig.Set(rig.Server, "attention", enabled: false);
+        await rig.PassAsync();
+
+        Assert.Equal(drops, rig.Drops.Count);
+    }
+
+    [Fact]
+    public async Task TurnedOff_AFailedDropDoesNotFailThePass_AndALaterPassTriesAgain()
+    {
+        var rig = await BuildRigAsync(engineEdition: 3);
+        rig.Set(rig.Server, "attention", enabled: false);
+
+        rig.DropFailure = new InvalidOperationException("refused");
+        await rig.PassAsync();
+        rig.DropFailure = null;
+        await rig.PassAsync();
+        await rig.PassAsync();
+
+        Assert.Equal(2, rig.Drops.Count);
+    }
+
+    [Fact]
+    public async Task TurnedOff_OnAzureSqlDatabase_DropsThisInstallsOwnSessionInEachDatabase()
+    {
+        var rig = await BuildRigAsync(engineEdition: 5);
+        rig.Set(rig.Server, "attention", enabled: false);
+
+        await rig.PassAsync();
+        await rig.PassAsync();
+
+        Assert.Empty(rig.Drops);
+        Assert.Equal(
+            new[] { "alpha", "beta" },
+            rig.TraceDrops.Where(drop => drop.Session == rig.OwnSession).Select(drop => drop.Database).Order());
+    }
+
+    [Fact]
+    public async Task AMovedServer_DropsTheSessionsOnTheOldHost_AndIsEnsuredOnTheNewOne()
+    {
+        var rig = await BuildRigAsync(engineEdition: 3);
+        rig.Set(rig.Server, "long_query_completions", enabled: true);
+        var oldName = rig.Server.ServerName;
+        await rig.PassAsync();
+
+        /* An edit that does not move the server drops nothing. */
+        rig.Edit(server => server.DisplayName = "attention-renamed");
+        await rig.PassAsync();
+        Assert.Empty(rig.Drops);
+        rig.TraceDrops.Clear();
+
+        rig.Edit(server => server.ServerName = "attention-moved-sql");
+        rig.Ensures.Clear();
+        await rig.PassAsync();
+        await rig.PassAsync();
+
+        Assert.Equal(oldName, Assert.Single(rig.DropTargets));
+        Assert.Equal(rig.OwnSession, Assert.Single(rig.Drops));
+        Assert.Contains(rig.TraceDrops, drop => drop.Server == oldName);
+        Assert.Equal(new[] { "attention-moved-sql", "attention-moved-sql" }, rig.Ensures);
+    }
+
+    [Theory]
+    [InlineData("SQL01", 0)]
+    [InlineData("SQL02", 1)]
+    public async Task AMovedServer_KeepsTheSessionOnlyWhereTheNewNameReachesTheSameInstance(string newInstance, int drops)
+    {
+        var rig = await BuildRigAsync(engineEdition: 3);
+        await rig.SeedInstanceNameAsync(rig.Server, "SQL01");
+        await rig.PassAsync();
+
+        rig.Edit(server => server.ServerName = "attention-moved-alias");
+        await rig.SeedInstanceNameAsync(rig.Server, newInstance);
+        await rig.PassAsync();
+
+        Assert.Equal(drops, rig.Drops.Count);
     }
 }
