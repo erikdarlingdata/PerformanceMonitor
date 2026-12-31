@@ -496,6 +496,8 @@ WHERE ses.name = @session_name;", connection))
         int attempted = 0;
         int healthy = 0;
         Exception? firstFailure = null;
+        /* #14254: a database that refused the session recorded nothing, also when an earlier one only failed to connect. */
+        var sessionMissing = false;
         var refusedDatabases = new List<string>();
 
         foreach (var databaseName in databases)
@@ -570,6 +572,7 @@ WHERE ses.name = @session_name;", connection))
                            that clears on its own. Counted unhealthy, quietly. */
                         AppLogger.Debug("XeSession", $"[{server.DisplayName}] [{databaseName}] {captureName} XE session still not readable; recreate recently didn't help — backing off until the cooldown elapses (#2677)");
                         readable = false;
+                        sessionMissing = true;
                         firstFailure ??= ex;
                     }
                     else
@@ -593,6 +596,7 @@ WHERE ses.name = @session_name;", connection))
                             _xeSessionRecreateGaveUp[recreateKey] = DateTime.UtcNow;
                             AppLogger.Error("XeSession", $"[{server.DisplayName}] [{databaseName}] {captureName} XE session is still not visible in sys.dm_xe_database_sessions after recreating it — the ring-buffer reader cannot see this database's capture; backing off recreates for {XeSessionRecreateRetryCooldown.TotalMinutes:N0} minutes, then retrying (#2677)");
                             readable = false;
+                            sessionMissing = true;
                             firstFailure ??= ex;
                         }
                     }
@@ -609,6 +613,7 @@ WHERE ses.name = @session_name;", connection))
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
+                sessionMissing |= ex is SqlException sqlError && !XeSessionEnsureException.SaysNothingOfTheSession(sqlError);
                 firstFailure ??= ex;
                 if (holdKey is not null && !heldRefusal && ex is SqlException sqlRefusal && CreateRefusalWillRepeat(sqlRefusal))
                 {
@@ -651,7 +656,7 @@ WHERE ses.name = @session_name;", connection))
 
             if (firstFailure is SqlException sqlFailure)
             {
-                throw new XeSessionEnsureException(captureName, sqlFailure);
+                throw new XeSessionEnsureException(captureName, sqlFailure, sessionMissing);
             }
 
             /* Non-SQL failure (e.g. a connection-open fault) — surface it raw with its original
