@@ -440,6 +440,31 @@ public sealed class ViewerEmptyClaimsLiveTests
                             Assert.True(message.Text.Contains("cut off", StringComparison.Ordinal) == (id == cutOff), at);
                             Assert.True(chart || message.Text == own == (id == plain), at);
                         }
+
+                        if (id == cutOff)
+                        {
+                            /* A refresh keeps the sentence while its own read of the runs is still out. */
+                            var grid = (System.Windows.Controls.DataGrid)tab.FindName("SystemHealthEntriesGrid");
+                            var message = (System.Windows.Controls.TextBlock)tab.FindName("SystemHealthEntriesNoDataMessage");
+                            var before = grid.ItemsSource;
+                            Task refresh;
+                            await using (var hold = await connection.BeginTransactionAsync(ct))
+                            {
+                                await using (var take = new NpgsqlCommand("LOCK TABLE collect.collection_log IN ACCESS EXCLUSIVE MODE", connection, hold))
+                                {
+                                    await take.ExecuteNonQueryAsync(ct);
+                                }
+
+                                refresh = (Task)typeof(ViewerServerTab).GetMethod("LoadSystemHealthEntriesAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(tab, [null])!;
+                                await TestWait.UntilAsync(() => !ReferenceEquals(before, grid.ItemsSource), "the refreshed Entries grid", TimeSpan.FromSeconds(20), ct);
+                                Assert.False(refresh.IsCompleted);
+                                Assert.Contains("cut off", message.Text, StringComparison.Ordinal);
+                                await hold.RollbackAsync(ct);
+                            }
+
+                            await refresh;
+                            Assert.Contains("cut off", message.Text, StringComparison.Ordinal);
+                        }
                     }
                     finally
                     {
