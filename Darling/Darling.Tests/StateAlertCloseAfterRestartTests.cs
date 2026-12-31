@@ -244,7 +244,6 @@ public sealed class StateAlertCloseAfterRestartTests
     [InlineData(DarlingSelfAlertEvaluator.ToastSlackMetric, DarlingSelfAlertEvaluator.ToastSlackClearedMetric)]
     [InlineData(DarlingSelfAlertEvaluator.PlanContentDefaultRowsMetric, DarlingSelfAlertEvaluator.PlanContentDefaultRowsClearedMetric)]
     [InlineData(DarlingSelfAlertEvaluator.PlanContentExpiryHeldMetric, DarlingSelfAlertEvaluator.PlanContentExpiryHeldClearedMetric)]
-    [InlineData(DarlingSelfAlertEvaluator.PlanContentDanglingStampsMetric, DarlingSelfAlertEvaluator.PlanContentDanglingStampsClearedMetric)]
     public async Task ADailyStoreAlertStillBrokenAfterARestart_IsSentAgainAfterADay_AndClosesOnce(string metric, string closing)
     {
         var h = NewHarness();
@@ -265,6 +264,16 @@ public sealed class StateAlertCloseAfterRestartTests
         await LookAsync(restarted, metric, h.Now, broken: false);
         await LookAsync(restarted, metric, h.Now, broken: false);
         Assert.Equal(closing, Assert.Single(h.History.Records).MetricName);
+    }
+
+    [Fact]
+    public async Task DanglingStampsFoundAfterARestart_AreNewOnes_AndAreSentAtOnce()
+    {
+        var h = NewHarness();
+        await h.Build().ApplyPlanContentDanglingStampsAsync(1, Ct);
+        h.Now = T0.AddHours(1);
+        Assert.True(await h.Build().ApplyPlanContentDanglingStampsAsync(500, Ct));
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
     }
 
     [Theory]

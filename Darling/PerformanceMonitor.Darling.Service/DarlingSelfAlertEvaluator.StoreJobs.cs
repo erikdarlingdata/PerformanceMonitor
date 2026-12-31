@@ -938,8 +938,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         if (deleted > 0)
         {
             _activePlanContent[PlanContentDanglingKey] = true;
-            await SeedStandingStateAsync(
-                _lastPlanContentDanglingAlert, PlanContentDanglingKey, PlanContentDanglingKey, StoreKey(PlanContentDanglingKey), PlanContentDanglingStampsMetric, cancellationToken);
+            /* No time is taken over from the history: the count is in memory only, so after a start it is always a new sweep's. */
             if (!LastFiredStamp.TryGet(_lastPlanContentDanglingAlert, PlanContentDanglingKey, now, out var last) || now - last >= PlanContentRefire)
             {
                 _lastPlanContentDanglingAlert[PlanContentDanglingKey] = now;
@@ -959,8 +958,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 return !AfterSelfFire(PlanContentDanglingStampsMetric, _lastPlanContentDanglingAlert, PlanContentDanglingKey, now, PlanContentRefire, delivery);
             }
         }
-        else if (SawStateClear(PlanContentDanglingStampsMetric, PlanContentDanglingKey)
-            && await EpisodeEndedAsync(_activePlanContent, PlanContentDanglingKey, PlanContentDanglingStampsMetric, StoreKey(PlanContentDanglingKey), cancellationToken))
+        else if (await EpisodeEndedAsync(_activePlanContent, PlanContentDanglingKey, PlanContentDanglingStampsMetric, StoreKey(PlanContentDanglingKey), cancellationToken))
         {
             _lastPlanContentDanglingAlert.TryRemove(PlanContentDanglingKey, out _);
             await RecordResolutionAsync(new AlertResolution(
