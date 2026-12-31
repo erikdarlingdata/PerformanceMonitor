@@ -17,6 +17,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>#14229: the ranges of <see cref="PeriodRuns"/> keep exactly the periods they stand for.</summary>
+[Collection("live-postgres")]
 public sealed class PeriodRunsLiveTests
 {
     private static readonly DateTime First = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
