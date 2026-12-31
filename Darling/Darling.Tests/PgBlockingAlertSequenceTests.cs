@@ -148,7 +148,9 @@ public sealed class PgBlockingAlertSequenceTests
             {
                 (_failures, _nextSend, _countAtLastPage, _handled) = (0, w.Now + cooldown, count, true);
                 _pagedForCount.UnionWith(countWaits);
-                _pagedForWait.UnionWith(longWaits);
+                /* Unclear in the docs: a page for a long wait covers every wait that began before it, also when the wait bar is lowered later. */
+                var newestLongStart = roots.Where(r => longWaits.Contains(r.Id)).Select(r => r.Start).DefaultIfEmpty().Max();
+                _pagedForWait.UnionWith(roots.Where(r => r.Start <= newestLongStart).Select(r => r.Id));
                 _told |= w.SendResult == "told";
             }
 
