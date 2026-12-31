@@ -569,9 +569,9 @@ public sealed partial class AlertEngine
 
             if (incidentOpen && breaching)
             {
-                /* The first sweep of this process that finds the incident open: the collection of the newest open fire that reached
-                   somebody counts as reported (its fire time is at or after that collection's time). */
-                var standingRead = await ReadFirstStandingAsync(key, TempDbGrowthFitPersistenceMetric, TempDbGrowthFitResolvedTitle, ct, onlyReached: true);
+                /* The first sweep of this process that finds the incident open: a fire the history shows open is a standing one, and
+                   the collection it was told on counts as reported (its fire time is at or after that collection's time). */
+                var standingRead = await ReadFirstStandingAsync(key, TempDbGrowthFitPersistenceMetric, TempDbGrowthFitResolvedTitle, ct);
                 readClock.Restart();
                 if (standingRead?.NewestOpen() is { } standingFire)
                 {
@@ -715,35 +715,37 @@ public sealed partial class AlertEngine
             var lowDiskOccurrences = await ObserveOccurrencesAsync(
                 key, VolumeFreeSpaceWatermarkMetric, AlertContextBuilders.VolumeFreeSpaceIncidents(fingerprintServer, breached), now);
             readClock.Restart();
+            /* The first sweep of this process: an open fire row in the history is an alert from before the restart. */
+            AlertHistoryFire? standing = null;
+            var historyRead = true;
+            if (!_activeLowDiskAlert.TryGetValue(key, out var wasLowDisk) && !EndedBeforeThisSweep(key, VolumeFreeSpaceWatermarkMetric))
+            {
+                (historyRead, standing) = await ReadStandingFireAsync(key, VolumeFreeSpaceWatermarkMetric, EscalationSeed.VolumeFreeSpaceResolvedTitle, ct);
+                wasLowDisk = standing is not null;
+                readClock.Restart();
+            }
+
             if (breached.Count > 0)
             {
-                /* #13309: a drive without a known size sorts by GB and the volumes by percent, so either kind's worst can be the
-                   critical one, and the alert then names it. */
-                var worstVolume = breached.Find(v => !v.SizeUnknown);
-                bool Critical(VolumeFreeSpaceInfo v) => LowDiskAlertGate.IsCriticallyLow(v.FreePercent, v.FreeGb, diskCriticalPercent, diskCriticalGb);
-                var worst = breached.Find(v => (v.SizeUnknown || ReferenceEquals(v, worstVolume)) && Critical(v)) ?? breached[0]; /* :489 */
-                /* #7068: the first sweep of this process that finds the condition. An open fire row in the history means the
-                   volumes it lists were already told about: seed their levels and the tier, so they are not announced again.
-                   The cooldown stamp is seeded only when no breached volume is new to that row, so a new one is not held
-                   back. A cleared incident and a failed read leave the state empty, and the fire follows. */
-                if (!_activeLowDiskAlert.ContainsKey(key))
+                /* The list is sorted by free percent, and a volume further down can be the one under the critical GB. */
+                bool Critical(double percent, double freeGb) => LowDiskAlertGate.IsCriticallyLow(percent, freeGb, diskCriticalPercent, diskCriticalGb);
+                var worst = breached.Find(v => Critical(v.FreePercent, v.FreeGb)) ?? breached[0]; /* :489 */
+                /* #7068: the volumes that the open row lists were already told about: seed their levels and the tier, so they
+                   are not announced again. The cooldown stamp is seeded only when no breached volume is new to that row, so a
+                   new one is not held back. */
+                if (standing is not null)
                 {
-                    var standing = await ReadStandingFireAsync(key, VolumeFreeSpaceWatermarkMetric, EscalationSeed.VolumeFreeSpaceResolvedTitle, ct);
-                    readClock.Restart();
-                    if (standing is not null)
+                    var told = ToldVolumeLevels(standing, breached, fingerprintServer);
+                    if (told.Count > 0)
                     {
-                        var told = ToldVolumeLevels(standing, breached, fingerprintServer);
-                        if (told.Count > 0)
+                        _lastAlertedLowDisk[key] = told;
+                        if (told.Count == breached.Count)
                         {
-                            _lastAlertedLowDisk[key] = told;
-                            if (told.Count == breached.Count)
-                            {
-                                _lastLowDiskAlert[key] = standing.FireAtUtc;
-                            }
-
-                            /* Volume Free Space persists a tier only for a Critical fire, so a row with none was a Warning. */
-                            _lowDiskEscalation.Restore(key, AlertContextSerializer.TryReadSeverity(standing.ContextJson) ?? AlertSeverityLevel.Warning);
+                            _lastLowDiskAlert[key] = standing.FireAtUtc;
                         }
+
+                        /* Volume Free Space persists a tier only for a Critical fire, so a row with none was a Warning. */
+                        _lowDiskEscalation.Restore(key, AlertContextSerializer.TryReadSeverity(standing.ContextJson) ?? AlertSeverityLevel.Warning);
                     }
                 }
 
@@ -757,14 +759,16 @@ public sealed partial class AlertEngine
                     : new Dictionary<string, (double Percent, double FreeGb)>(StringComparer.OrdinalIgnoreCase);
                 _lastAlertedLowDisk[key] = lastLevels;
                 var newOrWorse = breached
-                    .Where(v => IsNewOrWorse(v, lastLevels.TryGetValue(v.MountPoint, out var told) ? told : null))
+                    .Where(v => lastLevels.TryGetValue(v.MountPoint, out var told)
+                        ? IsNewOrWorse(v, told) || (Critical(v.FreePercent, v.FreeGb) && !Critical(told.Percent, told.FreeGb))
+                        : IsNewOrWorse(v, null))
                     .ToList();
                 /* #5715: the tier is decided BEFORE the gate (the worst volume's, the same call that grades the fire below)
                    and is the fire's tier. A Warning incident now critically low is an escalation, and reaching Critical is
                    new information even when the free space did not drop by the worsening step, so an escalation passes the
                    worsening check and the cooldown. The alert is one per server (its cooldown and last-alerted level are
                    keyed by server and its tier comes from the worst volume), so the escalation is keyed the same way. */
-                var lowDiskTier = Critical(worst)
+                var lowDiskTier = Critical(worst.FreePercent, worst.FreeGb)
                     ? AlertSeverityLevel.Critical
                     : AlertSeverityLevel.Warning;
                 var escalation = _lowDiskEscalation.IsEscalation(key, lowDiskTier);
@@ -822,13 +826,15 @@ public sealed partial class AlertEngine
                     readClock.Restart();
                 }
             }
-            else if (!_activeLowDiskAlert.ContainsKey(key))
+            else if (!wasLowDisk)
             {
-                /* #7068: this process saw the volumes clear before it ever saw them breached, so an open fire row left in the
-                   history (nothing wrote its resolution while the service was down) is not this condition's. */
-                _activeLowDiskAlert[key] = false;
+                /* After a failed history read an alert from before the restart can still be open: the next check reads again. */
+                if (historyRead)
+                {
+                    _activeLowDiskAlert[key] = false;
+                }
             }
-            else if (_activeLowDiskAlert.TryGetValue(key, out var wasLowDisk) && wasLowDisk) /* :538 */
+            else                                                                    /* :538 */
             {
                 _activeLowDiskAlert[key] = false;
                 _lowDiskEscalation.Close(key);                                      /* #5715 */
@@ -836,7 +842,10 @@ public sealed partial class AlertEngine
                 readClock.Restart();
                 _lastAlertedLowDisk.TryRemove(key, out var toldVolumes);     /* :541 */
                 /* #13309: a told volume that the newest readings lack did not recover, as far as anyone knows. */
-                var unread = (toldVolumes?.Keys ?? Enumerable.Empty<string>())
+                var toldMounts = standing is null
+                    ? toldVolumes?.Keys ?? Enumerable.Empty<string>()
+                    : AlertContextBuilders.ReadHeadingVolumes(AlertContextSerializer.ReadDetailHeadings(standing.ContextJson));
+                var unread = toldMounts
                     .Where(Unread).Order(StringComparer.OrdinalIgnoreCase).ToList();
                 await ClearAsync(new AlertResolution(
                     key, serverName, "Volume Free Space",
@@ -861,6 +870,12 @@ public sealed partial class AlertEngine
         return conditionPresent;
     }
 
+    /// <summary>Whether the incident of the newest fire row is known to be over: its clear went out after the start, where the
+    /// history read does not look, or it is still owed because the server is silenced.</summary>
+    private bool EndedBeforeThisSweep(string key, string metric) =>
+        _clearedSinceStart.ContainsKey((key, metric, null))
+        || (_owedClears.TryGetValue(key, out var owed) && owed.Any(o => o.MetricName == metric));
+
     /// <summary>Whether a breached volume was not told about, or got worse since. A level with no percent on either side is
     /// compared in GB, as when a drive gets its first database file while the alert is open (#13309).</summary>
     private static bool IsNewOrWorse(VolumeFreeSpaceInfo volume, (double Percent, double FreeGb)? told) =>
@@ -868,23 +883,21 @@ public sealed partial class AlertEngine
             ? LowDiskAlertGate.ShouldAlertOnFreeGb(volume.FreeGb, told?.FreeGb)
             : LowDiskAlertGate.ShouldAlert(volume.FreePercent, told?.Percent);
 
-    /// <summary>The levels an open fire row told each volume at: <see cref="ToldLevels"/>, and the free GB for a drive without a
-    /// known size, whose heading is rounded to a tenth of a GB.</summary>
+    /// <summary>The levels an open fire row told each volume at: <see cref="ToldLevels"/>, and the free GB its card
+    /// shows. That is rounded to a tenth, so a level within that rounding is the current one, as is one the card does not show.</summary>
     private static Dictionary<string, (double Percent, double FreeGb)> ToldVolumeLevels(
         AlertHistoryFire fire, List<VolumeFreeSpaceInfo> breached, string fingerprintServer)
     {
         var percents = ToldLevels(fire, breached, v => v.MountPoint, v => v.FreePercent,
             v => AlertContextBuilders.VolumeFreeSpaceIncidents(fingerprintServer, new[] { v }), StringComparer.OrdinalIgnoreCase);
-        var headings = AlertContextSerializer.ReadDetailHeadings(fire.ContextJson);
+        var details = AlertContextSerializer.ReadDetails(fire.ContextJson);
         var levels = new Dictionary<string, (double Percent, double FreeGb)>(StringComparer.OrdinalIgnoreCase);
         foreach (var volume in breached)
         {
             if (percents.TryGetValue(volume.MountPoint, out var percent))
             {
-                levels[volume.MountPoint] = (percent,
-                    AlertContextBuilders.TryReadHeadingFreeGb(headings, volume.MountPoint, out var shown) && Math.Abs(shown - volume.FreeGb) > 0.05
-                        ? shown
-                        : volume.FreeGb);
+                var useShown = AlertContextBuilders.TryReadFreeGb(details, volume.MountPoint, out var shown) && Math.Abs(shown - volume.FreeGb) > 0.05;
+                levels[volume.MountPoint] = (percent, useShown ? shown : volume.FreeGb);
             }
         }
 
@@ -1015,7 +1028,7 @@ public sealed partial class AlertEngine
                    the databases an open fire row lists, and the cooldown stamp when none is new to it. */
                 if (!_activePvsAlert.ContainsKey(key))
                 {
-                    var standing = await ReadStandingFireAsync(key, "Version Store (PVS)", EscalationSeed.PvsResolvedTitle, ct);
+                    var (_, standing) = await ReadStandingFireAsync(key, "Version Store (PVS)", EscalationSeed.PvsResolvedTitle, ct);
                     readClock.Restart();
                     if (standing is not null)
                     {

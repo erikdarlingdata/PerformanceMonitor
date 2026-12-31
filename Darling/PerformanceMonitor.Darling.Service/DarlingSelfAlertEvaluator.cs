@@ -122,10 +122,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, DateTime> _lastCollectionStoppedAlert = new();
     private readonly ConcurrentDictionary<string, bool> _activeCaptureDown = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastCaptureDownAlert = new();
-    /* #7068: servers whose first Capture Down verdict of this process was taken (seeded from history or seen clear). */
-    private readonly ConcurrentDictionary<string, bool> _captureDownSeedDone = new();
-    /* #6912: the captures named by the last pass that found any down, so a recovery can say which came back. */
-    private readonly ConcurrentDictionary<string, string> _lastCaptureDownList = new();
+    /* #6912: the captures the standing alert is about, so it ends when those are settled and says which came back. */
+    private readonly ConcurrentDictionary<string, StandingCaptureDown> _standingCaptureDown = new();
     private readonly ConcurrentDictionary<string, bool> _activeAgentDown = new();
     /* #6875: the Identity Capacity alert's standing state. The value names the alerted databases not yet read as fine (#14256). */
     private readonly ConcurrentDictionary<string, IReadOnlySet<string>> _activeIdentityCapacity = new();
@@ -416,6 +414,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
        rule list. */
     private readonly ConcurrentDictionary<string, bool> _activeCustomRuleHealth = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastCustomRuleHealthAlert = new();
+
+    /// <summary>True while the standing alert was sent before the start: the rule that caused it is not known, so only a report that
+    /// judged every rule ends it.</summary>
+    private volatile bool _customRuleHealthFromHistory;
 
     /// <summary>#5493: the ids of the unhealthy rules the last check saw while the alert stood, so a rule that joins
     /// the set is a new entry. A replaced snapshot, never changed in place; cleared when every rule is healthy.</summary>

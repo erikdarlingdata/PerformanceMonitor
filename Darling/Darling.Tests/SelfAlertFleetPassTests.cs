@@ -171,11 +171,8 @@ public sealed class SelfAlertFleetPassTests
             () => clock,
             NullLogger.Instance);
         const int serverId = 424242;
-        worker.SelfAlertServerOverride = async (server, ct) =>
-        {
-            var stopped = evaluator.JudgeCollectionStopped(serverId, lastSuccess, 10, 9, out var reason);
-            await evaluator.ApplyCollectionStoppedAsync(serverId, server.Config.DisplayName, stopped, reason, ct);
-        };
+        worker.SelfAlertServerOverride = (server, ct) =>
+            evaluator.JudgeAndApplyCollectionStoppedAsync(serverId, server.Config.DisplayName, lastSuccess, 10, 9, ct);
         var servers = new[] { MakeServer("example-sql-01", connected: true) };
 
         /* The window has not passed after the start: silent. Then it has, and the guard has held the whole time. */

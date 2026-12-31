@@ -434,6 +434,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         new Dictionary<string, string[]>(StringComparer.Ordinal)
         {
             ["Collection Stopped"] = new[] { "Collection Resumed", "Server Restored" },
+            [ServerUnreachableMetric] = new[] { "Server Restored" },
+            [CaptureDownMetric] = PerformanceMonitor.Darling.Storage.AlertClosingTitles.CaptureDown,
             [AgentDownMetric] = new[] { "Agent Restarted" },
             [AgentAlertSetupMetric] = new[] { "Agent Alert Gaps Cleared" },
             [BackupOverdueMetric] = new[] { BackupOverdueMetric + " Cleared" },

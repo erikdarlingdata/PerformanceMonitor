@@ -1168,15 +1168,14 @@ public sealed partial class DarlingWorker
                overwritten by a set that never loaded them. The pairs half never skips a pass, so it has no cap. The watermark half
                does skip, so its third failed read in a row seeds it empty (SeedLoadCap) and the pass carries on, and a state table that
                stays unreadable cannot hold deadlock pages back for good. */
-            var watermarkSeeded = _pgDeadlockWatermarkSeeded.ContainsKey(key);
-            if (!watermarkSeeded || !_pgDeadlockPairsSeeded.ContainsKey(key))
+            var watermarkSeeded = _pgDeadlockAlert.IsWatermarkSeeded(key);
+            if (!watermarkSeeded || !_pgDeadlockAlert.ArePairsSeeded(key))
             {
                 var seeded = await SeedPgDeadlockStateAsync(
-                    stateStore, key, metricName,
-                    _pgDeadlockUnannouncedNew.GetOrAdd(key, _ => new HashSet<string>(StringComparer.Ordinal)),
+                    stateStore, key, metricName, _pgDeadlockAlert.UnannouncedNew(key),
                     waiting =>
                     {
-                        var restored = _pgDeadlockRestoredForGate.GetOrAdd(key, _ => new HashSet<string>(StringComparer.Ordinal));
+                        var restored = _pgDeadlockAlert.RestoredForGate(key);
                         lock (restored)
                         {
                             restored.UnionWith(waiting);
@@ -1185,18 +1184,10 @@ public sealed partial class DarlingWorker
                     loadWatermark: !watermarkSeeded,
                     seedWatermarkEmptyAfterFailure: ex => _seedLoadCap.RecordFailedLoad(
                         _logger, nameof(PgAlertStateStore), key, "deadlock count watermark", ex,
-                        "PostgreSQL deadlock watermark seed", readClock.ElapsedMilliseconds));
+                        "PostgreSQL deadlock watermark seed", readClock.ElapsedMilliseconds),
+                    loadWithWatermark: () => _pgDeadlockAlert.LoadClearWaitingAsync(stateStore, key));
                 readClock.Restart();
-                _pgDeadlockWatermarkSeeded.TryAdd(key, true);
-                if (seeded.PairsRead)
-                {
-                    _pgDeadlockPairsSeeded.TryAdd(key, true);
-                }
-
-                if (seeded.Watermark.HasValue)
-                {
-                    _lastAlertedPgDeadlockCount[key] = seeded.Watermark.Value;
-                }
+                _pgDeadlockAlert.Seed(key, seeded, DateTime.UtcNow);
             }
 
             var now = DateTime.UtcNow;
@@ -1208,11 +1199,6 @@ public sealed partial class DarlingWorker
             var rows = await DarlingPgDeadlockReader.GetDeadlocksAsync(
                 _postgres, runtime.ServerId, windowStart, now, limit: PgDeadlockReadLimit, cancellationToken);
             readClock.Restart();
-            var count = rows.Count;
-
-            var cooldown = TimeSpan.FromMinutes(Math.Max(1, _alertCooldownMinutes));
-            var watermark = _lastAlertedPgDeadlockCount.TryGetValue(key, out var wm) ? wm : 0;
-            var cooldownElapsed = !LastFiredStamp.TryGet(_lastPgDeadlockAlert, key, now, out var last) || now - last >= cooldown;
 
             /* #3444: read ONCE, then handed to the gate and the delivered message alike, so the two cannot
                quote different numbers when a store reload swaps config.Alerts mid-evaluation. The rate tiers
@@ -1228,163 +1214,10 @@ public sealed partial class DarlingWorker
                failure pages (a gate that cannot read its counts must not silence the alert). */
             var patterns = await CountPgDeadlockPatternsAsync(key, runtime.ServerId, rows, now, cancellationToken);
             readClock.Restart();
-            var pageWorthy = PgDeadlockPagesNow(count, patterns.NewKeys.Count, patterns.StoreOk);
-
-            /* #7295: a restored pair whose page never went out is paged by running the gate from 0, because the watermark in
-               memory or in the saved row may already sit at this count. That is true only of a pair this count kept. A restored
-               pair that left the hour is dropped, no page is owed for it, and lowering the watermark for it would page the hour's
-               reports again, those a page already carried, once the cooldown ran out. The watermark stays where the seed found it. */
-            if (patterns.RestoredPairKept)
-            {
-                watermark = 0;
-            }
-
-            /* A hold does not use the page cooldown (it never stamps it), so it is decided with the cooldown open: every
-               new report of a known pair writes its own held row, even right after a page. */
-            var decision = RollingCountAlertGate.Evaluate(
-                count, threshold, watermark, cooldownElapsed || !pageWorthy, suppressed: false);
-            _lastAlertedPgDeadlockCount[key] = decision.Watermark;
-            if (decision.Watermark != watermark)
-            {
-                /* On-change only (#1145's own contract) — persist AFTER the in-memory update so a
-                   store failure never desyncs the two; the in-memory watermark still gates this
-                   process even if the write is lost, same posture as every other watermark save
-                   in this codebase. */
-                await stateStore.SaveEdgeTriggerWatermarkAsync(key, metricName, decision.Watermark);
-                readClock.Restart();
-            }
-
-            var wasActive = _activePgDeadlockAlert.TryGetValue(key, out var activeBefore) && activeBefore;
-            _activePgDeadlockAlert[key] = decision.Active || wasActive;
-            if (decision.Active)
-            {
-                RememberPgReading(_newestPgDeadlockReading, key, rows.Max(r => (DateTime?)r.OccurredAtUtc));
-            }
-
-            if (decision.Fire)
-            {
-                if (pageWorthy)
-                {
-                    _lastPgDeadlockAlert[key] = now;
-                }
-
-                var mute = JudgeMute(new AlertMuteContext
-                {
-                    ServerName = snapshot.ServerName,
-                    ServerId = snapshot.ServerId,
-                    MetricName = metricName,
-                    /* #12626: one event per report, so a rule naming a statement covers all of them or none. */
-                    Events = rows.Select(r => new AlertMuteEvent(Queries: new[] { r.VictimStatement })).ToList(),
-                });
-
-                var deadlockDetail = BuildPgDeadlockDetailText(rows, patterns);
-                var heldDeadlock = pageWorthy
-                    ? null
-                    : new AlertHold(
-                        $"known deadlock pair, {count} {(count == 1 ? "report" : "reports")} in the last hour "
-                        + $"(pages at {PgDeadlockPageReports} reports or a new pair): "
-                        + PgDeadlockPairText(rows.Count > 0 ? patterns.KeyOf(rows[0]) : null));
-
-                /* #3653 (A8e, the PostgreSQL host): GRADE the fire the gate already decided on, exactly as
-                   #3660 graded the SQL Server twin — the same AlertEngine.GradeDeadlockFire, on the same
-                   count over the same window, against the same store-tunable pair. Until now this arm passed
-                   Severity: null, so every PostgreSQL Deadlocks Detected row rendered red by NAME (#3635's
-                   replay arm): one deadlock and a storm wore one colour. The count IS the hourly rate here
-                   (the window is AlertEngine.RollingCountWindowHours, one hour, the same constant the
-                   grader divides by), so Critical lands at deadlock_critical_per_hour (shipped 20/hr —
-                   #3368's measured tier, inside the empty interval of 14,448 production server-hours) and
-                   Warning everywhere else; the band's Healthy maps to Warning too, because the count knob
-                   above already decided this fire was asked for and a delivered alert is never rendered as
-                   nothing. The tiers are DarlingAlertSettings.DeadlockRateThresholds — the V120 knobs the
-                   PostgreSQL fleet card bands this same server on since #3638 — not the shipped Default, so
-                   an operator who moved the card's Critical tier sees the alert row move with it.
-
-                   The instrument is the alert's own, deliberately: the deduped pg_deadlocks report count
-                   the message quotes, not the pg_stat_database.deadlocks difference the card bands on.
-                   Grading a row on a number it does not display would be a second card/alert
-                   disagreement in place of the one this ends, and the counter is not in hand here — it is
-                   the fleet reader's own read (FleetPgDeadlockSql), so reusing it would cost one more
-                   alert-path store read per PostgreSQL server per sweep for a number the row cannot show.
-                   The two instruments differ when the log capture misses what the server counted, in
-                   which case the row is graded on the smaller, honest number. One stated edge: the read
-                   above caps at 50 distinct reports, so the count — and therefore the grade — saturates
-                   there; a Critical tier raised past 50/hr is unreachable on this host (the shipped 20 is
-                   well under it, and the message quotes the same capped count, so grade and text agree).
-
-                   The tier rides the outcome only, like every graded fire in this file (the Tier-0 trio and
-                   Poison Wait pass finding.Severity the same way): this host's one deliverer folds it into
-                   the persisted context (#2090) before the row is written, which is what #3635's grids and
-                   get_alert_history read. The SQL engine sets both because it serves two SKUs' deliverers;
-                   this host serves one. */
-                var delivery = await _alertDeliverer.DeliverAndReportAsync(
-                    new AlertOutcome(
-                        key,
-                        snapshot.ServerName,
-                        metricName,
-                        count.ToString(CultureInfo.InvariantCulture),
-                        threshold.ToString(CultureInfo.InvariantCulture),
-                        Context: AlertSampleAge.Stamp(
-                            new AlertContext
-                            {
-                                Incidents = rows.Select(BuildPgDeadlockIncident).ToList(),
-                            },
-                            "deadlock", AlertSampleAge.Newest(rows.Select(r => r.OccurredAtUtc)), now),
-                        DetailText: deadlockDetail,
-                        NumericCurrentValue: count,
-                        NumericThresholdValue: threshold,
-                        Muted: mute.Muted,
-                        Severity: AlertEngine.GradeDeadlockFire(count, rateTiers),
-                        ShortMessage: $"{count} {(count == 1 ? "deadlock" : "deadlocks")} in the last hour",
-                        /* A mute rule's digest action (#7083) holds the row the same as a known pair does. */
-                        Hold: mute.Hold ?? heldDeadlock),
-                    cancellationToken);
-                readClock.Restart();
-
-                if (!pageWorthy)
-                {
-                    /* A held row is not a page: no cooldown stamp, no failed-send backoff, no unannounced-pair reset. */
-                    return;
-                }
-
-                /* #4795: the cooldown stamp above and the count watermark (moved to this count by the gate,
-                   and saved, before the send) were both written ahead of delivery. A send that reached no
-                   channel gets the stamp back-dated, and the watermark goes back to the value it had before
-                   this fire, in memory and in the saved row: the retry sweep then sees the count above the
-                   watermark and fires again at the same count, instead of waiting for the count to rise.
-                   The SQL Server twin does the same (#4752). */
-                if (!FailedSendBackoff.EveryChannelFailed(delivery))
-                {
-                    /* The pairs this page carried are announced; a failed send keeps them for the retry sweep. */
-                    _pgDeadlockUnannouncedNew.TryRemove(key, out _);
-                    /* #7295: the saved row is cleared only once the stored pairs have been read into memory. While the seed read is
-                       still failing, a fresh pair can page, and clearing then would delete a restart's saved pair that the retry has
-                       not yet loaded, so its page would be lost. The replace hook holds back the same way. */
-                    if (_pgDeadlockPairsSeeded.ContainsKey(key))
-                    {
-                        await stateStore.ClearUnannouncedPairsAsync(key);
-                    }
-
-                    readClock.Restart();
-                }
-
-                if (AfterPgFire(metricName, _lastPgDeadlockAlert, key, now, cooldown, delivery))
-                {
-                    var unannouncedWatermark = PgUnannouncedWatermark(watermark, count);
-                    _lastAlertedPgDeadlockCount[key] = unannouncedWatermark;
-                    if (unannouncedWatermark != decision.Watermark)
-                    {
-                        await stateStore.SaveEdgeTriggerWatermarkAsync(key, metricName, unannouncedWatermark);
-                        readClock.Restart();
-                    }
-                }
-            }
-            else if (!decision.Active && wasActive)
-            {
-                await ResolvePgWhenRecheckedAsync(
-                    _activePgDeadlockAlert, _newestPgDeadlockReading, snapshot, runtime.ServerId, metricName,
-                    OpenEngineAlerts.DeadlocksClearedTitle, $"{snapshot.ServerName}: No deadlocks in the last hour",
-                    PgDeadlocksCollector.Instance.Name, AlertEngine.RollingCountWindowHours * 60, now, cancellationToken);
-            }
+            await _pgDeadlockAlert.ApplyAsync(
+                snapshot, runtime.ServerId, rows, patterns, threshold, rateTiers,
+                TimeSpan.FromMinutes(Math.Max(1, _alertCooldownMinutes)), now, stateStore, stateStore.ClearUnannouncedPairsAsync,
+                readClock.Restart, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -1442,15 +1275,15 @@ public sealed partial class DarlingWorker
         CancellationToken cancellationToken) =>
         CountPgDeadlockPatternsAsync(
             new DeadlockSignatureStore(_postgres!, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds),
-            _pgDeadlockCounted.GetOrAdd(serverKey, _ => new Dictionary<string, DateTime>(StringComparer.Ordinal)),
-            _pgDeadlockUnannouncedNew.GetOrAdd(serverKey, _ => new HashSet<string>(StringComparer.Ordinal)),
+            _pgDeadlockAlert.Counted(serverKey),
+            _pgDeadlockAlert.UnannouncedNew(serverKey),
             fresh => _deadlockRollup?.NoteNewSignatures(serverKey, fresh),
             _logger, serverKey, serverId, rows, now,
-            (waiting, _) => _pgDeadlockPairsSeeded.ContainsKey(serverKey)
+            (waiting, _) => _pgDeadlockAlert.ArePairsSeeded(serverKey)
                 ? new PgAlertStateStore(_postgres!, _logger).ReplaceUnannouncedPairsAsync(serverKey, waiting)
                 : Task.CompletedTask,
             cancellationToken,
-            _pgDeadlockRestoredForGate.GetOrAdd(serverKey, _ => new HashSet<string>(StringComparer.Ordinal)));
+            _pgDeadlockAlert.RestoredForGate(serverKey));
 
     /// <summary>
     /// The counting with its state handed in so it runs against a real store. New pairs also go to
@@ -1482,7 +1315,7 @@ public sealed partial class DarlingWorker
     internal static async Task<PgDeadlockSeed> SeedPgDeadlockStateAsync(
         PgAlertStateStore stateStore, string serverKey, string metricName, HashSet<string> unannounced,
         Action<IReadOnlyCollection<string>>? noteNewForAgentGate, bool loadWatermark = true,
-        Func<Exception, bool>? seedWatermarkEmptyAfterFailure = null)
+        Func<Exception, bool>? seedWatermarkEmptyAfterFailure = null, Func<Task>? loadWithWatermark = null)
     {
         int? watermark = null;
         if (loadWatermark)
@@ -1490,6 +1323,10 @@ public sealed partial class DarlingWorker
             try
             {
                 watermark = await stateStore.LoadEdgeTriggerWatermarkAsync(serverKey, metricName);
+                if (loadWithWatermark is not null)
+                {
+                    await loadWithWatermark();
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException && seedWatermarkEmptyAfterFailure is not null)
             {
@@ -1749,28 +1586,6 @@ public sealed partial class DarlingWorker
     /// </summary>
     internal const AlertSeverityLevel PgBlockingFireSeverity = AlertSeverityLevel.Warning;
 
-    /// <summary>The PostgreSQL blocking alert's three saved rows, loaded together so they share one failed-read count. Returns the
-    /// count watermark and keeps the two covered-wait marks.</summary>
-    private async Task<int?> LoadPgBlockingSeedAsync(PgAlertStateStore stateStore, string key, string metricName, Stopwatch readClock)
-    {
-        var count = await stateStore.LoadEdgeTriggerWatermarkAsync(key, metricName);
-        readClock.Restart();
-        var longWait = await stateStore.LoadEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingLongWaitMetric);
-        if (longWait.HasValue)
-        {
-            _pagedPgBlockingLongWait[key] = longWait.Value;
-        }
-
-        readClock.Restart();
-        var countWait = await stateStore.LoadEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingCountWaitMetric);
-        if (countWait.HasValue)
-        {
-            _pagedPgBlockingCountWait[key] = countWait.Value;
-        }
-
-        return count;
-    }
-
     /// <summary>
     /// Rolling 1-hour Postgres Blocking alert (#2711). Counts DISTINCT root blockers, deduped before the LIMIT so one
     /// persistent blocker cannot crowd out another (#2714). Fires at <see cref="PgBlockingFireSeverity"/> (#3653, #3444).
@@ -1790,7 +1605,6 @@ public sealed partial class DarlingWorker
             return;
         }
 
-        const string metricName = OpenEngineAlerts.BlockingDetectedMetric;
         var key = snapshot.ServerKey;
         var stateStore = new PgAlertStateStore(_postgres, _logger);
 
@@ -1802,16 +1616,13 @@ public sealed partial class DarlingWorker
                pages nothing from a watermark of 0 that a page may already have been carried past, and the next pass loads again. The third
                failed read in a row seeds an empty watermark instead (SeedLoadCap), so a state table that stays unreadable cannot
                hold this alert back for good. */
-            if (!_pgBlockingWatermarkSeeded.ContainsKey(key))
+            if (!_pgBlockingAlert.IsSeeded(key))
             {
                 var seeded = await _seedLoadCap.LoadOrSeedEmptyAsync(
-                    () => LoadPgBlockingSeedAsync(stateStore, key, metricName, readClock),
+                    () => _pgBlockingAlert.LoadSeedAsync(stateStore, key, readClock.Restart),
                     _logger, nameof(PgAlertStateStore), key, "blocking count watermark", "PostgreSQL blocking watermark seed");
                 readClock.Restart();
-                if (_pgBlockingWatermarkSeeded.TryAdd(key, true) && seeded.HasValue)
-                {
-                    _lastAlertedPgBlockingCount[key] = seeded.Value;
-                }
+                _pgBlockingAlert.Seed(key, seeded, DateTime.UtcNow);
             }
 
             var now = DateTime.UtcNow;
@@ -1827,13 +1638,6 @@ public sealed partial class DarlingWorker
                 _postgres, runtime.ServerId, windowStart, now, limit: 100, cancellationToken);
             readClock.Restart();
 
-            var worstPerRoot = WorstPgBlockingChainPerRoot(rows);
-            var count = worstPerRoot.Count;
-
-            var cooldown = TimeSpan.FromMinutes(Math.Max(1, _alertCooldownMinutes));
-            var watermark = _lastAlertedPgBlockingCount.TryGetValue(key, out var wm) ? wm : 0;
-            var cooldownElapsed = !LastFiredStamp.TryGet(_lastPgBlockingAlert, key, now, out var last) || now - last >= cooldown;
-
             /* #3444: read ONCE, for the reason EvaluatePgDeadlocksAsync gives at the same spot. */
             var threshold = _thresholdOverrides.ResolveWire(
                 DarlingThresholdKeys.PgBlockingCount, snapshot.ServerKey, null, alertSettings.PgBlockingCountThreshold);
@@ -1842,141 +1646,9 @@ public sealed partial class DarlingWorker
                the wait bar is the shared blockingWaitSecondsThreshold (and its per-server override). */
             var waitBarSeconds = _thresholdOverrides.ResolveWire(
                 "blocking.wait_threshold_seconds", snapshot.ServerKey, null, alertSettings.BlockingWaitSecondsThreshold);
-            var worstWaitMs = worstPerRoot.Count == 0 ? 0 : worstPerRoot.Max(r => r.WorstVictimWaitMs);
-            var wasActiveBefore = _activePgBlockingAlert.TryGetValue(key, out var activeNow) && activeNow;
-            var longWaitMark = _pagedPgBlockingLongWait.TryGetValue(key, out var paged) ? paged : 0;
-            var countWaitMark = _pagedPgBlockingCountWait.TryGetValue(key, out var pagedCount) ? pagedCount : 0;
-            /* #12630: a root's wait is new only when it started after the newest one of its kind that a page covered. */
-            int NewestWaitStamp(long floorMs) => worstPerRoot.Where(r => r.WorstVictimWaitMs >= floorMs)
-                .Select(r => BlockingPageRule.LongWaitStamp(r.CapturedAt.AddMilliseconds(-r.WorstVictimWaitMs)))
-                .DefaultIfEmpty(0).Max();
-            var decision = BlockingPageRule.Evaluate(
-                count, threshold, worstWaitMs, waitBarSeconds, watermark, cooldownElapsed, suppressed: false, wasActiveBefore,
-                waitBarSeconds > 0 ? NewestWaitStamp(waitBarSeconds * 1000L) : 0, longWaitMark,
-                NewestWaitStamp(BlockingPageRule.CountArmWorstWaitFloorMs), countWaitMark);
-            _lastAlertedPgBlockingCount[key] = decision.Watermark;
-            if (decision.Watermark != watermark)
-            {
-                await stateStore.SaveEdgeTriggerWatermarkAsync(key, metricName, decision.Watermark);
-                readClock.Restart();
-            }
-
-            _pagedPgBlockingLongWait[key] = decision.LongWaitMark;
-            if (decision.LongWaitMark != longWaitMark)
-            {
-                await stateStore.SaveEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingLongWaitMetric, decision.LongWaitMark);
-                readClock.Restart();
-            }
-
-            _pagedPgBlockingCountWait[key] = decision.CountWaitMark;
-            if (decision.CountWaitMark != countWaitMark)
-            {
-                await stateStore.SaveEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingCountWaitMetric, decision.CountWaitMark);
-                readClock.Restart();
-            }
-
-            var wasActive = wasActiveBefore;
-            _activePgBlockingAlert[key] = decision.Active || wasActive;
-            if (decision.Active)
-            {
-                RememberPgReading(_newestPgBlockingReading, key, worstPerRoot.Max(r => (DateTime?)r.CapturedAt));
-            }
-
-            if (decision.Fire)
-            {
-                _lastPgBlockingAlert[key] = now;
-
-                var mute = JudgeMute(new AlertMuteContext
-                {
-                    ServerName = snapshot.ServerName,
-                    ServerId = snapshot.ServerId,
-                    MetricName = metricName,
-                    Events = worstPerRoot.Select(r => new AlertMuteEvent(
-                        r.Databases.Length > 0 ? string.Join(", ", r.Databases) : null,
-                        new[] { r.RootQuery, r.WorstVictimQuery })).ToList(), /* #12626 */
-                });
-
-                /* #3653 (A8e, the PostgreSQL host): an explicit tier in place of Severity: null, so the row
-                   carries what it fired at (through the deliverer's #2090 fold, as the deadlock arm above
-                   explains) rather than leaving #3635's by-name replay arm to imply it. Warning, and only
-                   Warning — PgBlockingFireSeverity's doc says which bars were considered and why none
-                   qualifies as a Critical tier tonight. */
-                var pgBlockingContext = AlertSampleAge.Stamp(
-                    BuildPgBlockingContext(worstPerRoot),
-                    "blocking capture", AlertSampleAge.Newest(worstPerRoot.Select(r => r.CapturedAt)), now);
-                var delivery = await _alertDeliverer.DeliverAndReportAsync(
-                    new AlertOutcome(
-                        key,
-                        snapshot.ServerName,
-                        metricName,
-                        count.ToString(CultureInfo.InvariantCulture),
-                        threshold.ToString(CultureInfo.InvariantCulture),
-                        Context: pgBlockingContext,
-                        DetailText: AlertContextBuilders.ContextToDetailText(pgBlockingContext),
-                        NumericCurrentValue: count,
-                        NumericThresholdValue: threshold,
-                        Muted: mute.Muted, Hold: mute.Hold,
-                        Severity: PgBlockingFireSeverity,
-                        ShortMessage: $"{count} blocking {(count == 1 ? "session" : "sessions")}"),
-                    cancellationToken);
-                readClock.Restart();
-
-                /* #4795: the deadlock arm explains it — the stamp is back-dated and the count watermark put
-                   back to its pre-fire value (in memory and saved) when no channel delivered, so the retry
-                   sweep fires again at the same count. */
-                if (AfterPgFire(metricName, _lastPgBlockingAlert, key, now, cooldown, delivery))
-                {
-                    var unannouncedWatermark = PgUnannouncedWatermark(watermark, count);
-                    _lastAlertedPgBlockingCount[key] = unannouncedWatermark;
-                    if (unannouncedWatermark != decision.Watermark)
-                    {
-                        await stateStore.SaveEdgeTriggerWatermarkAsync(key, metricName, unannouncedWatermark);
-                        readClock.Restart();
-                    }
-
-                    _pagedPgBlockingLongWait[key] = longWaitMark;
-                    if (decision.LongWaitMark != longWaitMark)
-                    {
-                        await stateStore.SaveEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingLongWaitMetric, longWaitMark);
-                        readClock.Restart();
-                    }
-
-                    _pagedPgBlockingCountWait[key] = countWaitMark;
-                    if (decision.CountWaitMark != countWaitMark)
-                    {
-                        await stateStore.SaveEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingCountWaitMetric, countWaitMark);
-                        readClock.Restart();
-                    }
-                }
-            }
-            else if (!decision.Active && wasActive)
-            {
-                await ResolvePgWhenRecheckedAsync(
-                    _activePgBlockingAlert, _newestPgBlockingReading, snapshot, runtime.ServerId, metricName,
-                    OpenEngineAlerts.BlockingClearedTitle, BlockingPageRule.ClearedMessage(snapshot.ServerName, threshold, waitBarSeconds),
-                    PgBlockingCollector.Instance.Name, AlertEngine.RollingCountWindowHours * 60, now, cancellationToken);
-                readClock.Restart();
-            }
-            else if (BlockingPageRule.IsHeldBack(count, threshold, worstWaitMs, waitBarSeconds, wasActive, suppressed: false))
-            {
-                /* #7083 part 2: the count reached the bar and nothing pages. One held row for the digest per cooldown, and only when the window holds a
-                   capture newer than the last held row's (one burst is one row), on its own stamp (never _lastPgBlockingAlert), with no escalation tier, so a real page right after goes out at once. A mute rule
-                   still wins: a muted server gets no digest line. */
-                var holdMute = JudgeMute(new AlertMuteContext
-                {
-                    ServerName = snapshot.ServerName,
-                    ServerId = snapshot.ServerId,
-                    MetricName = metricName,
-                });
-                if (!holdMute.Muted
-                    && BlockingPageRule.TryHold(_lastPgBlockingHold, _lastPgBlockingHoldObservation, key, now, cooldown,
-                        worstPerRoot.Max(r => r.CapturedAt), count, threshold, worstWaitMs, waitBarSeconds, wasActive, suppressed: false))
-                {
-                    await _alertDeliverer.DeliverAndReportAsync(
-                        PgBlockingHoldOutcome(key, snapshot.ServerName, worstPerRoot, threshold, now), cancellationToken);
-                    readClock.Restart();
-                }
-            }
+            await _pgBlockingAlert.ApplyAsync(
+                snapshot, runtime.ServerId, WorstPgBlockingChainPerRoot(rows), threshold, waitBarSeconds,
+                TimeSpan.FromMinutes(Math.Max(1, _alertCooldownMinutes)), now, stateStore, readClock.Restart, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -2028,7 +1700,7 @@ public sealed partial class DarlingWorker
     private const int PgLongRunningQueryRecencyMinutes = ServerHealthThresholds.CollectionStoppedMinutesDefault;
 
     /// <summary>Keeps the time of the newest reading an open PostgreSQL alert counted. It never moves back (#13785).</summary>
-    private static void RememberPgReading(ConcurrentDictionary<string, DateTime> newestReading, string key, DateTime? readingUtc)
+    internal static void RememberPgReading(ConcurrentDictionary<string, DateTime> newestReading, string key, DateTime? readingUtc)
     {
         if (readingUtc is { } reading)
         {
@@ -2810,73 +2482,6 @@ public sealed partial class DarlingWorker
         }
     }
 
-    /// <summary>#12274: what one standing-alert family's read came back with: whether it answered, the capture time it was judged on, and the findings it produced.</summary>
-    internal sealed record PgStandingRead(PostgresReadStatus Status, DateTime? NewestSampleUtc, IReadOnlyList<PostgresAlertEvaluator.Finding> Findings)
-    {
-        /// <summary>#12875: why this server no longer raises the family's alerts. Set, it closes every standing subject and resets the gate.</summary>
-        public string? ReleasedBecause { get; init; }
-    }
-
-    /// <summary>
-    /// #12274: the subjects whose standing alert a read clears. Only an answered read clears: a read with no sample (the collector stored nothing inside the freshness window)
-    /// freezes every standing alert where it stands, because silence is not health (#3653). An answered read clears each standing subject that has no finding now.
-    /// </summary>
-    internal static List<string> PgStandingToClear(
-        IEnumerable<string> standingSubjects, PostgresReadStatus status, IReadOnlyCollection<string> firingSubjects) =>
-        status != PostgresReadStatus.Ok
-            ? new List<string>()
-            : standingSubjects.Where(subject => !firingSubjects.Contains(subject)).ToList();
-
-    /// <summary>
-    /// #12287: runs the persistence gate over one answered read of a standing-alert family and returns the subjects whose
-    /// incident is open after it. A breaching subject advances toward <paramref name="breachSamples"/>, a non-breaching one
-    /// toward <paramref name="clearSamples"/>, and an open subject stays open through the clear streak. The streak moves
-    /// once per collection. A subject with no streak and no open incident is dropped.
-    /// </summary>
-    internal static HashSet<string> PgGateObserve(
-        ConcurrentDictionary<string, (PersistenceState State, DateTime? LastSampleUtc)> gateState, string prefix, DateTime? sampleUtc,
-        IReadOnlySet<string> breachingSubjects, int breachSamples, int clearSamples, Func<string, DateTime?>? sampleOf = null)
-    {
-        var subjects = new HashSet<string>(breachingSubjects, StringComparer.Ordinal);
-        foreach (var key in gateState.Keys)
-        {
-            if (key.StartsWith(prefix, StringComparison.Ordinal))
-            {
-                subjects.Add(key[prefix.Length..]);
-            }
-        }
-
-        var open = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var subject in subjects)
-        {
-            var key = prefix + subject;
-            var (state, last) = gateState.TryGetValue(key, out var prior) ? prior : (PersistenceState.Initial, (DateTime?)null);
-            /* #12844: a subject read from an older run than the family's newest advances on its own run's time. */
-            var at = sampleOf?.Invoke(subject) ?? sampleUtc;
-            if (at is null || last != at)
-            {
-                state = AlertPersistenceGate.Evaluate(state, breachingSubjects.Contains(subject), breachSamples, clearSamples).State;
-                last = at ?? last;
-            }
-
-            if (state.Firing)
-            {
-                open.Add(subject);
-            }
-
-            if (state.Firing || state.ConsecutiveBreaches > 0)
-            {
-                gateState[key] = (state, last);
-            }
-            else
-            {
-                gateState.TryRemove(key, out _);
-            }
-        }
-
-        return open;
-    }
-
     /// <summary>
     /// #12274: the connection saturation, idle in transaction, replication lag and low storage alerts, each read as <c>{Status, NewestSampleUtc, values}</c> and judged by
     /// <see cref="PostgresAlertEvaluator"/>. Their own pass beside the Tier 0 group, because they are standing alerts with a cleared notice, which that group does not send.
@@ -2996,8 +2601,8 @@ public sealed partial class DarlingWorker
         else
         {
             const string removed = "this server has no Patroni address now";
-            await ReleasePgStandingFamilyAsync(snapshot, PostgresAlertEvaluator.PatroniNoLeaderMetric, PostgresAlertEvaluator.PatroniNoLeaderClearedTitle, removed);
-            await ReleasePgStandingFamilyAsync(snapshot, PostgresAlertEvaluator.PatroniMemberDownMetric, PostgresAlertEvaluator.PatroniMemberDownClearedTitle, removed);
+            await _pgStandingAlerts.ReleaseAsync(snapshot, PostgresAlertEvaluator.PatroniNoLeaderMetric, PostgresAlertEvaluator.PatroniNoLeaderClearedTitle, removed);
+            await _pgStandingAlerts.ReleaseAsync(snapshot, PostgresAlertEvaluator.PatroniMemberDownMetric, PostgresAlertEvaluator.PatroniMemberDownClearedTitle, removed);
         }
 
         /* #12844: only a server with PgBouncer addresses is read. */
@@ -3021,6 +2626,12 @@ public sealed partial class DarlingWorker
                 cancellationToken,
                 (PostgresAlertEvaluator.PgBouncerBreachSamples, PostgresAlertEvaluator.PgBouncerClearSamples),
                 subject => pools?.SampleOf(subject));
+        }
+        else
+        {
+            await _pgStandingAlerts.ReleaseAsync(
+                snapshot, PostgresAlertEvaluator.PgBouncerWaitingMetric, PostgresAlertEvaluator.PgBouncerWaitingClearedTitle,
+                "this server has no PgBouncer address now");
         }
 
         /* #12274: the Low Disk switch turns the PostgreSQL storage alert off with the SQL Server one, and a standing alert stays where it stands, as High CPU does. The bars are the shared
@@ -3051,29 +2662,9 @@ public sealed partial class DarlingWorker
         }
     }
 
-    /// <summary>#12875: closes a family this server no longer raises: its gate is reset and each standing subject gets its cleared notice.</summary>
-    private async Task ReleasePgStandingFamilyAsync(AlertServerSnapshot snapshot, string metricName, string clearedTitle, string because)
-    {
-        var prefix = string.Create(CultureInfo.InvariantCulture, $"{snapshot.ServerKey}|{metricName}|");
-        foreach (var key in _pgStandingGate.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)))
-        {
-            _pgStandingGate.TryRemove(key, out _);
-        }
-
-        foreach (var key in _pgStandingSubjects.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)))
-        {
-            _pgStandingSubjects.TryRemove(key, out _);
-            await NotifyPgResolutionAsync(
-                snapshot.ServerKey, snapshot.ServerName, metricName, clearedTitle, $"{snapshot.ServerName}: {key[prefix.Length..]} is closed here, {because}",
-                key[prefix.Length..]);
-        }
-    }
-
     /// <summary>
-    /// #12274: one standing-alert family. An answered read fires each finding (a cooldown per subject and severity) and
-    /// sends a cleared notice for each standing subject the read omits. A read with no sample does neither
-    /// (<see cref="PgStandingToClear"/>). The standing set is in memory, so a condition that cleared during a restart
-    /// sends no notice.
+    /// #12274: reads one standing-alert family and hands the answer to <see cref="PgStandingAlerts.ApplyAsync"/>. A failed
+    /// read is logged and counted, and neither fires nor clears.
     /// </summary>
     private async Task EvaluatePgStandingFamilyAsync(
         ServerRuntime runtime, AlertServerSnapshot snapshot, string metricName, string clearedTitle, string alertReadName,
@@ -3085,98 +2676,8 @@ public sealed partial class DarlingWorker
         {
             var result = await read();
             readClock.Restart();
-            if (result.ReleasedBecause is { } because)
-            {
-                await ReleasePgStandingFamilyAsync(snapshot, metricName, clearedTitle, because);
-                readClock.Restart();
-                return;
-            }
-
-            if (result.Status != PostgresReadStatus.Ok)
-            {
-                return;
-            }
-
-            var now = DateTime.UtcNow;
-            var cooldown = TimeSpan.FromMinutes(Math.Max(1, _alertCooldownMinutes));
-            var prefix = string.Create(CultureInfo.InvariantCulture, $"{snapshot.ServerKey}|{metricName}|");
-
-            var firing = result.Findings.Select(f => f.Subject).ToHashSet(StringComparer.Ordinal);
-            IReadOnlyList<PostgresAlertEvaluator.Finding> findings = result.Findings;
-            if (gate is { } persistence)
-            {
-                /* #12287: a presence-shaped condition pages at K consecutive collections and closes after the clear count, so one breaching sample pages nothing and one dip clears nothing. */
-                var gateOpen = PgGateObserve(
-                    _pgStandingGate, string.Create(CultureInfo.InvariantCulture, $"{snapshot.ServerKey}|{metricName}|"), result.NewestSampleUtc,
-                    firing, persistence.BreachSamples, persistence.ClearSamples, sampleOf);
-                findings = result.Findings.Where(f => gateOpen.Contains(f.Subject)).ToList();
-                firing = gateOpen;
-            }
-
-            var standing = _pgStandingSubjects.Keys
-                .Where(k => k.StartsWith(prefix, StringComparison.Ordinal))
-                .Select(k => k[prefix.Length..])
-                .ToList();
-            foreach (var subject in PgStandingToClear(standing, result.Status, firing))
-            {
-                _pgStandingSubjects.TryRemove(prefix + subject, out _);
-                await NotifyPgResolutionAsync(snapshot.ServerKey, snapshot.ServerName, metricName, clearedTitle, clearedMessage(subject),
-                    subject);
-                readClock.Restart();
-            }
-
-            foreach (var finding in findings)
-            {
-                _pgStandingSubjects[prefix + finding.Subject] = true;
-
-                var cooldownKey = string.Create(CultureInfo.InvariantCulture, $"{prefix}{finding.Subject}|{finding.Severity}");
-                if (LastFiredStamp.TryGet(_lastPgStandingAlert, cooldownKey, now, out var last) && now - last < cooldown)
-                {
-                    continue;
-                }
-
-                _lastPgStandingAlert[cooldownKey] = now;
-
-                var mute = JudgeMute(new AlertMuteContext
-                {
-                    ServerName = snapshot.ServerName,
-                    ServerId = snapshot.ServerId,
-                    MetricName = finding.MetricName,
-                    DatabaseName = metricName == PostgresAlertEvaluator.IdleInTransactionMetric ? finding.Subject : null,
-                });
-
-                var delivery = await _alertDeliverer!.DeliverAndReportAsync(
-                    new AlertOutcome(
-                        snapshot.ServerKey,
-                        snapshot.ServerName,
-                        finding.MetricName,
-                        finding.CurrentValue,
-                        finding.ThresholdValue,
-                        Context: AlertSampleAge.Stamp(
-                            new AlertContext
-                            {
-                                Incidents = new List<AlertIncident>
-                                {
-                                    BuildPgSubjectIncident(snapshot.FingerprintServerName, finding.MetricName, finding.Subject, finding.Subject),
-                                },
-                            },
-                            "collection", sampleOf?.Invoke(finding.Subject) ?? result.NewestSampleUtc, now),
-                        DetailText: null,
-                        finding.NumericCurrentValue,
-                        finding.NumericThresholdValue,
-                        Muted: mute.Muted,
-                        Severity: finding.Severity,
-                        ShortMessage: finding.ShortMessage,
-                        Hold: mute.Hold)
-                    {
-                        Subject = finding.Subject,
-                    },
-                    cancellationToken);
-                readClock.Restart();
-
-                /* #4795: a send that reached no channel gets its cooldown stamp back-dated, so the next sweep that still sees the condition fires it again. */
-                AfterPgFire(finding.MetricName, _lastPgStandingAlert, cooldownKey, now, cooldown, delivery);
-            }
+            await _pgStandingAlerts.ApplyAsync(
+                snapshot, metricName, clearedTitle, clearedMessage, result, _alertCooldownMinutes, readClock.Restart, cancellationToken, gate, sampleOf);
         }
         catch (OperationCanceledException)
         {
