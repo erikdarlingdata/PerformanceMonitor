@@ -157,6 +157,9 @@ public class ServerManager
     /// </summary>
     public CredentialService CredentialService => _credentialService;
 
+    /// <summary>The mute rules that follow a server when an edit gives it a new id. Null where no mute service runs.</summary>
+    public PerformanceMonitor.Notifications.MuteRuleService? MuteRules { get; set; }
+
     /// <summary>
     /// Full path to this manager's servers.json. Used by <see cref="ProfileManager"/> to colocate
     /// profiles.json in the same (shared) config directory.

@@ -15,6 +15,8 @@ using System.Threading.Tasks;
 using Lite.Tests;
 using ModelContextProtocol.Server;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Notifications;
+using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
@@ -115,6 +117,66 @@ public sealed class McpServerAdminToolsTests : IDisposable
         Assert.True(moved["status"]!.GetValue<string>() == "updated", moved.ToJsonString());
         Assert.Contains("no history and no tags", moved["note"]!.GetValue<string>(), StringComparison.Ordinal);
         Assert.Equal(2, changes);
+    }
+
+    private static int StoreId(ServerConnection server) =>
+        RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+
+    private static bool Muted(MuteRuleService service, int serverId) =>
+        service.IsAlertMuted(new AlertMuteContext { ServerId = serverId, ServerName = "Billing", MetricName = "High CPU" });
+
+    /// <summary>A host edit gives the server a new id, and its mute rules follow unless another listed server still has the old one.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Edit_OfTheHost_MovesTheMuteRules_UnlessAnotherServerHasTheOldId(bool shared)
+    {
+        var manager = shared
+            ? SeededRaw(
+                new ServerConnection { Id = "a", ServerName = "sql02", DisplayName = "Billing", EncryptMode = "Mandatory" },
+                new ServerConnection { Id = "b", ServerName = "sql02", DisplayName = "Twin", EncryptMode = "Mandatory" })
+            : Seeded();
+        using var duck = new DuckDbInitializer(Path.Combine(_root, "lite.duckdb"));
+        await duck.InitializeFromTemplateAsync();
+        var service = new MuteRuleService(new DuckDbMuteRuleStore(duck), new AppLoggerAdapter<MuteRuleService>());
+        manager.MuteRules = service;
+        var oldId = StoreId(Reread("Billing"));
+        Assert.True(await service.AddRuleAsync(new MuteRule { ServerId = oldId, ServerName = "Billing" }));
+
+        var answer = await Edit(manager, "Billing", "{\"host\":\"sql09\"}", new Probe());
+
+        Assert.True(Status(answer) == "updated", answer);
+        var newId = StoreId(Reread("Billing"));
+        Assert.NotEqual(oldId, newId);
+        Assert.Equal((!shared, shared), (Muted(service, newId), Muted(service, oldId)));
+        await service.LoadAsync();
+        Assert.Equal((!shared, shared), (Muted(service, newId), Muted(service, oldId)));
+    }
+
+    [Fact]
+    public async Task Edit_OfTheHost_SaysSo_WhenTheStoreRefusesTheMuteRuleMove_AndTheServerStaysSaved()
+    {
+        var manager = Seeded();
+        using var duck = new DuckDbInitializer(Path.Combine(_root, "lite.duckdb"));
+        await duck.InitializeFromTemplateAsync();
+        var service = new MuteRuleService(new DuckDbMuteRuleStore(duck), new AppLoggerAdapter<MuteRuleService>());
+        manager.MuteRules = service;
+        var oldId = StoreId(Reread("Billing"));
+        Assert.True(await service.AddRuleAsync(new MuteRule { ServerId = oldId }));
+        using (var connection = duck.CreateConnection())
+        {
+            await connection.OpenAsync();
+            using var drop = connection.CreateCommand();
+            drop.CommandText = "DROP TABLE config_mute_rules";
+            await drop.ExecuteNonQueryAsync();
+        }
+
+        var answer = Parse(await Edit(manager, "Billing", "{\"host\":\"sql09\"}", new Probe()));
+
+        Assert.Equal("updated", answer["status"]!.GetValue<string>());
+        Assert.Equal("sql09", Reread("Billing").ServerName);
+        Assert.Contains("mute rules", answer["note"]!.GetValue<string>(), StringComparison.OrdinalIgnoreCase);
+        Assert.True(Muted(service, oldId));
     }
 
     /// <summary>An edit made elsewhere while the call reads the credential or tests the connection is kept, and the call says so.</summary>
