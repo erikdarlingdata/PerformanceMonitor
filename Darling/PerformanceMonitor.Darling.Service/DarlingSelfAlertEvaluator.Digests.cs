@@ -153,9 +153,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
         try
         {
             var open = new List<(string Key, AlertHistoryFire Fire)>();
-            foreach (var key in await _historyStore.GetOpenAlertKeysAsync(CostKeyPrefix, CostRegressionMetric, titles, _serviceStartUtc))
+            var keys = await _historyStore.GetOpenAlertKeysAsync(CostKeyPrefix, CostRegressionMetric, titles, _serviceStartUtc);
+            readClock.Restart();
+            foreach (var key in keys)
             {
                 var rows = await _historyStore.GetKeyedStandingAsync(key, CostRegressionMetric, titles, null, _serviceStartUtc);
+                readClock.Restart();
                 if (rows.OpenFor(_ => true, null) is { } fire)
                 {
                     open.Add((key, fire));
