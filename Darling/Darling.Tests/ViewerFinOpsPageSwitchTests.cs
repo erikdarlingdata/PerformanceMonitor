@@ -112,6 +112,8 @@ public sealed class ViewerFinOpsPageSwitchTests
             Assert.Equal(Rest, count.Text);
             store.Failing = null;
 
+            /* A load's reads run together. With one of them held, no statement of the older load arrives late at the newer load's gate. */
+            store.Holding = ViewerDataService.ServerInventorySql;
             var olderGate = store.Hold();
             var older = LoadInventory(tab);
             await Within(olderGate.Reached);
@@ -163,6 +165,8 @@ public sealed class ViewerFinOpsPageSwitchTests
             await Within(LoadInventory(tab)); // replaces the box's own load
             ShowInventoryRows(tab, removedIncluded: true);
 
+            /* A load's reads run together. With one of them held, no statement of the older load arrives late at the newer load's gate. */
+            store.Holding = ViewerDataService.ServerInventorySql;
             var olderGate = store.Hold();
             var older = LoadInventory(tab);
             await Within(olderGate.Reached);
