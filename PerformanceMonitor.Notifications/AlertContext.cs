@@ -618,6 +618,23 @@ public static class AlertContextSerializer
         }
     }
 
+    /// <summary>The databases whose files a stored file growth fire names. Empty when the row holds no file list.</summary>
+    public static List<string> ReadFileGrowthDatabases(string? contextJson)
+    {
+        if (string.IsNullOrWhiteSpace(contextJson))
+            return [];
+
+        try
+        {
+            return JsonSerializer.Deserialize<AlertContextDto>(contextJson)?.FileGrowthFiles?
+                .Select(f => f.Database).Distinct(StringComparer.Ordinal).ToList() ?? [];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
     /// <summary>
     /// The exact JSON fragment <see cref="Serialize"/> produces for this dedup key's <c>"DedupKey":"..."</c> property. It
     /// round-trips through

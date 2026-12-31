@@ -1159,6 +1159,23 @@ public sealed partial class AlertEngine
                 AlertContextBuilders.FileGrowthIncidents(fingerprintServer, breached), now);
             readClock.Restart();
 
+            /* #7068: the first sizes this process reads decide about the incident the history shows open. A read
+               without rows decides nothing. */
+            var standing = files.Count == 0
+                ? null
+                : await ReadFirstStandingAsync(key, FileGrowthWatermarkMetric, FileGrowthResolvedTitle, ct);
+            readClock.Restart();
+            if (HistoryIsOfAnEndedIncident(key, FileGrowthWatermarkMetric))
+            {
+                standing = null;
+            }
+
+            if (standing?.NewestOpen() is { } openFire)
+            {
+                _activeFileGrowthAlert[key] = true;
+                _breachedFileGrowthDatabases[key] = AlertContextSerializer.ReadFileGrowthDatabases(openFire.ContextJson);
+            }
+
             if (breached.Count > 0)
             {
                 var worst = breached[0];
@@ -1178,9 +1195,7 @@ public sealed partial class AlertEngine
                 /* #7068: a fire left open in the history from before this process is the same incident: the files it names
                    count as already reported at its time, and its time is the cooldown stamp, so only a rise observed after it
                    (or a file it does not name) is news. */
-                var standingRead = await ReadFirstStandingAsync(key, FileGrowthWatermarkMetric, "Database File Growth Resolved", ct);
-                readClock.Restart();
-                if (standingRead is { } standing)
+                if (standing is not null)
                 {
                     /* Each file is judged by the newest open row that names it, not by the newest row alone: two files standing
                        on one server were written by different rows. The resolution ends the whole alert (it names no file). */
@@ -1294,7 +1309,7 @@ public sealed partial class AlertEngine
                     readClock.Restart();
                 }
             }
-            else if (NoteObservationClear(key, FileGrowthWatermarkMetric) && _activeFileGrowthAlert.TryGetValue(key, out var wasGrowing) && wasGrowing)
+            else if (_activeFileGrowthAlert.TryGetValue(key, out var wasGrowing) && wasGrowing)
             {
                 _activeFileGrowthAlert[key] = false;
                 /* #3636: the recovery drops the server's observation memory with it, deliberately — a file
@@ -1308,7 +1323,7 @@ public sealed partial class AlertEngine
                 var unread = FileGrowthWindow.UnreadReason(breachedDatabases, files, fileGrowthLookback);
                 await ClearAsync(new AlertResolution(
                     key, serverName, "Database File Growth",
-                    "Database File Growth Resolved",
+                    FileGrowthResolvedTitle,
                     $"{serverName}: {unread ?? "no file is growing past the threshold or filling its volume"}",
                     NotRechecked: unread is not null), suppressed, now, ct);
             }
