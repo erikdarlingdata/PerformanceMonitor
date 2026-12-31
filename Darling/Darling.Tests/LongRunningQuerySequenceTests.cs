@@ -32,6 +32,9 @@ public sealed class LongRunningQuerySequenceTests
         public string SendResult => Muted ? "muted" : Failing ? "failed" : "told";
     }
 
+    /// <summary>The stores write an alert's row after the clear of the same check.</summary>
+    private static DateTime RowTime(DateTime check) => check.AddMilliseconds(1);
+
     private sealed class Model(TimeSpan cooldown)
     {
         private bool _open, _told, _openInHistory, _openAtStart, _historyRead = true, _endedBeforeStart;
@@ -127,7 +130,7 @@ public sealed class LongRunningQuerySequenceTests
                 return "failed";
             }
 
-            (_failures, _lastFire, _nextSend, _openInHistory) = (0, w.Now, w.Now + cooldown, true);
+            (_failures, _lastFire, _nextSend, _openInHistory) = (0, RowTime(w.Now), w.Now + cooldown, true);
             _told |= w.SendResult == "told";
             return w.SendResult;
         }
@@ -257,7 +260,7 @@ public sealed class LongRunningQuerySequenceTests
                 got.Add(o.Muted ? "muted" : w.Failing ? "failed" : "told");
                 if (got[^1] != "failed")
                 {
-                    fires.Add((w.Now, o.Muted));
+                    fires.Add((RowTime(w.Now), o.Muted));
                 }
             }
 
