@@ -978,7 +978,7 @@ public sealed class ConnectionFaultDispositionTests
         await RunOneAsync(worker, server, () => throw new InvalidOperationException("the read failed", aws));
 
         Assert.Contains("ERROR detail", log.Joined, StringComparison.Ordinal);
-        Assert.Contains(code, log.JoinedWithExceptions + log.Joined, StringComparison.Ordinal);
+        Assert.Contains(keepsTheException ? "TOKEN-TEXT" : code, log.Joined, StringComparison.Ordinal);
         Assert.Equal(keepsTheException, log.JoinedWithExceptions.Contains("TOKEN-TEXT", StringComparison.Ordinal));
     }
 
