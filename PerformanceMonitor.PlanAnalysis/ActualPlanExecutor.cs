@@ -58,14 +58,7 @@ public static class ActualPlanExecutor
         string connectionString, string databaseName, string fullScript, bool isAzureSqlDb, int timeoutSeconds,
         CancellationToken cancellationToken)
     {
-        /* Override database in connection string */
-        var builder = new SqlConnectionStringBuilder(connectionString);
-        if (!string.IsNullOrEmpty(databaseName) && !isAzureSqlDb)
-        {
-            builder.InitialCatalog = databaseName;
-        }
-
-        await using var connection = new SqlConnection(builder.ConnectionString);
+        await using var connection = new SqlConnection(ConnectionStringFor(connectionString, databaseName, isAzureSqlDb));
         await connection.OpenAsync(cancellationToken);
 
         using var command = new SqlCommand(fullScript, connection);
@@ -79,6 +72,19 @@ public static class ActualPlanExecutor
 
         using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await CapturePlanXmlAsync(new SqlActualPlanReader(reader), cancellationToken);
+    }
+
+    /// <summary>The connection string for a run in <paramref name="databaseName"/>. A blank name keeps the connection's own
+    /// database.</summary>
+    internal static string ConnectionStringFor(string connectionString, string? databaseName, bool isAzureSqlDb)
+    {
+        var builder = new SqlConnectionStringBuilder(connectionString);
+        if (!string.IsNullOrWhiteSpace(databaseName) && !isAzureSqlDb)
+        {
+            builder.InitialCatalog = databaseName;
+        }
+
+        return builder.ConnectionString;
     }
 
     /// <summary>The executor with the server run replaced by <paramref name="run"/>; everything before the run (the

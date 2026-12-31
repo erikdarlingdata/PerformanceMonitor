@@ -12,6 +12,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Data.SqlClient;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -936,6 +937,16 @@ public sealed class ActualPlanCaptureLoopTests
             Assert.Same(failure, Assert.IsType<OperationCanceledException>(thrown).InnerException);
         else
             Assert.Same(failure, thrown);
+    }
+
+    [Theory]
+    [InlineData("Orders", "Orders")]
+    [InlineData("", "master")]
+    [InlineData(null, "master")]
+    public void TheRunConnectsToTheNamedDatabase_AndABlankNameKeepsTheConnectionsOwn(string? databaseName, string expected)
+    {
+        var connectionString = ActualPlanExecutor.ConnectionStringFor("Server=unused;Database=master", databaseName, isAzureSqlDb: true);
+        Assert.Equal(expected, new SqlConnectionStringBuilder(connectionString).InitialCatalog);
     }
 
     [Fact]

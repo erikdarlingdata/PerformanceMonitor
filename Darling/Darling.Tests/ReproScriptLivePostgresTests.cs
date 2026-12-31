@@ -164,6 +164,70 @@ public sealed class ReproScriptLivePostgresTests
         }
     }
 
+    [Fact]
+    public async Task AReusedQueryId_NeverPairsTheNewTextWithThePlanOfTheEarlierStatement()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live repro-script test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await RegisterServerAsync(connection, ct);
+
+            /* Both ids got a new statement at Anchor. 5151 has a plan on each side, 5152 only on the earlier one. */
+            foreach (var (queryId, planId, hours, plan) in new (long, long, int, string?)[]
+                { (5151, 1, -1, PlanXml("old")), (5151, 2, 1, PlanXml("new")), (5152, 3, -1, PlanXml("old")), (5152, 4, 1, null) })
+            {
+                await ExecAsync(connection, ct,
+                    "INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, last_execution_time, query_plan_text) " +
+                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $2, NULLIF($8, ''))",
+                    CollectionIdGenerator.Next(), Anchor.AddHours(hours), ServerId, ServerName, Db, queryId, planId, plan ?? "");
+            }
+
+            foreach (var queryId in new[] { 5151L, 5152L })
+            {
+                await ExecAsync(connection, ct,
+                    "INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, last_seen, first_compiled) VALUES ($1, $2, $3, $4, $5, $5)",
+                    ServerId, Db, queryId, "SELECT 'new-statement';", Anchor);
+            }
+
+            /* No plan_id, and the only stored plan is of the earlier statement. */
+            await AssertScriptAsync(5152, null, planFound: false);
+            await AssertScriptAsync(5151, null, planFound: true);
+            await AssertScriptAsync(5151, 2, planFound: true);
+
+            var refused = await DarlingMcpPlanTools.GetQueryReproScript(postgres, "query_store", ServerName, Db, query_id: 5151, plan_id: 1, cancellationToken: ct);
+            await AssertUnavailableAsync(refused);
+            using (var doc = JsonDocument.Parse(refused))
+                Assert.False(doc.RootElement.TryGetProperty("script", out _));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+
+        async Task AssertScriptAsync(long queryId, long? planId, bool planFound)
+        {
+            var root = Parse(await DarlingMcpPlanTools.GetQueryReproScript(postgres, "query_store", ServerName, Db, query_id: queryId, plan_id: planId, cancellationToken: ct), out var doc);
+            using (doc)
+            {
+                Assert.Equal(planFound, root.GetProperty("plan_found").GetBoolean());
+                Assert.Contains("SELECT 'new-statement';", root.GetProperty("script").GetString(), StringComparison.Ordinal);
+            }
+        }
+    }
+
     private static Task AssertUnavailableAsync(string json)
     {
         using var doc = JsonDocument.Parse(json);
