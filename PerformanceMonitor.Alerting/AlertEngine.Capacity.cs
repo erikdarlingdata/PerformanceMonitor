@@ -109,9 +109,9 @@ public sealed partial class AlertEngine
                 key, LongRunningQueryWatermarkMetric, AlertContextBuilders.LongRunningQueryIncidents(fingerprintServer, longRunning), now);
             readClock.Restart();
             /* The first check of this process: an open fire row in the history is an alert from before the restart. */
+            var historyRead = true;
             if (!_openLongRunningQueryAlert.TryGetValue(key, out var openedAt))
             {
-                var historyRead = true;
                 AlertHistoryFire? standingFire = null;
                 if (!EndedBeforeThisSweep(key, "Long-Running Query"))
                 {
@@ -134,7 +134,12 @@ public sealed partial class AlertEngine
 
             if (longRunning.Count > 0)
             {
-                _openLongRunningQueryAlert[key] = openedAt ?? now;                  /* :350 */
+                /* A silenced server sends nothing, so after a failed history read the next check still has to read what was sent. */
+                if (historyRead || !suppressed)
+                {
+                    _openLongRunningQueryAlert[key] = openedAt ?? now;              /* :350 */
+                }
+
                 if (!suppressed && CooldownElapsed(_lastLongRunningQueryAlert, key, now, alertCooldown)) /* :351 */
                 {
                     var worst = longRunning[0];                                     /* :353 */

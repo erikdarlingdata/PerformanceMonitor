@@ -54,8 +54,8 @@ public sealed class LongRunningQuerySequenceTests
             var over = found.Exists(f => f.Minutes > w.Limit && f.At >= w.Now.AddMinutes(-10));
             if (!_historyRead)
             {
-                /* When the history cannot be read, a query over the limit is announced again. */
-                if (w.HistoryFails && !_endedBeforeStart && !over)
+                /* When the history cannot be read, a query over the limit is announced again, but not on a silenced server. */
+                if (w.HistoryFails && !_endedBeforeStart && (!over || w.Suppressed))
                 {
                     return null;
                 }
@@ -373,6 +373,8 @@ public sealed class LongRunningQuerySequenceTests
     [InlineData("longA:45 pass:12 restart pass:20")]
     /* The first history read after the restart fails. */
     [InlineData("longA:45 pass:12 historyfails restart historyfails quiet")]
+    /* The first history read after the restart fails while the server is silenced and the query still runs. */
+    [InlineData("longA:45 historyfails suppress restart longA:45 suppress historyfails longA:45")]
     /* The query still runs after the restart, inside the cooldown. */
     [InlineData("longA:45 restart longA:45 quiet")]
     public async Task AnAlertFromBeforeTheRestart_AgreesWithTheRules(string steps)
