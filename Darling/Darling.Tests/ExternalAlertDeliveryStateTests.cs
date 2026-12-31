@@ -61,6 +61,7 @@ public sealed class ExternalAlertDeliveryStateTests
         Assert.True(AlertMetricClassifier.IsStateOnly(metric));
         Assert.Equal(AlertMetricClassifier.StateOnlyDisplay, AlertMetricClassifier.FormatHistoryValue(metric, 0));
         Assert.Equal("91.50", AlertMetricClassifier.FormatHistoryValue(metric, 91.5));
+        Assert.Equal("0.0004", AlertMetricClassifier.FormatHistoryValue(metric, 0.0004));
         Assert.False(AlertMetricClassifier.IsStateOnly("High CPU"));
         Assert.False(AlertMetricClassifier.IsStateOnly("Externally Hosted"));
     }

@@ -201,7 +201,7 @@ public sealed class QueryStoreIntervalWideGateTests
         Assert.True(QueryStoreIntervalWide.IsYoungFloor(end, end - QueryStoreIntervalWide.YoungFloorSpan));
         Assert.False(QueryStoreIntervalWide.IsYoungFloor(end, end + QueryStoreIntervalWide.YoungFloorSpan + TimeSpan.FromMinutes(1)));
         Assert.False(QueryStoreIntervalWide.IsYoungFloor(end, end - QueryStoreIntervalWide.YoungFloorSpan - TimeSpan.FromMinutes(1)));
-        Assert.Equal(TimeSpan.FromHours(51) + TimeSpan.FromMinutes(10), QueryStoreIntervalWide.YoungFloorSpan);
+        Assert.Equal(TimeSpan.FromHours(51) + TimeSpan.FromMinutes(15), QueryStoreIntervalWide.YoungFloorSpan);
     }
 
     [Fact]
@@ -288,18 +288,23 @@ public sealed class QueryStoreIntervalWideGateTests
     [InlineData(5, 0, true)]
     [InlineData(60, 60, true)]
     [InlineData(61, 5, false)]
-    [InlineData(5, 61, false)]
+    [InlineData(5, 61, true)]
+    [InlineData(60, 65, true)]
     [InlineData(0, 5, false)]
-    public void CadenceAllowsBelowFloor_SixtyMinutesIsTheLimit(int? cadence, int gapMinutes, bool expected) =>
+    public void CadenceAllowsBelowFloor_SixtyMinutesSet_AndSixtyFiveObserved(int? cadence, int gapMinutes, bool expected) =>
         Assert.Equal(expected, QueryStoreIntervalWide.CadenceAllowsBelowFloor(cadence, TimeSpan.FromMinutes(gapMinutes == 0 ? 5 : gapMinutes)));
+
+    [Fact]
+    public void CadenceAllowsBelowFloor_AGapOverSixtyFiveMinutes_IsRefused() =>
+        Assert.False(QueryStoreIntervalWide.CadenceAllowsBelowFloor(60, new TimeSpan(1, 5, 1)));
 
     [Fact]
     public void CadenceAllowsBelowFloor_UnknownGap_IsRefused() =>
         Assert.False(QueryStoreIntervalWide.CadenceAllowsBelowFloor(5, null));
 
     [Fact]
-    public void PurgeEdgeMargin_IsOneDayThreeHoursTenMinutes() =>
-        Assert.Equal(TimeSpan.FromHours(27) + TimeSpan.FromMinutes(10), QueryStoreIntervalWide.PurgeEdgeMargin);
+    public void PurgeEdgeMargin_IsOneDayThreeHoursFifteenMinutes() =>
+        Assert.Equal(TimeSpan.FromHours(27) + TimeSpan.FromMinutes(15), QueryStoreIntervalWide.PurgeEdgeMargin);
 
     [Fact]
     public void ExactBelowFloorStart_NoFloorOrFloorAtOrBelowWindowStart_IsNull()

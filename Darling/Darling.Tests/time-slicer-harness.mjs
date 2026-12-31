@@ -27,7 +27,12 @@ class FakeNode {
   }
   get parentNode() { return this.parent; }
   get isConnected() { let n = this; while (n.parent) n = n.parent; return n.offPage !== true; }
-  closest(tag) { for (let n = this; n; n = n.parent) if (n.tag === tag) return n; return null; }
+  closest(selectors) {
+    const tags = selectors.split(",").map((x) => x.trim());
+    const hit = (n) => tags.includes(n.tag) || (n.attrs.role === "button" && tags.includes('[role="button"]'));
+    for (let n = this; n; n = n.parent) if (hit(n)) return n;
+    return null;
+  }
   contains(n) { for (; n; n = n.parent) if (n === this) return true; return false; }
   get firstChild() { return this.children[0] || null; }
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
@@ -176,12 +181,15 @@ await drag(root, 250, 500);
 out.dragged = { queries: lastTop("get_top_queries_by_cpu"), procedures: lastTop("get_top_procedures_by_cpu"), expectedAsOf: new Date(START + 12 * HOUR).toISOString(), readout: readoutOf(root) };
 out.draggedTitle = titlesOf(root).find((t) => t.startsWith("Top Queries")) || "";
 
+/* The pressed state is on the row's one button, never on the row. */
+function pressedOf(tr) { return tr.attrs["aria-pressed"] === undefined ? all(tr).find((n) => n.tag === "button" && n.attrs["aria-pressed"] !== undefined)?.attrs["aria-pressed"] : "on the row"; }
+
 /* 2. A row pick overlays that query's own trend (get_query_trend) on the strip. */
 asks.length = 0;
-const row = all(root).find((n) => n.tag === "tr" && n.attrs["aria-pressed"] === "false" && /select 1/.test(n.textContent));
+const row = all(root).find((n) => n.tag === "tr" && pressedOf(n) === "false" && /select 1/.test(n.textContent));
 row.fire("click", {});
 await flush();
-out.overlay = { ask: asks.find((a) => a.name === "get_query_trend") || null, path: byClass(root, "slicer-overlay")[0].attrs.d || "", note: byClass(root, "slicer-overlay-note")[0].textContent, selected: / row-selected/.test(" " + row.className) };
+out.overlay = { ask: asks.find((a) => a.name === "get_query_trend") || null, path: byClass(root, "slicer-overlay")[0].attrs.d || "", note: byClass(root, "slicer-overlay-note")[0].textContent, selected: / row-selected/.test(" " + row.className), pressed: pressedOf(row) };
 
 /* 3. The window survives a redraw of the tab (a tab switch, the 60 s rebuild); the overlay's pick comes back with it. */
 asks.length = 0;
@@ -235,9 +243,9 @@ out.queriesDragged = {
 
 /* 9. Picking a Query Store row overlays THAT query's history (get_query_store_query_history, keyed on its query id) over the page range, only its own plan. */
 asks.length = 0;
-const qsRow = all(qroot).find((n) => n.tag === "tr" && n.attrs["aria-pressed"] === "false" && /select qs/.test(n.textContent));
-/* A click that lands on a button inside the row (the plan and History buttons) is that button's, not a pick. */
-qsRow.fire("click", { target: new FakeNode("button") });
+const qsRow = all(qroot).find((n) => n.tag === "tr" && pressedOf(n) === "false" && /select qs/.test(n.textContent));
+/* A click on a button inside the row (plan, History) or on the summary that opens the statement is that control's, not a pick. */
+for (const tag of ["button", "summary"]) qsRow.fire("click", { target: new FakeNode(tag) });
 await flush();
 const buttonPicked = asks.some((a) => a.name === "get_query_store_query_history");
 qsRow.fire("click", {});
@@ -258,7 +266,7 @@ out.lateOverlay = {};
 for (const server of ["y", "z"]) {
   modules.util.setActiveRange({ server, hours: 24, startMs: START, endMs: END, asOf: new Date(END).toISOString() });
   const lateRoot = await draw(ctxOf(), "queries", server);
-  all(lateRoot).find((n) => n.tag === "tr" && n.attrs["aria-pressed"] === "false" && /select qs/.test(n.textContent)).fire("click", {});
+  all(lateRoot).find((n) => n.tag === "tr" && pressedOf(n) === "false" && /select qs/.test(n.textContent)).fire("click", {});
   await flush();
   const lateStrip = slicerOf(lateRoot, "Query Store Duration");
   const xs = [...(byClass(lateStrip, "slicer-overlay")[0].attrs.d || "").matchAll(/[ML]([\d.]+) /g)].map((m) => Number(m[1]));
@@ -299,7 +307,7 @@ out.blockingReset = { grids: Object.fromEntries(blockingReads.map((n) => [n, las
 asks.length = 0;
 const proot = await draw(ctxOf(), "cpu", "d");
 asks.length = 0;
-const procRow = all(proot).find((n) => n.tag === "tr" && n.attrs["aria-pressed"] === "false" && /dbo\.p1/.test(n.textContent));
+const procRow = all(proot).find((n) => n.tag === "tr" && pressedOf(n) === "false" && /dbo\.p1/.test(n.textContent));
 procRow.fire("click", { target: new FakeNode("button") });
 await flush();
 const procButtonPicked = asks.some((a) => a.name === "get_procedure_duration_trend");
@@ -414,7 +422,7 @@ out.activeNote = { cut: byClass(slicerOf(kroot, "Active Queries"), "slicer-strip
 /* 20. A row's overlay is read once: narrowing (a grid redraw that puts the pick back on its row) draws it from the first read. */
 const oroot = await draw(ctxOf(), "cpu", "o");
 asks.length = 0;
-all(oroot).find((n) => n.tag === "tr" && n.attrs["aria-pressed"] === "false" && /select 1/.test(n.textContent)).fire("click", {});
+all(oroot).find((n) => n.tag === "tr" && pressedOf(n) === "false" && /select 1/.test(n.textContent)).fire("click", {});
 await flush();
 const overlayFirst = countOf("get_query_trend", "o");
 asks.length = 0;

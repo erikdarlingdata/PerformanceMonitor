@@ -338,6 +338,58 @@ public sealed class DagLinkViewerReadTests
         }
     }
 
+    /// <summary>#14354: a later successful run without rows ends a server's link in every read, whether its snapshot is recent or days old. A failed run
+    /// ends nothing, nor does a run after the time a past read asks for. A third server with a current link keeps it. Without a link there is no lag,
+    /// so such a run of either collector ends the database rows. A link can have no database row, so only its own collector ends it.</summary>
+    [Theory]
+    [InlineData("SUCCESS", "SUCCESS", false, false)]
+    [InlineData("ERROR", "ERROR", true, true)]
+    [InlineData("SUCCESS", "ERROR", false, false)]
+    [InlineData("ERROR", "SUCCESS", true, false)]
+    public async Task ALinkEndsWithALaterSuccessfulRunWithoutRows(string linkRun, string databaseRun, bool linkStays, bool databaseStays)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live distributed AG viewer read.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        const int recent = 1, old = 2, current = 3;
+        foreach (var (id, at) in new[] { (recent, now.AddMinutes(-4)), (old, now.AddDays(-2)), (current, now.AddMinutes(-5)) })
+        {
+            var server = "darling-dag-" + id;
+            await DarlingMcpTestData.RegisterServerAsync(connection, id, server, ct);
+            await InsertLinkAsync(connection, ct, at, id, server, "DAG1", "AGEAST", true, "CONNECTED");
+            await InsertDatabaseAsync(connection, ct, at, id, server, "DAG1", "AGEAST", "Orders", 12);
+            foreach (var (collector, status) in new[] { ("dag_link_states", linkRun), ("dag_link_db_states", databaseRun) })
+            {
+                /* The run before the snapshot found nothing on every server. Only the first two have one after it. */
+                await InsertRunAsync(connection, ct, at.AddMinutes(-1), id, server, collector, "SUCCESS");
+                if (id != current) await InsertRunAsync(connection, ct, at.AddMinutes(2), id, server, collector, status);
+            }
+        }
+
+        int[] Expected(bool stays) => stays ? [recent, old, current] : [current];
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        Assert.Equal(Expected(linkStays), (await viewer.GetDagLinksAsync(ct)).Select(v => v.ServerId).Order());
+
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        Assert.Equal(Expected(databaseStays), (await DarlingDagLinkReader.GetLinkDatabaseStatesAsync(postgres, null, now, ct)).Select(r => r.ServerId).Order());
+        var past = now.AddMinutes(-3);
+        Assert.Contains(await DarlingDagLinkReader.GetLinkStatesAsync(postgres, null, past, past, ct), r => r.ServerId == recent);
+        Assert.Contains(await DarlingDagLinkReader.GetLinkDatabaseStatesAsync(postgres, null, past, past, ct), r => r.ServerId == recent);
+    }
+
+    private static Task InsertRunAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct, DateTime when, int serverId, string server,
+        string collector, string status) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) VALUES ($1, $2, $3, $4, $5, 5, $6, 0)",
+            CollectionIdGenerator.Next(), serverId, server, collector, DarlingMcpTestData.Naive(when), status);
+
     private static Task InsertLinkAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct, DateTime when, int serverId, string server,
         string dag, string member, bool isLocal, string connected) =>
         DarlingMcpTestData.ExecAsync(connection, ct,

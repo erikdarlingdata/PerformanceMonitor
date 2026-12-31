@@ -126,7 +126,7 @@ public sealed class RdsInstanceMetricsIngestor
                 /* The ownership check failed for a reason of its own (a refused describe call, a throttle): its own actions are named,
                    not CloudWatch's. */
                 throw new RdsControlPlaneUnavailableException(
-                    ex.Message, RdsControlPlaneUnavailableException.IsRefusal(ex), s_endpointCheckActions, ex);
+                    RdsControlPlaneUnavailableException.TextOf(ex), RdsControlPlaneUnavailableException.IsRefusal(ex), s_endpointCheckActions, ex);
             }
         }
         catch (Exception ex) when (AwsRoleAssumeException.Find(ex) is { } assume)
@@ -206,10 +206,10 @@ public sealed class RdsInstanceMetricsIngestor
             {
                 _logger?.LogWarning(
                     "CloudWatch signals unavailable for {Server}: {Message} - signal capture is skipped for this target this cycle, every other collector is unaffected.",
-                    storageName, ex.Message);
+                    storageName, RdsControlPlaneUnavailableException.TextOf(ex));
             }
 
-            throw new RdsControlPlaneUnavailableException(ex.Message, refused, RdsCloudWatchReader.RequiredActions, ex);
+            throw new RdsControlPlaneUnavailableException(RdsControlPlaneUnavailableException.TextOf(ex), refused, RdsCloudWatchReader.RequiredActions, ex);
         }
 
         stored ??= await store.TimeAsync(() => GetNewestStoredAsync(_postgres, into, serverId, cancellationToken));

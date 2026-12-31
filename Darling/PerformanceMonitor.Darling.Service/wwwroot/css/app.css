@@ -706,7 +706,17 @@ table.data td.clamp { max-width: 28rem; }
 /* #7533: a name column (Database, File, Path, Job, Instance) is one line with a cap that follows the window, 16% of it between 12rem and 26rem, and an ellipsis; the cell's title and Copy cell carry the whole name.
    A 118 character database name took 673px and pushed every number off screen. A name under about 28 characters at 1280 looks as before. */
 table.data td.name-cell { max-width: clamp(12rem, 16vw, 26rem); }
-table.data td.name-cell > .clamp-text { max-width: 100%; }
+table.data td.name-cell > .clamp-text, table.data td.name-cell > .row-pick > .clamp-text { max-width: 100%; }
+/* A pickable row's one button (util.js makeRowPickable) looks like the cell's own text, and its focus ring is drawn around the row. */
+.row-pick {
+  display: inline-block; max-width: 100%; margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit;
+  letter-spacing: inherit; text-align: inherit; white-space: inherit; overflow-wrap: inherit; font-variant-numeric: inherit;
+  vertical-align: top; cursor: pointer; user-select: text;
+}
+.row-pick-alone { margin-right: 0.5rem; color: var(--accent); }
+.row-pick-alone::before { content: "Show"; }
+table.data tr:has(> td > .row-pick:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.row-pick:focus-visible { outline: none; }
 .clamp-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* #7533 review: a path cell cuts the start, not the end, so the file name stays on screen. rtl moves the ellipsis to the left; the <bdi> inside keeps the path's own left-to-right order; text-align keeps a short path against the left edge. */
 .clamp-text.path-text { direction: rtl; text-align: left; }
@@ -1900,7 +1910,6 @@ table.data td.rec-savings { min-width: 8rem; }
 }
 /* A grid row picked to overlay its timeline on the slicer. */
 table.data tr.row-selected td { background: rgba(255, 213, 79, 0.12); }
-table.data tr[aria-pressed]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* Front door (#6840): the store picker, the sidebar's store headers and the fleet page's store sections. */
 .store-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-top: 0.5rem; }

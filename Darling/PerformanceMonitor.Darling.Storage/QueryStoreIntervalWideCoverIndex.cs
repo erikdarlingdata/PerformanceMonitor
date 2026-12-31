@@ -30,7 +30,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <para>A leaf closes once past <see cref="EarlyCloseReach"/>
 /// (<see cref="IsClosed(QueryStoreIntervalPartitions.PartitionInfo, DateTime, TimeSpan)"/>):
 /// the longest interval (a day if unknown, then <see cref="UpsertReach"/>), plus those two, plus
-/// <see cref="QueryStoreIntervalWide.MaxBelowFloorCadence"/> for clock skew. It keeps its own copy of the trust tests in
+/// <see cref="QueryStoreIntervalWide.MaxBelowFloorGap"/> for clock skew. It keeps its own copy of the trust tests in
 /// <see cref="QueryStoreIntervalWide.ResolveEdgeMarginAsync"/> to answer for the whole store in one statement.</para>
 ///
 /// <para>Also vacuumed (<see cref="VacuumAsync"/>): insert autovacuum lags, so pages are not all-visible and an

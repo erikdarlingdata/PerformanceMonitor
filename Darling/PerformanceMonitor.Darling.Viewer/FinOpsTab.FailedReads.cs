@@ -87,7 +87,7 @@ public partial class FinOpsTab
                 SayInventoryLoads();
                 break;
             case FinOpsRecommendationsSubTabIndex:
-                FinOpsRecommendationsCountIndicator.Text = FinOpsRecommendationsCountText.Loading;
+                SayRecommendationsLoad();
                 break;
             default:
                 foreach (var part in ReadParts.Values.Where(p => p.SubTab == subTab))

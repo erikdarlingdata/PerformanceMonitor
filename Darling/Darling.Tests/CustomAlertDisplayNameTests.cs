@@ -139,6 +139,16 @@ public class CustomAlertDisplayNameTests
         Assert.Equal("DROP TABLE x", ctx.QueryText);
     }
 
+    [Fact]
+    public void BuildFireOutcome_ASmallValue_KeepsItsDigits()
+    {
+        var outcome = CustomAlertEvaluator.BuildFireOutcome(
+            Rule(42, name: "Error rate", description: "x"), Definition(), serverKey: "7", serverDisplayName: "PROD01",
+            value: 0.0004, severity: AlertSeverityLevel.Warning, muted: false);
+
+        Assert.Equal("0.0004", outcome.CurrentValue);
+    }
+
     /// <summary>
     /// The mandated test: a malicious newline-bearing rule name + description, once they flow through
     /// <see cref="CustomAlertEvaluator.BuildFireOutcome"/> into the persisted detail_text, extract NOTHING
