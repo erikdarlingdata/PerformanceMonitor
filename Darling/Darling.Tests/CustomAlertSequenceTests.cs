@@ -96,11 +96,17 @@ public sealed class CustomAlertSequenceTests
     private static readonly DateTime T0 = new(2026, 9, 29, 12, 0, 0, DateTimeKind.Utc);
 
     /// <summary>N breaching values open, M good values close, one page per severity, a failed page again while the value breaches.</summary>
-    private sealed class Model(int breachSamples, int clearSamples)
+    private sealed class Model(int breachSamples, int clearSamples, bool noRowsIsGood)
     {
         private readonly AlertSequences.RetryClock _retry = new(TimeSpan.FromMinutes(15));
         private int _bad, _good, _handled;     /* _handled: the severity last told or muted, 0 none, 1 Warning, 2 Critical */
         private bool _open;
+
+        /* No rows is a good value on a source that writes only while something happens, and a gap on every other source. */
+        public string? NoRows(DateTime now, string sendResult) => noRowsIsGood ? Check(now, 0, sendResult) : null;
+
+        /* An edit of the rule starts both counts again. An open alert stays open. */
+        public void Edited() => (_bad, _good) = (0, 0);
 
         public string? Check(DateTime now, int tier, string sendResult)
         {
@@ -168,8 +174,10 @@ public sealed class CustomAlertSequenceTests
         }
     }
 
-    private static string Json(int warn, int breachSamples, int clearSamples) =>
-        "{\"metric\":{\"source\":\"cpu_utilization_stats\",\"measure\":\"sqlserver_cpu_utilization\",\"aggregate\":\"avg\",\"hours\":0.25}," +
+    private static string Json(bool jobs, int warn, int breachSamples, int clearSamples) =>
+        (jobs
+            ? "{\"metric\":{\"source\":\"running_jobs\",\"measure\":\"runningjob_current_duration_s\",\"aggregate\":\"max\",\"hours\":0.25},"
+            : "{\"metric\":{\"source\":\"cpu_utilization_stats\",\"measure\":\"sqlserver_cpu_utilization\",\"aggregate\":\"avg\",\"hours\":0.25},") +
         $"\"predicate\":{{\"op\":\"ge\",\"warnThreshold\":{warn},\"criticalThreshold\":40}}," +
         $"\"hysteresis\":{{\"breachSamples\":{breachSamples},\"clearSamples\":{clearSamples}}}," +
         "\"scope\":{\"mode\":\"servers\",\"servers\":[\"alpha-01\"]}}";
@@ -198,7 +206,8 @@ public sealed class CustomAlertSequenceTests
         return steps;
     }
 
-    private static async Task<string?> RunAsync(IReadOnlyList<AlertSequences.Step> steps, int breachSamples, int clearSamples)
+    private static async Task<string?> RunAsync(
+        IReadOnlyList<AlertSequences.Step> steps, bool jobs, int breachSamples, int clearSamples)
     {
         /* Closed at once: nothing here may reach a store. */
         var store = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=x;Password=x;Database=x");
@@ -215,15 +224,15 @@ public sealed class CustomAlertSequenceTests
         var warn = 25;
         CustomAlertRuleDefinition Parse()
         {
-            var (definition, error) = CustomAlertRuleDefinition.TryParse(Json(warn, breachSamples, clearSamples));
+            var (definition, error) = CustomAlertRuleDefinition.TryParse(Json(jobs, warn, breachSamples, clearSamples));
             Assert.True(definition is not null, error);
             return definition!;
         }
 
         var (evaluator, rule) = (Build(), Parse());
-        var row = new CustomAlertRule(4795, "sequence rule", Json(warn, breachSamples, clearSamples), null, true, 1, T0, T0, null);
+        var row = new CustomAlertRule(4795, "sequence rule", Json(jobs, warn, breachSamples, clearSamples), null, true, 1, T0, T0, null);
         var state = CustomAlertRuleState.Fresh(1);
-        var model = new Model(breachSamples, clearSamples);
+        var model = new Model(breachSamples, clearSamples, noRowsIsGood: jobs);
         var now = T0;
         for (var i = 0; i < steps.Count; i++)
         {
@@ -233,20 +242,37 @@ public sealed class CustomAlertSequenceTests
             {
                 case "sendfails": deliverer.Failing = !deliverer.Failing; continue;
                 case "mute": muted = !muted; continue;
-                case "limit": warn = arg; rule = Parse(); continue;
+                case "limit":
+                    /* The store raises the version on every edit, and the next load of the state then resets both counts. */
+                    warn = arg;
+                    rule = Parse();
+                    row = row with { DefinitionJson = Json(jobs, warn, breachSamples, clearSamples), Version = row.Version + 1 };
+                    state = state with
+                    {
+                        Persistence = state.Persistence with { ConsecutiveBreaches = 0, ConsecutiveClears = 0 },
+                        RuleVersion = row.Version,
+                    };
+                    model.Edited();
+                    continue;
                 case "restart": evaluator = Build(); model.Restart(); continue;
                 case "read" or "norows": break;
-                /* The caller does not apply a missing value, so both counts stay. */
+                /* The collector did not run: the caller applies nothing on any source, so both counts stay. */
                 default: continue;
             }
 
-            /* A window with no rows on a source that writes only while something happens is a good value. */
             double? value = what == "read" ? arg : null;
             deliverer.Sent.Clear();
-            state = await evaluator.ApplyValueAsync(
-                row, rule, 7, "alpha-01", now, now.AddSeconds(30), value, state, TestContext.Current.CancellationToken);
-            var expected = model.Check(
-                now, value >= 40 ? 2 : value >= warn ? 1 : 0, muted ? "muted" : deliverer.Failing ? "failed" : "told");
+            /* As the caller does: no rows reaches the decision only when the rule's source makes it a clear. */
+            if (value is not null || rule.NoRowsIsClear)
+            {
+                state = await evaluator.ApplyValueAsync(
+                    row, rule, 7, "alpha-01", now, now.AddSeconds(30), value, state, TestContext.Current.CancellationToken);
+            }
+
+            var sendResult = muted ? "muted" : deliverer.Failing ? "failed" : "told";
+            var expected = value is null
+                ? model.NoRows(now, sendResult)
+                : model.Check(now, value >= 40 ? 2 : value >= warn ? 1 : 0, sendResult);
             var actual = deliverer.Sent.Count == 0 ? null : string.Join("+", deliverer.Sent);
             if (expected != actual)
             {
@@ -262,6 +288,6 @@ public sealed class CustomAlertSequenceTests
         AlertSequences.AssertNoDifferenceAsync(1, Generate, (seed, steps) =>
         {
             var (breach, clear) = (seed % 3) switch { 0 => (1, 1), 1 => (3, 2), _ => (2, 3) };
-            return RunAsync(steps, breach, clear);
+            return RunAsync(steps, jobs: seed % 2 == 0, breach, clear);
         });
 }
