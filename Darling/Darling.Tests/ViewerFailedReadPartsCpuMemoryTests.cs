@@ -12,8 +12,11 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
+using ScottPlot.WPF;
 using Xunit;
 using static Darling.Tests.FailedReadProbe;
 
@@ -127,6 +130,82 @@ public sealed class ViewerFailedReadPartsCpuMemoryTests
         Assert.All(grids, grid => Assert.Equal(Visibility.Collapsed, TextOver(grid)));
         tab.Dispose();
     });
+
+    /// <summary>#14206: the pressure card says one sentence at a time. An Azure SQL Database has no such events, which its note says beside the card.</summary>
+    [Fact]
+    public void TheMemoryPressureCard_ShowsOneSentence_InEachState() => RunThemed(async () =>
+    {
+        var time = DateTime.UtcNow.AddHours(-1);
+        var pressure = Task.FromResult(new List<MemoryPressureEventRow>());
+        var tab = OpenTab(FailingStore(), new DarlingServer(14206001, "one-sentence", "one-sentence", true, 12, engineEdition: 5), ViewerServerTab.MemoryInnerTabIndex, strip: null, subTab: 0);
+        tab.MemoryReadsOverride = new ViewerServerTab.MemoryTabReads(
+            () => Task.FromResult<MemoryStatsRow?>(null),
+            (_, _) => Task.FromResult(new List<MemoryTrendPoint>()),
+            (_, _) => Task.FromResult(new List<MemoryGrantTrendPoint>()),
+            (_, _) => Task.FromResult(new List<string>()),
+            (_, _) => Task.FromResult(new List<MemoryGrantChartPoint>()),
+            (_, _) => Task.FromResult((DateTime?)null),
+            (_, _) => pressure,
+            (_, _, _) => Task.FromResult(new Dictionary<string, List<MemoryClerkTrendPoint>>()),
+            (_, _) => Task.FromResult(new List<PlanCacheTrendPoint>()),
+            (_, _) => Task.FromResult(new List<PlanCacheGroupRow>()),
+            (_, _) => Task.FromResult(new PlanCacheSummary(0, 0, null)),
+            (_, _) => Task.FromResult(new List<MemoryGrantWindowRow>()),
+            (_, _) => Task.FromResult(new List<ResourceSemaphoreRow>()));
+        var chart = Chart(tab, "MemoryPressureEventsChart");
+        var note = (TextBlock)tab.FindName("MemoryPressureEventsNoDataMessage");
+        async Task<List<string>> SaidAsync(Task<List<MemoryPressureEventRow>> read)
+        {
+            pressure = read;
+            await tab.LoadInnerTabAsync(ViewerServerTab.MemoryInnerTabIndex, new ViewerLoadTimer(0));
+            return SentencesOf(chart);
+        }
+
+        var none = Task.FromResult(new List<MemoryPressureEventRow>());
+        var gap = Assert.Single(await SaidAsync(none));
+        Assert.Equal(note.Text, gap);
+
+        /* A message that is visible without a text hides nothing. */
+        note.Text = "";
+        Assert.Equal([MemoryPressureBars.EmptyText(0)], SentencesOf(chart));
+
+        var failed = Assert.Single(await SaidAsync(Task.FromException<List<MemoryPressureEventRow>>(new TimeoutException("pressure"))));
+        Assert.NotEqual(gap, failed);
+        Assert.NotEqual(MemoryPressureBars.EmptyText(0), failed);
+
+        Assert.Equal([gap], await SaidAsync(none));
+        Assert.Empty(await SaidAsync(Task.FromResult(new List<MemoryPressureEventRow> { new(time, "RESOURCE_MEMPHYSICAL_LOW", 3, 3) })));
+        Assert.NotEqual(gap, Assert.Single(await SaidAsync(Task.FromResult(new List<MemoryPressureEventRow> { new(time, "RESOURCE_MEM_STEADY", 1, 1) }))));
+        Assert.Equal([gap], await SaidAsync(none));
+        tab.Dispose();
+    });
+
+    /// <summary>The sentences on screen in the card's cell: the chart's own text, the card's, and the page's message. Hidden parents hide theirs.</summary>
+    private static List<string> SentencesOf(WpfPlot chart)
+    {
+        var found = new List<string>();
+        Walk((Grid)((ChartPanel)chart.Parent).Parent);
+        return found;
+
+        void Walk(DependencyObject at)
+        {
+            if (at is UIElement { Visibility: not Visibility.Visible })
+            {
+                return;
+            }
+
+            if (at is TextBlock text && !string.IsNullOrWhiteSpace(text.Text)
+                && (text.Name == "PART_Empty" || text.Name.StartsWith(EmptyState.ElementName, StringComparison.Ordinal) || text.Name.EndsWith("Message", StringComparison.Ordinal)))
+            {
+                found.Add(text.Text);
+            }
+
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(at); i++)
+            {
+                Walk(VisualTreeHelper.GetChild(at, i));
+            }
+        }
+    }
 
     [Theory]
     [InlineData(ViewerServerTab.CpuInnerTabIndex, "", "CpuChart")]

@@ -1971,8 +1971,8 @@
                             <ui:ChartPanel Title="Memory Pressure Events" Grid.Row="1">
                                 <ScottPlot:WpfPlot x:Name="MemoryPressureEventsChart"/>
                             </ui:ChartPanel>
-                            <!-- Shown only where the memory_pressure_events collector does not collect for this server and the chart has no points. -->
-                            <TextBlock Style="{DynamicResource EmptyHint}" Grid.Row="1" x:Name="MemoryPressureEventsNoDataMessage" Text="No memory pressure events." Visibility="Collapsed"/>
+                            <!-- The card's one sentence while the chart has no bar: why there is no data, or that no pressure was recorded. -->
+                            <TextBlock Style="{DynamicResource EmptyHint}" Grid.Row="1" x:Name="MemoryPressureEventsNoDataMessage" Visibility="Collapsed"/>
                         </Grid>
                     </TabItem>
 
