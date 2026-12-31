@@ -63,4 +63,45 @@ public sealed class PgLogEntryAssemblerPgBadgerPrefixTests
         Assert.Null(entry.UserName);
         Assert.Equal("orders", entry.DatabaseName);
     }
+
+    [Fact]
+    public void AFiveDigitSessionLineNumberIsNotTheSqlState()
+    {
+        const string start = "2026-09-29 10:15:00 UTC [4506]: [12345-1] ";
+        Assert.Null(Only(start + "user=app_rw,db=orders ERROR:  boom").SqlState);
+        Assert.Equal("42P01", Only(start + "42P01 user=app_rw,db=orders ERROR:  boom").SqlState);
+        Assert.Equal("57014", Only(start + "57014 user=app_rw,db=orders ERROR:  boom").SqlState);
+    }
+
+    [Fact]
+    public void AKnownPrefixDecidesWhetherThereIsASqlStateToRead()
+    {
+        const string line = "2026-09-29 10:15:00 UTC [4506] 53200 app_rw@orders ERROR:  boom\n";
+        Assert.Null(Assert.Single(PgLogEntryAssembler.Assemble(line, true, "%t [%p] %l %u@%d ", out _)).SqlState);
+        Assert.Null(Assert.Single(PgLogEntryAssembler.Assemble(line, true, "%t [%p] %l%%e %u@%d ", out _)).SqlState);
+        Assert.Equal("53200", Assert.Single(PgLogEntryAssembler.Assemble(line, true, "%t [%p] %e %u@%d ", out _)).SqlState);
+        Assert.Equal("53200", Assert.Single(PgLogEntryAssembler.Assemble(line, true, "%t [%p] %-5e %u@%d ", out _)).SqlState);
+    }
+
+    [Fact]
+    public void TheFieldsWinOverAnApplicationNameShapedLikeUserAtDatabase()
+    {
+        var entry = Only("2026-09-29 10:15:00 UTC [4506]: user=app_rw,db=orders,app=jobs@nightly,client=10.0.0.5 ERROR:  boom");
+        Assert.Equal(("app_rw", "orders"), (entry.UserName, entry.DatabaseName));
+
+        /* Empty fields are still fields: a background process has no user, whatever its name looks like. */
+        var background = Only("2026-09-29 10:15:00 UTC [88]: user=,db=,app=jobs@nightly,client= ERROR:  boom");
+        Assert.Null(background.UserName);
+        Assert.Null(background.DatabaseName);
+    }
+
+    [Fact]
+    public void AUserAtDatabasePairInsideTheUserFieldIsStillSplit()
+    {
+        var entry = Only("2026-09-29 10:15:00 UTC [4506]: user=app_rw@orders ERROR:  boom");
+        Assert.Equal(("app_rw", "orders"), (entry.UserName, entry.DatabaseName));
+
+        var mail = Only("2026-09-29 10:15:00 UTC [4506]: user=me@example.com,db=orders ERROR:  boom");
+        Assert.Equal(("me@example.com", "orders"), (mail.UserName, mail.DatabaseName));
+    }
 }

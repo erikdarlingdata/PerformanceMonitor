@@ -221,9 +221,58 @@ CREATE TABLE public.wide_only (id bigint NOT NULL DEFAULT nextval('public.wide_o
         Assert.Equal("column", graded.LimitedBy);
     }
 
-    private static async Task<List<PgSequenceCapacityCollector.Row>> ReadAsync(NpgsqlConnection connection, CancellationToken ct)
+    [Fact]
+    public async Task TheCollectorQuery_ReadsAColumnsDomainAsItsBaseType()
     {
-        await using var command = new NpgsqlCommand(PgSequenceCapacityCollector.QueryText, connection);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, plainPostgres: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+CREATE DOMAIN public.key_value AS integer;
+CREATE DOMAIN public.order_key AS public.key_value;
+CREATE SEQUENCE public.domain_seq AS bigint;
+CREATE TABLE public.a_wide (id bigint NOT NULL DEFAULT nextval('public.domain_seq'));
+CREATE TABLE public.domain_orders (id public.order_key NOT NULL DEFAULT nextval('public.domain_seq'));");
+
+        var row = (await ReadAsync(connection, ct)).Single(r => r.SequenceName == "domain_seq");
+        Assert.Equal(("domain_orders", "integer"), (row.OwnerTable, row.ColumnType));
+    }
+
+    [Fact]
+    public async Task TheCollectorQuery_OnAStandby_LeavesOutAnUnloggedSequence_AndKeepsTheOthers()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, plainPostgres: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        Assert.SkipWhen(connection.PostgreSqlVersion.Major < 15, "Unlogged sequences exist from PostgreSQL 15.");
+
+        /* The stand-in raises what a standby raises for an unlogged sequence. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+CREATE SEQUENCE public.logged_seq;
+CREATE UNLOGGED SEQUENCE public.unlogged_seq;
+SELECT nextval('public.logged_seq'), nextval('public.unlogged_seq');
+CREATE FUNCTION pg_temp.standby_last_value(seq oid) RETURNS bigint LANGUAGE plpgsql VOLATILE AS $f$
+BEGIN
+    IF (SELECT relpersistence FROM pg_catalog.pg_class WHERE oid = seq) = 'u' THEN
+        RAISE EXCEPTION 'cannot access temporary or unlogged relations during recovery';
+    END IF;
+    RETURN pg_catalog.pg_sequence_last_value(seq);
+END $f$;");
+
+        Assert.Equal(2, (await ReadAsync(connection, ct)).Count(r => r.LastValue == 1));
+
+        var standby = PgSequenceCapacityCollector.QueryText
+            .Replace("pg_catalog.pg_is_in_recovery()", "true", StringComparison.Ordinal)
+            .Replace("pg_catalog.pg_sequence_last_value(", "pg_temp.standby_last_value(", StringComparison.Ordinal);
+        var row = Assert.Single(await ReadAsync(connection, ct, standby));
+        Assert.Equal(("logged_seq", 1L), (row.SequenceName, row.LastValue));
+    }
+
+    private static async Task<List<PgSequenceCapacityCollector.Row>> ReadAsync(NpgsqlConnection connection, CancellationToken ct, string? sql = null)
+    {
+        await using var command = new NpgsqlCommand(sql ?? PgSequenceCapacityCollector.QueryText, connection);
         await using var reader = await command.ExecuteReaderAsync(ct);
         return await PgSequenceCapacityCollector.Instance.ReadAsync(reader, null!, ct);
     }
