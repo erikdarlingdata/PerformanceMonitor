@@ -91,7 +91,7 @@ ORDER BY database_name";
     /// share the marker row's collection_time, so the join is equality. First seen (#6876) is the earliest hint row after its last
     /// absence (<c>absent</c>, #11471, see <see cref="AbsentCtes"/>).
     /// <para>#8909: runs under <see cref="NoNestLoopRead"/>: past the end of the <c>collection_time</c> histogram (stale statistics)
-    /// the planner estimates one row and picks nested loops over many rows per side.</para>
+    /// the planner estimates a few rows and picks nested loops, or a merge join on the database alone (#14246), over many rows per side.</para>
     /// </summary>
     public static string HintsSql(DatabaseFilter databases) => $@"
 WITH {Ctes(databases)},
@@ -267,7 +267,7 @@ ORDER BY s.database_name, s.query_id, s.collection_time DESC, s.collection_id DE
         var hints = new List<QueryStoreHintFact>();
         async Task ReadHintsAsync()
         {
-            /* #8909: the hints list runs in a short read-only transaction with nested loops off, as the forced plan list does. SET LOCAL ends
+            /* #8909: the hints list runs in a short read-only transaction with hash joins only, as the forced plan list does. SET LOCAL ends
                with the transaction, which is disposed with this block, so the pooled connection goes back to its own settings. See NoNestLoopRead. */
             await using var connection = await postgres.OpenConnectionAsync(token);
             await using var transaction = await NoNestLoopRead.BeginAsync(connection, commandTimeoutSeconds, token);

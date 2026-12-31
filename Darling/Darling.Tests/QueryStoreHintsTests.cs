@@ -371,8 +371,8 @@ ORDER BY CASE WHEN (COALESCE(h.last_query_hint_failure_reason, '') <> '' OR COAL
 LIMIT {DarlingQueryStoreHintReader.MaxHints}";
 
     /// <summary>
-    /// Every column of every row of <paramref name="sql"/> (a hints statement), run the way the product runs it: a read-only transaction with nested
-    /// loops off, under the command deadline of the MCP reads. Sorted, so two statements that return the same set compare equal.
+    /// Every column of every row of <paramref name="sql"/> (a hints statement), run the way the product runs it: a read-only transaction with hash
+    /// joins only, under the command deadline of the MCP reads. Sorted, so two statements that return the same set compare equal.
     /// </summary>
     private static async Task<List<string>> HintRowsAsync(NpgsqlDataSource postgres, string sql, DateTime start, DateTime end, CancellationToken ct)
     {
@@ -398,6 +398,57 @@ LIMIT {DarlingQueryStoreHintReader.MaxHints}";
         rows.Sort(StringComparer.Ordinal);
         return rows;
     }
+
+    /// <summary>
+    /// #14246: with a window past the end of the <c>collection_time</c> histogram the planner expects a few hint rows and gets thousands. A join on the
+    /// database alone then compares each hint row with every capture of its database. No join of the shipped statement, in the shipped
+    /// transaction, throws away more pairs than there are captures times hints.
+    /// </summary>
+    [Fact]
+    public async Task TheHintsStatement_PastTheStatistics_ComparesNoHintRowWithEveryCapture()
+    {
+        const int captures = 1000;
+        const int hintsPerDatabase = 15;
+        var end = LiveClock.Now();
+        var start = end.AddMinutes(-5 * captures);
+
+        await WithStoreAsync(16, async (connection, ct) =>
+        {
+            /* No autoanalyze between the seed and the read. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.query_store_hints SET (autovacuum_enabled = false)");
+            await SeedCapturesAsync(connection, ct, start, captures, hintsPerDatabase, before: true);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "ANALYZE collect.query_store_hints");
+            await SeedCapturesAsync(connection, ct, start, captures, hintsPerDatabase, before: false);
+        }, async (postgres, ct) =>
+        {
+            var explain = await HintRowsAsync(postgres, "EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + DarlingQueryStoreHintReader.HintsSql(DatabaseFilter.All), start, end, ct);
+            var plan = Parse(Assert.Single(explain))[0].GetProperty("Plan");
+
+            Assert.Equal(2 * hintsPerDatabase, plan.GetProperty("Actual Rows").GetDouble());
+            Assert.InRange(MostPairsThrownAway(plan), 0, 2 * captures * 2 * hintsPerDatabase);
+            return 0;
+        });
+    }
+
+    /// <summary>The most row pairs one join of the plan drops by its join filter. EXPLAIN gives the average per loop.</summary>
+    private static double MostPairsThrownAway(JsonElement node)
+    {
+        var most = node.TryGetProperty("Rows Removed by Join Filter", out var removed) ? removed.GetDouble() * node.GetProperty("Actual Loops").GetDouble() : 0;
+        if (node.TryGetProperty("Plans", out var children))
+            foreach (var child in children.EnumerateArray())
+                most = Math.Max(most, MostPairsThrownAway(child));
+        return most;
+    }
+
+    /// <summary>One capture every five minutes in two databases, <paramref name="captures"/> of them after <paramref name="start"/> or up to it: a marker and every hint.</summary>
+    private static Task SeedCapturesAsync(NpgsqlConnection connection, CancellationToken ct, DateTime start, int captures, int hintsPerDatabase, bool before) =>
+        DarlingMcpTestData.ExecAsync(connection, ct, @"INSERT INTO collect.query_store_hints
+(collection_id, collection_time, server_id, server_name, database_name, query_hint_id, query_id, query_hint_text, query_hint_failure_count, source_desc)
+SELECT $1 + row_number() OVER (), $2::timestamp + c * interval '5 minutes', $3, $4, 'Db' || d, NULLIF(i, 0), CASE WHEN i > 0 THEN 1000 + i END,
+       CASE WHEN i > 0 THEN 'OPTION (MAXDOP 1)' END, CASE WHEN i > 0 THEN 0 END, CASE WHEN i > 0 THEN 'USER' END
+FROM generate_series($5::int, $6::int) c CROSS JOIN generate_series(1, 2) d CROSS JOIN generate_series(0, $7::int) i",
+            CollectionIdGenerator.Next() + (before ? 0 : 50000000), DarlingMcpTestData.Naive(start), ServerId, ServerName,
+            before ? 1 - captures : 1, before ? 0 : captures, hintsPerDatabase);
 
     /// <summary>The rows of the shipped statement, after the same rows came back from the reference statement.</summary>
     private static async Task<List<string>> ShippedRowsEqualTheReferenceAsync(NpgsqlDataSource postgres, DateTime start, DateTime end, CancellationToken ct)
