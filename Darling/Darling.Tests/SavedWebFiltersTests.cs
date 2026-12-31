@@ -29,6 +29,9 @@ public sealed class SavedWebFiltersTests
     /// <summary>A table (<c>route|grid id</c>), or <c>route|grid id|column key</c>, taken out of the pages on purpose, with the reason.</summary>
     private static readonly Dictionary<string, string> s_removedOnPurpose = new();
 
+    /// <summary>The query tables of each engine that people filter most. PostgreSQL has no Queries tab, its statements are on Activity.</summary>
+    private static readonly string[] s_queryTables = ["#/server/sql1/queries|queries|", "#/server/sql1/queries|Query Store|", "#/server/sql1/queries|Active Queries|", "#/server/pg1/activity|Top Query Shapes|"];
+
     [Fact]
     public async Task AFilterSavedByTheLastRelease_IsStillOn_OnEveryWebTable()
     {
@@ -69,9 +72,12 @@ public sealed class SavedWebFiltersTests
 
             Assert.True(proc.ExitCode == 0, "the web pages could not be drawn: " + await error);
             using var result = JsonDocument.Parse((await output).Split('\n').Last(l => l.StartsWith('{')));
-            var lines = File.ReadLines(fixture).Count(l => l.Trim().Length > 0);
-            Assert.True(lines > 0);
-            Assert.Equal(lines, result.RootElement.GetProperty("tables").GetInt32());
+            var keys = File.ReadLines(fixture).Where(l => l.Trim().Length > 0)
+                .Select(l => JsonSerializer.Deserialize<JsonElement[]>(l)![0].GetString()!)
+                .ToList();
+            var missing = s_queryTables.Where(t => !keys.Any(k => k.StartsWith(t, StringComparison.Ordinal))).ToList();
+            Assert.True(missing.Count == 0, "The fixture has no line for these query tables, so a made-up reply no longer draws them: " + string.Join(", ", missing));
+            Assert.Equal(keys.Count, result.RootElement.GetProperty("tables").GetInt32());
 
             var lost = result.RootElement.GetProperty("lost").EnumerateArray()
                 .Select(l => (Table: l.GetProperty("table").GetString()!, Column: l.GetProperty("column").GetString()))

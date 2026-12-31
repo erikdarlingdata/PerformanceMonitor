@@ -200,11 +200,8 @@ function answer(path) {
   if (path === "/api/session") return { front_door: false, can_edit: true };
   if (path === "/api/me") return { method: "oidc", seat: "admin", subject: "a@b.c", personal_tokens: true };
   if (path === "/api/server-data-start") return { data_start_utc: "2026-01-01T00:00:00Z" };
-  if (path === "/api/catalog") return { reads: [{ name: "get_made_up", params: [] }], viz: ["table", "stat"], compose: { measures: [], viz: ["stat", "table"] } };
+  if (path === "/api/catalog") return { reads: [], viz: ["table", "stat"], compose: { measures: [], viz: ["stat", "table"] } };
   if (path.startsWith("/api/views")) return [];
-  /* A notebook takes its columns from the row's own names, so this read has a plain row. */
-  if (path === "/api/alert-notebook") return { status: "ok", notes: [], scope_server: SERVER, template: { id: "made-up", version: 1 }, definition: { kind: "notebook", cells: [{ type: "read", read: "get_made_up", params: {}, viz: "table", title: "Made up" }] } };
-  if (path === "/api/read/get_made_up") return { rows: [{ database_name: "1", total_ms: 1 }] };
   if (path === "/api/read/list_servers") return { servers: fleet.cards };
   return reply();
 }
