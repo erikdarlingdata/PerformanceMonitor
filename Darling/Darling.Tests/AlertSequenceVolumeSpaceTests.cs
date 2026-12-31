@@ -79,7 +79,7 @@ public sealed class AlertSequenceVolumeSpaceTests
                 /* The docs do not name a volume that is not read any more: it does not keep the alert open. */
                 var clears = _open && _reached;
                 /* Not documented: an alert that was only muted and ended in a silence leaves its row open. */
-                _row = _reached || !w.Suppressed ? null : _row;
+                _row = _open && (_reached || !w.Suppressed) ? null : _row;
                 (_open, _reached, _tier, _told) = (false, false, 0, []);
                 return clears ? "clear" : null;
             }
