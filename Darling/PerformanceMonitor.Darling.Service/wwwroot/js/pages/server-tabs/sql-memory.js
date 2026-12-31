@@ -296,6 +296,7 @@ export async function drawClerkTrends(slot, server, ctx, checked) {
     missingStrip(trend.data),
     zoomableLineChart({
       atTime: { server },
+      title: "Memory Clerks Trend",
       points: mergeSeriesRows(drawn, "time", "memory_mb"),
       xKey: "time",
       series: drawn.map((d) => ({ key: d.key, label: d.label, color: d.color })),
@@ -347,6 +348,7 @@ export function memoryPressurePanels(server, ctx) {
         ),
         zoomableLineChart({
           atTime: { server },
+          title: "Memory Pressure Events per Hour",
           points,
           xKey: "time",
           series: lines,

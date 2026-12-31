@@ -161,6 +161,29 @@ public sealed class MuteRuleRecurrenceTests
         Assert.Equal(Utc(11, 2, 7, 0), rule.NextWindowStartUtc(Utc(11, 2, 0, 0)));
     }
 
+    /// <summary>On a clock change day the next start is the instant the window really opens: the end of a skipped span, and each
+    /// pass of a repeated hour only when the window is closed just before it.</summary>
+    [Theory]
+    [InlineData("America/New_York", "02:30", "05:00", "2026-03-08T05:00", "2026-03-08T07:00")]
+    [InlineData("America/New_York", "02:15", "02:45", "2026-03-08T05:00", "2026-03-09T06:15")]
+    [InlineData("Australia/Lord_Howe", "02:15", "05:00", "2026-10-03T12:00", "2026-10-03T15:30")]
+    [InlineData("America/New_York", "01:30", "05:00", "2026-11-01T05:00", "2026-11-01T05:30")]
+    [InlineData("America/New_York", "01:30", "05:00", "2026-11-01T05:45", "2026-11-01T06:30")]
+    [InlineData("America/New_York", "01:00", "05:00", "2026-11-01T05:30", "2026-11-02T06:00")]
+    [InlineData("America/New_York", "00:30", "01:30", "2026-11-01T05:45", "2026-11-01T06:00")]
+    public void NextWindowStart_OnAClockChangeDay_IsWhenTheWindowOpens(string zone, string start, string end, string now, string expected)
+    {
+        static DateTime At(string text) => DateTime.SpecifyKind(DateTime.Parse(text, System.Globalization.CultureInfo.InvariantCulture), DateTimeKind.Utc);
+        var from = TimeOnly.Parse(start, System.Globalization.CultureInfo.InvariantCulture);
+        var to = TimeOnly.Parse(end, System.Globalization.CultureInfo.InvariantCulture);
+
+        var next = MuteRecurrence.NextWindowStartUtc(null, from, to, zone, At(now));
+
+        Assert.Equal(At(expected), next);
+        Assert.True(MuteRecurrence.IsInWindowAt(null, from, to, zone, next!.Value));
+        Assert.False(MuteRecurrence.IsInWindowAt(null, from, to, zone, next.Value.AddSeconds(-1)));
+    }
+
     [Fact]
     public void NextWindowStart_HonoursTheRulesSpan()
     {

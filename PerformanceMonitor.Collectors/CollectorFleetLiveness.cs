@@ -236,6 +236,7 @@ ORDER BY a.server_id";
         var noRunCount = 0;
         var needsSetupCount = 0;
         var failingCount = 0;
+        var noCompletedRunCount = 0;
         var stoppedProducingCount = 0;
         var compactCount = 0;
 
@@ -305,6 +306,7 @@ ORDER BY a.server_id";
             /* The outcome is the newer of the two: a failure after the last success is the collector's current state; a success after the last failure means it recovered.
                A setup state (#9202) is neither: it has a remedy, and it reads the same as the one-server band and the fleet overview. */
             var outcome = needsSetup ? "needs_setup"
+                : run.LastSuccessUtc is null && run.Failures == 0 ? "no_completed_run"
                 : run.LastSuccessUtc is null ? "failing"
                 : run.LastFailureUtc is { } failure && failure > run.LastSuccessUtc ? "failing_since_last_success"
                 : "succeeding";
@@ -327,6 +329,10 @@ ORDER BY a.server_id";
             else if (outcome == "stopped_producing")
             {
                 stoppedProducingCount++;
+            }
+            else if (outcome == "no_completed_run")
+            {
+                noCompletedRunCount++;
             }
             else if (outcome != "succeeding")
             {
@@ -388,6 +394,7 @@ ORDER BY a.server_id";
                 servers_with_no_run = noRunCount,
                 servers_needing_setup = needsSetupCount,
                 servers_failing = failingCount,
+                servers_with_no_completed_run = noCompletedRunCount,
                 servers_stopped_producing = stoppedProducingCount,
                 servers_not_applicable = notApplicable.Count,
                 servers_compacted = compactCount,
@@ -407,12 +414,13 @@ ORDER BY a.server_id";
 
     private const string Note =
         "One row per enabled server. outcome: succeeding = the newest run in the window succeeded or no failure came after it; "
-        + "failing_since_last_success = a failure is newer than the last success; failing = no success in the window; "
+        + "failing_since_last_success = a failure is newer than the last success; failing = a failure and no success in the window; "
+        + "no_completed_run = the collector ran in the window and no run succeeded or failed (every run yielded to a lock timeout, was skipped or was cancelled), so it stored nothing to judge: it is not a fault by itself, and last_success_at is null because the window holds no success; "
         + "needs_setup = the one-server collection health band is EXTENSION_MISSING, which that read decides over the last seven days whatever hours_back is: the window holds an EXTENSION_MISSING run and no success or error, whatever other statuses it holds, or it holds only successes and EXTENSION_MISSING runs, no run stored a row (a pg_cpu_utilization success may have, once its newest success is older than the stale cutoff) and the newest run is an EXTENSION_MISSING one, or for a Performance Insights collector (pg_cpu_utilization, pg_wait_insights) the window holds an error, every run in it is a success, an error or EXTENSION_MISSING, the newest error or success is older than the server's stale cutoff, and every run after it found the extension absent: old errors are forgiven once the collector reports the extension missing (a setup state with a remedy, not a fault); "
         + "stopped_producing = the collector stored rows earlier in the last seven days, whatever hours_back is, and its newest runs are successes that stored nothing, past the bar the one-server read applies (three runs, and for a collector whose source is quiet on an idle server a longer quiet): last_productive_at and empty_success_runs_since say since when and for how many runs; "
         + "no_run_in_window = the collector did not run on this server in the window (a stopped service, a gate that is off, or a collector on a longer cadence than the window). "
-        + "regressed_from_productive is the one-server read's flag, true for a stopped_producing row and when the collector stored rows earlier in the last seven days, whatever hours_back is, and every run since is a named skip such as EXTENSION_MISSING: that is a regression, not rest, and it reads failing_since_last_success, or failing when its last success is older than hours_back. "
-        + "servers_needing_setup and servers_stopped_producing count those rows apart from servers_failing, which counts failing and failing_since_last_success. "
+        + "regressed_from_productive is the one-server read's flag, true for a stopped_producing row and when the collector stored rows earlier in the last seven days, whatever hours_back is, and every run since is a named skip such as EXTENSION_MISSING: that is a regression, not rest, and it reads failing_since_last_success, or failing or no_completed_run when its last success is older than hours_back. "
+        + "servers_needing_setup, servers_stopped_producing and servers_with_no_completed_run count those rows apart from servers_failing, which counts failing and failing_since_last_success. "
         + "A succeeding row with no failure in the window carries only server_name, display_name, outcome and last_success_at (servers_compacted counts them); full_detail=true returns every field on every row. "
         + "last_failure_* and failures count every ERROR, PERMISSIONS, EXTENSION_MISSING, SESSION_MISSING or ABANDONED run, so a needs_setup row still shows its EXTENSION_MISSING runs there; SKIPPED, YIELDED and WARNING are not failures. "
         + "not_applicable lists the servers where this collector does not run: an engine that never runs it, or a PostgreSQL read replica for a collector that runs on the writer only.";

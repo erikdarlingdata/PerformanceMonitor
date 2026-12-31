@@ -58,8 +58,9 @@ public sealed class JobHistoryWatermarkEpochLiveTests
         EngineEdition = 3,
     };
 
-    private static CollectorContext MakeContext(ServerRuntime server, DateTime collectionTime) => new()
+    private static CollectorContext MakeContext(ServerRuntime server, DateTime collectionTime, long? numericWatermark = null) => new()
     {
+        NumericWatermark = numericWatermark,
         ServerId = server.ServerId,
         ServerName = server.StorageName,
         CollectionTime = collectionTime,
@@ -806,5 +807,79 @@ public sealed class JobHistoryWatermarkEpochLiveTests
         }
 
         return plan.ToString();
+    }
+
+    /// <summary>What the collector reads for these ids: one run of one job per id.</summary>
+    private static async Task<List<JobHistoryCollector.Row>> ReadIdsAsync(CollectorContext context, DateTime runDateTime, params long[] ids)
+    {
+        using var table = new System.Data.DataTable();
+        foreach (var type in new[]
+        {
+            typeof(long), typeof(string), typeof(string), typeof(bool), typeof(string), typeof(int), typeof(string),
+            typeof(int), typeof(string), typeof(DateTime), typeof(long), typeof(int), typeof(string),
+        })
+        {
+            table.Columns.Add(null, type);
+        }
+
+        foreach (var id in ids)
+        {
+            table.Rows.Add(id, "job-a", "j1", true, null, 0, null, 1, "Succeeded", runDateTime, 1L, 0, null);
+        }
+
+        await using var reader = table.CreateDataReader();
+        return await JobHistoryCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+    }
+
+    private static long? Measured(CollectorContext context, string label) =>
+        context.Measurements.Where(m => m.Label == label).Select(m => (long?)m.Value).SingleOrDefault();
+
+    /// <summary>
+    /// #14316: the target's newest rows were deleted, so every id it returns is stored and below the watermark. That is no
+    /// regression. A later row with a lower id that is not stored is one: it is stored, counted and clears the cached watermark.
+    /// </summary>
+    [Fact]
+    public async Task DeletedNewestRows_AreNoRegression_AndALaterUnstoredLowerIdStillIs()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to run the #14316 deleted-rows sequence.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenMigratedAsync(scratch, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var runner = new DarlingCollectorRunner(dataSource, new CollectorDeltaCalculator());
+        var server = MakeServer(-1431601, "jh-deleted-newest");
+        var now = DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc);
+        var ran = DateTime.SpecifyKind(now.AddHours(-3), DateTimeKind.Unspecified);
+
+        async Task<(int Written, CollectorContext Context)> PassAsync(DateTime at, params long[] ids)
+        {
+            var resolved = await ResolveAsync(runner, server, JobHistoryCollector.Instance, ct);
+            var context = MakeContext(server, at, resolved.NumericWatermark);
+            var rows = await ReadIdsAsync(context, ran, ids);
+            var written = await WriteBatchAsync(runner, connection, JobHistoryCollector.Instance, rows, server, at, context, ct);
+            runner.CommitServerWatermark(server, JobHistoryCollector.Instance, rows, false, context.Measurements);
+            return (written, context);
+        }
+
+        Assert.Equal(6, (await PassAsync(now.AddHours(-2), 100, 101, 102, 103, 104, 105)).Written);
+
+        for (var minutes = 90; minutes > 80; minutes -= 5)
+        {
+            var (written, context) = await PassAsync(now.AddMinutes(-minutes), 100, 101, 102, 103);
+            Assert.Equal(0, written);
+            Assert.Null(Measured(context, JobHistoryCollector.IdentityRegressionsMeasurement));
+            Assert.Null(Measured(context, JobHistoryCollector.IdentityTargetRowMeasurement));
+        }
+
+        /* The stored rows come first in the batch, so the id on the note is the unstored row's and not the batch's first. */
+        var restarted = await PassAsync(now.AddMinutes(-30), 100, 101, 102, 103, 50);
+        Assert.Equal(1, restarted.Written);
+        Assert.Equal(1L, Measured(restarted.Context, JobHistoryCollector.IdentityRegressionsMeasurement));
+        Assert.Equal(105L, Measured(restarted.Context, JobHistoryCollector.IdentityWatermarkMeasurement));
+        Assert.Equal(50L, Measured(restarted.Context, JobHistoryCollector.IdentityTargetRowMeasurement));
+        Assert.Equal(50L, (await ResolveAsync(runner, server, JobHistoryCollector.Instance, ct)).NumericWatermark);
+        Assert.Equal(7L, await RowCountAsync(connection, server.ServerId, ct));
     }
 }

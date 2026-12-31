@@ -282,6 +282,20 @@ public sealed partial class ViewerDataService
             }
         }
 
+        async Task<List<RawDailySummaryDay>> ReadMonthWithLiveAlertsAsync()
+        {
+            var raws = await ReadMonthAsync();
+            using var readFanOut = ViewerReadFanOut.Of(1 + watchReads);
+            return DailySummaryAlertCounts.LayOver(
+                raws,
+                await DailySummaryAlertCounts.ReadAsync(
+                    _dataSource, serverId, fromDate, toDate, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken)),
+                day: raw => raw.Day,
+                hasOtherEvidence: raw => DailySummaryAlertCounts.HasOtherEvidence(raw.CollectionRuns, raw.SignalSourcesPresent, raw.UniqueQueries, raw.BlockingEvents),
+                withCount: (raw, count) => raw with { AlertCount = count },
+                alertOnlyDay: (day, count) => new RawDailySummaryDay { Day = day, UniqueQueries = 0, AlertCount = count });
+        }
+
         /* #13018: judged on every read and never cached, only for days whose rows the store still holds. */
         Task<IReadOnlyDictionary<DateTime, DailySummaryWatch>> JudgeDaysAsync(CancellationToken ct)
         {
@@ -293,7 +307,7 @@ public sealed partial class ViewerDataService
                 cancellationToken: ct);
         }
 
-        var (rawResults, watches) = await CardWatchReader.JudgeBesideAsync(ReadMonthAsync, JudgeDaysAsync, ViewerReadScope.Effective(cancellationToken));
+        var (rawResults, watches) = await CardWatchReader.JudgeBesideAsync(ReadMonthWithLiveAlertsAsync, JudgeDaysAsync, ViewerReadScope.Effective(cancellationToken));
         var results = rawResults.Select(raw => ToDailySummaryRow(raw, banding, horizon, watches.GetValueOrDefault(raw.Day.Date))).ToList();
 
         return (results, horizon);

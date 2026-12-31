@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Hosting;
 using PerformanceMonitor.Darling.Storage;
 
@@ -415,7 +416,7 @@ internal static class DarlingStoreLogins
         if (failure is not null)
         {
             logger.LogWarning(
-                "Custom alert evaluator not started: the store did not accept the {Login} login that postgres.webConnectionString names ({Message}). It stays down until the next start. Run provision-roles.sql (in the install folder, see docs/darling/linux.md) to create the web login, or fix the login and password in postgres.webConnectionString.",
+                "Custom alert evaluator not started: the store did not accept the {Login} login that postgres.webConnectionString names ({Message}). It stays down until the next start. Run provision-roles.sql (in the install folder, see " + DocsSite.DarlingLinux + ") to create the web login, or fix the login and password in postgres.webConnectionString.",
                 CustomAlertLoginName(resolved), failure.Message);
         }
 
@@ -457,12 +458,12 @@ internal static class DarlingStoreLogins
                 + $"it is {LoginProbeRefusesText}, any of which outranks the grants a user rule should be held to. "
                 + "The evaluator still runs as that login. "
                 + $"Set postgres.webConnectionString to the {role} role that provision-roles.sql creates "
-                + "(the script that ships with the install, described in docs/darling/linux.md), then restart the service.",
+                + $"(the script that ships with the install, described in {DocsSite.DarlingLinux}), then restart the service.",
             _ =>
                 $"The custom alert evaluator runs user rules as the {login} login from postgres.webConnectionString, and could not confirm that login is "
                 + $"limited ({probe.ErrorClass ?? "no error class"}). The evaluator still runs as that login. "
                 + $"Make sure postgres.webConnectionString names the {role} role that provision-roles.sql creates "
-                + "(the script that ships with the install, described in docs/darling/linux.md) and connects, then restart the service.",
+                + $"(the script that ships with the install, described in {DocsSite.DarlingLinux}) and connects, then restart the service.",
         };
     }
 
@@ -791,7 +792,7 @@ internal static class DarlingStoreLogins
             + $"That gives up what the least-privilege {role} role holds it to: the secret-column carve (the SMTP password, "
             + "the webhook URLs, the PagerDuty routing key and the monitored servers' stored passwords are readable to it), "
             + "the narrow write grants (every table in the store is writable to it) and the statement_timeout backstop "
-            + $"(nothing stops a runaway query at the store). Set {setting} to the {role} role that provision-roles.sql (in the install folder, see docs/darling/linux.md) creates.";
+            + $"(nothing stops a runaway query at the store). Set {setting} to the {role} role that provision-roles.sql (in the install folder, see {DocsSite.DarlingLinux}) creates.";
 
         return reason is null ? warning : warning + " " + reason;
     }
@@ -1149,7 +1150,7 @@ internal static class DarlingStoreLogins
             + "other than the store owner: it is unset, or it logs in as the user postgres.connectionString uses"
             + (refusing ? ", so network exposure is refused and it binds loopback-only. " : ". ")
             + $"With your own PostgreSQL a network-facing surface needs its own least-privilege login. Set {setting} to the {role} role that "
-            + "provision-roles.sql creates (the script that ships with the install, described in docs/darling/linux.md), "
+            + $"provision-roles.sql creates (the script that ships with the install, described in {DocsSite.DarlingLinux}), "
             + "and make sure that login is not the owner's.";
     }
 
@@ -1164,7 +1165,7 @@ internal static class DarlingStoreLogins
         return $"{what} is set to listen on the network ({block} is non-loopback) with your own PostgreSQL store, but postgres.connectionString names no user, "
             + $"so the service cannot tell the owner login from the login in {setting}, and network exposure is refused and it binds loopback-only. "
             + $"Name the store owner's user in postgres.connectionString (Username=...), and keep {setting} on the {role} role that "
-            + "provision-roles.sql creates (described in docs/darling/linux.md), then restart the service.";
+            + $"provision-roles.sql creates (described in {DocsSite.DarlingLinux}), then restart the service.";
     }
 
     /// <summary>What the probe refuses, in plain words, for the lines below (#9894). The same list <see cref="LoginProbeSql"/> asks the store, and
@@ -1189,7 +1190,7 @@ internal static class DarlingStoreLogins
             + $"does not expose a surface with: it is {LoginProbeRefusesText}, any of which outranks the grants the surface is held to. "
             + "Network exposure is refused and it binds loopback-only. "
             + $"With your own PostgreSQL a network-facing surface needs its own least-privilege login. Set {setting} to the {role} role that "
-            + "provision-roles.sql creates (the script that ships with the install, described in docs/darling/linux.md), "
+            + $"provision-roles.sql creates (the script that ships with the install, described in {DocsSite.DarlingLinux}), "
             + "and make sure that login holds none of those and connects as the user it names.";
     }
 
@@ -1238,7 +1239,7 @@ internal static class DarlingStoreLogins
         {
             return $"{setting} logs in as {(string.IsNullOrEmpty(configuredUser) ? "the default user" : $"'{configuredUser}'")}, the owner login postgres.connectionString uses, so {char.ToLowerInvariant(what[0])}{what[1..]} still gives up "
                 + $"what the least-privilege {role} role holds it to: the secret-column carve, the narrow write grants and the "
-                + $"statement_timeout backstop. Point {setting} at the {role} role that provision-roles.sql (in the install folder, see docs/darling/linux.md) creates.";
+                + $"statement_timeout backstop. Point {setting} at the {role} role that provision-roles.sql (in the install folder, see {DocsSite.DarlingLinux}) creates.";
         }
 
         if (verdict?.Provisioned == true
@@ -1262,7 +1263,7 @@ internal static class DarlingStoreLogins
         {
             return $"{setting} logs in as '{configuredUser}', the read-only login meant for remote and locked-down Viewer seats. "
                 + $"The web dashboard has its own '{role}' login that holds the writes its pages make (mute rules, dismissals, custom alerts, "
-                + $"server changes and the run-now buttons). Set a password for the {role} role in provision-roles.sql (in the install folder, see docs/darling/linux.md), run the script again, "
+                + $"server changes and the run-now buttons). Set a password for the {role} role in provision-roles.sql (in the install folder, see {DocsSite.DarlingLinux}), run the script again, "
                 + $"and point {setting} at the {role} login. Until then, once the script has been run again, those writes are refused.";
         }
 

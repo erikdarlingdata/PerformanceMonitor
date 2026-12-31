@@ -94,6 +94,7 @@ public sealed class ViewerCustomViewsTests
     [Theory]
     [InlineData("{ nope", "That is not valid JSON")]
     [InlineData("{\"name\":\"x\"}", "The JSON must contain a 'definition'")]
+    [InlineData("{\"name\":\"a\",\"name\":\"b\",\"definition\":{\"panels\":[]}}", "The JSON has the same key twice")]
     [InlineData("{\"panels\":[{\"read\":\"get_wait_stats\",\"viz\":\"table\"}]}", "The imported JSON has no \"name\"")]
     public void AnImportFileTheWebWouldRefuse_IsRefusedWithTheWebsSentence(string text, string expectedStart)
     {

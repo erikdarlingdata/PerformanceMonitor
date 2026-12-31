@@ -121,6 +121,41 @@ public sealed class DailyChunkMergeLiveTests
             Assert.Equal(rowsBefore, await ReadRowsAsync(connection, IoDaily, D0, D0.AddDays(7), ct));
         });
 
+    /// <summary>A week whose merge fails goes behind the weeks that have not failed, so a pass with time for one group reaches the newer week, and a merge that succeeds takes it off that list.</summary>
+    [Fact]
+    public Task AFailedWeek_GoesBehindTheOthersInTheNextPass() =>
+        WithStoreAsync(async (connection, connectionString, ct) =>
+        {
+            await SeedIoDaysAsync(connection, Enumerable.Range(0, 14).Select(i => D0.AddDays(i)), ct);
+            await CompressAllAsync(connection, IoDaily, ct);
+            var older = (await ReadWeekChunksAsync(connection, IoDaily, ct))[0].Name;
+
+            static Func<bool> OneGroup()
+            {
+                var asked = 0;
+                return () => asked++ > 0;
+            }
+
+            await using (var freeze = new NpgsqlCommand($"SELECT _timescaledb_functions.freeze_chunk('{older}'::regclass)", connection))
+            {
+                await freeze.ExecuteNonQueryAsync(ct);
+            }
+
+            var first = await MergeWeeksAsync(connectionString, D0.AddDays(40), OneGroup(), ct);
+            Assert.Equal((0, 1, 1), (first.Merged, first.Failed, first.Deferred));
+
+            var second = await MergeWeeksAsync(connectionString, D0.AddDays(40), OneGroup(), ct);
+            Assert.Equal((1, 0, 1), (second.Merged, second.Failed, second.Deferred));
+
+            await using (var unfreeze = new NpgsqlCommand($"SELECT _timescaledb_functions.unfreeze_chunk('{older}'::regclass)", connection))
+            {
+                await unfreeze.ExecuteNonQueryAsync(ct);
+            }
+
+            var third = await MergeWeeksAsync(connectionString, D0.AddDays(40), OneGroup(), ct);
+            Assert.Equal((1, 0, 0), (third.Merged, third.Failed, third.Deferred));
+        });
+
     /// <summary>A week with an uncompressed chunk, a week with a day missing and a week still inside the quiet span are left alone, and once the first is compressed and time has passed, only the whole weeks merge.</summary>
     [Fact]
     public Task APartialWeek_AnUncompressedWeek_AndAYoungWeek_AreLeftAlone_AndOnlyTheWholeOnesMergeLater() =>

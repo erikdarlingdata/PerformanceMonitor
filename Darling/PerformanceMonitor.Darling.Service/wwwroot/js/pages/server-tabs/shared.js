@@ -1317,6 +1317,7 @@ export function serverTrendPanel(server, ctx, kind) {
       keptWindowStrip(res),
       zoomableLineChart({
         atTime: { server },
+        title: spec.title + " Trend",
         points,
         xKey: "time",
         series: spec.series.map((s, i) => ({ key: s.key, label: s.label, color: CATEGORICAL_COLORS[i % CATEGORICAL_COLORS.length] })),
@@ -1421,6 +1422,7 @@ export function seriesTrendPanel(server, ctx, kind) {
             spec.charts.length > 1 ? el("h4", { text: heading }) : null,
             zoomableLineChart({
               atTime: { server },
+              title: heading,
               points: mergeSeriesRows(drawn, "time", "v"),
               xKey: "time",
               series: drawn.map((d) => ({ key: d.key, label: d.label, color: d.color })),

@@ -48,7 +48,8 @@ public sealed record AlertDelivery
 
     /// <summary>#3430: a channel was consulted, this alert was owed a delivery, and the metric's per-fleet repeat
     /// budget folded it onto another <c>(server, fingerprint)</c>'s roster. It is named under
-    /// <see cref="RepeatDeliveryBudget.RosterHeading"/> on the delivery that goes out, unlike
+    /// <see cref="RepeatDeliveryBudget.RosterHeading"/>, or <see cref="RepeatDeliveryBudget.OwnRosterHeading"/> when that delivery
+    /// is for the same server, on the delivery that goes out, unlike
     /// <see cref="ChannelThrottled"/>, where nothing is named anywhere.</summary>
     public const string ChannelFolded = "folded";
 
@@ -368,9 +369,9 @@ public static class AlertDeliveryStatus
     /// two are separate labels rather than one <see cref="NotSent"/>.</summary>
     public const string Throttled = "Throttled";
 
-    /// <summary>#3430: this alert's delivery was folded onto another server's, which names it under
-    /// <see cref="AlertDelivery.ChannelFolded"/>'s roster heading. It reached the channel — on someone
-    /// else's card — so the label says reported rather than suppressed.</summary>
+    /// <summary>#3430: this alert's delivery was folded onto another card, which names it under
+    /// <see cref="AlertDelivery.ChannelFolded"/>'s roster heading. It reached the channel — on that
+    /// card — so the label says reported rather than suppressed.</summary>
     public const string ReportedElsewhere = "Reported elsewhere";
 
     /// <summary>#3712: an analysis finding the corroboration gate routed to the daily digest and the web/MCP

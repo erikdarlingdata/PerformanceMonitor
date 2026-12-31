@@ -146,4 +146,14 @@ public sealed class WebChartMenuBehaviourTests
         Assert.Contains("Read: get_wait_stats", r.GetProperty("rebuiltSource").GetString());
         Assert.Equal(0, r.GetProperty("otherChartMenuOpen").GetInt32());
     }
+
+    [Fact]
+    public void EveryPlotPicture_IsNamedByItsTitle_ElseByWhatItDraws()
+    {
+        var pictures = Run().GetProperty("pictures");
+        Assert.Equal("Wait trend", pictures.GetProperty("line").GetString());
+        Assert.Equal("Top waits", pictures.GetProperty("bar").GetString());
+        Assert.Equal("Wait share", pictures.GetProperty("pie").GetString());
+        Assert.Contains(pictures.GetProperty("firstSeries").GetString()!, pictures.GetProperty("untitledLine").GetString(), System.StringComparison.Ordinal);
+    }
 }

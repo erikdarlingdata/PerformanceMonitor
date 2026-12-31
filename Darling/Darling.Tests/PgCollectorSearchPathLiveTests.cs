@@ -357,7 +357,7 @@ public sealed class PgCollectorSearchPathLiveTests
             try
             {
                 result = await HypotheticalIndexExperiment.RunAsync(
-                    connection, "SELECT amount FROM orders WHERE id = $1", "CREATE INDEX ON app.orders (amount)", major, ct);
+                    connection, "SELECT amount FROM orders WHERE id = $1", "CREATE INDEX ON app.orders (amount)", major, cancellationToken: ct);
             }
             catch (PostgresException ex)
             {

@@ -72,7 +72,10 @@ export function sidebarSearchTerm() {
 function serverItem(c, depth, activeParam, grouped, store, own, shared) {
   const target = c.server_name || c.display_name;
   const active = activeParam != null && (activeParam === c.server_name || activeParam === c.display_name);
-  const name = el("span", { class: "name", text: c.display_name });
+  /* The name is the row's one button for keyboard and screen reader. Its click bubbles to the row, which holds the only handler. */
+  const label = shared
+    ? el("button", { type: "button", class: "server-names" }, [el("span", { class: "name", text: c.display_name }), el("span", { class: "server-address", text: c.server_name })])
+    : el("button", { type: "button", class: "name", text: c.display_name });
   return el(
     "div",
     {
@@ -80,11 +83,11 @@ function serverItem(c, depth, activeParam, grouped, store, own, shared) {
       title: c.server_name || null,
       dataset: { server: target, display: c.display_name },
       style: grouped ? "padding-left:" + (BASE_PAD_REM + depth * INDENT_REM) + "rem" : null,
-      onActivate: () => navigateServer(target, store),
+      onClick: () => navigateServer(target, store),
     },
     [
       el("span", { class: "dot " + bandClass(c.band) }),
-      shared ? el("span", { class: "server-names" }, [name, el("span", { class: "server-address", text: c.server_name })]) : name,
+      label,
       own ? alertBadge(c.server_id) : null,
       own ? favoriteStar(c.server_id) : null,
     ]

@@ -501,7 +501,7 @@ internal static class PgGenericPlanPhase
                through Npgsql's extended protocol would refuse, so the text travels as a GUC value into a DO block that runs EXPLAIN (GENERIC_PLAN,
                FORMAT JSON) through EXECUTE under the search_path the database gives this login (#6143). The command never carries ANALYZE. */
             var (_, applicationSearchPath) = await deadline.RunAsync(
-                token => HypotheticalIndexExperiment.ReadExperimentNamesAsync(connection, transaction, token), cancellationToken);
+                token => HypotheticalIndexExperiment.ReadExperimentNamesAsync(connection, transaction, null, token), cancellationToken);
             await deadline.RunAsync(token => HypotheticalIndexExperiment.ScalarTextAsync(connection, transaction,
                 "SELECT pg_catalog.set_config('pm.search_path', $1, true)", applicationSearchPath, token), cancellationToken);
             return await deadline.RunAsync(token => HypotheticalIndexExperiment.ExplainAsync(connection, transaction, text, token), cancellationToken);

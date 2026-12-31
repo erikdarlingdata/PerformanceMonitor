@@ -277,7 +277,7 @@ export function dailyHealthCalendar({ server, initial, read, renderTable, openDa
       el("strong", { class: "daycal-month", text: MONTH_NAMES[view.month0] + " " + view.year + " (UTC)" }),
       button("›", "Next month", () => go(shiftMonth(view, 1)), atCurrent),
       atCurrent ? null : button("This month", "Back to this month", () => go(currentMonth), false),
-      button(asTable ? "Show as calendar" : "Show as table", asTable ? "Show the month as a calendar" : "Show the month as a table", () => {
+      button(asTable ? "Show as calendar" : "Show as table", null, () => {
         asTable = !asTable;
         void safely();
       }, false)
@@ -345,8 +345,7 @@ export function dailyHealthCalendar({ server, initial, read, renderTable, openDa
             role: "gridcell",
             class: "daycal-cell band-" + c.band + (iso === todayIso ? " today" : "") + (iso === selected ? " selected" : ""),
             title: tip,
-            "aria-label": tip,
-            "aria-pressed": iso === selected ? "true" : "false",
+            "aria-selected": iso === selected ? "true" : "false",
             "data-day": iso,
             "data-band": c.band,
             onClick: () => pick(day),

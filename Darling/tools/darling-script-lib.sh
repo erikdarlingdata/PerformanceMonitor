@@ -191,7 +191,7 @@ require_host() {
     for tool in systemctl tar sha256sum runuser setsid timeout stat useradd install readlink; do
         command -v "${tool}" >/dev/null 2>&1 || die "The '${tool}' command is not on this host, and this script needs it."
     done
-    [ -x "${DOTNET}" ] || die "${DOTNET} is missing. Install the .NET 10 runtime and the ASP.NET Core 10 runtime (docs/darling/linux.md, step 2). The unit starts the service with ${DOTNET}, so a dotnet in another folder needs a link there."
+    [ -x "${DOTNET}" ] || die "${DOTNET} is missing. Install the .NET 10 runtime and the ASP.NET Core 10 runtime (https://docs.erikdarling.com/darling/linux/, step 2). The unit starts the service with ${DOTNET}, so a dotnet in another folder needs a link there."
     # The folders the fixed paths are in. An account that can write one of them can swap the staging folder, or the
     # unit file, while the run works on it, and root would install its file as a root unit (#9688).
     # The folder can be a link, as /opt is on some hosts. Then the folders above the folder it names count as well: an
@@ -438,7 +438,7 @@ start_and_check() {
 print_next_checks() {
     note ""
     note "The start is healthy: the process is up and has reported no startup failure. That is not proof that it collects."
-    note "In about 10 to 15 minutes, check the store for SUCCESS rows from every server (docs/darling/linux.md, step 9):"
+    note "In about 10 to 15 minutes, check the store for SUCCESS rows from every server (https://docs.erikdarling.com/darling/linux/, step 9):"
     note "  SELECT s.name AS server, l.server_id, l.status, count(*) AS runs FROM collect.collection_log l LEFT JOIN config.config_monitored_servers s ON s.server_id = l.server_id WHERE l.collection_time > (now() AT TIME ZONE 'UTC') - interval '15 minutes' GROUP BY s.name, l.server_id, l.status ORDER BY s.name, l.status"
     note "A row with an empty server and a server_id of 0 is the (fleet) row, the fleet-wide work the service does for itself. It is normal, and so is an ANALYZED row for each server (step 9)."
     note "The file log is in ${LOG_DIR}, and 'sudo journalctl -u darling' has what systemd reports."
