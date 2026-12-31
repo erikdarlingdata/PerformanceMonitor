@@ -39,7 +39,7 @@
  * touches innerHTML.
  */
 
-import { el, makeActivatable, captionStrip, daysText, activeRangeEnd, parseUtc, fmtInt } from "../util.js";
+import { el, makeRowPickable, captionStrip, daysText, activeRangeEnd, parseUtc, fmtInt } from "../util.js";
 import { worstFirst, emptyShare, VIZ } from "../panels.js";
 import { PG_INDEX_CANDIDATE_COLUMNS, candidateRows, sourceNotesText, noCandidateText, indexCandidatesRender } from "./pg-index-candidates.js";
 import { lazyPanel, lazyPanels } from "../lazy-panels.js";
@@ -68,7 +68,7 @@ import { pgBouncerSpecs, pgBouncerIntro } from "./server-tabs/pg-bouncer.js";
 import { PG_BLOAT_STATS, PG_INDEX_USAGE_STATS, PG_INDEX_BLOAT_COLUMNS, PG_BLOAT_COLUMNS, PG_BLOAT_ROWS, PG_INDEX_USAGE_COLUMNS, PG_INDEX_USAGE_ROWS, PG_INDEX_GAPS_COLUMNS } from "./server-tabs/pg-storage.js";
 import { PG_WRAPAROUND_THRESHOLD_STATS, PG_SESSION_STATE_STATS, PG_AUTOVACUUM_COLUMNS, PG_VACUUM_ADVICE_COLUMNS, pgVacuumAdviceBelow, pgVacuumAdviceBasis, PG_WRAPAROUND_COLUMNS, PG_WRAPAROUND_TABLE_COLUMNS, PG_XMIN_COLUMNS, PG_SESSION_STATE_COLUMNS } from "./server-tabs/pg-vacuum.js";
 import { pgWaitTrendSpecs, pgWaitLoadTrendSpecs, pgWaitSamplingBackendsNote, pgWaitSamplingColumnsFor, PG_WAIT_SAMPLING_COLUMNS, PG_KERNEL_COLUMNS, PG_WAIT_COLUMNS } from "./server-tabs/pg-waits.js";
-import { narrowedLabel, withPgQueryLinks, fanout, pickerControl, topRankingLabel, rankedParams, withTagPick, rankedCard, tablePanel, tablePanelPlain, stat, linePanel, SNAPSHOT, PROPERTY_STATS, ALERT_READ_PANEL, COLLECTION_CAVEATS_PANEL, SWEEP_STATS, SKIPPED_CYCLES_PANEL, SERVER_CONNECTION_PANEL, withWaitLink, TOP_QUERY_COLUMNS, TOP_QUERY_GROUPS, TOP_PROC_COLUMNS, TOP_PROC_GROUPS, serverTrendPanel, seriesTrendPanel, findingsPanel, COLLECTION_LOG_COLUMNS, selectionInside, COLLECTOR_COLUMNS, collectorsUnreadNote, HEAVIEST_COLUMNS, PG_WRAPAROUND_STATS, PG_XMIN_STATS, PG_SLOT_STATS, PG_STANDBY_STATS, PG_AUTOVACUUM_STATS } from "./server-tabs/shared.js";
+import { narrowedLabel, withPgQueryLinks, fanout, pickerControl, topRankingLabel, rankedParams, withTagPick, rankedCard, tablePanel, tablePanelPlain, stat, linePanel, SNAPSHOT, PROPERTY_STATS, ALERT_READ_PANEL, COLLECTION_CAVEATS_PANEL, SWEEP_STATS, SKIPPED_CYCLES_PANEL, SERVER_CONNECTION_PANEL, withWaitLink, TOP_QUERY_COLUMNS, TOP_QUERY_GROUPS, TOP_PROC_COLUMNS, TOP_PROC_GROUPS, serverTrendPanel, seriesTrendPanel, findingsPanel, COLLECTION_LOG_COLUMNS, COLLECTOR_COLUMNS, collectorsUnreadNote, HEAVIEST_COLUMNS, PG_WRAPAROUND_STATS, PG_XMIN_STATS, PG_SLOT_STATS, PG_STANDBY_STATS, PG_AUTOVACUUM_STATS } from "./server-tabs/shared.js";
 import { perfmonPanel, SESSION_STATS, sessionStatsTrendPanel, APPLICATION_COLUMNS, JOB_COLUMNS, JOB_HISTORY_COLUMNS, INDEX_COLUMNS } from "./server-tabs/sql-activity.js";
 import { slicedPanel, DEADLOCKS_EMPTY_TEXT, COUNT_SERIES, BLOCKING_REPORT_SERIES, BLOCKING_BY_SOURCE, LOCK_WAIT_SERIES, WAITING_TASK_SERIES, BLOCKED_SESSION_SERIES, BLOCKING_SEVERITY_SERIES, DEADLOCK_SEVERITY_SERIES, BLOCKING_GROUPS, BLOCKING_COLUMNS, DEADLOCK_COLUMNS, deadlockGraphsPanel, BPR_COLUMNS, OBJECT_LOCK_COLUMNS } from "./server-tabs/sql-blocking.js";
 import { withPgLogsLink } from "./pg-logs-link.js";
@@ -1315,15 +1315,10 @@ export const SERVER_TABS = [
           orderRows: worstFirst,
           emptyText: "No collection log rows for this server yet.",
           /* #5227: a row is the way into that collector's run history (the Collection Log below). */
-          onRow: (row, tr) => {
+          onRow: (row, tr, cols) => {
             if (!row || !row.collector) return;
-            tr.style.cursor = "pointer";
             tr.setAttribute("title", "Show the runs of " + row.collector + " in the Collection Log below");
-            /* Enter/Space as well as a click; a click that ends a text selection inside the row is the user copying, not picking. */
-            makeActivatable(tr, (e) => {
-              if (e && e.type === "click" && selectionInside(tr)) return;
-              pickCollector(server, row.collector);
-            });
+            makeRowPickable(tr, () => pickCollector(server, row.collector), cols);
           },
         },
         {

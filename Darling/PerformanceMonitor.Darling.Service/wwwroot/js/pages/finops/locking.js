@@ -21,7 +21,7 @@
    says "Loading..." while it waits and a plain sentence if the read fails or finds no such index; the newest click wins (an
    older answer is dropped and its request aborted); Escape or the Close button closes it. Every value is drawn as text. */
 
-import { el, mount, readTool, fmtInt, makeActivatable } from "../../util.js";
+import { el, mount, readTool, fmtInt, makeRowPickable } from "../../util.js";
 import { renderPanel } from "../../panels.js";
 import { PG_NOT_COLLECTED } from "./gate.js";
 import { databaseBox, newBoxChoice } from "./database-box.js";
@@ -192,15 +192,10 @@ export const tab = {
           moreNoteKeys: ["separately_monitored_note"],
           noteFrom: (data) => (data && data.truncated === true ? data.note : null),
           span: 2,
-          onRow: (row, tr) => {
+          onRow: (row, tr, cols) => {
             if (!row || !row.table_name) return;
-            tr.style.cursor = "pointer";
             tr.setAttribute("title", "Show this index's lock and latch counters");
-            makeActivatable(tr, (e) => {
-              // A click that ends a text selection inside the row is the reader copying, not picking.
-              if (e && e.type === "click" && typeof getSelection === "function" && String(getSelection())) return;
-              openDetail(row);
-            });
+            makeRowPickable(tr, () => openDetail(row), cols);
           },
         }),
       ]);
