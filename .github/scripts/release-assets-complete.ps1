@@ -9,10 +9,20 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $sums = 'SHA256SUMS.txt', 'SHA256SUMS-linux.txt'
-$feeds = 'releases.lite.json', 'releases.darlingviewer.json'
-$installers = 'PerformanceMonitorLite-lite-Setup.exe', 'PerformanceMonitorLite-lite-Portable.zip',
-    'PerformanceMonitorDarlingViewer-darlingviewer-Setup.exe', 'PerformanceMonitorDarlingViewer-darlingviewer-Portable.zip'
-$problems = [Collections.Generic.List[string]]::new()
+$version = $Tag -creplace '^v', '' -creplace '-rc\.\d+$', ''
+# Each feed, with the full package of this version that it must name.
+$feeds = [ordered]@{
+    'releases.lite.json'          = "PerformanceMonitorLite-$version-lite-full.nupkg"
+    'releases.darlingviewer.json' = "PerformanceMonitorDarlingViewer-$version-darlingviewer-full.nupkg"
+}
+# The files that build.yml makes for every release. The MSI depends on a repository variable, so it counts only when a list names it.
+$required = 'PerformanceMonitorLite-lite-Setup.exe', 'PerformanceMonitorLite-lite-Portable.zip',
+    'PerformanceMonitorDarlingViewer-darlingviewer-Setup.exe', 'PerformanceMonitorDarlingViewer-darlingviewer-Portable.zip',
+    "PerformanceMonitorLite-$version.zip", "PerformanceMonitorDarling-$version.zip",
+    "PerformanceMonitorDarlingExport-$version-win-x64.zip", "PerformanceMonitorDarlingExport-$version-linux-x64.zip",
+    "PerformanceMonitorDarling-linux-x64-$version.tar.gz", "PerformanceMonitorDarling-compose-$version.tar.gz"
+# One problem per file, the first one found.
+$problems = [ordered]@{}
 
 if ($AssetsJson) {
     $folder = Split-Path -Parent (Resolve-Path -LiteralPath $AssetsJson).Path
@@ -32,11 +42,15 @@ else {
 $byName = @{}
 foreach ($asset in $assets) { $byName[$asset.name] = $asset }
 
+function Add-Problem([string] $Name, [string] $Text) {
+    if (-not $problems.Contains($Name)) { $problems[$Name] = "$Name $Text" }
+}
+
 function Test-Asset([string] $Name, [string] $Source) {
     $asset = $byName[$Name]
-    if (-not $asset) { $problems.Add("$Name is missing ($Source)"); return $false }
-    if ($asset.state -ne 'uploaded') { $problems.Add("$Name is not finished, its state is '$($asset.state)' ($Source)"); return $false }
-    if ($asset.size -le 0) { $problems.Add("$Name has a size of 0 ($Source)"); return $false }
+    if (-not $asset) { Add-Problem $Name "is missing ($Source)"; return $false }
+    if ($asset.state -ne 'uploaded') { Add-Problem $Name "is not finished, its state is '$($asset.state)' ($Source)"; return $false }
+    if ($asset.size -le 0) { Add-Problem $Name "has a size of 0 ($Source)"; return $false }
     return $true
 }
 
@@ -50,7 +64,7 @@ function Get-ListFile([string] $Name) {
     Join-Path $folder $Name
 }
 
-foreach ($name in $installers) { Test-Asset $name 'every release has it' | Out-Null }
+foreach ($name in $required) { Test-Asset $name 'every release has it' | Out-Null }
 
 foreach ($list in $sums) {
     $path = Get-ListFile $list
@@ -59,20 +73,20 @@ foreach ($list in $sums) {
         if ($_ -notmatch '^[0-9a-fA-F]{64}\s+\*?(\S+)\s*$') { throw "$list has a line that is not a checksum: $_" }
         $Matches[1]
     })
-    if ($named.Count -eq 0) { $problems.Add("$list names no file") }
+    if ($named.Count -eq 0) { Add-Problem $list 'names no file' }
     foreach ($name in $named) { Test-Asset $name "named in $list" | Out-Null }
 }
 
-foreach ($feed in $feeds) {
+foreach ($feed in $feeds.Keys) {
     $path = Get-ListFile $feed
     if (-not $path) { continue }
     $named = @((Get-Content -LiteralPath $path -Raw | ConvertFrom-Json).Assets | ForEach-Object { $_.FileName } | Where-Object { $_ })
-    if ($named.Count -eq 0) { $problems.Add("$feed names no package") }
+    if ($named -notcontains $feeds[$feed]) { Add-Problem $feed "does not name $($feeds[$feed])" }
     foreach ($name in $named) { Test-Asset $name "named in $feed" | Out-Null }
 }
 
 if ($problems.Count -gt 0) {
-    foreach ($problem in $problems) { Write-Host "::error title=Release ${Tag}::$problem" }
+    foreach ($problem in $problems.Values) { Write-Host "::error title=Release ${Tag}::$problem" }
     exit 1
 }
 Write-Host "The release $Tag holds every file ($($assets.Count) in all)."

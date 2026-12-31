@@ -48,27 +48,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "The tag '$env:TAG' has no release. Create the draft first." }
           if ($draft -ne 'true') { throw "The release '$env:TAG' is public already. This workflow fills only a draft." }
 
+      # Never runs here. ci-select.py and the path filter tests read the `filters` text below as the area rules of
+      # the pull request checks, so the list stays in this job.
       - name: Detect changed paths
-        id: filter
         if: github.event_name == 'pull_request'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
-          # On push events, compare against the previous commit on this branch
-          # (github.event.before). Without this, the action defaults to comparing
-          # against the default branch on non-default branch pushes, which would
-          # match every accumulated change and defeat the filter.
-          base: ${{ github.event_name == 'push' && github.event.before || '' }}
-          # Emit the matched file list so the fast-path step can NAME what it classified
-          # as documentation. A fast path that silently under-builds is the failure mode
-          # worth guarding against, so the reason is always printed, never inferred.
-          #
-          # json, for the reason the two Darling jobs' filters give: the list reaches the
-          # step through `env:` rather than a `${{ }}` interpolation into script text, and a
-          # runtime parameter expansion does not honour the `shell` format's backslash
-          # escapes. Eight tracked paths under Screenshots/ carry spaces and that whole
-          # directory is on the allowlist below, so the docs notice is the one that meets a
-          # spaced path first. A JSON array is self-delimiting and prints verbatim.
-          list-files: json
           filters: |
             # A change to a root build file (the solution, restore config, or THIS workflow) can
             # affect every product, so it forces a full build/test/publish.
@@ -140,7 +125,7 @@ jobs:
               # publish shapes) could still run on a README-only change. That guard now runs on
               # every CODE pull request and in the nightly instead - both of which build Lite -
               # so a README edit alone no longer has to pay the Lite suite to keep it exercised.
-              # A README-only PR takes the docs fast path below and does not build or test
+              # A README-only PR takes the docs fast path of ci-select.py and does not build or test
               # anything; the trade is deliberate and is Erik's call, not an oversight.
               # Same silently-stops-guarding reason as the darling filter's Lite entries below, for
               # the whole Viewer tree (#2839): Lite.Tests reads Viewer files as source - MainWindow.xaml, SettingsWindow.xaml.cs,
@@ -257,7 +242,7 @@ jobs:
               - 'tools/changelog/archive-census.txt'
               - 'docs/**/*.{md,svg,png,jpg,jpeg,gif}'
               - 'Screenshots/**/*.{md,svg,png,jpg,jpeg,gif}'
-            # Catch-all COUNTER, not a boolean gate: the classify step below decides
+            # Catch-all COUNTER, not a boolean gate: ci-select.py decides
             # "documentation-only" by comparing all_count to docs_count — they are equal
             # exactly when every changed file sits on the docs allowlist. Stated as a
             # count comparison because the previous shape ('**' plus '!' exclusions,
@@ -268,66 +253,16 @@ jobs:
             all:
               - '**'
 
-      # Decides the docs fast path ONCE, in one place, and says so out loud. Guards keep
-      # it off every path where a skipped restore would be a real loss:
-      #   release  — the filter step does not even run there, and a release must always
-      #              compile and publish from a cold, fully restored tree.
-      #   areas    — belt and suspenders: even when the counts say docs-only, any lit
-      #              area filter vetoes the fast path, because an area=true with restore
-      #              skipped would run `dotnet build --no-restore` against nothing. The
-      #              two classifications are built from the same allowlist so they cannot
-      #              disagree today; this guard is for the day someone edits one and not
-      #              the other.
-      # Everything else — including push and merge_group, per Erik's 2026-09-24 ruling —
-      # is eligible, and engages only when EVERY changed file is on the documentation
-      # allowlist (all_count == docs_count). push/merge_group used to force the restore
-      # back on unconditionally as "cheap insurance" against NuGet drift that a lock-file
-      # diff would not show; that insurance buys nothing on a docs-only commit specifically
-      # BECAUSE it is docs-only — no lock file, Directory.Packages.props, or global.json is
-      # among the changed files (all of those are `root`, which is off the docs allowlist
-      # and vetoes the fast path via the areas guard above), so nothing this restore
-      # validates could have moved since the push that last validated it.
-      - name: Classify change for the docs fast path
-        id: fastpath
-        shell: bash
-        env:
-          ALL_COUNT: ${{ steps.filter.outputs.all_count }}
-          DOCS_COUNT: ${{ steps.filter.outputs.docs_count }}
-          DOCS_FILES: ${{ steps.filter.outputs.docs_files }}
-          AREAS: 'root=${{ steps.filter.outputs.root }} core=${{ steps.filter.outputs.core }} lite=${{ steps.filter.outputs.lite }} darling=${{ steps.filter.outputs.darling }}'
-        run: |
-          set -euo pipefail
-
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "engaged=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Full build::Release build - the docs fast path never applies to a release."
-            exit 0
-          fi
-
-          echo "Changed files: ${ALL_COUNT:-0} total, ${DOCS_COUNT:-0} on the documentation allowlist. Areas: ${AREAS}"
-
-          if [ "${ALL_COUNT:-0}" -gt 0 ] && [ "${ALL_COUNT:-0}" -eq "${DOCS_COUNT:-0}" ] && [[ "${AREAS}" != *"=true"* ]]; then
-            echo "engaged=true" >> "$GITHUB_OUTPUT"
-            echo "::notice title=DOCS FAST PATH ENGAGED::All ${ALL_COUNT} changed files are on the documentation allowlist, so .NET setup, restore and versioning are skipped. This job still reports its result."
-            echo "Documentation files classified in this change: ${DOCS_FILES:-[]}"
-          else
-            echo "engaged=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Full build::At least one changed file is off the documentation allowlist (${DOCS_COUNT:-0} of ${ALL_COUNT:-0} classified as documentation)."
-          fi
-
       # Every web-dashboard module must parse and link (#4666, #4672). The C# tests only READ the
       # dashboard's JavaScript, so a syntax error, a missing file or a missing named export passes
       # every other check and blanks the whole dashboard in the browser. A step INSIDE build, not a
       # job of its own: a failing job that build `needs:` would SKIP build, and a skipped build reads
-      # as success, so the gate would fail open. It runs on every change the docs fast path does not
-      # engage for (about two seconds), so a docs-only change stays fast.
+      # as success, so the gate would fail open.
       - name: Parse and link every wwwroot/js module
-        if: steps.fastpath.outputs.engaged != 'true'
         shell: bash
         run: bash .github/scripts/check-web-js.sh
 
       - name: Setup .NET 10.0
-        if: steps.fastpath.outputs.engaged != 'true'
         uses: ./.github/actions/setup-pinned-dotnet
         with:
           cache: true
@@ -354,7 +289,6 @@ jobs:
       # remembered, and re-spelling this block in a shell that swallows failures fails the suite. It also
       # ratchets the set of lock files an SDK-coupled package excuses; that set is empty (#6973).
       - name: Restore dependencies
-        if: steps.fastpath.outputs.engaged != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -397,7 +331,6 @@ jobs:
       # nightly uploads its own shard timings.
 
       - name: Get version
-        if: steps.fastpath.outputs.engaged != 'true'
         id: version
         shell: pwsh
         run: |
@@ -823,14 +756,16 @@ jobs:
             for ($i = 1; $i -le $attempts; $i++) {
               vpk download github --repoUrl "https://github.com/$repo" --channel $Channel -o $Dir --token $env:GH_TOKEN
               $vpkExit = $LASTEXITCODE
-              if (@(Get-ChildItem -LiteralPath $Dir -File -Filter '*.nupkg').Count -gt 0) { return }
-              Write-Host "vpk download for channel '$Channel' fetched no package (attempt $i of $attempts, exit $vpkExit)."
+              if ($vpkExit -eq 0 -and @(Get-ChildItem -LiteralPath $Dir -File -Filter '*.nupkg').Count -gt 0) { return }
+              Write-Host "vpk download for channel '$Channel' fetched no whole package (attempt $i of $attempts, exit $vpkExit)."
+              # A failed try can leave a cut-off package, which vpk pack would take for the previous release.
+              Get-ChildItem -LiteralPath $Dir -File | Remove-Item -Force
               if ($i -lt $attempts) { Start-Sleep -Seconds (15 * $i) }
             }
             $json = gh api "repos/$repo/releases?per_page=10"
             if ($LASTEXITCODE -ne 0) { throw "Cannot tell whether channel '$Channel' has an earlier release: listing releases failed (gh exit $LASTEXITCODE). Failing rather than publishing without a delta." }
             $withFeed = (@($json | ConvertFrom-Json | Where-Object { -not $_.prerelease -and -not $_.draft -and ($_.assets.name -contains $feed) } | ForEach-Object { $_.tag_name }) -join ', ')
-            if ($withFeed) { throw "vpk download found no previous package for channel '$Channel' after $attempts attempts, but earlier release(s) carry $feed ($withFeed). Failing so the release does not ship without a delta (#6506)." }
+            if ($withFeed) { throw "vpk download got no whole previous package for channel '$Channel' after $attempts attempts, but earlier release(s) carry $feed ($withFeed). Failing so the release does not ship without a delta (#6506)." }
             Write-Host "No earlier release carries $feed, so '$Channel' is a first release: continuing with a full package only."
           }
 
@@ -1085,56 +1020,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Detect changed paths
-        id: filter
-        if: github.event_name == 'pull_request'
-        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
-        with:
-          base: ${{ github.event_name == 'push' && github.event.before || '' }}
-          # json rather than shell. The lists reach the notice through `env:` and never through a
-          # `${{ }}` interpolation into the script text, which is the pull_request script-injection
-          # footgun — and a runtime parameter expansion does not honour shell's backslash escapes, so
-          # the `shell` format's `a\ b.md` field-splits into two entries that name no file. Eight
-          # tracked paths under Screenshots/ carry spaces, and that directory is on the documentation
-          # allowlist, so it is the shape a screenshot PR reaches rather than a hypothetical. A JSON
-          # array is self-delimiting, so the notice prints it verbatim and reads unambiguously for any
-          # filename without parsing it at all.
-          list-files: json
-          # The same gate the darling-pg job above reads. The list of shared libraries that reaches
-          # Darling belongs to both jobs, and holding it twice is how the copies came to differ: the
-          # copy here named three of the seven, missing PerformanceMonitor.Alerting and
-          # PerformanceMonitor.PlanAnalysis, which the service this job publishes references directly.
-          filters: .github/darling-paths-filter.yml
-
-      # Reports the decision and the files behind it, for the same reason the PG job's notice does.
-      - name: Report the Linux gate decision
-        shell: bash
-        env:
-          DARLING: ${{ steps.filter.outputs.darling }}
-          DARLING_COUNT: ${{ steps.filter.outputs.darling_count }}
-          # A list goes into the environment only up to 1,000 files. Linux refuses to start a process whose
-          # single environment string passes 128 KiB, so the 2,843-file dev-to-main release PR failed here
-          # before the script ran ("Argument list too long"). The counts always print; the Detect changed
-          # paths step above lists every file either way.
-          DARLING_FILES: ${{ fromJSON(steps.filter.outputs.darling_count || '0') <= 1000 && steps.filter.outputs.darling_files || '"(more than 1,000 files, listed in the Detect changed paths step)"' }}
-          ALL_COUNT: ${{ steps.filter.outputs.all_count }}
-          ALL_FILES: ${{ fromJSON(steps.filter.outputs.all_count || '0') <= 1000 && steps.filter.outputs.all_files || '"(more than 1,000 files, listed in the Detect changed paths step)"' }}
-        run: |
-          set -euo pipefail
-
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "::notice title=Darling Linux packaging::Release build - packaging the versioned linux tar.gz. The Darling Linux publish job uploads it and pushes the ghcr image once the Windows build, signature guards included, has passed."
-            exit 0
-          fi
-
-          if [ "${DARLING:-}" = "true" ]; then
-            echo "::notice title=Darling Linux build running::${DARLING_COUNT:-0} of ${ALL_COUNT:-0} changed files are in the Darling gate (.github/darling-paths-filter.yml)."
-            echo "Changed files in the gate: ${DARLING_FILES:-[]}"
-          else
-            echo "::notice title=Darling Linux build skipped::None of the ${ALL_COUNT:-0} changed files are in the Darling gate (.github/darling-paths-filter.yml), so the linux-x64 publish and the image build did not run on this commit."
-            echo "Changed files, none of them in the gate: ${ALL_FILES:-[]}"
-          fi
-
       - name: Setup .NET 10.0
         uses: ./.github/actions/setup-pinned-dotnet
         with:
@@ -1337,6 +1222,10 @@ jobs:
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # One group for all tags: two releases published together would otherwise both move `:latest`.
+    concurrency:
+      group: release-public
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write
@@ -1353,6 +1242,7 @@ jobs:
           ./.github/scripts/release-assets-complete.ps1 -Tag $env:TAG -Repository $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
+      # Only GitHub's latest release moves `:latest`, so a rerun or a publish of an older version leaves it alone.
       # --prefer-index=false keeps the digest. Without it a new index wraps the image, and the signature names the old digest.
       - name: Point the latest image at this version
         shell: bash
@@ -1364,6 +1254,11 @@ jobs:
         run: |
           set -euo pipefail
           version="${TAG#v}"
+          latest="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
+          if [ "${latest}" != "${TAG}" ]; then
+            echo "::notice title=The latest image did not move::The latest release is ${latest}, not ${TAG}, so ${IMAGE}:latest stays as it is."
+            exit 0
+          fi
           echo "$GH_TOKEN" | docker login ghcr.io -u "${ACTOR}" --password-stdin
           docker buildx imagetools create --prefer-index=false --tag "${IMAGE}:latest" "${IMAGE}:${version}"
           want="$(docker buildx imagetools inspect "${IMAGE}:${version}" --format '{{.Manifest.Digest}}')"
