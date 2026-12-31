@@ -30,6 +30,7 @@ namespace PerformanceMonitor.Darling.Service;
 /// <param name="WorstCancelledTable"><c>schema.name</c> of the most cancelled table, or null when none was repeatedly cancelled.</param>
 /// <param name="WorstCancels">That table's cancels in the window.</param>
 /// <param name="WorstLastCancel">That table's latest cancel, UTC.</param>
+/// <param name="WorstAnalyzeCancels">How many of <paramref name="WorstCancels"/> were automatic analyzes. The rest were vacuums.</param>
 internal sealed record StoreVacuumStalledReading(
     int TablesStalled,
     int TablesBehind,
@@ -39,8 +40,15 @@ internal sealed record StoreVacuumStalledReading(
     bool WorstBehindNeverVacuumed = false,
     string? WorstCancelledTable = null,
     long WorstCancels = 0,
-    DateTime? WorstLastCancel = null)
+    DateTime? WorstLastCancel = null,
+    long WorstAnalyzeCancels = 0)
 {
+    /// <summary>The command that does the work the worst table's cancels stopped.</summary>
+    public string WorstCancelledCommand =>
+        WorstAnalyzeCancels == 0 ? "VACUUM"
+        : WorstAnalyzeCancels >= WorstCancels ? "ANALYZE"
+        : "VACUUM (ANALYZE)";
+
     /// <summary>True when at least one store table is behind or repeatedly cancelled.</summary>
     public bool IsStalled => TablesStalled > 0;
 
@@ -59,6 +67,7 @@ internal sealed record StoreVacuumStalledReading(
         string? worstCancelled = null;
         long worstCancels = 0;
         DateTime? worstLastCancel = null;
+        long worstAnalyzeCancels = 0;
         foreach (var row in rows)
         {
             var name = $"{row.SchemaName}.{row.TableName}";
@@ -88,6 +97,7 @@ internal sealed record StoreVacuumStalledReading(
                     worstCancelled = name;
                     worstCancels = row.Cancels;
                     worstLastCancel = row.LastCancel;
+                    worstAnalyzeCancels = row.AnalyzeCancels;
                 }
             }
         }
@@ -95,7 +105,7 @@ internal sealed record StoreVacuumStalledReading(
         return new StoreVacuumStalledReading(
             stalled, behind, cancelled,
             worstBehind, worstBehind is null ? null : worstHours, worstNever,
-            worstCancelled, worstCancels, worstLastCancel);
+            worstCancelled, worstCancels, worstLastCancel, worstAnalyzeCancels);
     }
 
     /// <summary>Hours as "31 h" below three days and "4 days" from there, rounded down, in the invariant culture.</summary>

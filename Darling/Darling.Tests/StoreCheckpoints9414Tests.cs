@@ -253,6 +253,30 @@ public sealed class StoreCheckpoints9414LiveTests
         Assert.Equal(300, hours.Max(h => h.GetProperty("max_files_synced").GetInt32()));
     });
 
+    [Fact]
+    public Task ACompleteLineReadBeforeItsStartLine_TakesTheReasonOfTheClosestStart() => WithStoreAsync(false, async (connection, postgres, ct) =>
+    {
+        var clock = LiveClock.NowNotAfterReal();
+        var now = clock.Date.AddHours(clock.Hour);
+        string At(int minutes, int seconds) => now.AddMinutes(-minutes).AddSeconds(seconds).ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + ".000";
+
+        /* The start lines sit past the older file's first part, so the newer file's complete lines are read first. */
+        var older = StoreLockWaitsLiveTests.Padding()
+            + $"{At(40, 0)} UTC [88] LOG:  checkpoint starting: wal\n"
+            + $"{At(40, 3)} UTC [88] LOG:  checkpoint starting: time\n"
+            + $"{At(20, 0)} UTC [88] LOG:  checkpoint starting: wal\n";
+        var newer = Complete(At(40, 2), 50, "2.000", 1) + Complete(At(40, 5), 60, "2.000", 2);
+
+        await StoreLogSweep.SweepAsync(connection, DateTime.UtcNow, null, new StoreLockWaitsLiveTests.FixedLogs(
+            ("postgresql-Mon.log", Encoding.UTF8.GetBytes(older)), ("postgresql-Tue.log", Encoding.UTF8.GetBytes(newer))), ct);
+
+        var rows = (await ReadAsync(postgres, 24, LoggingOnEnglish, ct)).GetProperty("checkpoints").EnumerateArray().ToList();
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(JsonValueKind.Null, rows[0].GetProperty("ended_at").ValueKind);
+        Assert.Equal(("time", 2), (rows[1].GetProperty("reason").GetString(), rows[1].GetProperty("files_synced").GetInt32()));
+        Assert.Equal(("wal", 1), (rows[2].GetProperty("reason").GetString(), rows[2].GetProperty("files_synced").GetInt32()));
+    });
+
     /// <summary>The log sweep sees only the lines written so far, and a sweep a capture later sees the next ones. Each call hands the sweep the log as it stands, from the start.</summary>
     internal static Task SweepLaterAsync(NpgsqlConnection connection, string logSoFar, int capturesAgo, CancellationToken ct) =>
         StoreLogSweep.SweepAsync(connection, DateTime.UtcNow.AddMinutes(-capturesAgo), null, new FixedLogFiles("postgresql-Tue.log", Encoding.UTF8.GetBytes(logSoFar)), ct);

@@ -82,9 +82,9 @@ public static class StoreLogClassifier
     public const string AutovacuumCancelClass = "autovacuum_cancel";
 
     /* The relation an autovacuum names in its CONTEXT's last line, database first (`automatic vacuum of table
-       "darling.public.orders"`). */
+       "darling.public.orders"`, or `automatic analyze of table`). Group 1 is the relation. */
     private static readonly Regex s_autovacuumTable = new(
-        @"automatic vacuum of table ""([^""]+)""", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+        @"automatic (?<kind>vacuum|analyze) of table ""([^""]+)""", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
     private static readonly Regex s_toastTable = new(
         @"^(?:(.+)\.)?pg_toast\.(pg_toast_[0-9]+)$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
@@ -95,6 +95,12 @@ public static class StoreLogClassifier
     /// <summary>The prefix of an autovacuum cancel's grouping key. The relation its CONTEXT names follows it, so each
     /// relation is its own row (#8822).</summary>
     private const string AutovacuumCancelKeyPrefix = "canceling autovacuum task: ";
+
+    /// <summary>The same for a cancelled automatic analyze, so a relation's analyzes and vacuums are separate rows.</summary>
+    internal const string AutoanalyzeCancelKeyPrefix = "canceling autovacuum analyze: ";
+
+    /// <summary>Both cancel key prefixes as one PostgreSQL regular expression with no capturing group. The relation follows it.</summary>
+    internal const string AutovacuumCancelKeyPattern = "(?:" + AutovacuumCancelKeyPrefix + "|" + AutoanalyzeCancelKeyPrefix + ")";
 
     /// <summary>
     /// A TOAST relation a cancel's CONTEXT names (<see cref="ToastRelationOf"/>): the database the log gives it, null
@@ -138,15 +144,20 @@ public static class StoreLogClassifier
         }
     }
 
-    /// <summary>An autovacuum cancel's grouping key (#8822): the relation its CONTEXT's <c>automatic vacuum of table</c>
-    /// line names, database qualifier included, or null when the entry has no such line. Kept apart from
+    /// <summary>An autovacuum cancel's grouping key (#8822): the kind of run and the relation its CONTEXT's <c>automatic vacuum of table</c>
+    /// or <c>automatic analyze of table</c> line names, database qualifier included, or null when the entry has no such line. Kept apart from
     /// <see cref="GroupingKeyOf"/>, which would blank the relation's number.</summary>
     private static string? AutovacuumCancelKeyOf(string maskedEntry)
     {
         try
         {
             var vacuum = s_autovacuumTable.Match(maskedEntry);
-            return vacuum.Success ? AutovacuumCancelKeyPrefix + vacuum.Groups[1].Value : null;
+            if (!vacuum.Success)
+            {
+                return null;
+            }
+
+            return (vacuum.Groups["kind"].Value == "analyze" ? AutoanalyzeCancelKeyPrefix : AutovacuumCancelKeyPrefix) + vacuum.Groups[1].Value;
         }
         catch (RegexMatchTimeoutException)
         {
