@@ -327,10 +327,9 @@ public partial class WebhookAlertService
                correlate with each other; the generic {{dedup_key}} token does NOT follow it (#5469), so under
                auto-resolve a paired edge's link and PagerDuty key are the pair's, the token is per state. */
             var triageUrl = TriageLink.Build(
-                _settings.TriageBaseUrl, serverName, metricName, nowUtc,
+                _settings.TriageBaseUrl, serverName, serverId, metricName, nowUtc,
                 DerivePagerDutyDedupKey(
-                    string.IsNullOrEmpty(serverId) ? serverName : serverId, metricName, renderContext, autoResolveFlag),
-                serverId);
+                    string.IsNullOrEmpty(serverId) ? serverName : serverId, metricName, renderContext, autoResolveFlag));
 
             /* #3598: WHERE each channel posts, resolved ONCE for the whole fan-out (see the snapshot and the route
                at the top of this method: the cooldown key needs the PagerDuty answer, and the resolution is pure

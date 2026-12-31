@@ -116,6 +116,9 @@ VALUES (1, 'flag-a', 'flag-a-host', 'integrated', TRUE, 'sqlserver'),
             Assert.Equal("flag-a, flag-b", admin["flag-c"].GetString());
             Assert.Equal(JsonValueKind.Null, admin["flag-d"].ValueKind);
 
+            /* The Viewer reads its settings from this row, and a fresh store has none. */
+            await ExecAsync(owner, "INSERT INTO config.config_service (id) VALUES (1) ON CONFLICT DO NOTHING", ct);
+
             /* The Viewer's sidebar read and its read of the collected servers, on a pool of one connection (#14252). */
             await using (var viewer = new ViewerDataService(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { MaxPoolSize = 1, Timeout = 3 }.ConnectionString))
             {
