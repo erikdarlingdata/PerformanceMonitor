@@ -214,6 +214,8 @@ GROUP BY lower(metric_name)";
             });
         }
 
+        await reader.CloseAsync(); // #13139: the next read takes its own connection
+
         var named = routes.Select(r => r.FallbackRouteId is { } fid
             ? r with { FallbackRouteName = routes.FirstOrDefault(o => o.RouteId == fid)?.MetricMatch }
             : r).ToList();

@@ -697,7 +697,7 @@ public sealed class PgTargetMemoryTests
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteRowsAsync(connection, ct);
 
-        await using var postgres = NpgsqlDataSource.Create(cs!);
+        await using var postgres = AgentIdentityLiveTests.PoolOfOne(cs!);
         var bodySucceeded = false;
         try
         {
@@ -767,7 +767,7 @@ public sealed class PgTargetMemoryTests
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteRowsAsync(connection, ct);
 
-        await using var postgres = NpgsqlDataSource.Create(cs!);
+        await using var postgres = AgentIdentityLiveTests.PoolOfOne(cs!);
         var bodySucceeded = false;
         try
         {
@@ -863,7 +863,7 @@ public sealed class PgTargetMemoryTests
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteRowsAsync(connection, ct);
 
-        await using var postgres = NpgsqlDataSource.Create(cs!);
+        await using var postgres = AgentIdentityLiveTests.PoolOfOne(cs!);
         var bodySucceeded = false;
         try
         {

@@ -386,7 +386,7 @@ ORDER BY w.collection_time";
 
             var maxGap = HostMemoryRunGap(samples.Count == 0
                 ? 0
-                : await ReadCollectorIntervalMinutesAsync(fromHostStats ? "pg_host_stats" : "pg_cpu_utilization", context));
+                : await ReadCollectorIntervalMinutesAsync(fromHostStats ? "pg_host_stats" : "pg_cpu_utilization", context, connection));
 
             /* Engine off the registry fact emitted first in the pass (emission order: Metadata before everything), through
                MonitoredEngineKind — never a column's presence (#2530). Null when the registry fact is absent: unknown. */

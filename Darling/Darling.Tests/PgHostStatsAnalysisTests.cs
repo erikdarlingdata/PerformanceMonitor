@@ -120,7 +120,7 @@ VALUES ($1, $2, $3, $4, $5, 8, $6, $7, $8, $9, '/data', $10, $11, $12)",
                 16 * GiB, 13 * GiB, 2 * GiB, 1 * GiB, 100 * GiB, 94 * GiB, 6 * GiB);
         }
 
-        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using var postgres = AgentIdentityLiveTests.PoolOfOne(scratch.ConnectionString);
         var context = new AnalysisContext
         {
             ServerId = ServerId, ServerName = ServerName, TimeRangeStart = now.AddHours(-1), TimeRangeEnd = now, ServerUtcOffset = TimeSpan.Zero,

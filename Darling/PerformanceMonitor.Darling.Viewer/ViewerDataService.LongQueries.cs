@@ -157,6 +157,7 @@ public sealed partial class ViewerDataService
             });
         }
 
+        await reader.CloseAsync(); // #13139: the next read takes its own connection
         await LabelTagsAsync(serverId, QueryTagReadJoin.HashKind, rows, r => r.QueryHash, cancellationToken);
         return rows;
     }

@@ -524,6 +524,8 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
                 OverLineSinceUtc(reader, 8)));
         }
 
+        await reader.CloseAsync(); // #13139: the next read takes its own connection
+
         /* #12133: read only when some database is being judged, on its own connection from the data source. It adds text to a finding, never a reason to fire one, so a
            failed or timed out read leaves TopTable null (the finding says the list is not collected yet) and is reported, and the wraparound read goes on. A cancellation is
            not a failure of this read: it propagates. */

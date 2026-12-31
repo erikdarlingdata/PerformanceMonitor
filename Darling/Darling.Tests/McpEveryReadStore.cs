@@ -125,6 +125,9 @@ public sealed class McpEveryReadStore : IAsyncLifetime
     /// <summary>The end of the window that holds every seeded instant.</summary>
     public DateTime WideEnd => WindowEnd.AddHours(1);
 
+    /// <summary>The server's store login has a pool of one connection, and this sees each read that asked for a second one.</summary>
+    internal OneConnectionWatch OneConnection { get; } = new(timeoutSeconds: 5);
+
     /// <summary>Every tool the server lists, by name.</summary>
     public IReadOnlyList<McpEveryReadTool> Tools { get; private set; } = [];
 
@@ -155,7 +158,7 @@ public sealed class McpEveryReadStore : IAsyncLifetime
             await SeedAsync(connection, ct);
         }
 
-        _postgres = NpgsqlDataSource.Create(_scratch.ConnectionString);
+        _postgres = NpgsqlDataSource.Create(OneConnection.PoolOfOne(_scratch.ConnectionString));
 
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -184,6 +187,7 @@ public sealed class McpEveryReadStore : IAsyncLifetime
         }
 
         if (_postgres is not null) await _postgres.DisposeAsync();
+        OneConnection.Dispose();
         if (_scratch is not null) await _scratch.DisposeAsync();
     }
 
@@ -273,6 +277,9 @@ SELECT -918000000 - row_number() OVER (), s.server_id, s.server_name, c.name, t.
 FROM (SELECT DISTINCT server_id, server_name, engine FROM seed_rows) s
 JOIN seed_collectors c ON c.sql_server = (s.engine = '" + SqlServer + @"')
 CROSS JOIN (SELECT DISTINCT at FROM seed_rows) t");
+
+        /* The figures a run over several databases leaves, which the Query Store read cost is computed from. */
+        await ExecAsync(connection, ct, "UPDATE collect.collection_log SET fanout_item_count = 3, slowest_item = 'seed', slowest_item_ms = 40 WHERE collector_name = 'query_store'");
 
         foreach (var (table, columns) in tables)
         {

@@ -101,6 +101,23 @@ public sealed class McpEveryReadFloatNoiseLiveTests : IClassFixture<McpEveryRead
             + Environment.NewLine + string.Join(Environment.NewLine, notScanned));
     }
 
+    [Fact]
+    public async Task NoRead_AsksTheStoreForASecondConnection_WhileItHoldsOne()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+
+        var found = new List<string>();
+        _store.OneConnection.TakeFailures();
+        foreach (var tool in _store.Tools)
+        {
+            await _store.WideReadAsync(tool);
+            found.AddRange(_store.OneConnection.TakeFailures().Select(failure => tool.Name + ": " + failure));
+        }
+
+        Assert.True(found.Count == 0,
+            $"{found.Count} read(s) asked for a second connection while they held one:" + Environment.NewLine + string.Join(Environment.NewLine, found));
+    }
+
     /// <summary>Adds the reply's noisy numbers to <paramref name="noisy"/>, one line for each field of the tool whatever row it is in.</summary>
     private static void Scan(string tool, IReadOnlyDictionary<string, object?> arguments, string reply, List<string> noisy)
     {
