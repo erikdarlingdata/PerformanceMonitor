@@ -9,6 +9,7 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.PlanAnalysis;
 using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Services;
 
 namespace PerformanceMonitorLite.Analysis;
 
@@ -270,6 +271,16 @@ LIMIT 10";
         }
     }
 
+    /// <summary>The CPU samples measured in [$2, $3] (#14261), $4 as in <see cref="LocalDataService.CpuSamplesSql"/>, which leaves its start out.</summary>
+    internal static string CpuUtilizationSql => @"
+SELECT
+    AVG(sqlserver_cpu_utilization) AS avg_sql_cpu,
+    MAX(sqlserver_cpu_utilization) AS max_sql_cpu,
+    AVG(other_process_cpu_utilization) AS avg_other_cpu,
+    MAX(other_process_cpu_utilization) AS max_other_cpu,
+    COUNT(*) AS sample_count
+FROM (" + LocalDataService.CpuSamplesSqlFor("($2 - INTERVAL 1 MICROSECOND)", "$3", "$4") + @") AS measured";
+
     /// <summary>
     /// Collects CPU utilization: average and max SQL Server CPU % over the period.
     /// Value is average SQL CPU %. Corroborates SOS_SCHEDULER_YIELD.
@@ -278,31 +289,22 @@ LIMIT 10";
     {
         try
         {
-            var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.CpuUtilizationStats, context.TimeRangeStart, context.CancellationToken);
+            var stampsArePlatformUtc = await new LocalDataService(_duckDb) { LiveEngineEditionLookup = LiveEngineEditionLookup }.CpuStampsArePlatformUtcAsync(context.ServerId);
+            /* A sample can be stamped shortly after its own collection_time, so the read starts before the window. */
+            var plan = await _duckDb.PlanArchiveReadAsync(
+                FactArchiveSpans.CpuUtilizationStats,
+                context.TimeRangeStart.AddSeconds(-LocalDataService.CpuNewestSampleToleranceSeconds - 1),
+                context.CancellationToken);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
 
             using var cmd = connection.CreateCommand();
-            /* #14261: a catch-up collection stores hours of samples under one collection_time, so each sample's own instant decides the window. */
-            cmd.CommandText = @"
-SELECT
-    AVG(sqlserver_cpu_utilization) AS avg_sql_cpu,
-    MAX(sqlserver_cpu_utilization) AS max_sql_cpu,
-    AVG(other_process_cpu_utilization) AS avg_other_cpu,
-    MAX(other_process_cpu_utilization) AS max_other_cpu,
-    COUNT(*) AS sample_count
-FROM v_cpu_utilization_stats
-WHERE server_id = $1
-AND   collection_time >= $2
-AND   collection_time <= $3
-AND   COALESCE(sample_time_utc, collection_time) >= $2
-AND   COALESCE(sample_time_utc, collection_time) <= $3";
-
-            cmd.CommandText = plan.Apply(cmd.CommandText);
+            cmd.CommandText = plan.Apply(CpuUtilizationSql);
             cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
+            cmd.Parameters.Add(new DuckDBParameter { Value = stampsArePlatformUtc });
 
             using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
             if (!await reader.ReadAsync(context.CancellationToken)) return;

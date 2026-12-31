@@ -368,18 +368,20 @@ SELECT (SELECT COUNT(*) FROM v_wait_stats
     // #4731: every peak-time array_agg in the anomaly detectors orders `<value> DESC NULLS LAST, collection_time DESC`. PostgreSQL sorts
     // NULLs first under DESC and MAX ignores them, so without NULLS LAST a sample with no value could be reported as the peak time. The
     // collection_time key makes samples tied on the peak report the later one.
-    // #14261: a catch-up collection stores hours of samples under one collection_time, so each sample's own instant decides the window.
-    public const string CpuTileWindowSql = @"
+    // #14261: one collection can store hours of samples, so the tiles read each sample's measured time under the name collection_time.
+    // CpuSampleTimeSql.Samples reads (start, end], and this window is [$2, $3).
+    public static string CpuTileWindowSql => @"
 SELECT " + WindowTiles.LocalHourSql + @" AS local_hour,
        MAX(sqlserver_cpu_utilization) AS peak_cpu,
        AVG(sqlserver_cpu_utilization) AS avg_cpu,
        COUNT(*) AS sample_count,
        (array_agg(collection_time ORDER BY sqlserver_cpu_utilization DESC NULLS LAST, collection_time DESC))[1] AS peak_time,
        " + WindowTiles.CoverageColumnsSql + @"
-FROM v_cpu_utilization_stats
-WHERE server_id = $1
-AND   collection_time >= $2 AND collection_time < $3
-AND   coalesce(sample_time_utc, collection_time) >= $2 AND coalesce(sample_time_utc, collection_time) < $3
+FROM
+(
+SELECT measured.sample_time AS collection_time, measured.sqlserver_cpu_utilization
+FROM (" + CpuSampleTimeSql.Samples("($2::timestamp - INTERVAL '1 microsecond')", "($3::timestamp - INTERVAL '1 microsecond')") + @") AS measured
+) AS samples
 GROUP BY local_hour
 ORDER BY local_hour";
 

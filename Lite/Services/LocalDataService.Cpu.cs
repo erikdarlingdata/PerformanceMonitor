@@ -220,31 +220,30 @@ ORDER BY 1";
     }
 
     /// <summary>
-    /// The attributed-CPU denominator's pieces (#2320): sample count, coverage bounds and average SQL CPU% over the window.
-    /// A catch-up collection stores hours of samples under one collection_time, so the window and the coverage use each sample's own
-    /// instant, and collection_time only bounds the scan (#14261). Takes the window explicitly so the caller hands identical bounds to CpuAttribution.Compute.
+    /// The attributed-CPU denominator's pieces (#2320): sample count, coverage bounds and average SQL CPU% of the
+    /// samples measured in the window, at their clock-corrected times (#14261). $1 to $4 as in <see cref="CpuSamplesSql"/>.
     /// </summary>
+    internal static string CpuWindowAggregateSql => $@"
+SELECT
+    COUNT(*),
+    MIN(measured_utc),
+    MAX(measured_utc),
+    AVG(CAST(sqlserver_cpu_utilization AS DOUBLE))
+FROM ({CpuSamplesSql}) AS measured";
+
+    /// <summary>Runs <see cref="CpuWindowAggregateSql"/>. Takes the window explicitly so the caller hands identical bounds to CpuAttribution.Compute.</summary>
     public async Task<CpuWindowAggregateRow> GetCpuWindowAggregateAsync(int serverId, DateTime startUtc, DateTime endUtc)
     {
+        var stampsArePlatformUtc = await CpuStampsArePlatformUtcAsync(serverId);
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
-        command.CommandText = @"
-SELECT
-    COUNT(*),
-    MIN(COALESCE(sample_time_utc, collection_time)),
-    MAX(COALESCE(sample_time_utc, collection_time)),
-    AVG(CAST(sqlserver_cpu_utilization AS DOUBLE))
-FROM v_cpu_utilization_stats
-WHERE server_id = $1
-AND   collection_time > $2
-AND   collection_time <= $3
-AND   COALESCE(sample_time_utc, collection_time) > $2
-AND   COALESCE(sample_time_utc, collection_time) <= $3";
+        command.CommandText = CpuWindowAggregateSql;
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startUtc });
         command.Parameters.Add(new DuckDBParameter { Value = endUtc });
+        command.Parameters.Add(new DuckDBParameter { Value = stampsArePlatformUtc });
 
         using var reader = await command.ExecuteReaderAsync();
         if (!await reader.ReadAsync())
