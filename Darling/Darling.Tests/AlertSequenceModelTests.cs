@@ -424,6 +424,7 @@ public sealed class AlertSequenceModelTests
     [Theory]
     [InlineData("read:90 read:90 read:90 read:90 read:90 suppress read:60 pass:15 read:60 suppress restart read:90 read:90 read:90 read:90 read:90")]
     [InlineData("read:97 read:97 read:97 read:97 read:97 suppress read:60 pass:15 read:60 read:97 read:97 read:97 read:97 read:97 restart suppress read:97 pass:31 read:97")]
+    [InlineData("read:90 read:90 read:90 read:90 read:90 suppress read:60 pass:15 read:60 restart read:97 read:97 read:97 read:97 read:97 suppress read:90 pass:31 read:90")]
     public async Task Cpu_AnIncidentThatEndedUnderSuppression_DoesNotSwallowTheNextOneAfterARestart(string steps) =>
         Assert.Null(await RunAsync(Parse(steps), cpu: true, cooldownMinutes: 30));
 
