@@ -1586,6 +1586,18 @@ internal sealed partial class DarlingSelfAlertEvaluator
             if (database.IsSuspended is bool suspended)
             {
                 bool seen = _agDatabaseSuspended.TryGetValue(key, out var wasSuspended);
+
+                /* An open alert in the history makes the first reading after a start a continuation: a database that resumed while the
+                   service was down still gets its end. The marker holds no time, so the seeded stamp is not kept. */
+                if (!seen && await SeedStandingStateAsync(
+                        new ConcurrentDictionary<string, DateTime>(), key, key, Key(serverId), AgDatabaseSuspendedMetric, cancellationToken,
+                        ownsRow: context => AgAlertContexts.OwnsDatabaseFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
+                        ownsClear: clear => AgAlertContexts.OwnsResumedClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName)))
+                {
+                    (seen, wasSuspended) = (true, true);
+                    _openAlertServers.Fired(AgDatabaseSuspendedMetric, key, serverId, serverName);
+                }
+
                 var suspension = AgAlertPolicy.DecideSuspension(seen ? wasSuspended : null, suspended);
 
                 /* #4795: the same put-back-and-hold as the failover edge above. The suspended marker moves
@@ -1640,7 +1652,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 {
                     await RecordRecoveryAsync(
                         AgDatabaseSuspendedMetric, key, serverId, serverName,
-                        "AG Data Movement Resumed",
+                        AgDataMovementResumedMetric,
                         $"data movement for {database.DatabaseName} in AG {database.AgName} on replica " +
                         $"{database.ReplicaServerName} has resumed",
                         subject, cancellationToken);
@@ -1660,7 +1672,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                    recovery that names them too: two databases behind on one server each stay quiet from their own row. */
                 if (await SeedStandingStateAsync(
                         _lastAgSyncBehindAlert, key, key, Key(serverId), AgSyncFellBehindMetric, cancellationToken,
-                        ownsRow: context => AgAlertContexts.OwnsSyncFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
+                        ownsRow: context => AgAlertContexts.OwnsDatabaseFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
                         ownsClear: clear => AgAlertContexts.OwnsSyncClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName)))
                 {
                     _openAlertServers.Fired(AgSyncFellBehindMetric, key, serverId, serverName);
@@ -1713,7 +1725,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                recovery below is written to close the row. */
             if (await SeedStandingStateAsync(
                     _lastAgSyncBehindAlert, key, key, Key(serverId), AgSyncFellBehindMetric, cancellationToken,
-                    ownsRow: context => AgAlertContexts.OwnsSyncFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
+                    ownsRow: context => AgAlertContexts.OwnsDatabaseFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
                     ownsClear: clear => AgAlertContexts.OwnsSyncClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName)))
             {
                 _activeAgSyncBehind[key] = true;
