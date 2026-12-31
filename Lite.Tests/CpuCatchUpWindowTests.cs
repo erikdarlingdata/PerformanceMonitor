@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
@@ -113,6 +114,36 @@ FROM (SELECT g, $1 - to_minutes(241 + g * 15) AS taken FROM range(0, 2784) AS r(
         Assert.Equal((double)End.AddHours(-2).Ticks, spike.Metadata["tile_start_ticks"]);
         Assert.Equal(90, spike.Metadata["avg_cpu_in_window"], 3);
         Assert.Equal(60, spike.Metadata["window_samples"]);
+    }
+
+    [Fact]
+    public async Task ACatchUpBatch_CountsInTheBaselineHoursItWasMeasuredIn()
+    {
+        using var store = new DuckDbInitializer(DbPath);
+        await SeedAsync(store, samples: 0);
+        var collected = End.AddDays(-7);
+
+        /* A normal sample every 15 minutes for 30 days, except in the four hours the batch holds. */
+        await ExecuteAsync(@"
+INSERT INTO cpu_utilization_stats
+    (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT 20000 + g, taken, $2, 'cpu-catch-up', taken, taken, 10, 0
+FROM (SELECT g, $1 - to_minutes(g * 15) AS taken FROM range(1, 2881) AS r(g)) AS t
+WHERE taken < $3 - INTERVAL 4 HOUR OR taken >= $3", End, ServerId, collected);
+        await ExecuteAsync(@"
+INSERT INTO cpu_utilization_stats
+    (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT g, $1, $2, 'cpu-catch-up', taken, taken, 90, 0
+FROM (SELECT g, $1 - to_minutes(g) AS taken FROM range(1, 241) AS r(g)) AS t", collected, ServerId);
+
+        var ct = TestContext.Current.CancellationToken;
+        var provider = new BaselineProvider(store);
+        var atCollection = await provider.GetBaselineAsync(ServerId, MetricNames.Cpu, End, ct);
+        Assert.Equal((16L, 10.0), ((long)atCollection.SampleCount, Math.Round(atCollection.Mean, 3)));
+
+        /* Three normal weeks of 4 samples, and the batch's 60. */
+        var measured = await provider.GetBaselineAsync(ServerId, MetricNames.Cpu, End.AddHours(-1), ct);
+        Assert.Equal((72L, Math.Round((12 * 10 + 60 * 90) / 72.0, 3)), ((long)measured.SampleCount, Math.Round(measured.Mean, 3)));
     }
 
     private static AnalysisContext Context(DateTime start) => new()

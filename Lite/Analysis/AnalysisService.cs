@@ -166,6 +166,7 @@ public class AnalysisService
         {
             _collector.LiveEngineEditionLookup = value;
             _anomalyDetector.LiveEngineEditionLookup = value;
+            _baselineProvider.LiveEngineEditionLookup = value;
             _drillDown.LiveEngineEditionLookup = value;
         }
     }

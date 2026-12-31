@@ -20,7 +20,10 @@ public partial class LocalDataService
     {
         /* #3941: the store's shared tier, so the overview lanes and the analysis passes compute a series once per
            analysis hour between them. */
-        return _baselineProvider ??= new BaselineProvider(_duckDb, sharedCache: BaselineCache.For(_duckDb));
+        return _baselineProvider ??= new BaselineProvider(_duckDb, sharedCache: BaselineCache.For(_duckDb))
+        {
+            LiveEngineEditionLookup = LiveEngineEditionLookup
+        };
     }
 
     /// <summary>

@@ -44,6 +44,9 @@ public class BaselineProvider
     /* #3941: the store's shared tier (see BaselineCache for the invalidation rule), or null for a private cache. */
     private readonly BaselineCache? _shared;
 
+    /// <summary><see cref="LocalDataService.LiveEngineEditionLookup"/> for the CPU samples. Every provider on one shared cache needs the same answer.</summary>
+    internal Func<int, int>? LiveEngineEditionLookup { get; set; }
+
     /// <param name="duckDb">The store.</param>
     /// <param name="sharedCache">#3941: the store's <see cref="BaselineCache"/> (<see cref="BaselineCache.For"/>),
     /// consulted on a miss in this provider's own cache and handed every successful compute. Null (every caller before
@@ -319,6 +322,10 @@ LIMIT 1";
 
         try
         {
+            /* Asked before the read lock below: it takes a read lock of its own, and a second one inside the first can block. */
+            var stampsArePlatformUtc = metricName == MetricNames.Cpu
+                && await new LocalDataService(_duckDb) { LiveEngineEditionLookup = LiveEngineEditionLookup }.CpuStampsArePlatformUtcAsync(serverId);
+
             using var readLock = _duckDb.AcquireReadLock(cancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(cancellationToken);
@@ -353,6 +360,8 @@ LIMIT 1";
             cmd.Parameters.Add(new DuckDBParameter { Value = clock.TransitionAtUtc });
             cmd.Parameters.Add(new DuckDBParameter { Value = clock.OffsetBeforeMinutes });
             cmd.Parameters.Add(new DuckDBParameter { Value = clock.OffsetAfterMinutes });
+            /* $7, in the CPU statement alone: whether the server's sample stamps are the platform's own UTC. */
+            if (metricName == MetricNames.Cpu) cmd.Parameters.Add(new DuckDBParameter { Value = stampsArePlatformUtc });
 
             var buckets = new Dictionary<(int, int), BaselineBucket>();
 
@@ -541,12 +550,12 @@ GROUP BY hh, dw";
         // restart samples (value drops to near zero after a significantly higher one).
         return metricName switch
         {
-            // Point-in-time metric — no restart exclusion needed
+            // Point-in-time metric — no restart exclusion needed. Each sample counts in the hour it was measured in.
+            // CpuSamplesSqlFor reads (start, end], and this window is [$2, $3).
             MetricNames.Cpu => @"
 WITH clean AS (
-    SELECT collection_time, sqlserver_cpu_utilization AS v
-    FROM v_cpu_utilization_stats
-    WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
+    SELECT measured.measured_utc AS collection_time, measured.sqlserver_cpu_utilization AS v
+    FROM (" + LocalDataService.CpuSamplesSqlFor("($2 - INTERVAL 1 MICROSECOND)", "($3 - INTERVAL 1 MICROSECOND)", "$7") + @") AS measured
 )," + RobustTierScaffold,
 
             // Cumulative counter (#3527): v is the per-second rate (interval delta / measured sample_interval_seconds), the

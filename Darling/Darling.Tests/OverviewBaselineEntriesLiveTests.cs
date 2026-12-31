@@ -327,11 +327,12 @@ public sealed class OverviewBaselineEntriesLiveTests
                 await viewer.GetBaselineStepsForLaneAsync(ServerA, metric, Now.AddHours(-4), Now, Now, ct));
         }
 
-        await ExecAsync(connection, ct,
-            "UPDATE collect.overview_baseline_entries SET window_start = window_start + interval '1 day', compute_version = $1",
-            (short)(OverviewBaselineEntries.ComputeVersion + 1));
-        await using (var viewer = new ViewerDataService(scratch.ConnectionString))
+        await ExecAsync(connection, ct, "UPDATE collect.overview_baseline_entries SET window_start = window_start + interval '1 day'");
+        /* Version 1 counted a CPU sample in the hour it was collected. */
+        foreach (var version in new[] { (short)1, (short)(OverviewBaselineEntries.ComputeVersion + 1) })
         {
+            await ExecAsync(connection, ct, "UPDATE collect.overview_baseline_entries SET compute_version = $1", version);
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
             AssertSameSteps(await ComputedStepsAsync(scratch, ServerA, metric, Now, ct),
                 await viewer.GetBaselineStepsForLaneAsync(ServerA, metric, Now.AddHours(-4), Now, Now, ct));
         }

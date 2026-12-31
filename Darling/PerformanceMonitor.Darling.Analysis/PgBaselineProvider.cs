@@ -1476,11 +1476,11 @@ GROUP BY hh, dw";
                this computes are the SAME per-sample statistics the rollup reconstruction produced.
                The now-unused cpu_utilization_baseline aggregate remains registered for upgrade
                compatibility; retiring it is separate cleanup. */
+            /* Each sample counts in the hour it was measured in. CpuSampleTimeSql.Samples reads (start, end], and this window is [$2, $3). */
             MetricNames.Cpu => @"
 WITH clean AS (
-    SELECT collection_time, sqlserver_cpu_utilization::DOUBLE PRECISION AS v
-    FROM cpu_utilization_stats
-    WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
+    SELECT measured.sample_time AS collection_time, measured.sqlserver_cpu_utilization::DOUBLE PRECISION AS v
+    FROM (" + CpuSampleTimeSql.Samples("($2::timestamp - INTERVAL '1 microsecond')", "($3::timestamp - INTERVAL '1 microsecond')") + @") AS measured
 )," + RobustTierScaffold,
 
             /* QUALIFY rewrite 1 of 4 — cumulative counter, restart exclusion.
