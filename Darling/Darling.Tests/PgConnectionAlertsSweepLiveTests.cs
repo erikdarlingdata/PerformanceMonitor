@@ -94,8 +94,7 @@ VALUES ($1, $2, $3, $4, 2, 4243, 'appdb', 'active', 1000, 1000, 1000, 1000, -1, 
 
         public void MarkStanding(string metric, string subject)
         {
-            var standing = (ConcurrentDictionary<string, bool>)typeof(DarlingWorker)
-                .GetField("_pgStandingSubjects", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(Worker)!;
+            var standing = Worker.PgStandingAlertsForTests.StandingForTests;
             standing[string.Create(CultureInfo.InvariantCulture, $"{ServerId}|{metric}|{subject}")] = true;
         }
     }

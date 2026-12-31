@@ -196,7 +196,7 @@ public sealed class AlertSequenceVersionStoreTests
                 15 => new Step("mute"),
                 16 => new Step("suppress"),
                 17 => new Step("limit", random.Next(s_limits.Length)),
-                _ => new Step("restart", Pick(0, 0, 1, 1, 2)),
+                _ => new Step("restart", Pick(0, 0, 1, 1, 2, 3)),
             });
         }
 
@@ -383,6 +383,7 @@ public sealed class AlertSequenceVersionStoreTests
     [InlineData("database:3 restart:2 healthy")]
     [InlineData("database:3 suppress restart:2 healthy suppress pass:1 pass:1")]
     [InlineData("database:3 restart:2 norows pass:1")]
+    [InlineData("database:3 readfails healthy restart:3 pass:1")]
     [InlineData("database:3 database:8 restart:0 pass:1 pass:120 pass:120")]
     public async Task AnAlertThatEndsOverARestart_ClearsOnce(string steps) => Assert.Null(await RunAsync(Parse(steps), 5));
 

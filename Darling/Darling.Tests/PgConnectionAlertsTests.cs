@@ -118,7 +118,7 @@ public sealed class PgConnectionAlertsTests
         var k = PostgresAlertEvaluator.ConnectionSaturationBreachSamples;
         var c = PostgresAlertEvaluator.ConnectionSaturationClearSamples;
         HashSet<string> Observe(int minute, HashSet<string> now) =>
-            DarlingWorker.PgGateObserve(state, "1|m|", s_at.AddMinutes(minute), now, k, c);
+            PgStandingAlerts.PgGateObserve(state, "1|m|", s_at.AddMinutes(minute), now, k, c);
 
         /* One breaching collection is not an incident, however many sweeps read it. */
         Assert.Empty(Observe(0, breaching));
@@ -158,13 +158,13 @@ public sealed class PgConnectionAlertsTests
         var standing = new[] { "appdb", "otherdb" };
 
         /* No sample: nothing clears, however many standing subjects there are. */
-        Assert.Empty(DarlingWorker.PgStandingToClear(standing, PostgresReadStatus.NoSample, new HashSet<string>()));
+        Assert.Empty(PgStandingAlerts.PgStandingToClear(standing, PostgresReadStatus.NoSample, new HashSet<string>()));
 
         /* An answered read that still shows appdb clears otherdb only. */
-        var cleared = DarlingWorker.PgStandingToClear(standing, PostgresReadStatus.Ok, new HashSet<string> { "appdb" });
+        var cleared = PgStandingAlerts.PgStandingToClear(standing, PostgresReadStatus.Ok, new HashSet<string> { "appdb" });
         Assert.Equal(new[] { "otherdb" }, cleared);
 
         /* An answered read with no holder is the healthy case: every standing subject clears. */
-        Assert.Equal(2, DarlingWorker.PgStandingToClear(standing, PostgresReadStatus.Ok, new HashSet<string>()).Count);
+        Assert.Equal(2, PgStandingAlerts.PgStandingToClear(standing, PostgresReadStatus.Ok, new HashSet<string>()).Count);
     }
 }

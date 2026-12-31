@@ -37,8 +37,33 @@ public static class ViewerStorePool
     /// </summary>
     private static int s_maxPoolSize = ViewerSettings.ManagedMaxPoolSize;
 
+    /// <summary>The size a <see cref="Scope"/> set for this execution context. Zero means none did.</summary>
+    private static readonly AsyncLocal<int> s_scoped = new();
+
     /// <summary>The effective pool size for this seat's store connection.</summary>
-    public static int MaxPoolSize => Volatile.Read(ref s_maxPoolSize);
+    public static int MaxPoolSize => s_scoped.Value is > 0 and var scoped ? scoped : Volatile.Read(ref s_maxPoolSize);
+
+    /// <summary>
+    /// Fixes <see cref="MaxPoolSize"/> for this execution context until disposed, whatever any viewer publishes. Only tests
+    /// use it: one test process opens many viewers with different pools, and a seat opens one.
+    /// </summary>
+    internal static Scope Use(int maxPoolSize) => new(maxPoolSize);
+
+    /// <summary>The lifetime of a size set by <see cref="Use"/>.</summary>
+    internal readonly struct Scope : IDisposable
+    {
+        private readonly int _restore;
+
+        internal Scope(int maxPoolSize)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(maxPoolSize, 1);
+            _restore = s_scoped.Value;
+            s_scoped.Value = maxPoolSize;
+        }
+
+        /// <summary>Puts the enclosing scope's size back, or the published one when there is none.</summary>
+        public void Dispose() => s_scoped.Value = _restore;
+    }
 
     /// <summary>
     /// Records the pool size the connection string will get. Called from <see cref="ViewerDataService"/>'s constructor with

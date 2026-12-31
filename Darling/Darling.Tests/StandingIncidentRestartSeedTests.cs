@@ -246,6 +246,7 @@ public sealed class StandingIncidentRestartSeedTests
     public async Task AHistoryRead_ThatFails_FallsBackToAnnouncing_AndIsReadOnceNotEverySweep()
     {
         var h = Armed();
+        h.Settings.PvsEnabled = false;    /* it reads its own history */
         var history = new History(h);
         await SweepAsync(h, h.Build(), history, ("D:\\", Critical));
 

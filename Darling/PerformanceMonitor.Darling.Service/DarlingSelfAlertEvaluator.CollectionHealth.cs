@@ -1937,6 +1937,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
                         DagAlertPolicy.HealthyAgainDetail(link.DagName, link.MemberAgName), subject, cancellationToken);
                 }
             }
+
+            if (DagAlertPolicy.IsOwnGlobalPrimary(link))
+            {
+                await EndDagLagAsync(key, serverId, serverName, link.DagName, link.MemberAgName, subject, cancellationToken);
+            }
         }
     }
 
@@ -2001,15 +2006,22 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
             else if (judgement == AgSyncJudgement.CaughtUp)
             {
-                SawStateClear(DagLagMetric, key);
-                EndStateAlert(_lastDagLagAlert, key, DagLagMetric, key);
-                if (_activeDagLag.TryRemove(key, out _))
-                {
-                    await RecordRecoveryAsync(
-                        DagLagMetric, key, serverId, serverName, DagAlertPolicy.LagRecoveredMetric,
-                        DagAlertPolicy.LagRecoveredDetail(first.DagName, first.MemberAgName), subject, cancellationToken);
-                }
+                await EndDagLagAsync(key, serverId, serverName, first.DagName, first.MemberAgName, subject, cancellationToken);
             }
+        }
+    }
+
+    /// <summary>Ends a link's lag alert, with its recovery when one is open.</summary>
+    private async Task EndDagLagAsync(
+        string key, int serverId, string serverName, string dagName, string memberAgName, string subject, CancellationToken cancellationToken)
+    {
+        SawStateClear(DagLagMetric, key);
+        EndStateAlert(_lastDagLagAlert, key, DagLagMetric, key);
+        if (_activeDagLag.TryRemove(key, out _))
+        {
+            await RecordRecoveryAsync(
+                DagLagMetric, key, serverId, serverName, DagAlertPolicy.LagRecoveredMetric,
+                DagAlertPolicy.LagRecoveredDetail(dagName, memberAgName), subject, cancellationToken);
         }
     }
 
@@ -2088,7 +2100,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
             active[to] = true;
         }
 
-        if (stamps.TryGetValue(from, out var sent))
+        /* The stamp of an alert that reached nobody stays behind with its retry, so the alert is sent under the new key. */
+        if (stamps.TryGetValue(from, out var sent) && _stateRetries.StampedDueUtc(StateRetryKey(metric, from)) is null)
         {
             stamps.TryAdd(to, sent);
         }
