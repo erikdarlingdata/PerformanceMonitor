@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Three steps of the release workflow, run as build.yml holds them with gh, docker and vpk replaced (#14302).
+"""Steps of the release workflow, run as build.yml holds them with gh, docker, cosign and vpk replaced (#14302).
 Run: python -I .github/scripts/tests/release-build-steps-test.py
 
-`:latest` moves only for the newest release, a failed download of the previous package never counts as one,
+The image tags are set only on a signed build, `:latest` moves only for the newest release, a failed download of the previous package never counts as one,
+nothing is uploaded to a public release, the build starts only from main or release/*,
 and the publish command in the job summary keeps an older version from becoming the latest release."""
 import os
 import re
@@ -53,36 +54,42 @@ def run(command, folder, **env):
     return done.returncode, done.stdout + done.stderr
 
 
-LATEST_STEP = block(r"^      - name: Point the latest image at this version\n.*?^        run: \|\n(.*?)(?=^ {0,8}\S|\Z)")
+LATEST_STEP = block(r"^      - name: Point the [^\n]*\n.*?^        run: \|\n(.*?)(?=^ {0,8}\S|\Z)")
 BASH_STUBS = """
 gh() { [ "$LATEST" != unreadable ] || return 1; echo "$LATEST"; }
 docker() {
   case "$*" in
     login*) cat > /dev/null ;;
-    *" create "*) touch moved ;;
-    *" inspect "*:latest*) if [ -e moved ]; then echo sha256:this; else echo sha256:other; fi ;;
+    *" create "*--tag\\ *:latest*) touch latest ;;
+    *" create "*--tag\\ *:9.9.8*) touch version ;;
+    *" inspect "*:latest*) if [ -e latest ]; then echo sha256:this; else echo sha256:other; fi ;;
     *" inspect "*) echo sha256:this ;;
   esac
 }
+cosign() { case "$*" in "verify ghcr.io/owner/image@sha256:this "*"--certificate-identity $SIGNER "*) ;; *) return 1 ;; esac; }
 """
 
 
-def latest_image(latest):
-    """Exit code, whether `:latest` moved, and the output, for a publish of v9.9.8 while `latest` is the newest release."""
+def latest_image(latest, signer="https://github.com/owner/repo/.github/workflows/build.yml@refs/tags/v9.9.8"):
+    """Exit code, whether `:latest` moved, whether `:9.9.8` was set, and the output, for a publish of v9.9.8 while `latest` is the
+    newest release and `signer` signed the image."""
     with tempfile.TemporaryDirectory(prefix="release-steps-") as folder:
         with open(os.path.join(folder, "step.sh"), "w", encoding="utf-8", newline="\n") as f:
             f.write(BASH_STUBS + LATEST_STEP)
         code, out = run([bash, "step.sh"], folder, LATEST=latest, TAG="v9.9.8", IMAGE="ghcr.io/owner/image", ACTOR="someone",
-                        GH_TOKEN="none", GITHUB_REPOSITORY="owner/repo")
-        return code, os.path.exists(os.path.join(folder, "moved")), out
+                        GH_TOKEN="none", GITHUB_REPOSITORY="owner/repo", GITHUB_RUN_ID="1", SIGNER=signer)
+        return code, os.path.exists(os.path.join(folder, "latest")), os.path.exists(os.path.join(folder, "version")), out
 
 
-code, moved, out = latest_image("v9.9.8")
-check("the newest release moves :latest", code == 0 and moved, f"exit {code}, moved {moved}: {out[-400:]}")
-code, moved, out = latest_image("v9.9.9")
-check("an older release leaves :latest alone", code == 0 and not moved and "v9.9.9" in out, f"exit {code}, moved {moved}: {out[-400:]}")
-code, moved, out = latest_image("unreadable")
-check("an unreadable newest release fails the step", code != 0 and not moved, f"exit {code}, moved {moved}: {out[-400:]}")
+code, moved, tagged, out = latest_image("v9.9.8")
+check("the newest release moves both tags", code == 0 and moved and tagged, f"exit {code}, moved {moved}, tagged {tagged}: {out[-400:]}")
+code, moved, tagged, out = latest_image("v9.9.9")
+check("an older release gets its tag and leaves :latest alone", code == 0 and not moved and tagged and "v9.9.9" in out,
+      f"exit {code}, moved {moved}, tagged {tagged}: {out[-400:]}")
+code, moved, tagged, out = latest_image("unreadable")
+check("an unreadable newest release fails the step", code != 0 and not moved and not tagged, f"exit {code}, moved {moved}, tagged {tagged}: {out[-400:]}")
+code, moved, tagged, out = latest_image("v9.9.8", signer="nobody")
+check("an image that build.yml did not sign gets no tag", code != 0 and not moved and not tagged, f"exit {code}, moved {moved}, tagged {tagged}: {out[-400:]}")
 
 DOWNLOAD = block(r"^(          function Invoke-VpkChannelDownload.*?^          \}\n)").replace("${{ github.repository }}", "owner/repo")
 PWSH_STUBS = """
@@ -146,6 +153,73 @@ for name, tag, latest, commands in (
         ("a rehearsal", "v9.9.9-rc.1", "v9.9.8", [])):
     got = publish_commands(tag, latest)
     check(f"the publish command for {name}", got == (0, [c.format(tag) for c in commands]), str(got))
+
+# Every step that changes the release or pushes an image, run against a public release and against a draft.
+GATE_PWSH = """
+$ErrorActionPreference = 'Stop'
+function Start-Sleep { }
+function gh {
+  $global:LASTEXITCODE = 0
+  $text = "$args"
+  if ($text -like 'release view*isDraft*') { if ($env:DRAFT -eq 'none') { $global:LASTEXITCODE = 1 } else { $env:DRAFT } }
+  elseif ($text -like 'release view*') { 'releases.lite.json' }
+  elseif ($text -like 'api*matching-refs/heads/main*') { 'refs/heads/main aaa'; 'refs/heads/main-old bbb' }
+  elseif ($text -like 'api*matching-refs/heads/release/*') { 'refs/heads/release/9.9.8 ccc' }
+  elseif ($text -like 'api*compare/*') { if ($text -like "*compare/$env:ON...*") { 'behind' } else { 'diverged' } }
+  else { Add-Content -LiteralPath changes.txt -Value $text }
+}
+"""
+GATE_BASH = """
+pwsh() { command pwsh -NoProfile -Command ". ./stubs.ps1; ./$3 $4 '$5' $6 '$7'; exit \\$LASTEXITCODE"; }
+gh() { echo "$*" >> changes.txt; }
+git() { echo abc; }
+docker() { case "$1" in login) cat > /dev/null ;; push) echo "$*" >> changes.txt ;; esac; }
+"""
+
+
+def step(name):
+    """The body and the shell of a step."""
+    text = block(r"^(      - name: " + re.escape(name) + r"\n.*?)(?=^ {0,6}\S|\Z)")
+    body = re.search(r"^  run: (?:\|\n)?(.*)", text, re.S | re.M).group(1)
+    return re.sub(r"\$\{\{.*?\}\}", "9.9.8", textwrap.dedent(body)), "pwsh" if "shell: pwsh" in text else "bash"
+
+
+def gated(body, shell, draft, on="aaa"):
+    """Exit code, the changes made to the release or the registry, and the output."""
+    with tempfile.TemporaryDirectory(prefix="release-steps-") as folder:
+        shutil.copytree(os.path.join(here, ".."), os.path.join(folder, ".github", "scripts"),
+                        ignore=lambda _, names: [n for n in names if not n.startswith("release-")])
+        for name in ("a.zip", "SHA256SUMS.txt", "velopack-lite/a.nupkg", "velopack-darlingviewer/a.nupkg"):
+            path = os.path.join(folder, "releases", *name.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "w").close()
+        with open(os.path.join(folder, "Directory.Build.props"), "w", encoding="utf-8") as f:
+            f.write("<Project><PropertyGroup><Version>9.9.8</Version></PropertyGroup></Project>")
+        script = "step.ps1" if shell == "pwsh" else "step.sh"
+        for name, text in (("stubs.ps1", GATE_PWSH), (script, (GATE_PWSH if shell == "pwsh" else GATE_BASH) + body)):
+            with open(os.path.join(folder, name), "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        code, out = run([pwsh, "-NoProfile", "-File", script] if shell == "pwsh" else [bash, script], folder, DRAFT=draft, ON=on, TAG="v9.9.8",
+                        REF_TYPE="tag", COMMIT="abc", GH_TOKEN="none", GITHUB_REPOSITORY="owner/repo")
+        changes = os.path.join(folder, "changes.txt")
+        return code, open(changes, encoding="utf-8").read().splitlines() if os.path.exists(changes) else [], out
+
+
+FEEDS = block(r"^(          \$names = @\(gh release view.*?^          \}\n)")
+for name, (body, shell) in {"Delete the feeds": (FEEDS, "pwsh"), **{n: step(n) for n in (
+        "Upload release assets", "Upload Lite Velopack artifacts", "Upload Darling Viewer Velopack artifacts",
+        "Upload linux artifact to the release", "Build and push container image (ghcr, versioned)")}}.items():
+    code, changes, out = gated(body, shell, "false")
+    check(f"{name}: a public release", code != 0 and not changes and "--draft=true" in out, f"exit {code}, changes {changes}: {out[-400:]}")
+    code, changes, out = gated(body, shell, "true")
+    check(f"{name}: a draft", code == 0 and len(changes) == 1, f"exit {code}, changes {changes}: {out[-400:]}")
+
+START = step("Check that the tag has a draft release")
+for name, draft, on, good in (("a commit on main", "true", "aaa", True), ("a commit on a release branch", "true", "ccc", True),
+                              ("a commit only on another branch", "true", "bbb", False), ("a commit on no branch", "true", "none", False),
+                              ("a public release", "false", "aaa", False), ("no release", "none", "aaa", False)):
+    code, _, out = gated(*START, draft, on)
+    check(f"the start of the build with {name}", (code == 0) == good, f"exit {code}: {out[-400:]}")
 
 if failures:
     print("\n".join("FAIL " + f for f in failures))

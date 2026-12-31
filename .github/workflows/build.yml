@@ -21,6 +21,8 @@ jobs:
   build:
     if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
+    outputs:
+      release-files: ${{ steps.release-files.outputs.files }}
 
     steps:
       # #6497: a runner whose processes cannot start (0xC0000142 STATUS_DLL_INIT_FAILED) would otherwise fail one
@@ -32,21 +34,22 @@ jobs:
 
       - uses: actions/checkout@v7
 
-      # A run on a branch, or on a tag with no draft release, stops here, before anything is signed.
+      # A run on a branch, on a commit outside main and release/*, or on a tag with no draft release, stops here,
+      # before anything is signed.
       - name: Check that the tag has a draft release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REF_TYPE: ${{ github.ref_type }}
           TAG: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
         run: |
           if ($env:REF_TYPE -ne 'tag') { throw "This run is on the $env:REF_TYPE '$env:TAG'. Start it on the release tag: gh workflow run build.yml --ref v<version>" }
           $version = "$(([xml](Get-Content -LiteralPath Directory.Build.props -Raw)).SelectSingleNode('//Version').InnerText)".Trim()
           if (-not $version) { throw 'Read no version from Directory.Build.props.' }
           if ($env:TAG -cnotmatch "^v$([regex]::Escape($version))(-rc\.\d+)?$") { throw "The tag '$env:TAG' does not match the version $version in Directory.Build.props." }
-          $draft = gh release view $env:TAG --json isDraft --jq .isDraft
-          if ($LASTEXITCODE -ne 0) { throw "The tag '$env:TAG' has no release. Create the draft first." }
-          if ($draft -ne 'true') { throw "The release '$env:TAG' is public already. This workflow fills only a draft." }
+          ./.github/scripts/release-commit-allowed.ps1 -Commit $env:COMMIT -Repository $env:GITHUB_REPOSITORY
+          ./.github/scripts/release-is-draft.ps1 -Tag $env:TAG -Repository $env:GITHUB_REPOSITORY
 
       # Never runs here. ci-select.py and the path filter tests read the `filters` text below as the area rules of
       # the pull request checks, so the list stays in this job.
@@ -262,11 +265,9 @@ jobs:
         shell: bash
         run: bash .github/scripts/check-web-js.sh
 
+      # No cache in a job that builds release files: every run downloads its packages and checks them again.
       - name: Setup .NET 10.0
         uses: ./.github/actions/setup-pinned-dotnet
-        with:
-          cache: true
-          cache-dependency-path: '**/packages.lock.json'
 
       # Central package management pins the DIRECT versions in Directory.Packages.props; the committed
       # packages.lock.json files pin the TRANSITIVE closure, which is the half no diff shows and no review
@@ -383,20 +384,9 @@ jobs:
         run: dotnet publish Exporter/PerformanceMonitor.Exporter/PerformanceMonitor.Exporter.csproj -c Release -r win-x64 --self-contained -o publish/DarlingExport
 
       # Darling bundles a PostgreSQL 18 + TimescaleDB runtime (pg-runtime.zip) that ships beside
-      # the service exe; DarlingManagedPostgres extracts it on first run. The fetch script pulls
-      # ~340MB of pinned EDB/TimescaleDB archives, so this is release-only and cached. The key is
-      # the fetch script's own content hash (the SHA256 pins live inside it): a re-release with
-      # unchanged pins restores the assembled zip and skips both the download and the assembly,
-      # and any pin/version bump edits the script and invalidates the cache automatically.
-      - name: Cache Darling pg-runtime.zip
-        id: cache-pg-runtime
-        uses: actions/cache@v6
-        with:
-          path: Darling/artifacts/pg-runtime.zip
-          key: pg-runtime-${{ runner.os }}-${{ hashFiles('Darling/tools/fetch-pg-runtime.ps1') }}
-
+      # the service exe; DarlingManagedPostgres extracts it on first run. The script downloads about 340 MB and
+      # checks each archive against the SHA256 it pins. The result has no pin, so it never comes from a cache.
       - name: Build Darling pg-runtime.zip
-        if: steps.cache-pg-runtime.outputs.cache-hit != 'true'
         shell: pwsh
         run: ./Darling/tools/fetch-pg-runtime.ps1
 
@@ -773,6 +763,7 @@ jobs:
           # previous release, so the feeds go first. The upload steps below put them back.
           $names = @(gh release view $env:TAG --json assets --jq '.assets[].name')
           if ($LASTEXITCODE -ne 0) { throw "Reading the files of the draft $env:TAG failed (gh exit $LASTEXITCODE)." }
+          ./.github/scripts/release-is-draft.ps1 -Tag $env:TAG -Repository $env:GITHUB_REPOSITORY
           foreach ($feed in 'releases.lite.json', 'releases.darlingviewer.json') {
             if ($names -notcontains $feed) { continue }
             gh release delete-asset $env:TAG $feed --yes
@@ -959,6 +950,17 @@ jobs:
             exit 1
           }
 
+      # The checksums of all files that this job uploads, taken before the first upload. darling-linux-publish attests them.
+      - name: List the files for the release
+        id: release-files
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem releases/* -Include *.zip, *.msi, SHA256SUMS.txt -File) +
+            @(Get-ChildItem releases/velopack-lite/*, releases/velopack-darlingviewer/* -Include *.nupkg, *-Setup.exe, *-Portable.zip, releases.lite.json, releases.darlingviewer.json -File)
+          $lines = $files | ForEach-Object { "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" }
+          $lines | ForEach-Object { Write-Host $_ }
+          @('files<<END_OF_FILES') + $lines + 'END_OF_FILES' >> $env:GITHUB_OUTPUT
+
       - name: Upload release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -967,6 +969,7 @@ jobs:
         run: |
           # The MSI is only there when DARLING_MSI_SIGNING is 'true' (#6480), so the list is built, not globbed.
           $assets = @(Get-ChildItem releases/* -Include *.zip, *.msi -File | ForEach-Object { $_.FullName }) + @("$PWD/releases/SHA256SUMS.txt")
+          ./.github/scripts/release-is-draft.ps1 -Tag $env:TAG -Repository $env:GITHUB_REPOSITORY
           gh release upload $env:TAG @assets --clobber
           if ($LASTEXITCODE -ne 0) { throw "gh release upload failed ($LASTEXITCODE)" }
 
@@ -988,6 +991,7 @@ jobs:
           # assets.lite.json / RELEASES-lite, which the Velopack client never fetches.
           $dir = "releases/velopack-lite"
           $files = @(Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Name -match '\.nupkg$' -or $_.Name -like '*-Setup.exe' -or $_.Name -like '*-Portable.zip' -or $_.Name -eq 'releases.lite.json' }).FullName
+          ./.github/scripts/release-is-draft.ps1 -Tag $env:TAG -Repository $env:GITHUB_REPOSITORY
           gh release upload $env:TAG $files --clobber
           if ($LASTEXITCODE -ne 0) { throw "gh release upload failed ($LASTEXITCODE)" }
 
@@ -1000,6 +1004,7 @@ jobs:
           # See the Lite step above for why this uses gh instead of `vpk upload github --merge`.
           $dir = "releases/velopack-darlingviewer"
           $files = @(Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Name -match '\.nupkg$' -or $_.Name -like '*-Setup.exe' -or $_.Name -like '*-Portable.zip' -or $_.Name -eq 'releases.darlingviewer.json' }).FullName
+          ./.github/scripts/release-is-draft.ps1 -Tag $env:TAG -Repository $env:GITHUB_REPOSITORY
           gh release upload $env:TAG $files --clobber
           if ($LASTEXITCODE -ne 0) { throw "gh release upload failed ($LASTEXITCODE)" }
 
@@ -1020,11 +1025,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # No cache in a job that builds release files: every run downloads its packages and checks them again.
       - name: Setup .NET 10.0
         uses: ./.github/actions/setup-pinned-dotnet
-        with:
-          cache: true
-          cache-dependency-path: '**/packages.lock.json'
 
       - name: Publish service (linux-x64)
         run: dotnet publish Darling/PerformanceMonitor.Darling.Service/PerformanceMonitor.Darling.Service.csproj -c Release -r linux-x64 --self-contained false -o publish/DarlingService-linux
@@ -1103,7 +1106,7 @@ jobs:
 
   # ── Linux release publish (#5804) ─────────────────────────────────────────────────────────────────
   # It needs both jobs and their success, so every signature guard runs before a Linux file or an image leaves (#5804).
-  # The image gets only its version tag here. `release-public` moves :latest once the release is public.
+  # The image gets only the tag <version>-draft here. `release-public` sets <version> and :latest once the release is public.
   darling-linux-publish:
     name: Darling Linux publish
     needs: [build, darling-linux]
@@ -1119,8 +1122,16 @@ jobs:
       attestations: write
 
     steps:
-      # The image builds from the checkout (Darling/Dockerfile), as it did in darling-linux.
+      # The image builds from the checkout (Darling/Dockerfile).
       - uses: actions/checkout@v7
+
+      # This job can be run again on its own, long after the build job's check.
+      - name: Check that the release is still a draft
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: ./.github/scripts/release-is-draft.ps1 -Tag $env:TAG -Repository $env:GITHUB_REPOSITORY
 
       - name: Get version
         id: version
@@ -1153,13 +1164,18 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
-        run: gh release upload "${TAG}" releases/PerformanceMonitorDarling-linux-x64-*.tar.gz releases/SHA256SUMS-linux.txt releases/PerformanceMonitorDarling-compose-*.tar.gz releases/PerformanceMonitorDarlingExport-*-linux-x64.zip --clobber
+        shell: bash
+        run: |
+          set -euo pipefail
+          pwsh -NoProfile -File .github/scripts/release-is-draft.ps1 -Tag "${TAG}" -Repository "${GITHUB_REPOSITORY}"
+          gh release upload "${TAG}" releases/PerformanceMonitorDarling-linux-x64-*.tar.gz releases/SHA256SUMS-linux.txt releases/PerformanceMonitorDarling-compose-*.tar.gz releases/PerformanceMonitorDarlingExport-*-linux-x64.zip --clobber
 
       # A rehearsal tag (-rc.<n>) pushes no image.
       - name: Build and push container image (ghcr, versioned)
         if: ${{ !contains(github.ref_name, '-rc.') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1168,8 +1184,9 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           # #9591: the checkout's own commit, since the image build's context has no .git.
           commit="$(git rev-parse HEAD)"
-          docker build -f Darling/Dockerfile --build-arg SOURCE_COMMIT="${commit}" -t "${image}:${version}" .
-          docker push "${image}:${version}"
+          docker build -f Darling/Dockerfile --build-arg SOURCE_COMMIT="${commit}" -t "${image}:${version}-draft" .
+          pwsh -NoProfile -File .github/scripts/release-is-draft.ps1 -Tag "${TAG}" -Repository "${GITHUB_REPOSITORY}"
+          docker push "${image}:${version}-draft"
 
       # Keyless Sigstore signature on the released image — the same steps the nightly runs (verified
       # end-to-end from a client 2026-08-06: cosign validated the claims, the Rekor log entry, and the
@@ -1193,16 +1210,29 @@ jobs:
           set -euo pipefail
           version="${{ steps.version.outputs.VERSION }}"
           image="ghcr.io/${{ github.repository_owner }}/performancemonitor-darling"
-          digest="$(docker inspect --format='{{index .RepoDigests 0}}' "${image}:${version}")"
+          digest="$(docker inspect --format='{{index .RepoDigests 0}}' "${image}:${version}-draft")"
           cosign sign --yes "${digest}"
 
-      # GitHub-native SLSA provenance for the released tarball: gh attestation verify <file> -R <repo>.
-      - name: Attest the linux tarball (GitHub provenance)
+      # The build job's own checksums, not those of the files on the draft: the attestation says what this run built.
+      - name: List every release file
+        shell: bash
+        env:
+          WINDOWS_FILES: ${{ needs.build.outputs.release-files }}
+        run: |
+          set -euo pipefail
+          if ! grep -q ' SHA256SUMS\.txt$' <<<"${WINDOWS_FILES}"; then
+            echo "::error::The build job handed over no list of its files. Run the whole build again: gh run rerun ${GITHUB_RUN_ID}"
+            exit 1
+          fi
+          printf '%s\n' "${WINDOWS_FILES}" > release-files.txt
+          (cd releases && sha256sum -- *) >> release-files.txt
+          cat release-files.txt
+
+      # GitHub-native SLSA provenance for each release file: gh attestation verify <file> -R <repo>.
+      - name: Attest every release file (GitHub provenance)
         uses: actions/attest-build-provenance@v4
         with:
-          subject-path: |
-            releases/PerformanceMonitorDarling-linux-x64-*.tar.gz
-            releases/PerformanceMonitorDarling-compose-*.tar.gz
+          subject-checksums: release-files.txt
 
       - name: Check that the draft holds every release file
         shell: pwsh
@@ -1240,6 +1270,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      attestations: read
 
     steps:
       - uses: actions/checkout@v7
@@ -1250,12 +1281,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
+          if ($env:TAG -like '*-rc.*') { throw "$env:TAG is a rehearsal and must not be public. Take it back: gh release edit $env:TAG --draft=true" }
           ./.github/scripts/release-assets-complete.ps1 -Tag $env:TAG -Repository $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
       # Only GitHub's latest release moves `:latest`, so a rerun or a publish of an older version leaves it alone.
       # --prefer-index=false keeps the digest. Without it a new index wraps the image, and the signature names the old digest.
-      - name: Point the latest image at this version
+      # The tags are set only on a digest that build.yml signed at this release's tag.
+      - name: Point the version and latest images at the build
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1265,16 +1301,26 @@ jobs:
         run: |
           set -euo pipefail
           version="${TAG#v}"
+          tags=("${IMAGE}:${version}")
           latest="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
-          if [ "${latest}" != "${TAG}" ]; then
+          if [ "${latest}" = "${TAG}" ]; then
+            tags+=("${IMAGE}:latest")
+          else
             echo "::notice title=The latest image did not move::The latest release is ${latest}, not ${TAG}, so ${IMAGE}:latest stays as it is."
-            exit 0
           fi
           echo "$GH_TOKEN" | docker login ghcr.io -u "${ACTOR}" --password-stdin
-          docker buildx imagetools create --prefer-index=false --tag "${IMAGE}:latest" "${IMAGE}:${version}"
-          want="$(docker buildx imagetools inspect "${IMAGE}:${version}" --format '{{.Manifest.Digest}}')"
-          got="$(docker buildx imagetools inspect "${IMAGE}:latest" --format '{{.Manifest.Digest}}')"
-          if [ -z "${want}" ] || [ "${want}" != "${got}" ]; then
-            echo "::error::${IMAGE}:latest is '${got}', but ${version} is '${want}'."
-            exit 1
-          fi
+          again="Take the release back (gh release edit ${TAG} --draft=true), run the build again (gh workflow run build.yml --ref ${TAG}), then test and publish it."
+          want="$(docker buildx imagetools inspect "${IMAGE}:${version}-draft" --format '{{.Manifest.Digest}}')" \
+            || { echo "::error::Could not read ${IMAGE}:${version}-draft, the image of the build run. If ghcr.io answers, the image is missing. ${again}"; exit 1; }
+          cosign verify "${IMAGE}@${want}" \
+            --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/build.yml@refs/tags/${TAG}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null \
+            || { echo "::error::${IMAGE}@${want} has no signature from build.yml at ${TAG}. ${again}"; exit 1; }
+          for tag in "${tags[@]}"; do
+            docker buildx imagetools create --prefer-index=false --tag "${tag}" "${IMAGE}@${want}"
+            got="$(docker buildx imagetools inspect "${tag}" --format '{{.Manifest.Digest}}')"
+            if [ "${want}" != "${got}" ]; then
+              echo "::error::${tag} is '${got}', but the build's image is '${want}'. Run this job again: gh run rerun ${GITHUB_RUN_ID}"
+              exit 1
+            fi
+          done

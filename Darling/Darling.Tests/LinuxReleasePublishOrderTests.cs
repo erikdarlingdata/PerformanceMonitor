@@ -19,7 +19,7 @@ public sealed class LinuxReleasePublishOrderTests
         "Build and push container image (ghcr, versioned)",
         "Install cosign",
         "Sign container image (keyless, Sigstore)",
-        "Attest the linux tarball (GitHub provenance)",
+        "Attest every release file (GitHub provenance)",
     };
 
     private static string Yaml() => RepoFile.ReadRepoFileLf(".github", "workflows", "build.yml");
