@@ -50,7 +50,7 @@ public static class TriageLink
     /// display name can belong to several servers (#14199). A key that is no server id is left out.</para>
     /// </summary>
     public static string? Build(
-        string? baseUrl, string serverName, string metricName, DateTime firedUtc, string? dedupKey = null, string? serverKey = null)
+        string? baseUrl, string serverName, string? serverKey, string metricName, DateTime firedUtc, string? dedupKey = null)
     {
         var trimmed = baseUrl?.Trim().TrimEnd('/');
         if (string.IsNullOrEmpty(trimmed))

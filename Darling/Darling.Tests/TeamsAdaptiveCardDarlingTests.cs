@@ -17,7 +17,7 @@ public class TeamsAdaptiveCardDarlingTests
 {
     private static readonly DateTime Fired = new(2026, 11, 25, 12, 0, 0, DateTimeKind.Utc);
 
-    private static string TriageUrl => TriageLink.Build("https://darling.example", "SQL01", "High CPU", Fired, "k")!;
+    private static string TriageUrl => TriageLink.Build("https://darling.example", "SQL01", serverKey: null, "High CPU", Fired, "k")!;
 
     private static AlertContext External() => new() { External = new AlertExternalOrigin("billing", "queue-depth", 7) };
 

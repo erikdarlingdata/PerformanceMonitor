@@ -25,7 +25,7 @@ public class TriageLinkReportsTests
     [Fact]
     public void Build_RoutesTheFleetSweepRollup_ToTheSweepsPage_WithNoQuery()
     {
-        var url = TriageLink.Build("http://box:5153", "srv", "Fleet Sweep Rollup", Fired, "dedup-key");
+        var url = TriageLink.Build("http://box:5153", "srv", serverKey: null, "Fleet Sweep Rollup", Fired, "dedup-key");
 
         Assert.Equal("http://box:5153/#/sweeps", url);
     }
@@ -35,7 +35,7 @@ public class TriageLinkReportsTests
     [InlineData("Analysis Singles Digest")]
     public void Build_ReturnsNull_ForEitherDigest(string metricName)
     {
-        var url = TriageLink.Build("http://box:5153", "srv", metricName, Fired, "dedup-key");
+        var url = TriageLink.Build("http://box:5153", "srv", serverKey: null, metricName, Fired, "dedup-key");
 
         Assert.Null(url);
     }
@@ -43,7 +43,7 @@ public class TriageLinkReportsTests
     [Fact]
     public void Build_KeepsTheFullTriageUrl_ForANonReportMetric()
     {
-        var url = TriageLink.Build("http://box:5153", "srv", "Blocking Detected", Fired, "dedup-key");
+        var url = TriageLink.Build("http://box:5153", "srv", serverKey: null, "Blocking Detected", Fired, "dedup-key");
 
         Assert.Equal(
             "http://box:5153/#/triage?server=srv&metric=Blocking%20Detected&at=2026-09-26T12%3A00%3A00Z&dedup=dedup-key",
@@ -57,14 +57,14 @@ public class TriageLinkReportsTests
     [InlineData("Blocking Detected")]
     public void Build_ReturnsNull_WhenTheBaseUrlIsEmpty_RegardlessOfMetric(string metricName)
     {
-        Assert.Null(TriageLink.Build("", "srv", metricName, Fired, "dedup-key"));
-        Assert.Null(TriageLink.Build(null, "srv", metricName, Fired, "dedup-key"));
+        Assert.Null(TriageLink.Build("", "srv", serverKey: null, metricName, Fired, "dedup-key"));
+        Assert.Null(TriageLink.Build(null, "srv", serverKey: null, metricName, Fired, "dedup-key"));
     }
 
     [Fact]
     public void LinkLabel_NamesTheSweepTimeline_ForTheSweepsRoute()
     {
-        var url = TriageLink.Build("http://box:5153", "srv", "Fleet Sweep Rollup", Fired);
+        var url = TriageLink.Build("http://box:5153", "srv", serverKey: null, "Fleet Sweep Rollup", Fired);
 
         Assert.Equal("Open sweep timeline", TriageLink.LinkLabel(url));
     }
@@ -72,7 +72,7 @@ public class TriageLinkReportsTests
     [Fact]
     public void LinkLabel_NamesTheTriagePage_ForEveryOtherLink()
     {
-        var url = TriageLink.Build("http://box:5153", "srv", "Blocking Detected", Fired);
+        var url = TriageLink.Build("http://box:5153", "srv", serverKey: null, "Blocking Detected", Fired);
 
         Assert.Equal("Open triage page", TriageLink.LinkLabel(url));
     }

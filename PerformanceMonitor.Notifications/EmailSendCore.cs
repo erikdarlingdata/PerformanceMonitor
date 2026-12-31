@@ -208,10 +208,9 @@ public sealed class EmailSendCore
                    names for this firing, keyed off the RENDERED context like the webhook fan-out reads. Null
                    (base URL unset, or the dashboard disabled) renders neither body's link, same as today. */
                 var triageUrl = TriageLink.Build(
-                    _settings.TriageBaseUrl, serverName, metricName, DateTime.UtcNow,
+                    _settings.TriageBaseUrl, serverName, serverId, metricName, DateTime.UtcNow,
                     WebhookAlertService.DerivePagerDutyDedupKeyForSend(
-                        string.IsNullOrEmpty(serverId) ? serverName : serverId, metricName, render.Context, _settings),
-                    serverId);
+                        string.IsNullOrEmpty(serverId) ? serverName : serverId, metricName, render.Context, _settings));
 
                 var (htmlBody, plainTextBody) = EmailTemplateBuilder.BuildAlertEmail(
                     metricName, serverName, render.CurrentValue ?? currentValue /* #10433 */, thresholdValue, _settings.EmailCooldownMinutes, _branding,

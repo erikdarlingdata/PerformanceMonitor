@@ -143,7 +143,7 @@ VALUES ($1, $2, $3, $4, 1, 1, TRUE, 'webhook', NULL, FALSE, FALSE, NULL, NULL, $
     private static string SentQuery(string server, string metric, DateTime at, int? serverId)
     {
         var link = TriageLink.Build(
-            "http://box:5153", server, metric, at, dedupKey: null, serverId?.ToString(CultureInfo.InvariantCulture))!;
+            "http://box:5153", server, serverId?.ToString(CultureInfo.InvariantCulture), metric, at)!;
         return link[link.IndexOf('?', StringComparison.Ordinal)..];
     }
 
