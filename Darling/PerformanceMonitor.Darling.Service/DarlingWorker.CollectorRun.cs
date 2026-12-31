@@ -398,7 +398,8 @@ public sealed partial class DarlingWorker
             if (IsCaptureSessionCollector(collectorName) && server.XeSessionsEnsuredAtUtc is null)
             {
                 await EnsureAlwaysOnXeSessionsAsync(
-                    server, runner, DateTime.UtcNow, _logger, cancellationToken, attentionEnabled: AttentionCollectorEnabled(server));
+                    server, runner, DateTime.UtcNow, _logger, cancellationToken, attentionEnabled: AttentionCollectorEnabled(server),
+                    attentionKeepers: AttentionKeepersFor(server, runner));
                 ensuredBeforeRead = true;
             }
 
