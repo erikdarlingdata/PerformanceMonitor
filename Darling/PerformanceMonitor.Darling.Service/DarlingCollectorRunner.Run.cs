@@ -1360,6 +1360,7 @@ public sealed partial class DarlingCollectorRunner
                         definition.PerItemWallClockBudget!.Value);
                     failed++;
                     failedDatabases.Add(databaseName);
+                    grantFanout.Failed(databaseName, budgetFailure);
                     CollectorFaultDatabase.Stamp(budgetFailure, databaseName);
                     firstFailure ??= budgetFailure;
 
@@ -1484,7 +1485,8 @@ public sealed partial class DarlingCollectorRunner
             }
 
             /* #10202: a run that ends as a missing grant below stores nothing, master's rows included. */
-            if (passRows is { Count: > 0 } && grantFanout.EveryUserDatabaseLacksGrant is null)
+            var missingGrant = grantFanout.MissingGrant(passStopped: azureStoppedAfter is not null);
+            if (passRows is { Count: > 0 } && missingGrant is null)
             {
                 passRows = definition.MergePassRows(passRows);
                 var passStorage = Stopwatch.StartNew();
@@ -1524,9 +1526,9 @@ public sealed partial class DarlingCollectorRunner
                database failing is systemic and is never SUCCESS with zero rows, which would also leave the XE collectors'
                SESSION_MISSING classification (RunXeTolerantAsync, the Capture Down self-alert) unreachable on Azure. Rethrow the
                first failure so RunOneAsync classifies it. Mirrors Lite's definition runner. */
-            /* #10202: or every USER database lacks the grant while master's empty answer counted as a success. */
+            /* #10202: or no USER database was read and one lacks the grant, whatever master answered. */
             /* #13661: a pass its budget stopped did not ask every database, so its notes tell it and the next pass goes on. */
-            var allFailed = attempted > 0 && failed == attempted && azureStoppedAfter is null ? firstFailure : grantFanout.EveryUserDatabaseLacksGrant;
+            var allFailed = missingGrant ?? (attempted > 0 && failed == attempted && azureStoppedAfter is null ? firstFailure : null);
             if (allFailed is not null)
             {
                 LogFailedInAllDatabases(server, definition.Name, attempted, allFailed);

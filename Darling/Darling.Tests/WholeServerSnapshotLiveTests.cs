@@ -50,11 +50,14 @@ public sealed class WholeServerSnapshotLiveTests
 
         var seeks = 10L;
         var maxdop = "4";
+        var tuning = "ON";
         var target = new FakeTarget(query => DatabaseOf(query) is not { } database
             ? [["alpha"], ["beta"]]
             : query.Text.Contains("dm_db_index_usage_stats", StringComparison.Ordinal)
                 ? [IndexRow(database, 1, seeks)]
-                : [["MAXDOP", maxdop, DBNull.Value]]);
+                : query.Text.Contains("database_automatic_tuning_options", StringComparison.Ordinal)
+                    ? [[tuning, tuning, .. Enumerable.Repeat<object>(DBNull.Value, 36)]]
+                    : [["MAXDOP", maxdop, DBNull.Value]]);
         var runner = Runner(postgres, target);
 
         /* The first run of a server shows nothing until it ends, never a part. */
@@ -68,23 +71,30 @@ public sealed class WholeServerSnapshotLiveTests
         };
         await runner.RunAsync(IndexObjectStatsCollector.Instance, Server(azure), ct);
         await runner.RunAsync(DatabaseScopedConfigCollector.Instance, Server(azure), ct);
-        Assert.Equal(["|", "alpha 10,beta 10|"], during);
-        Assert.Equal("alpha 10,beta 10|alpha 4,beta 4", await ShownAsync());
+        await runner.RunAsync(PlanCorrectionCollector.Instance, Server(azure), ct);
+        Assert.Equal(["||", "alpha 10,beta 10||", "alpha 10,beta 10|alpha 4,beta 4|"], during);
+        Assert.Equal("alpha 10,beta 10|alpha 4,beta 4|alpha ON,beta ON", await ShownAsync());
 
         during.Clear();
         seeks = 20;
         maxdop = "8";
+        tuning = "OFF";
         await runner.RunAsync(IndexObjectStatsCollector.Instance, Server(azure), ct);
         await runner.RunAsync(DatabaseScopedConfigCollector.Instance, Server(azure), ct);
-        Assert.Equal(["alpha 10,beta 10|alpha 4,beta 4", "alpha 20,beta 20|alpha 4,beta 4"], during);
-        Assert.Equal("alpha 20,beta 20|alpha 8,beta 8", await ShownAsync());
+        await runner.RunAsync(PlanCorrectionCollector.Instance, Server(azure), ct);
+        Assert.Equal(
+            ["alpha 10,beta 10|alpha 4,beta 4|alpha ON,beta ON", "alpha 20,beta 20|alpha 4,beta 4|alpha ON,beta ON", "alpha 20,beta 20|alpha 8,beta 8|alpha ON,beta ON"],
+            during);
+        Assert.Equal("alpha 20,beta 20|alpha 8,beta 8|alpha OFF,beta OFF", await ShownAsync());
 
         async Task<string> ShownAsync()
         {
             var usage = await DarlingObjectStatsReader.GetIndexUsageAsync(postgres, ServerId, 100, cancellationToken: ct);
             var config = await DarlingConfigHistoryReader.GetLatestDatabaseScopedConfigAsync(postgres, ServerId, ct);
+            var states = await DarlingPlanCorrectionReader.GetLatestAutomaticTuningAsync(postgres, ServerId, cancellationToken: ct);
             return string.Join(",", usage.Select(row => $"{row.DatabaseName} {row.UserSeeks}").Order(StringComparer.Ordinal))
-                + "|" + string.Join(",", config.Rows.Select(row => $"{row.DatabaseName} {row.Value}").Order(StringComparer.Ordinal));
+                + "|" + string.Join(",", config.Rows.Select(row => $"{row.DatabaseName} {row.Value}").Order(StringComparer.Ordinal))
+                + "|" + string.Join(",", states.Select(row => $"{row.DatabaseName} {row.ActualState}").Order(StringComparer.Ordinal));
         }
 
         static string? DatabaseOf(Query query) => new[] { "alpha", "beta" }.FirstOrDefault(

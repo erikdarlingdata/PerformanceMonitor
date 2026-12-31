@@ -752,6 +752,7 @@ public partial class RemoteCollectorService
                         definition.PerItemWallClockBudget!.Value);
                     failed++;
                     failedDatabases.Add(databaseName);
+                    grantFanout.Failed(databaseName, budgetFailure);
                     firstFailure ??= budgetFailure;
 
                     /* Same #2111 stamp the generic arm makes, and it MATTERS more here: this is what turns
@@ -836,7 +837,8 @@ public partial class RemoteCollectorService
             }
 
             /* #10202: a run that ends as a missing grant below stores nothing, master's rows included. */
-            if (passRows is { Count: > 0 } && grantFanout.EveryUserDatabaseLacksGrant is null)
+            var missingGrant = grantFanout.MissingGrant(passStopped: passNote is not null);
+            if (passRows is { Count: > 0 } && missingGrant is null)
             {
                 passRows = definition.MergePassRows(passRows);
                 var passStorage = Stopwatch.StartNew();
@@ -881,9 +883,9 @@ public partial class RemoteCollectorService
                cycle recorded SUCCESS with zero rows, the silent-empty shape this codebase keeps paying
                for (#1506's empty-list finding, #1535's invisible sessions). Rethrow the first failure so
                RunCollectorAsync classifies it (PERMISSIONS / transient / ERROR) instead. */
-            /* #10202: or every USER database lacks the grant while master's empty answer counted as a success. */
+            /* #10202: or no USER database was read and one lacks the grant, whatever master answered. */
             /* #13661: a pass its budget stopped did not ask every database, so its notes tell it and the next pass goes on. */
-            var allFailed = attempted > 0 && failed == attempted && passNote is null ? firstFailure : grantFanout.EveryUserDatabaseLacksGrant;
+            var allFailed = missingGrant ?? (attempted > 0 && failed == attempted && passNote is null ? firstFailure : null);
             if (allFailed is not null)
             {
                 _logger?.LogWarning("{Collector} failed in all {Count} database(s) on '{Server}'; surfacing the first failure",
