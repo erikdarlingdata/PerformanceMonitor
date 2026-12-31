@@ -151,7 +151,7 @@ internal static class DagAlertSequences
     private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, string metric, IDagAlertApp app)
     {
         var links = Members.ToDictionary(m => m, _ => new Link(metric == DagAlertPolicy.LinkDisconnectedMetric));
-        var (primary, endpoint) = (0, 0);
+        var (primary, endpoint) = (0, 1);
         for (var i = 0; i < steps.Count; i++)
         {
             var (what, arg, minutes) = steps[i];
@@ -224,7 +224,7 @@ internal static class DagAlertSequences
                 Of(DagAlertPolicy.LinkDisconnectedMetric, "CONNECTED", "DISCONNECTED"),
                 Of(DagAlertPolicy.LinkNotHealthyMetric, "HEALTHY", step % 2 == 0 ? "NOT_HEALTHY" : "PARTIALLY_HEALTHY"),
                 m == server,
-                EndpointUrl: endpoint == 0 ? null : $"tcp://{Members[m]}-{endpoint}.test:5022"));
+                EndpointUrl: $"tcp://{Members[m]}-{endpoint}.test:5022"));
 
             /* A primary replica has no secondary lag. */
             long? lag = own ? null
