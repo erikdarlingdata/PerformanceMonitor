@@ -87,8 +87,8 @@ public sealed class McpEveryReadNothingCollectedLiveTests : IClassFixture<McpEve
     /// <summary>The calls of one read for one server: each view, each window, and with a database when the read takes one it does not require.</summary>
     private IEnumerable<Dictionary<string, object?>> Calls(McpEveryReadTool tool, string server)
     {
-        IEnumerable<string?> views = tool.Name == "get_finops" ? DarlingMcpFinOpsTools.Views : [null];
-        string?[] databases = tool.Parameters.Any(p => p.Name == "database_name" && !p.Required) ? [null, "SeedDb"] : [null];
+        IEnumerable<string?> views = tool.Name == "get_finops" ? DarlingMcpFinOpsTools.Views : new string?[] { null };
+        string?[] databases = tool.Parameters.Any(p => p.Name == "database_name" && !p.Required) ? new string?[] { null, "SeedDb" } : new string?[] { null };
         foreach (var view in views)
         {
             foreach (var database in databases)
