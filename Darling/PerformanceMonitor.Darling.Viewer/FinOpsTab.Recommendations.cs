@@ -27,8 +27,7 @@ public partial class FinOpsTab
     private async Task<bool> LoadFinOpsRecommendationsAsync(ViewerLoadTimer? timer)
     {
         var server = _server;
-        /* #8115: while the read runs the sub-tab says so; empty headers under the caption are otherwise the same picture as no findings. */
-        FinOpsRecommendationsCountIndicator.Text = FinOpsRecommendationsCountText.Loading;
+        SayRecommendationsLoad();
         FinOpsRecommendationsNoCostNote.Visibility = server.MonthlyCostUsd > 0 || server.IsPostgres ? Visibility.Collapsed : Visibility.Visible;
         return await _finopsRecommendationsLoads.RunAsync(
             () => ViewerServerTab.Timed(timer, "recommendations read", _dataService.GetRecommendationsViewAsync(server, cancellationToken: ViewerReadScope.Current)),
@@ -52,6 +51,19 @@ public partial class FinOpsTab
                 FinOpsRecommendationsCountIndicator.Text = FinOpsRecommendationsCountText.Failed;
                 ShowFailedRead(server, FinOpsRecommendationsDataGrid);
             });
+    }
+
+    /// <summary>
+    /// The count says that a read runs (#8115): empty headers are otherwise the same picture as no findings. The sentence of the read
+    /// before goes from an empty grid (#14353). The grid's own loading text and any rows stay.
+    /// </summary>
+    private void SayRecommendationsLoad()
+    {
+        FinOpsRecommendationsCountIndicator.Text = FinOpsRecommendationsCountText.Loading;
+        if (FinOpsRecommendationsDataGrid.Items.Count == 0 && FinOpsRecommendationsNoDataMessage.Text != PerformanceMonitor.Ui.ReadPart.LoadingText)
+        {
+            FinOpsRecommendationsNoDataMessage.Visibility = Visibility.Collapsed;
+        }
     }
 
     /// <summary>Refresh button — re-runs the checks over the latest collected data with the shell's status-bar error surfacing.</summary>
