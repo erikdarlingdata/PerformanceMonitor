@@ -239,12 +239,13 @@ public partial class LocalDataService
 
         var relation = plan.SourceFor("query_store_stats");
 
-        /* #14177: a baseline under another hash is another statement's only when its text is another one too. A text that is not stored
-           proves nothing, so that row is compared as any other. */
+        /* #14177: a baseline under another hash is another statement's only when its text is another one too. A text that is not stored or
+           was withheld (the filter's time ran out in one pass) proves nothing, so that row is compared as any other. */
         var toJudge = pageRows.Where(p => p.OtherHashBaseline is not null).ToList();
         var texts = await ReadTextsAsync(toJudge.SelectMany(p => new[] { p.Recent, p.OtherHashBaseline! }), baselineStartTime);
         var reused = toJudge
             .Where(p => texts.TryGetValue(p.Recent, out var recent) && texts.TryGetValue(p.OtherHashBaseline!, out var baseline)
+                && recent != SensitiveStatements.PlaceholderText && baseline != SensitiveStatements.PlaceholderText
                 && !string.Equals(recent, baseline, StringComparison.Ordinal))
             .ToHashSet();
         var listed = CutToLimit(pageRows.Where(p => !reused.Contains(p)).ToList(), maxRows);
