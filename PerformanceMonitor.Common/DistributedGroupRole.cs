@@ -32,16 +32,46 @@ public static class DistributedGroupRole
     /// <summary>
     /// The CTEs that give one server's role at each group snapshot (<c>ag_role_rows</c>) and at each link snapshot (<c>dag_role_rows</c>), for
     /// both stores. The caller defines <c>ag_local</c> and <c>dag_local</c> (collection_time, ag, role_desc) first: this server's own rows, PRIMARY
-    /// or SECONDARY, the group's name in lower case, the link rows from an hour before the window on.
+    /// or SECONDARY, the group's name in lower case, the link rows from an hour before the window on. It also defines <c>dag_empty</c>
+    /// (collection_time): the link runs of the same time that match <see cref="EmptyRunSql"/>.
     /// </summary>
     /// <remarks>A snapshot takes the newest link row before it, else the first one after it, each within an hour. With none its role stands.
     /// A group can be in two distributed groups: it is read-only when it is the secondary in one, and MAX is SECONDARY then.
-    /// Link snapshots more than an hour after the last group snapshot give the role themselves (#13879).</remarks>
+    /// Link snapshots more than an hour after the last group snapshot give the role themselves (#13879).
+    /// An empty run next to a link snapshot counts as a PRIMARY link row of each group linked before it, but only as the link row that a group
+    /// snapshot takes (#14354). It gives no role by itself, because the server can be a secondary in its own group or have left it.</remarks>
     public const string RoleRowsCtes = @"
-dag_roles AS (
+dag_runs AS (
+    SELECT
+        collection_time,
+        has_link,
+        LAG(has_link) OVER (ORDER BY collection_time) AS link_in_previous,
+        LEAD(has_link) OVER (ORDER BY collection_time) AS link_in_next
+    FROM (
+        SELECT DISTINCT collection_time, 1 AS has_link FROM dag_local
+        UNION ALL
+        SELECT collection_time, 0 FROM dag_empty
+    ) AS r
+),
+dag_link_roles AS (
     SELECT collection_time, ag, MAX(role_desc) AS role_desc
     FROM dag_local
     GROUP BY collection_time, ag
+),
+dag_roles AS (
+    SELECT collection_time, ag, role_desc
+    FROM dag_link_roles
+    UNION ALL
+    SELECT e.collection_time, k.ag, 'PRIMARY'
+    FROM dag_runs AS e
+    JOIN (
+        SELECT ag, MIN(collection_time) AS first_seen
+        FROM dag_local
+        GROUP BY ag
+    ) AS k
+      ON k.first_seen < e.collection_time
+    WHERE e.has_link = 0
+    AND   (e.link_in_previous = 1 OR e.link_in_next = 1)
 ),
 role_events AS (
     SELECT a.collection_time, a.ag, CAST(NULL AS text) AS link_role
@@ -84,7 +114,7 @@ forwarder_rows AS (
 ),
 dag_role_rows AS (
     SELECT collection_time, MIN(role_desc) AS role
-    FROM dag_roles
+    FROM dag_link_roles
     GROUP BY collection_time
 ),
 ag_role_rows AS (
