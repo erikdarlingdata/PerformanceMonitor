@@ -137,7 +137,7 @@ public sealed class JobHistoryPickerDataStartTests : IDisposable
     }
 
     /// <summary>Loads the grid over the picker's range. The load itself is awaited: its reads queue behind the process-wide store lock
-    /// that other test classes hold, so no fixed wait bounds it (#14305).</summary>
+    /// that other test classes hold, so only the UI thread host's hang guard bounds it (#14305).</summary>
     private static async Task LoadAsync(JobHistoryTab tab)
     {
         tab.RangePicker.DataStartUtc = null;
