@@ -182,7 +182,7 @@ export function buildPgQueryBody(d, deps) {
         })]
       : []),
     section("OS CPU and device I/O", k.status, k.message, () =>
-      table(
+      el("div", {}, [k.message ? el("div", { class: "muted", text: k.message }) : null, table(
         [
           { label: "User CPU", cell: (r) => document.createTextNode(num(r.user_ms, fmtMs)) },
           { label: "System CPU", cell: (r) => document.createTextNode(num(r.system_ms, fmtMs)) },
@@ -190,7 +190,7 @@ export function buildPgQueryBody(d, deps) {
           { label: "Device write bytes", cell: (r) => document.createTextNode(num(r.write_bytes, fmtInt)) },
         ],
         [k]
-      )
+      )])
     ),
     section("Plans", p.status, p.message, () => {
       const shapes = Array.isArray(p.shapes) ? p.shapes : [];

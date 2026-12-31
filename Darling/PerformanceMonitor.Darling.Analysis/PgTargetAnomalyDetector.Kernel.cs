@@ -67,21 +67,26 @@ series AS (
     FROM ranked
     WINDOW identity AS (PARTITION BY database_name, query_id ORDER BY collection_time)
 ),
+marked AS (
+    SELECT *, (stats_since IS DISTINCT FROM prev_since OR user_ms_total < prev_user OR system_ms_total < prev_system) AS reset_here
+    FROM series
+),
 deltas AS (
     SELECT
         collection_time,
         database_name,
         query_id,
         extract(epoch FROM (date_trunc('second', collection_time) - date_trunc('second', prev_time))) AS interval_sec,
-        (stats_since IS DISTINCT FROM prev_since OR user_ms_total < prev_user) AS reset_here,
-        CASE WHEN stats_since IS DISTINCT FROM prev_since OR user_ms_total < prev_user
+        reset_here,
+        CASE WHEN reset_here
              THEN user_ms_total   ELSE user_ms_total   - prev_user   END AS user_ms,
-        CASE WHEN stats_since IS DISTINCT FROM prev_since OR user_ms_total < prev_user
+        CASE WHEN reset_here
              THEN system_ms_total ELSE system_ms_total - prev_system END AS system_ms,
-        CASE WHEN stats_since IS DISTINCT FROM prev_since OR user_ms_total < prev_user
+        CASE WHEN reset_here
              THEN plan_ms_total   ELSE GREATEST(plan_ms_total - prev_plan, 0) END AS plan_ms
-    FROM series
+    FROM marked
     WHERE prev_k = k - 1
+    AND   NOT coalesce(reset_here AND stats_since < prev_time, false)
 ),
 rated AS (
     SELECT *

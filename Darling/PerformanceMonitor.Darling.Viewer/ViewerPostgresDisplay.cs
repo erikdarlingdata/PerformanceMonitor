@@ -4140,12 +4140,13 @@ internal static class PgDisplay
         public string QueryIdText { get; init; } = "";
         /// <summary>#7428: the captured statement text for the Statement column, or "(statement text not captured yet)" until the hourly capture reaches the id. Empty for 0, which names no statement. Derived, so it is not the reader's QueryText column.</summary>
         public string StatementText { get; init; } = "";
-        public double TotalCpuMs { get; init; }
-        public double ExecUserTimeMs { get; init; }
-        public double ExecSystemTimeMs { get; init; }
+        /// <summary>The figures are null when the counters are older than the range (#14334): an empty cell or the dash, not 0.</summary>
+        public double? TotalCpuMs { get; init; }
+        public double? ExecUserTimeMs { get; init; }
+        public double? ExecSystemTimeMs { get; init; }
         public string ExecReadBytes { get; init; } = "";
         public string ExecWriteBytes { get; init; } = "";
-        public long MajorFaults { get; init; }
+        public long? MajorFaults { get; init; }
         public bool CounterReset { get; init; }
         public string CounterResetText => CounterReset ? "Yes" : "No";
         /// <summary>The number <see cref="ExecReadBytes"/> is formatted from (#6104). The column sorts by it, not by that text; null where the cell shows the not-applicable dash.</summary>
@@ -4160,15 +4161,15 @@ internal static class PgDisplay
         QueryId = row.QueryId,
         QueryIdText = QueryIdText(row.QueryId),
         StatementText = row.QueryId == 0 ? "" : row.QueryText ?? "(statement text not captured yet)",
-        TotalCpuMs = Math.Round(row.TotalCpuMs, 1),
-        ExecUserTimeMs = Math.Round(row.ExecUserTimeMs, 1),
-        ExecSystemTimeMs = Math.Round(row.ExecSystemTimeMs, 1),
-        ExecReadBytes = Bytes(row.ExecReadBytes),
-        ExecWriteBytes = Bytes(row.ExecWriteBytes),
+        TotalCpuMs = row.TotalCpuMs is { } total ? Math.Round(total, 1) : null,
+        ExecUserTimeMs = row.ExecUserTimeMs is { } user ? Math.Round(user, 1) : null,
+        ExecSystemTimeMs = row.ExecSystemTimeMs is { } system ? Math.Round(system, 1) : null,
+        ExecReadBytes = Bytes(row.ExecReadBytes ?? NotApplicable),
+        ExecWriteBytes = Bytes(row.ExecWriteBytes ?? NotApplicable),
         MajorFaults = row.MajorFaults,
         CounterReset = row.CounterReset,
-        ExecReadBytesSort = Raw(row.ExecReadBytes),
-        ExecWriteBytesSort = Raw(row.ExecWriteBytes),
+        ExecReadBytesSort = Raw(row.ExecReadBytes ?? NotApplicable),
+        ExecWriteBytesSort = Raw(row.ExecWriteBytes ?? NotApplicable),
     };
 
     /// <summary>One row of the captured-plans grid (#6225): the reader's record with its duration doubles rounded to one place like the tab's other ms columns.</summary>
