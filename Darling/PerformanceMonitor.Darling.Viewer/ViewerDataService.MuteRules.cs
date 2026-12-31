@@ -484,38 +484,42 @@ WHERE id = $1";
         var hasAction = await ResolveActionSupportAsync(rule, cancellationToken);
         await ThrowIfZoneUnknownAsync(rule, cancellationToken);
 
-        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await RefuseMuteRuleChangedSinceOpenedAsync(connection, transaction, opened, hasRecurrence, hasAction, cancellationToken);
-
-        await using var command = new NpgsqlCommand(
-            hasAction ? MuteRuleUpdateWithActionSql : hasRecurrence ? MuteRuleUpdateWithRecurrenceSql : MuteRuleUpdateSql, connection, transaction);
-        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = rule.Id });
-        AddNullableTimestamp(command, rule.ExpiresAtUtc);
-        AddNullableText(command, rule.Reason);
-        AddNullableText(command, rule.ServerName);
-        AddNullableText(command, rule.MetricName);
-        AddNullableText(command, rule.DatabasePattern);
-        AddNullableText(command, rule.QueryTextPattern);
-        AddNullableText(command, rule.WaitTypePattern);
-        AddNullableText(command, rule.JobNamePattern);
-        AddNullableInt(command, rule.ServerId);
-        AddNullableText(command, rule.ClientAppPattern);
-        AddNullableText(command, rule.ExternalSource);
-        AddNullableTimestamp(command, rule.StartsAtUtc);
-        if (hasRecurrence)
+        /* #13139: the write's connection is back in the pool before the reload signal takes its own. */
         {
-            AddRecurrence(command, rule);
+            await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            await RefuseMuteRuleChangedSinceOpenedAsync(connection, transaction, opened, hasRecurrence, hasAction, cancellationToken);
+
+            await using var command = new NpgsqlCommand(
+                hasAction ? MuteRuleUpdateWithActionSql : hasRecurrence ? MuteRuleUpdateWithRecurrenceSql : MuteRuleUpdateSql, connection, transaction);
+            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = rule.Id });
+            AddNullableTimestamp(command, rule.ExpiresAtUtc);
+            AddNullableText(command, rule.Reason);
+            AddNullableText(command, rule.ServerName);
+            AddNullableText(command, rule.MetricName);
+            AddNullableText(command, rule.DatabasePattern);
+            AddNullableText(command, rule.QueryTextPattern);
+            AddNullableText(command, rule.WaitTypePattern);
+            AddNullableText(command, rule.JobNamePattern);
+            AddNullableInt(command, rule.ServerId);
+            AddNullableText(command, rule.ClientAppPattern);
+            AddNullableText(command, rule.ExternalSource);
+            AddNullableTimestamp(command, rule.StartsAtUtc);
+            if (hasRecurrence)
+            {
+                AddRecurrence(command, rule);
+            }
+
+            if (hasAction)
+            {
+                AddNullableText(command, MuteRuleActions.Normalize(rule.Action));
+            }
+
+            await ExecuteWriteAsync(command, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
         }
 
-        if (hasAction)
-        {
-            AddNullableText(command, MuteRuleActions.Normalize(rule.Action));
-        }
-
-        await ExecuteWriteAsync(command, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
         await SignalConfigReloadAsync(cancellationToken);
     }
 
