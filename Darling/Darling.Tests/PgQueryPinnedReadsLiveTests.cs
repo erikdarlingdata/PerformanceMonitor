@@ -230,9 +230,9 @@ public sealed class PgQueryPinnedReadsLiveTests
         });
     }
 
-    /// <summary>#14350: a sample exactly at the range's start is only a baseline, one exactly at its end counts, and a NULL database is a series of its own.</summary>
+    /// <summary>#14350: a sample exactly at the range's start is only a baseline, one exactly at its end counts, and one id in several databases, a NULL and an empty name among them, is a series in each.</summary>
     [Fact]
-    public async Task KernelStats_SamplesOnTheRangesEdges_AndANullDatabase_KeepTheirOwnSeries()
+    public async Task KernelStats_SamplesOnTheRangesEdges_AndOneIdInManyDatabases_KeepTheirOwnSeries()
     {
         await RunAsync(async (connection, postgres, ct) =>
         {
@@ -242,6 +242,7 @@ public sealed class PgQueryPinnedReadsLiveTests
             {
                 (start.AddMinutes(-5), "app", Heavy, 1), (start, "app", Heavy, 100), (start.AddMinutes(30), "app", Heavy, 400), (end, "app", Heavy, 1000), (end.AddMinutes(5), "app", Heavy, 5000),
                 (start.AddMinutes(10), null, Heavy, 50), (end.AddMinutes(-5), null, Heavy, 90),
+                (start, "other", Heavy, 10), (end, "other", Heavy, 30), (start, "", Heavy, 5), (end, "", Heavy, 12),
                 (start.AddMinutes(20), "app", Middle, 77),
                 (start, "app", Light, 500),
             })
@@ -253,9 +254,9 @@ public sealed class PgQueryPinnedReadsLiveTests
             }
 
             var page = await DarlingPgKernelStatsReader.GetPgKernelStatsPageAsync(postgres, ServerId, start, end, 10, ct);
-            Assert.Equal(new (string?, long, double?, long?)[] { ("app", Heavy, 900, 900), (null, Heavy, 40, 40), ("app", Middle, 0, 0) },
+            Assert.Equal(new (string?, long, double?, long?)[] { ("app", Heavy, 900, 900), (null, Heavy, 40, 40), ("other", Heavy, 20, 20), ("", Heavy, 7, 7), ("app", Middle, 0, 0) },
                 page.Rows.Select(r => (r.DatabaseName, r.QueryId, (double?)r.TotalCpuMs, (long?)r.ExecReadBytes)).ToArray());
-            Assert.Equal(940.0, page.WindowTotalCpuMs);
+            Assert.Equal(967.0, page.WindowTotalCpuMs);
         });
     }
 

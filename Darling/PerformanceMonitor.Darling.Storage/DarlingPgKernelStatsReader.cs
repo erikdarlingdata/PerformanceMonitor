@@ -72,11 +72,19 @@ public static class DarlingPgKernelStatsReader
        The statement text is joined after the cap, so only the page's rows look it up, by its primary key (#7428). */
 
     /// <summary>The newest-minus-oldest differencing of every (database, query) series in the window, the CTEs both the ranked read and the #12291 summary read build on. $1 server_id, $2/$3 window.</summary>
-    /// <remarks>#14350: nothing here needs the range sorted. TimescaleDB's <c>first()</c>/<c>last()</c> would do it in one scan, but a store on plain
-    /// PostgreSQL has neither. <c>max()</c> picks a series' one row at that time.</remarks>
+    /// <remarks>#14350: arrays compare from the left, so with the time first <c>max</c> and <c>min</c> pick a series' whole newest and oldest row
+    /// in one scan with no sort and no join. The aggregates are core PostgreSQL, because a store can run without TimescaleDB.</remarks>
     private const string DifferencedCtes = """
-        bounds AS (
-            SELECT database_name, query_id, max(collection_time) AS newest_time, min(collection_time) AS oldest_time
+        pair AS (
+            SELECT
+                database_name,
+                query_id,
+                max(ARRAY[
+                    (extract(epoch FROM collection_time) * 1000000)::float8, (extract(epoch FROM stats_since) * 1000000)::float8,
+                    exec_user_time_ms::float8, exec_system_time_ms::float8, exec_read_bytes::float8, exec_write_bytes::float8, major_faults::float8]) AS n,
+                min(ARRAY[
+                    (extract(epoch FROM collection_time) * 1000000)::float8, (extract(epoch FROM stats_since) * 1000000)::float8,
+                    exec_user_time_ms::float8, exec_system_time_ms::float8, exec_read_bytes::float8, exec_write_bytes::float8, major_faults::float8]) AS o
             FROM pg_kernel_stats
             WHERE server_id = $1
             AND   collection_time >= $2
@@ -86,30 +94,22 @@ public static class DarlingPgKernelStatsReader
         ),
         ends AS (
             SELECT
-                b.database_name,
-                b.query_id,
-                b.newest_time AS collection_time,
-                max(k.stats_since) FILTER (WHERE k.collection_time = b.newest_time) AS stats_since,
-                max(k.stats_since) FILTER (WHERE k.collection_time = b.oldest_time) AS o_since,
-                max(k.exec_user_time_ms) FILTER (WHERE k.collection_time = b.newest_time) AS n_user,
-                max(k.exec_system_time_ms) FILTER (WHERE k.collection_time = b.newest_time) AS n_system,
-                max(k.exec_read_bytes) FILTER (WHERE k.collection_time = b.newest_time) AS n_reads,
-                max(k.exec_write_bytes) FILTER (WHERE k.collection_time = b.newest_time) AS n_writes,
-                max(k.major_faults) FILTER (WHERE k.collection_time = b.newest_time) AS n_majflts,
-                max(k.exec_user_time_ms) FILTER (WHERE k.collection_time = b.oldest_time) AS o_user,
-                max(k.exec_system_time_ms) FILTER (WHERE k.collection_time = b.oldest_time) AS o_system,
-                max(k.exec_read_bytes) FILTER (WHERE k.collection_time = b.oldest_time) AS o_reads,
-                max(k.exec_write_bytes) FILTER (WHERE k.collection_time = b.oldest_time) AS o_writes,
-                max(k.major_faults) FILTER (WHERE k.collection_time = b.oldest_time) AS o_majflts
-            FROM bounds AS b
-            JOIN pg_kernel_stats AS k
-              ON  k.query_id = b.query_id
-              AND k.database_name IS NOT DISTINCT FROM b.database_name
-              AND (k.collection_time = b.newest_time OR k.collection_time = b.oldest_time)
-            WHERE k.server_id = $1
-            AND   k.collection_time >= $2
-            AND   k.collection_time <= $3
-            GROUP BY b.database_name, b.query_id, b.newest_time
+                database_name,
+                query_id,
+                timestamp '1970-01-01' + (n[1])::bigint * interval '1 microsecond' AS collection_time,
+                timestamp '1970-01-01' + (n[2])::bigint * interval '1 microsecond' AS stats_since,
+                timestamp '1970-01-01' + (o[2])::bigint * interval '1 microsecond' AS o_since,
+                n[3] AS n_user,
+                n[4] AS n_system,
+                n[5]::bigint AS n_reads,
+                n[6]::bigint AS n_writes,
+                n[7]::bigint AS n_majflts,
+                o[3] AS o_user,
+                o[4] AS o_system,
+                o[5]::bigint AS o_reads,
+                o[6]::bigint AS o_writes,
+                o[7]::bigint AS o_majflts
+            FROM pair
         ),
         paired AS (
             SELECT
