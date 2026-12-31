@@ -1285,7 +1285,7 @@ export const SERVER_TABS = [
     label: "Collection Health",
     build: (server, ctx) => [
       /* #5941: "Run all collectors now" (an edit seat only) and the status and results of any run started here. */
-      collectorRunBar(server),
+      collectorRunBar(server, ctx.serverId),
       /* One read, three panels. get_collection_health rolls up seven days of collector logs AND computes sweep
          pressure; these are three slices of that single payload, so three descriptors meant running the tab's
          heaviest query three times to open it. */
@@ -1309,7 +1309,7 @@ export const SERVER_TABS = [
           viz: "table",
           rowsKey: "collectors",
           rowsWhenUnavailable: true,
-          columns: [...COLLECTOR_COLUMNS, ...runNowColumns(server)],
+          columns: [...COLLECTOR_COLUMNS, ...runNowColumns(server, ctx.serverId)],
           noteFrom: collectorsUnreadNote,
           /* Click-through 10: worst first, not A to Z. */
           orderRows: worstFirst,
@@ -1480,7 +1480,7 @@ export const POSTGRES_TABS = [
          on it, and on a PostgreSQL target it is the FIRST question anyone asks — eight collectors, several of
          them gated off by major version or by Aurora-ness — so it lands on the Overview instead. One read,
          three panels, for the reason fanout exists. */
-      collectorRunBar(server),
+      collectorRunBar(server, ctx.serverId),
       ...fanout("get_collection_health", { server }, [
         SERVER_CONNECTION_PANEL,
         { title: "Sweep Pressure", subtitle: "trailing 7 days", viz: "stat", stats: SWEEP_STATS },
@@ -1501,7 +1501,7 @@ export const POSTGRES_TABS = [
           viz: "table",
           rowsKey: "collectors",
           rowsWhenUnavailable: true,
-          columns: [...COLLECTOR_COLUMNS, ...runNowColumns(server)],
+          columns: [...COLLECTOR_COLUMNS, ...runNowColumns(server, ctx.serverId)],
           noteFrom: collectorsUnreadNote,
           /* Click-through 10: worst first, not A to Z. */
           orderRows: worstFirst,

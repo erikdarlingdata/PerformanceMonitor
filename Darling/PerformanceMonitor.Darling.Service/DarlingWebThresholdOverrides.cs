@@ -137,13 +137,8 @@ internal static class DarlingWebThresholdOverrides
             value = parsed;
         }
 
-        int? serverId = null;
-        if (body["server_id"] is { } sid && sid.GetValueKind() != JsonValueKind.Null)
-        {
-            if (sid.GetValueKind() != JsonValueKind.Number || !sid.AsValue().TryGetValue<int>(out var parsedId))
-                return (400, new JsonObject { ["error"] = "server_id must be an integer." });
-            serverId = parsedId;
-        }
+        if (!DarlingWebEndpoints.TryReadServerId(body, out var serverId))
+            return (400, new JsonObject { ["error"] = DarlingWebEndpoints.ServerIdNotIntegerText });
 
         if (serverId is null && string.IsNullOrWhiteSpace(server) && string.IsNullOrWhiteSpace(tag))
             return (400, new JsonObject { ["error"] = "server_id, server_name or tag is required." });

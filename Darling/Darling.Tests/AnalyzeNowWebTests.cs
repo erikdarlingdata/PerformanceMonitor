@@ -91,7 +91,7 @@ public sealed class AnalyzeNowWebTests
         });
         DarlingWebEndpoints.MapAnalyzeNow(
             app, store, postgres ?? NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=none;Database=none"), NullLogger.Instance,
-            (name, _) => Task.FromResult(name == "known" ? (ServerId, (string?)null) : (0, "No server matches.")), managedStore: true);
+            (_, name, _) => Task.FromResult(name == "known" ? (ServerId, (string?)null) : (0, "No server matches.")), managedStore: true);
         await app.StartAsync(TestContext.Current.CancellationToken);
         return app;
     }

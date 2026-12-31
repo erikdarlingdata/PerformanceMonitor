@@ -19,17 +19,16 @@ internal sealed record RegisteredServer(int ServerId, string ServerName, string?
 
 /// <summary>
 /// What the server-name resolver does with a name that is one server's storage name AND a different server's display name
-/// (#6230). A write by a typed name picks <see cref="Refuse"/>. A read, and an action of a web page, picks <see cref="StoredNameWins"/>.
+/// (#6230). Every call site names its mode: a write picks <see cref="Refuse"/>, a read picks <see cref="StoredNameWins"/>.
 /// </summary>
 internal enum NameClash
 {
     /// <summary>Answer ambiguous with both servers listed, so a write never silently lands on one of two servers its name matches.
-    /// Every tool that changes state uses this.</summary>
+    /// Every caller that changes state uses this.</summary>
     Refuse = 0,
 
     /// <summary>The exact stored name (any case, trimmed) wins over another server's display name, as it did before #6230 (#5633), so a
-    /// saved Custom View scope and a read tool that was given the stored name keep working.
-    /// A web page's action uses it too: the page sends the stored name of the server it shows (#14262).</summary>
+    /// saved Custom View scope and a read tool that was given the stored name keep working. Reads only.</summary>
     StoredNameWins = 1,
 }
 
@@ -59,8 +58,8 @@ internal static class ServerNameMatcher
     ///
     /// <para>A storage name that is also the display name of a different host (a colon-suffixed sibling, or the same
     /// name in another case, #6230) follows <paramref name="nameClash"/>.
-    /// <see cref="NameClash.Refuse"/> (default, every state-changing tool) answers ambiguous, so a write never picks one of
-    /// two servers. <see cref="NameClash.StoredNameWins"/> is for reads and web page actions (#5633, #14262), so saved Custom View scopes keep working.</para>
+    /// <see cref="NameClash.Refuse"/> (default, every state-changing caller) answers ambiguous, so a write never picks one of
+    /// two servers. <see cref="NameClash.StoredNameWins"/> is for reads (#5633), so saved Custom View scopes keep working.</para>
     /// </summary>
     internal static ServerNameMatch Match(
         IReadOnlyList<RegisteredServer> servers, string serverName, bool storageNameIgnoresCase = false,

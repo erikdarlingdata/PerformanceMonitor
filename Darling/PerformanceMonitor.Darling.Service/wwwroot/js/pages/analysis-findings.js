@@ -32,7 +32,7 @@
 
 import { getSession, peekSession } from "../views-api.js";
 import { pgQueryIdLink, badActorQueryId, planCompareCall, pgQueryHref } from "./pg-query-link.js";
-import { el, apiGet, apiWrite, listOnlyNote, readToolWithinKeptHistory, keptWindowStrip, noticeStrip, readErrorStrip, emptyStrip, dataClaimStrip, loadingStrip, localTime, bandClass, dbScopeChip, storeHash, plainEmptyStrip } from "../util.js";
+import { el, apiGet, apiWrite, listOnlyNote, readToolWithinKeptHistory, keptWindowStrip, noticeStrip, readErrorStrip, emptyStrip, dataClaimStrip, loadingStrip, localTime, bandClass, dbScopeChip, storeHash, plainEmptyStrip, serverFields } from "../util.js";
 
 /** The desktop's severity cutoffs: >= 1.5 Critical, >= 0.75 Warning, else Info. */
 export function severityLabel(severity) {
@@ -398,8 +398,8 @@ function refusalText(res) {
 }
 
 /** Queue an analysis pass and wait for it. Returns { ok, message }. */
-export async function runAnalyzeNow(server) {
-  const queued = await apiWrite("POST", "/api/analyze-now", { server });
+export async function runAnalyzeNow(server, serverId) {
+  const queued = await apiWrite("POST", "/api/analyze-now", serverFields(server, serverId));
   if (queued.expired) return { ok: false, message: "Your session has expired. Sign in again." };
   if (queued.status !== 202 || !queued.body || queued.body.command_id == null) return { ok: false, message: refusalText(queued) };
   const id = queued.body.command_id;
@@ -446,7 +446,7 @@ function say(server, text) {
 }
 
 /** The "Generate now" block: nothing for a read-only seat, a note for a store login that cannot queue, else the button and its status line. The probe takes this render's abort signal, so a render the next tick replaced does not leave it running. */
-function generateBar(server, signal) {
+function generateBar(server, signal, serverId) {
   const slot = el("div", { class: "reco-generate" }, []);
   (async () => {
     const session = await getSession();
@@ -465,7 +465,7 @@ function generateBar(server, signal) {
       running.add(server);
       say(server, "Analyzing " + server + "...");
       try {
-        const outcome = await runAnalyzeNow(server);
+        const outcome = await runAnalyzeNow(server, serverId ? serverId() : null);
         say(server, outcome.message);
         const reload = reloaders.get(server);
         if (reload) await reload();
@@ -583,6 +583,6 @@ export const analysisFindingsTab = {
     };
     reloaders.set(server, load);
     load();
-    return [el("div", { class: "panel card span-2" }, [el("h3", {}, ["Recommendations", el("span", { class: "panel-sub", text: " " + ctx.label }), dbScopeChip("get_analysis_findings")]), generateBar(server, ctx && ctx.signal), body])];
+    return [el("div", { class: "panel card span-2" }, [el("h3", {}, ["Recommendations", el("span", { class: "panel-sub", text: " " + ctx.label }), dbScopeChip("get_analysis_findings")]), generateBar(server, ctx && ctx.signal, ctx && ctx.serverId), body])];
   },
 };

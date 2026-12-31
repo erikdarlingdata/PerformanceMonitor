@@ -13,7 +13,7 @@
  * neither button: the server answers 403 to it anyway, so this is the affordance layer, never the enforcement.
  */
 
-import { el, mount, apiGet, apiGetFleet, apiWrite, readTool, localTime } from "../util.js";
+import { el, mount, apiGet, apiGetFleet, apiWrite, readTool, localTime, serverFields } from "../util.js";
 import { getSession, peekSession } from "../views-api.js";
 import { plainTextCounts } from "../plain-text.js";
 
@@ -51,14 +51,20 @@ function track(server, button) {
   if (offline.has(server)) button.title = OFFLINE_TIP;
 }
 
+/* `serverId` is the tab context's function that gives the id of the card on screen, or null while there is none. */
+function cardIdOf(serverId) {
+  return serverId ? serverId() : null;
+}
+
 /* Ask the fleet read whether the server's card says Offline (the read the page header already makes, shared when in
    flight), and turn the buttons off with the reason when it does. A failed read leaves the buttons as they were. */
-async function markOffline(server, button, note) {
+async function markOffline(server, serverId, button, note) {
   const res = await apiGetFleet();
   if (res.kind !== "data") return;
   const cards = res.data.cards || [];
-  /* A display name can equal another server's stored name, so the stored name is looked for first (#14262). */
-  const card = cards.find((c) => c.server_name === server) || cards.find((c) => c.display_name === server);
+  /* The id of the card on screen decides. Without one the stored name goes first, because a display name can equal it (#14262). */
+  const id = cardIdOf(serverId);
+  const card = id != null ? cards.find((c) => c.server_id === id) : cards.find((c) => c.server_name === server) || cards.find((c) => c.display_name === server);
   /* #7590: a card that carries the stored failed connect is unreachable whatever its band says: no collector can run. */
   if (!card || (card.band !== "Offline" && !card.connect_down_since)) {
     offline.delete(server);
@@ -103,8 +109,8 @@ function refusalText(res) {
  * Queue a run and wait for it. `collectors` is a list of names for "run now", or null for "run all".
  * Returns { ok, message, result }; `result` is the service's own answer (collectorsRun, rows, skipped).
  */
-export async function runCollectors(server, collectors) {
-  const body = { server };
+export async function runCollectors(server, collectors, serverId) {
+  const body = serverFields(server, serverId);
   if (collectors && collectors.length) body.collectors = collectors;
   const queued = await apiWrite("POST", "/api/collectors/run", body);
   if (queued.expired) return { ok: false, message: "Your session has expired. Sign in again." };
@@ -170,13 +176,13 @@ function resultTable(rows) {
 }
 
 /** Start a run, keep the status line current, and show the newest log row of each collector that ran. */
-async function startRun(server, collectors) {
+async function startRun(server, collectors, serverId) {
   if (running.get(server)) return;
   running.set(server, true);
   notify(server);
   say(server, collectors && collectors.length ? "Running " + collectors.join(", ") + " now..." : "Running every enabled collector now...");
   try {
-    const outcome = await runCollectors(server, collectors);
+    const outcome = await runCollectors(server, collectors, cardIdOf(serverId));
     const text = (outcome.ok ? "" : "Not run: ") + outcome.message + (outcome.ok ? " " + describeResult(outcome.result) : "");
     say(server, text);
     /* Only a finished run has new rows to show; after a failure the newest rows would be old ones under a "Not run". */
@@ -193,7 +199,7 @@ async function startRun(server, collectors) {
 /**
  * The "Run all collectors now" block for the top of the Collection Health tab. Empty for a read-only seat.
  */
-export function collectorRunBar(server) {
+export function collectorRunBar(server, serverId) {
   const slot = el("div", { class: "collector-run" }, []);
   bars.set(server, slot);
   slot.style.gridColumn = "1 / -1";
@@ -207,7 +213,7 @@ export function collectorRunBar(server) {
         type: "button",
         class: "btn",
         title: "Runs every enabled collector for this server once, now. Disabled collectors are skipped. Schedules do not change.",
-        onClick: () => startRun(server, null),
+        onClick: () => startRun(server, null, serverId),
       },
       ["Run all collectors now"]
     );
@@ -216,7 +222,7 @@ export function collectorRunBar(server) {
     ]);
     track(server, button);
     mount(slot, [el("div", { class: "run-row" }, [button, note]), status, output]);
-    markOffline(server, button, note);
+    markOffline(server, serverId, button, note);
     slot.dataset.status = "ready";
     slot.__status = status;
     slot.__output = output;
@@ -230,7 +236,7 @@ export function collectorRunBar(server) {
  * list for a read-only seat, so that seat sees no column and no header. A click runs that collector only (even when
  * it is disabled) and does not also pick the row.
  */
-export function runNowColumns(server) {
+export function runNowColumns(server, serverId) {
   /* The session app.js fetched at start, read without asking again: importing this module is not a data read. */
   const seat = peekSession();
   if (!seat || !seat.can_edit) return [];
@@ -251,7 +257,7 @@ export function runNowColumns(server) {
             title: "Runs " + row.collector + " once, now, even if it is disabled. Its schedule and enabled state do not change.",
             onClick: (e) => {
               e.stopPropagation();
-              startRun(server, [row.collector]);
+              startRun(server, [row.collector], serverId);
             },
           },
           ["Run now"]

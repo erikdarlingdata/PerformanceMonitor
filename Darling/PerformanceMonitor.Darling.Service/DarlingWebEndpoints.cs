@@ -859,10 +859,12 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
         MapPersonalTokens(app, ownerSource, personalTokenSnapshot, personalTokens, logger, TimeProvider.System);
         MapProposals(app, postgres, new AgentChangeUndo(postgres, McpCommandDeadlines.ReadSeconds), logger, ownerSource, dataDetail, managedStore, adminArm);
         MapQueryTags(app, postgres, logger, readAdmission, readLatencyRecorder);
-        /* A page sends the stored name of the server it shows, so its actions resolve the name as its reads do (#14262). */
-        async Task<(int ServerId, string? Error)> ResolvePageServer(string name, CancellationToken ct)
+        /* The id of the card a page shows decides. A name alone is refused when it fits two servers (#14262). */
+        async Task<(int ServerId, string? Error)> ResolvePageServer(int? id, string name, CancellationToken ct)
         {
-            var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, name, ct, NameClash.StoredNameWins);
+            var (resolved, error) = id is int serverId
+                ? await DarlingServerResolver.ResolveIdOrErrorAsync(postgres, serverId, ct)
+                : await DarlingServerResolver.ResolveOrErrorAsync(postgres, name, ct, NameClash.Refuse);
             return (resolved.ServerId, error);
         }
 
