@@ -33,6 +33,35 @@ public sealed partial class AlertEngine
 
     private readonly ConcurrentDictionary<string, List<AlertResolution>> _owedClears = new();
 
+    private const string TempDbSpaceResolvedTitle = "tempdb Space Resolved";
+    private const string TempDbLogSpaceResolvedTitle = "tempdb Log Space Resolved";
+
+    /* The incidents that were open when this process started and whose alert history is not read yet. */
+    private readonly ConcurrentDictionary<(string Key, string Metric), bool> _restoredOpen = new();
+
+    /// <summary>
+    /// A restored open incident starts with a full cooldown, so that a restart does not repeat its alert. When the alert history
+    /// shows that no alert reached anyone, this takes that cooldown away. A history that cannot be read keeps it.
+    /// </summary>
+    private async Task DropRestoredCooldownIfUnsentAsync(
+        string key, string metric, string resolutionTitle, ConcurrentDictionary<string, DateTime> stamps, CancellationToken ct)
+    {
+        if (!_restoredOpen.TryRemove((key, metric), out _))
+        {
+            return;
+        }
+
+        /* A clear that was owed at the start belongs to an earlier incident, and so do the alerts in the history. */
+        var earlierIncident = _clearedSinceStart.ContainsKey((key, metric, null))
+            || (_owedClears.TryGetValue(key, out var owed) && owed.Any(o => o.MetricName == metric));
+        if (earlierIncident
+            || await ReadStandingAsync(key, metric, resolutionTitle, ct, countMuted: false, onlyReached: true) is { } standing
+                && standing.NewestOpen() is null)
+        {
+            stamps.TryRemove(key, out _);
+        }
+    }
+
     /// <summary>
     /// The one way a check reports that its incident ended. While the server is silenced the clear of a delivered alert is held,
     /// and saved, until <see cref="SendOwedClearsAsync"/>. The clear of an alert that reached nobody is never held.
