@@ -277,7 +277,7 @@ public static class DatabaseProtectionBands
     /// collection-stopped alert's to report, so it neither fires nor clears an overdue alert and shows no chip.</summary>
     public static readonly TimeSpan CaptureFreshness = TimeSpan.FromHours(3);
 
-    /// <summary>The databases whose <paramref name="kind"/> fact this capture could not read (#14256): neither overdue nor proof that it is in date.</summary>
+    /// <summary>The databases whose <paramref name="kind"/> fact this capture could not judge (#14256), older error logs still to read included: neither overdue nor proof that it is in date.</summary>
     public static IReadOnlySet<string> UnreadDatabases(
         IReadOnlyList<DatabaseProtectionFact> facts, DateTime capturedAt, Func<string, DatabaseProtectionThresholds> thresholdsFor, string kind)
     {
@@ -288,7 +288,7 @@ public static class DatabaseProtectionBands
         {
             var bands = Evaluate(fact, capturedAt, thresholdsFor(fact.DatabaseName));
             var band = kind == KindFullBackup ? bands.FullBackup : kind == KindLogBackup ? bands.LogBackup : bands.CheckDb;
-            if (band.State is Unavailable or Unknown && fact.Platform != DatabaseProtectionCollector.PlatformManaged)
+            if (band.State is Unavailable or Unknown or Pending && fact.Platform != DatabaseProtectionCollector.PlatformManaged)
             {
                 unread.Add(fact.DatabaseName);
             }

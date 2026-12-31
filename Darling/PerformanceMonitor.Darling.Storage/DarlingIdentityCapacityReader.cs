@@ -186,6 +186,28 @@ LEFT JOIN (
   ON f.database_name = c.database_name AND f.schema_name = c.schema_name AND f.table_name = c.table_name AND f.column_name = c.column_name
 ORDER BY c.percent_used DESC NULLS LAST, n.database_name, c.schema_name, c.table_name, c.column_name";
 
+    /// <summary>The collector's own database scope of server $1 (#3477): one row, the lower-case <c>names</c>, empty when there is no scope.</summary>
+    private const string ScopeSql = @"(
+        SELECT COALESCE(array_agg(lower(btrim(s.name, E' \t\r\n'))) FILTER (WHERE btrim(s.name, E' \t\r\n') <> ''), ARRAY[]::text[]) AS names
+        FROM unnest(COALESCE(
+            (SELECT cs.databases FROM config.config_collector_schedules AS cs WHERE cs.collector_name = 'identity_capacity' AND cs.server_id = $1),
+            (SELECT cs.databases FROM config.config_collector_schedules AS cs WHERE cs.collector_name = 'identity_capacity' AND cs.server_id IS NULL),
+            ARRAY[]::text[])) AS s(name))";
+
+    /// <summary>
+    /// Which of the databases in $2 the collector leaves out on purpose (#14256): outside its scope, or its newest skip row in the window
+    /// ($3 start, $4 end) has a reason in $5. $1 server. Asked only for databases without a scan in the window.
+    /// </summary>
+    public const string LeftOutSql = @"
+SELECT a.database_name
+FROM unnest($2::text[]) AS a(database_name)
+CROSS JOIN " + ScopeSql + @" AS scope
+WHERE (cardinality(scope.names) > 0 AND lower(a.database_name) <> ALL(scope.names))
+OR    (SELECT i.skip_reason FROM collect.identity_capacity AS i
+       WHERE i.server_id = $1 AND i.database_name = a.database_name AND i.column_name IS NULL AND i.skip_reason IS NOT NULL
+       AND   i.collection_time > $3 AND i.collection_time <= $4
+       ORDER BY i.collection_time DESC LIMIT 1) = ANY($5::text[])";
+
     /// <summary>
     /// Online user databases in the newest config capture at or before the end, each with its newest marker up to then and the window's
     /// newest skip reason (the reader drops those marked in the window). A skip row has NULL <c>column_name</c> too, so a marker read adds
@@ -205,12 +227,7 @@ SELECT d.database_name,
        d.capture_time
 FROM (
     SELECT DISTINCT v.database_name, v.capture_time FROM v_database_config AS v
-    CROSS JOIN (
-        SELECT COALESCE(array_agg(lower(btrim(s.name, E' \t\r\n'))) FILTER (WHERE btrim(s.name, E' \t\r\n') <> ''), ARRAY[]::text[]) AS names
-        FROM unnest(COALESCE(
-            (SELECT cs.databases FROM config.config_collector_schedules AS cs WHERE cs.collector_name = 'identity_capacity' AND cs.server_id = $1),
-            (SELECT cs.databases FROM config.config_collector_schedules AS cs WHERE cs.collector_name = 'identity_capacity' AND cs.server_id IS NULL),
-            ARRAY[]::text[])) AS s(name)) AS scope
+    CROSS JOIN {ScopeSql} AS scope
     WHERE v.server_id = $1
     AND   v.capture_time = (SELECT MAX(capture_time) FROM v_database_config WHERE server_id = $1 AND capture_time <= $2)
     AND   v.state_desc = 'ONLINE'
@@ -226,7 +243,7 @@ ORDER BY lower(d.database_name), d.database_name";
     /// are null, so a caller that needs them uses <see cref="ReadAsync"/>.
     /// </summary>
     /// <param name="alerted">Databases with an open alert (#14256). One without a scan in the window is still named in
-    /// <see cref="IdentityCapacityRead.Omitted"/> when it is dropped or OFFLINE.</param>
+    /// <see cref="IdentityCapacityRead.Omitted"/> when it is dropped, OFFLINE or left out by the collector on purpose.</param>
     public static async Task<IdentityCapacityRead> ReadNewestScansAsync(
         NpgsqlDataSource postgres, int serverId, DatabaseFilter databases, DateTime start, DateTime end,
         int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds,
@@ -244,8 +261,30 @@ ORDER BY lower(d.database_name), d.database_name";
         foreach (var name in unscanned)
             scanned.Remove(name);
 
+        var unjudged = unscanned.Except(gone.Omitted, StringComparer.Ordinal).ToArray();
+        if (unjudged.Length > 0)
+            gone.Omitted.AddRange(await ReadLeftOutAsync(postgres, serverId, unjudged, start, end, commandTimeoutSeconds, cancellationToken));
+
         await MarkExcludedAsync(postgres, serverId, columns, commandTimeoutSeconds, cancellationToken);
         return Assemble(scanned, columns, null, null, gone);
+    }
+
+    private static async Task<List<string>> ReadLeftOutAsync(
+        NpgsqlDataSource postgres, int serverId, string[] names, DateTime start, DateTime end, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        var leftOut = new List<string>();
+        await using var command = postgres.CreateCommand(LeftOutSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, names);
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, new[] { IdentityCapacityCollector.SkipSecondary, IdentityCapacityCollector.SkipSnapshot });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            leftOut.Add(reader.GetString(0));
+
+        return leftOut;
     }
 
     /// <summary>

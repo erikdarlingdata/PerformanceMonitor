@@ -55,11 +55,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         List<Mcp.DarlingCollectorCostReader.CostRegression> risen;
+        List<Mcp.DarlingCollectorCostReader.CostPair> pairs;
         var readClock = Stopwatch.StartNew();
         try
         {
             /* No added-cost floor here: a pair whose runs are still slow but too few to reach the floor has not recovered (#14256). */
-            risen = await Mcp.DarlingCollectorCostReader.GetCostRegressionsAsync(
+            (risen, pairs) = await Mcp.DarlingCollectorCostReader.GetCostRegressionsAsync(
                 postgres, _utcNow() - CostRegressionBaselineWindow,
                 CostRegressionBaselineFloorMs, CostRegressionFactor, addedMsFloor: 0,
                 cancellationToken);
@@ -96,26 +97,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
-        CostClearEvidence? evidence = null;
-        if (!_activeCostRegression.IsEmpty)
-        {
-            var runsClock = Stopwatch.StartNew();
-            try
-            {
-                var latestRuns = await Mcp.DarlingCollectorCostReader.GetLatestDayRunsAsync(
-                    postgres, _utcNow() - CostRegressionBaselineWindow, cancellationToken);
-                evidence = new CostClearEvidence(
-                    risen.Select(r => CostKey(r.ServerId, r.CollectorName)).ToHashSet(StringComparer.Ordinal),
-                    latestRuns.ToDictionary(r => CostKey(r.ServerId, r.CollectorName), r => r.Runs, StringComparer.Ordinal));
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                _logger?.LogDebug(ex, "collector-cost latest-day runs read failed after {ElapsedMs} ms", runsClock.ElapsedMilliseconds);
-                _readFailures?.RecordReadFailure(null, "collector-cost latest-day runs self-alert", runsClock.ElapsedMilliseconds);
-            }
-        }
-
         var routing = RouteCostRegressions(risen.Where(r => r.AddedMsPerDay >= CostRegressionAddedMsFloor).ToList(), census);
+        var evidence = new CostClearEvidence(pairs.ToDictionary(p => CostKey(p.ServerId, p.CollectorName), StringComparer.Ordinal));
         await ApplyCostRegressionsAsync(routing.Paging, cancellationToken, evidence);
 
         /* The digest's own interval, checked here so 23 of every 24 hourly ticks do no extra store work —
@@ -149,14 +132,14 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
     private static string CostKey(int serverId, string collectorName) => $"cost:{serverId}:{collectorName}";
 
-    /// <summary>What a read says about pairs that no longer page (#14256): the pairs whose latest day is still over the per-run rule, and the
-    /// latest day's run count of every pair with rows. A pair without rows is gone.</summary>
-    internal sealed record CostClearEvidence(IReadOnlySet<string> StillRisen, IReadOnlyDictionary<string, long> LatestDayRuns)
+    /// <summary>What a read says about pairs that no longer page (#14256): every pair with rows, by its alert key. A pair without rows is gone.</summary>
+    internal sealed record CostClearEvidence(IReadOnlyDictionary<string, Mcp.DarlingCollectorCostReader.CostPair> Pairs)
     {
-        /// <summary>The runs must be enough to have reached the floor at the added cost that was alerted.</summary>
+        /// <summary>A pair with rows recovers only when it could be scored, is under the per-run rule, and ran often enough to have reached the
+        /// floor at the added cost that was alerted.</summary>
         public bool Recovered(string key, double addedMsPerRun) =>
-            !StillRisen.Contains(key)
-            && (!LatestDayRuns.TryGetValue(key, out var runs) || runs * addedMsPerRun >= CostRegressionAddedMsFloor);
+            !Pairs.TryGetValue(key, out var pair)
+            || (pair.Scorable && !pair.Risen && pair.LatestRuns * addedMsPerRun >= CostRegressionAddedMsFloor);
     }
 
     /// <summary>The apply half of <see cref="EvaluateCollectorCostAsync"/>, split out so the fire-once /

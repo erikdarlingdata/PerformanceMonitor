@@ -102,7 +102,7 @@ public sealed class CollectorCostRegressionMaterialityTests
             await InsertCostAsync(connection, ct, Day0, VolumeTrivial, 20, 6_000);
             await InsertCostAsync(connection, ct, Day0, VolumeMaterial, 200, 60_000);
 
-            var regressions = await DarlingCollectorCostReader.GetCostRegressionsAsync(
+            var (regressions, _) = await DarlingCollectorCostReader.GetCostRegressionsAsync(
                 postgres, Day0.AddDays(-10), baselineFloorMs: 1_000, factor: 2.0,
                 addedMsFloor: AddedMsFloor, cancellationToken: ct);
 

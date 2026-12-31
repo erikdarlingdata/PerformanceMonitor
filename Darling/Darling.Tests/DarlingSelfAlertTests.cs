@@ -8009,7 +8009,10 @@ VALUES ($1, $2, $3, $4, $5, 0, $6, NULL, 0, 0, 0)", connection);
         /* 3) not in the list, but nothing says that enough runs were read (#14256) -> still open. 60 ms added per run needs 250 runs. */
         var none = System.Array.Empty<PerformanceMonitor.Darling.Service.Mcp.DarlingCollectorCostReader.CostRegression>();
         DarlingSelfAlertEvaluator.CostClearEvidence Runs(long runs) =>
-            new(new HashSet<string>(), new Dictionary<string, long> { ["cost:7:query_store"] = runs });
+            new(new Dictionary<string, PerformanceMonitor.Darling.Service.Mcp.DarlingCollectorCostReader.CostPair>
+            {
+                ["cost:7:query_store"] = new(7, "query_store", runs, Scorable: true, Risen: false),
+            });
         await e.ApplyCostRegressionsAsync(none, Ct);
         await e.ApplyCostRegressionsAsync(none, Ct, Runs(249));
         Assert.Empty(h.History.Records);
