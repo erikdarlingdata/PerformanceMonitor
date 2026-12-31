@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Analysis.PerfCast;
+using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -40,15 +41,24 @@ public enum OlderPlanEnd
     Failed = 2,
 }
 
-/// <summary>The missing_index links of the listed query hashes (#11159), keyed by hash, and how many listed hashes have no stored plan in
-/// the window, so an absent link is not read as a plan that asks for nothing. <paramref name="NotSearched"/> counts the listed hashes with at
+/// <summary>The missing_index links of the listed query hashes (#11159), keyed by hash, and the listed hashes with no stored plan in
+/// the window, so an absent link is not read as a plan that asks for nothing. <paramref name="NotSearchedHashes"/> are the listed hashes with at
 /// least one pair the read did not finish (#11191, #11385): the older-plan statement failed or ran past the bound, or the parse stopped
-/// at the bound. Such a hash can still show a link from a sibling database. They are not in <paramref name="WithoutPlan"/>.
+/// at the bound. Such a hash can still show a link from a sibling database. They are not in <paramref name="WithoutPlanHashes"/>.
 /// <paramref name="NotSearchedEnd"/> says why, and <paramref name="OlderPlanFailure"/> is the failed older-plan statement's exception,
-/// for the caller to log.</summary>
+/// for the caller to log. <paramref name="PlanTooLargeHashes"/> are the listed hashes with a pair whose newest plan is over the capture cap and
+/// whose newest hour holds no stored plan (#14205), as its older plans are not looked for. Such a hash can still show a sibling database's link,
+/// and it can be in <paramref name="NotSearchedHashes"/> for another database. It is not in <paramref name="WithoutPlanHashes"/>.</summary>
 public sealed record CeilingsMissingIndexRead(
-    IReadOnlyDictionary<string, IReadOnlyList<CeilingConsumerLink>> Links, int WithoutPlan, int NotSearched = 0,
-    OlderPlanEnd NotSearchedEnd = OlderPlanEnd.None, Exception? OlderPlanFailure = null);
+    IReadOnlyDictionary<string, IReadOnlyList<CeilingConsumerLink>> Links, IReadOnlySet<string> WithoutPlanHashes, IReadOnlySet<string> NotSearchedHashes,
+    OlderPlanEnd NotSearchedEnd, Exception? OlderPlanFailure, IReadOnlySet<string> PlanTooLargeHashes)
+{
+    public int WithoutPlan => WithoutPlanHashes.Count;
+
+    public int NotSearched => NotSearchedHashes.Count;
+
+    public int PlanTooLarge => PlanTooLargeHashes.Count;
+}
 
 public static partial class DarlingHeadroomReader
 {
@@ -174,32 +184,57 @@ ORDER BY 1, 5 DESC, 2, 3, 4";
     /// gives way to the next-older row, as analyze_query_plan does. Only each (hash, database, digest, own-text) group's
     /// newest row is probed. Used when rollup coverage gives no hourly plan, else
     /// <see cref="CeilingsNewestPlansRoutedSql"/> and <see cref="CeilingsOlderPlansSql"/> (#11191).
+    /// <para>Column six is true for a pair with no plan in its newest hour whose newest row is over the capture cap
+    /// (<see cref="PlanOverCap"/>, #14205). It comes back with no plan, as an older one is not the plan it runs with.</para>
     /// </summary>
     internal static readonly string CeilingsNewestPlansSql = $@"
-SELECT n.query_hash, n.database_name, n.collection_time,
-       COALESCE(n.query_plan_xml, d.query_plan_xml) AS query_plan_xml, d.query_plan_gz
-FROM
+WITH g AS MATERIALIZED
+(
+    SELECT DISTINCT ON (s.query_hash, s.database_name, s.query_plan_digest, s.query_plan_xml IS NOT NULL)
+        s.query_hash, s.database_name, s.collection_time, s.query_plan_xml, s.query_plan_digest, s.query_plan_xml_bytes
+    FROM collect.query_stats AS s
+    WHERE s.server_id = $1
+    AND   s.collection_time >= $3
+    AND   s.collection_time < $4
+    AND   s.query_hash = ANY($2::text[])
+    AND   s.database_name IS NOT NULL
+    ORDER BY s.query_hash, s.database_name, s.query_plan_digest, s.query_plan_xml IS NOT NULL, s.collection_time DESC, s.query_plan_xml_bytes DESC NULLS LAST
+),
+newest_row AS
+(
+    SELECT DISTINCT ON (g.query_hash, g.database_name)
+        g.query_hash, g.database_name, date_trunc('hour', g.collection_time) AS newest, {PlanOverCap("g.")} AS over_cap
+    FROM g
+    ORDER BY g.query_hash, g.database_name, g.collection_time DESC, g.query_plan_xml_bytes DESC NULLS LAST
+),
+stored AS
 (
     SELECT DISTINCT ON (c.query_hash, c.database_name)
         c.query_hash, c.database_name, c.collection_time, c.query_plan_xml, c.query_plan_digest
-    FROM
-    (
-        SELECT DISTINCT ON (s.query_hash, s.database_name, s.query_plan_digest, s.query_plan_xml IS NOT NULL)
-            s.query_hash, s.database_name, s.collection_time, s.query_plan_xml, s.query_plan_digest
-        FROM collect.query_stats AS s
-        WHERE s.server_id = $1
-        AND   s.collection_time >= $3
-        AND   s.collection_time < $4
-        AND   s.query_hash = ANY($2::text[])
-        AND   s.database_name IS NOT NULL
-        AND   (s.query_plan_xml IS NOT NULL OR s.query_plan_digest IS NOT NULL)
-        ORDER BY s.query_hash, s.database_name, s.query_plan_digest, s.query_plan_xml IS NOT NULL, s.collection_time DESC
-    ) AS c
+    FROM g AS c
     WHERE c.query_plan_xml IS NOT NULL
     OR    {PlanContentExists("c.query_plan_digest")}
     ORDER BY c.query_hash, c.database_name, c.collection_time DESC
-) AS n{PayloadDimensions.RoutedPlanContentLateral("ns", "CASE WHEN n.query_plan_xml IS NULL THEN n.query_plan_digest END", "d")}
+),
+n AS
+(
+    SELECT t.query_hash, t.database_name, p.collection_time, p.query_plan_xml, p.query_plan_digest, p.collection_time IS NULL AS too_large
+    FROM newest_row AS t
+    LEFT JOIN stored AS p
+      ON  p.query_hash = t.query_hash
+      AND p.database_name = t.database_name
+      AND (p.collection_time >= t.newest OR NOT t.over_cap)
+    WHERE p.collection_time IS NOT NULL
+    OR    t.over_cap
+)
+SELECT n.query_hash, n.database_name, n.collection_time,
+       COALESCE(n.query_plan_xml, d.query_plan_xml) AS query_plan_xml, d.query_plan_gz, n.too_large
+FROM n{PayloadDimensions.RoutedPlanContentLateral("ns", "CASE WHEN n.query_plan_xml IS NULL THEN n.query_plan_digest END", "d")}
 ORDER BY n.query_hash, n.collection_time DESC, n.database_name";
+
+    /* A row whose plan was over the capture cap (#14205): it holds the size and no plan. False where no size was measured. */
+    private static string PlanOverCap(string row) =>
+        $"({row}query_plan_xml IS NULL AND {row}query_plan_digest IS NULL AND COALESCE({row}query_plan_xml_bytes > {QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes}, false))";
 
     /* A row's plan resolves: its own text, or a dimension row of its digest that holds text or gz. */
     private static readonly string NewestPlanResolves = $@"(s.query_plan_xml IS NOT NULL
@@ -220,7 +255,8 @@ ORDER BY n.query_hash, n.collection_time DESC, n.database_name";
     /// buckets in [$7, $6) ($7 is $5, or the oldest raw row's hour when later) and raw rows outside the rollup's hours. Plans
     /// live only in raw rows. It then reads one hour of raw rows for the newest resolving plan.
     /// <para>Every pair is returned with its newest hour as column six. A null collection time means
-    /// <see cref="CeilingsOlderPlansSql"/> reads older plans. The interval and io hourlies omit zero-interval (restart
+    /// <see cref="CeilingsOlderPlansSql"/> reads older plans, unless column seven says the newest row of that hour is over the
+    /// capture cap (#14205): an older plan is not the one that pair runs with. The interval and io hourlies omit zero-interval (restart
     /// baseline) rows, so a database with only those has no pair, and a resolving plan on one gives way to a counted
     /// hour's.</para>
     /// </summary>
@@ -281,8 +317,23 @@ a AS MATERIALIZED
     ) AS w1 ON true
 )
 SELECT a.query_hash, a.database_name, a.collection_time,
-       COALESCE(a.query_plan_xml, d.query_plan_xml) AS query_plan_xml, d.query_plan_gz, a.newest
-FROM a{PayloadDimensions.RoutedPlanContentLateral("ns", "CASE WHEN a.query_plan_xml IS NULL THEN a.query_plan_digest END", "d")}
+       COALESCE(a.query_plan_xml, d.query_plan_xml) AS query_plan_xml, d.query_plan_gz, a.newest, COALESCE(w0.over_cap, false) AS too_large
+FROM a
+LEFT JOIN LATERAL
+(
+    SELECT {PlanOverCap("s.")} AS over_cap
+    FROM collect.query_stats AS s
+    WHERE a.collection_time IS NULL
+    AND   s.server_id = $1
+    AND   s.query_hash = a.query_hash
+    AND   s.database_name = a.database_name
+    AND   s.collection_time >= a.newest
+    AND   s.collection_time < a.newest + interval '1 hour'
+    AND   s.collection_time >= $3
+    AND   s.collection_time < $4
+    ORDER BY s.collection_time DESC, s.query_plan_xml_bytes DESC NULLS LAST
+    LIMIT 1
+) AS w0 ON true{PayloadDimensions.RoutedPlanContentLateral("ns", "CASE WHEN a.query_plan_xml IS NULL THEN a.query_plan_digest END", "d")}
 ORDER BY a.query_hash, a.database_name";
 
     /// <summary>
@@ -376,7 +427,7 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
     /// <paramref name="queryHashes"/> per database inside [<paramref name="start"/>, <paramref name="end"/>). A plan with a
     /// missing-index request gives one <see cref="MissingIndexLinkSource"/> link (costliest request and distinct count, keyed
     /// as <see cref="PerformanceMonitor.PlanAnalysis.PlanAdvisoryAggregator"/> does). An unparsable plan links nothing.
-    /// WithoutPlan counts hashes with no stored plan.
+    /// WithoutPlan counts hashes with no stored plan, PlanTooLarge those with a pair whose newest plan is over the capture cap (#14205).
     /// <para>Routed through the rollup where coverage allows (#11191), else raw (<see cref="CeilingsNewestPlansSql"/>). A
     /// failed or late second statement keeps the first's links and counts unanswered hashes in NotSearched (NotSearchedEnd,
     /// OlderPlanFailure). <paramref name="bound"/> covers all statements. The parse gets the same seconds from its own
@@ -423,7 +474,8 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
         var withPlan = new HashSet<string>(StringComparer.Ordinal);
         if (hashes.Length == 0)
         {
-            return new(new Dictionary<string, IReadOnlyList<CeilingConsumerLink>>(StringComparer.Ordinal), 0);
+            var none = new HashSet<string>(StringComparer.Ordinal);
+            return new(new Dictionary<string, IReadOnlyList<CeilingConsumerLink>>(StringComparer.Ordinal), none, none, OlderPlanEnd.None, null, none);
         }
 
         var request = requestToken ?? cancellationToken;
@@ -489,10 +541,11 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
             links[hash].Add(new CeilingConsumerLink(MissingIndexLinkSource, database, null, seen, hoursBack, index));
         }
 
+        var tooLarge = new HashSet<string>(read.TooLarge, StringComparer.Ordinal);
+        var withoutPlan = hashes.Where(h => !withPlan.Contains(h) && !notSearched.Contains(h) && !tooLarge.Contains(h)).ToHashSet(StringComparer.Ordinal);
         return new(
             links.ToDictionary(p => p.Key, p => (IReadOnlyList<CeilingConsumerLink>)p.Value, StringComparer.Ordinal),
-            hashes.Count(h => !withPlan.Contains(h) && !notSearched.Contains(h)),
-            notSearched.Count, notSearched.Count == 0 ? OlderPlanEnd.None : why, read.Failure);
+            withoutPlan, notSearched, notSearched.Count == 0 ? OlderPlanEnd.None : why, read.Failure, tooLarge);
     }
 
     /// <summary>Test seam (#11385): runs before each plan of the parse, with the plan's position and the source of the parse's bound, so a
@@ -540,10 +593,9 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
         var (_, plan) = PerfCastConsumerReader.PlanHourly(coverage, TimescaleSupport.QueryStatsHourlyView, start, end);
         if (plan is null)
         {
-            return new(
-                await StoreReadDeadline.WithinAsync(
-                    t => ReadNewestPlansAsync(postgres, CeilingsNewestPlansSql, serverId, start, end, hashes, commandTimeoutSeconds, t), boundToken),
-                null, [], OlderPlanEnd.None, null);
+            var (rawPlans, rawTooLarge) = await StoreReadDeadline.WithinAsync(
+                t => ReadNewestPlansAsync(postgres, CeilingsNewestPlansSql, serverId, start, end, hashes, commandTimeoutSeconds, t), boundToken);
+            return new(rawPlans, null, [], rawTooLarge);
         }
 
         var rollupLow = plan.From;
@@ -554,9 +606,9 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
         }
 
         var sql = CeilingsNewestPlansRoutedSql.Replace(CeilingsRollupPlaceholder, plan.Relation, StringComparison.Ordinal);
-        var (plans, notSearched, why, failure) = await ReadRoutedNewestPlansAsync(
+        var (plans, notSearched, tooLarge, why, failure) = await ReadRoutedNewestPlansAsync(
             postgres, sql, serverId, start, end, hashes, commandTimeoutSeconds, (plan.From, plan.To, rollupLow), clock, requestToken, boundToken);
-        return new(plans, plan.Relation, notSearched, why, failure);
+        return new(plans, plan.Relation, notSearched, tooLarge, why, failure);
     }
 
     /// <summary><see cref="ReadCeilingsNewestPlansAsync(NpgsqlDataSource, int, DateTime, DateTime, string[], int, Func{NpgsqlDataSource, CancellationToken, ValueTask{RollupCoverage}}, TimeSpan?, CancellationToken)"/>
@@ -571,14 +623,14 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
     internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforeOlderPlansRead = new();
 
     /// <summary>
-    /// #11191: the routed read's two statements. The second runs only for pairs with no plan, in
+    /// #11191: the routed read's two statements. The second runs only for pairs with no plan and none over the cap, in
     /// <see cref="PrefetchingScanRead"/>'s transaction, with what the first left of
     /// <paramref name="commandTimeoutSeconds"/> on <paramref name="clock"/>. <paramref name="boundToken"/> abandons it.
     /// <para>A failed or late second statement keeps the first's plans and returns unanswered hashes as not searched. Only
     /// the caller's <paramref name="cancellationToken"/>, or a failure or bound end in the first statement, propagates. Rows
     /// keep <see cref="CeilingsNewestPlansSql"/>'s order, taken from the first statement so the store's collation decides.</para>
     /// </summary>
-    private static async Task<(IReadOnlyList<CeilingsNewestPlan> Plans, IReadOnlyList<string> NotSearched, OlderPlanEnd End, Exception? Failure)> ReadRoutedNewestPlansAsync(
+    private static async Task<(IReadOnlyList<CeilingsNewestPlan> Plans, IReadOnlyList<string> NotSearched, IReadOnlyList<string> TooLarge, OlderPlanEnd End, Exception? Failure)> ReadRoutedNewestPlansAsync(
         NpgsqlDataSource postgres, string sql, int serverId, DateTime start, DateTime end, string[] hashes, int commandTimeoutSeconds,
         (DateTime From, DateTime To, DateTime Low) rollup, Stopwatch clock, CancellationToken cancellationToken,
         CancellationToken boundToken)
@@ -586,6 +638,7 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
         var found = new List<(int HashRank, int PairRank, CeilingsNewestPlan Plan)>();
         var ranks = new Dictionary<(string Hash, string Database), (int HashRank, int PairRank)>();
         var missed = new List<(string Hash, string Database, DateTime Newest)>();
+        var tooLarge = new List<string>();
         await StoreReadDeadline.WithinAsync(async t =>
         {
             await using (var command = postgres.CreateCommand(sql))
@@ -615,7 +668,15 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
                     ranks[(hash, database)] = (hashRank, pairRank++);
                     if (reader.IsDBNull(2))
                     {
-                        missed.Add((hash, database, reader.GetDateTime(5)));
+                        if (reader.GetBoolean(6))
+                        {
+                            tooLarge.Add(hash);
+                        }
+                        else
+                        {
+                            missed.Add((hash, database, reader.GetDateTime(5)));
+                        }
+
                         continue;
                     }
 
@@ -645,7 +706,7 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
                 {
                     ended = OlderPlanEnd.Bound;
                     notSearched.AddRange(missed.Select(m => m.Hash).Distinct(StringComparer.Ordinal));
-                    return (OrderedPlans(found), notSearched, ended, null);
+                    return (OrderedPlans(found), notSearched, tooLarge, ended, null);
                 }
 
                 if (TestOnlyBeforeOlderPlansRead.Value is { } seam)
@@ -672,7 +733,7 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
             }
         }
 
-        return (OrderedPlans(found), notSearched, ended, failure);
+        return (OrderedPlans(found), notSearched, tooLarge, ended, failure);
     }
 
     private static List<CeilingsNewestPlan> OrderedPlans(List<(int HashRank, int PairRank, CeilingsNewestPlan Plan)> found) =>
@@ -715,10 +776,11 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
     }
 
     /// <summary>The newest plans read (<c>ReadCeilingsNewestPlansAsync</c>): the plans, the hourly relation the read took (null for
-    /// the raw read), and the hashes whose pairs the older-plan statement did not answer (#11191). Deconstructs as (plans, relation).</summary>
+    /// the raw read), the hashes whose pairs the older-plan statement did not answer (#11191), and the hashes with a pair whose newest plan is
+    /// over the capture cap (#14205). Deconstructs as (plans, relation).</summary>
     internal readonly record struct CeilingsPlansRead(
-        IReadOnlyList<CeilingsNewestPlan> Plans, string? Relation, IReadOnlyList<string> NotSearched, OlderPlanEnd End = OlderPlanEnd.None,
-        Exception? Failure = null)
+        IReadOnlyList<CeilingsNewestPlan> Plans, string? Relation, IReadOnlyList<string> NotSearched, IReadOnlyList<string> TooLarge,
+        OlderPlanEnd End = OlderPlanEnd.None, Exception? Failure = null)
     {
         internal void Deconstruct(out IReadOnlyList<CeilingsNewestPlan> plans, out string? relation)
         {
@@ -728,17 +790,18 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
     }
 
     /// <summary>#11191: <see cref="CeilingsNewestPlansSql"/>, the raw read, whatever the route.</summary>
-    internal static Task<IReadOnlyList<CeilingsNewestPlan>> ReadCeilingsNewestPlansRawAsync(
+    internal static async Task<IReadOnlyList<CeilingsNewestPlan>> ReadCeilingsNewestPlansRawAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, string[] hashes, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
-        ReadNewestPlansAsync(postgres, CeilingsNewestPlansSql, serverId, start, end, hashes, commandTimeoutSeconds, cancellationToken);
+        (await ReadNewestPlansAsync(postgres, CeilingsNewestPlansSql, serverId, start, end, hashes, commandTimeoutSeconds, cancellationToken)).Plans;
 
     /// <summary>Runs <see cref="CeilingsNewestPlansSql"/> and resolves each row's plan text-else-gz (<see cref="PayloadDimensions.ResolveContent"/>),
-    /// keeping the rows whose plan resolves.</summary>
-    private static async Task<IReadOnlyList<CeilingsNewestPlan>> ReadNewestPlansAsync(
+    /// keeping the rows whose plan resolves, and the hashes with a pair whose newest plan is over the capture cap (#14205).</summary>
+    private static async Task<(IReadOnlyList<CeilingsNewestPlan> Plans, IReadOnlyList<string> TooLarge)> ReadNewestPlansAsync(
         NpgsqlDataSource postgres, string sql, int serverId, DateTime start, DateTime end, string[] hashes, int commandTimeoutSeconds,
         CancellationToken cancellationToken)
     {
         var plans = new List<CeilingsNewestPlan>();
+        var tooLarge = new List<string>();
         await using var command = postgres.CreateCommand(sql);
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.AddWithValue(serverId);
@@ -749,6 +812,12 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
+            if (reader.GetBoolean(5))
+            {
+                tooLarge.Add(reader.GetString(0));
+                continue;
+            }
+
             var xml = PayloadDimensions.ResolveContent(
                 reader.IsDBNull(3) ? null : reader.GetString(3),
                 reader.IsDBNull(4) ? null : reader.GetFieldValue<byte[]>(4));
@@ -760,7 +829,7 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
             plans.Add(new(reader.GetString(0), reader.GetString(1), DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc), xml));
         }
 
-        return plans;
+        return (plans, tooLarge);
     }
 
     /// <summary>The costliest missing-index request of one plan by the parser's impact (the first on a tie), with the count of the plan's

@@ -711,6 +711,83 @@ VALUES (987654322, $3::timestamp - interval '30 minutes', $1, $2, 'db', '0x02', 
         });
     }
 
+    /// <summary>#14205: the store links read and the missing_index read each wait until the other has started, so the section lists both
+    /// kinds of link only when they run at the same time.</summary>
+    [Fact]
+    public async Task TheStoreLinksAndTheMissingIndexRead_RunAtTheSameTime()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedWithAMissingIndexAsync, async (postgres, ct) =>
+        {
+            var linksStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var missingIndexStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            DarlingMcpHeadroomCeilings.TestOnlyBeforeLinksRead.Value = async token =>
+            {
+                linksStarted.TrySetResult();
+                await missingIndexStarted.Task.WaitAsync(TimeSpan.FromSeconds(3), token);
+            };
+            DarlingMcpHeadroomCeilings.TestOnlyBeforeMissingIndexRead.Value = async token =>
+            {
+                missingIndexStarted.TrySetResult();
+                await linksStarted.Task.WaitAsync(token);
+            };
+            try
+            {
+                var node = await SectionAsync(postgres, ct);
+                Assert.Equal(new[] { "missing_index", "forced_plan", "plan_correction" },
+                    Sources(Assert.Single(Consumers(node), x => x.GetProperty("key").GetString() == "0x02")));
+            }
+            finally
+            {
+                DarlingMcpHeadroomCeilings.TestOnlyBeforeLinksRead.Value = null;
+                DarlingMcpHeadroomCeilings.TestOnlyBeforeMissingIndexRead.Value = null;
+            }
+        });
+    }
+
+    /// <summary>#14205: the store links read fails while the missing_index read is held, whose own bound is a minute. The held read is
+    /// cancelled, and the answer is the failed links read's: null links and its note.</summary>
+    [Fact]
+    public async Task AFailedLinksRead_EndsTheMissingIndexReadBesideIt()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedWithAMissingIndexAsync, async (postgres, ct) =>
+        {
+            var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ended = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            DarlingMcpHeadroomCeilings.TestOnlyMissingIndexBound.Value = TimeSpan.FromMinutes(1);
+            DarlingMcpHeadroomCeilings.TestOnlyBeforeMissingIndexRead.Value = async token =>
+            {
+                held.TrySetResult();
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, token);
+                }
+                finally
+                {
+                    ended.TrySetResult(token.IsCancellationRequested);
+                }
+            };
+            DarlingMcpHeadroomCeilings.TestOnlyBeforeLinksRead.Value = async token =>
+            {
+                await held.Task.WaitAsync(TimeSpan.FromSeconds(3), token);
+                throw new InvalidOperationException("the links read fails");
+            };
+            try
+            {
+                var node = await SectionAsync(postgres, ct);
+                Assert.Equal("The findings read failed (InvalidOperationException), so links is null on every consumer. The consumers are complete.",
+                    node.GetProperty("links_note").GetString());
+                Assert.All(Consumers(node), x => Assert.Equal(JsonValueKind.Null, x.GetProperty("links").ValueKind));
+                Assert.True(await ended.Task.WaitAsync(TimeSpan.FromSeconds(3), ct));
+            }
+            finally
+            {
+                DarlingMcpHeadroomCeilings.TestOnlyBeforeLinksRead.Value = null;
+                DarlingMcpHeadroomCeilings.TestOnlyBeforeMissingIndexRead.Value = null;
+                DarlingMcpHeadroomCeilings.TestOnlyMissingIndexBound.Value = null;
+            }
+        });
+    }
+
     /// <summary>#11159: the missing_index read waits until its own bound (shortened here) cancels it, inside a 30 s section deadline. The
     /// store links stand, no consumer shows a missing_index link, links_note says the read timed out, and the class rank read after it
     /// still runs on a token the section's deadline has not cancelled, so the consumers are judged (ranked_lower false, not null).</summary>
@@ -799,6 +876,38 @@ VALUES (987654322, $3::timestamp - interval '30 minutes', $1, $2, 'db', '0x02', 
                 "2 listed queries have no stored plan in the section's window, so they cannot show a missing_index link, and the lack of one does not mean their plans ask for no index.",
                 both.GetProperty("links_note").GetString());
             Assert.All(Consumers(both), x => Assert.DoesNotContain("missing_index", Sources(x)));
+        });
+    }
+
+    /// <summary>#14205: 0x01's newest row holds only the size of a plan over the capture cap, above an older stored plan that asks for an index. It shows no
+    /// missing_index link, and links_note says the plan is too large to store, not that the window holds none.</summary>
+    [Fact]
+    public async Task AConsumerWhoseNewestPlanIsOverTheCap_HasNoLink_AndTheNoteSaysItIsTooLarge()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAsync(c, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds, query_plan_xml_bytes)
+VALUES (987654399, $3::timestamp - interval '5 minutes', $1, $2, 'db', '0x01', '0x0F', NULL, NULL, 0, 3600, 524289)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf));
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "UPDATE collect.query_stats SET query_plan_xml = $2 WHERE server_id = $1 AND query_hash = '0x01' AND query_plan_xml IS NOT NULL",
+                BoxId, Plan(("orders", 40)));
+        }, async (postgres, ct) =>
+        {
+            var ceilings = (await HeadroomCeilingsReadLiveTests.ProjectAsync(postgres, BoxServer, ct)).GetProperty("ceilings");
+            Assert.Empty(Sources(Assert.Single(Consumers(ceilings), x => x.GetProperty("key").GetString() == "0x01")));
+            Assert.Equal(DarlingMcpHeadroomCeilings.PlanTooLargeNote(1), ceilings.GetProperty("links_note").GetString());
+
+            /* The byte cut leaves 0x01 off the list, so the note no longer counts it. */
+            var answer = await DarlingMcpHeadroomTools.ComputeProjectionAsync(postgres, BoxServer, 21, 28, 1.0, null, HeadroomCeilingsReadLiveTests.AsOfText, NameClash.StoredNameWins, ct);
+            var computed = Assert.IsType<DarlingMcpHeadroomTools.HeadroomComputation>(answer.Computation);
+            var section = await DarlingMcpHeadroomCeilings.ReadSectionAsync(postgres, BoxId, BoxServer, computed.WindowEnd, 21, 28, computed.Projection, 30, null, ct);
+            var cut = JsonSerializer.SerializeToElement(
+                DarlingMcpHeadroomCeilings.Fitted(Assert.IsType<DarlingMcpHeadroomCeilings.CeilingsFit>(section.Result), 0), McpHelpers.JsonOptions);
+            Assert.NotEqual("0x01", Assert.Single(Consumers(cut)).GetProperty("key").GetString());
+            Assert.Equal(JsonValueKind.Null, cut.GetProperty("links_note").ValueKind);
         });
     }
 
