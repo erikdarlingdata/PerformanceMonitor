@@ -20,7 +20,7 @@ public sealed class GridToolsBehaviourTests
 {
     private static readonly NodeScenarios Scenarios = new(
         "web-grid-tools-harness.mjs",
-        "csv", "csvSorted", "copy", "noClipboard", "hook", "helpers", "tsvFormulas", "columnOptions", "auditExport", "schedulerExport", "statementCells", "pickSurvivesRebuild",
+        "csv", "csvSorted", "copy", "noClipboard", "hook", "helpers", "tsvFormulas", "pickableRows", "columnOptions", "auditExport", "schedulerExport", "statementCells", "pickSurvivesRebuild",
         "pgInsightsLine");
 
     private static JsonElement Run(string scenario)
@@ -98,6 +98,21 @@ public sealed class GridToolsBehaviourTests
         Assert.Equal(new[] { "hot", "", "", "" }, r.GetProperty("classes").EnumerateArray().Select(e => e.GetString()!).ToArray());
         Assert.All(r.GetProperty("stringClass").EnumerateArray(), e => Assert.Equal("flag", e.GetString()));
         Assert.Equal("div", Str(r, "noTools"));
+    }
+
+    [Fact]
+    public void APickableRow_HasOneButtonOutsideOtherControls_AndCopiesAndSortsLikeAPlainRow()
+    {
+        var r = Run("pickableRows");
+        string[] Texts(string name) => r.GetProperty(name).EnumerateArray().Select(e => e.GetString()!).ToArray();
+        Assert.Equal(2, Texts("plain").Length);
+        Assert.Equal(Texts("plain"), Texts("pickable"));
+
+        var picks = r.GetProperty("picks").EnumerateArray().Select(e => Assert.Single(e.EnumerateArray())).ToArray();
+        Assert.Equal(0, picks[0].GetProperty("cell").GetInt32());
+        Assert.Contains("alpha", Str(picks[0], "label"), System.StringComparison.Ordinal);
+        Assert.Equal(1, picks[1].GetProperty("cell").GetInt32());
+        Assert.Equal("beta", Str(picks[1], "text"));
     }
 
     [Fact]

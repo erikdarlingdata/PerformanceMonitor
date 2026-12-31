@@ -191,21 +191,23 @@ public sealed record CustomAlertRuleDefinition(
         if (IsRange)
         {
             var word = Op == CustomAlertOp.Between ? "between" : "outside";
-            var band = string.Create(CultureInfo.InvariantCulture, $"{word} {LowerBound ?? 0:0.###} - {UpperBound ?? 0:0.###}");
+            var band = string.Create(CultureInfo.InvariantCulture, $"{word} {Bar(LowerBound ?? 0)} - {Bar(UpperBound ?? 0)}");
             if (CriticalLowerBound is double cl && CriticalUpperBound is double cu)
             {
                 // The crit band is the more-severe extension of the warn band. For 'outside' it is a different
                 // (wider) outside test, so the word is repeated to read unambiguously; for 'between' the narrower
                 // inner band reads plainly under the leading "between". Same plain " - " separator as the warn band.
                 var critWord = Op == CustomAlertOp.Outside ? "outside " : string.Empty;
-                band += string.Create(CultureInfo.InvariantCulture, $" (crit {critWord}{cl:0.###} - {cu:0.###})");
+                band += string.Create(CultureInfo.InvariantCulture, $" (crit {critWord}{Bar(cl)} - {Bar(cu)})");
             }
 
             return (band, null);
         }
 
         var bar = severity == AlertSeverityLevel.Critical && CriticalThreshold is double c ? c : WarnThreshold ?? 0;
-        return (string.Create(CultureInfo.InvariantCulture, $"{OpSymbol} {bar:0.###}"), bar);
+        return (string.Create(CultureInfo.InvariantCulture, $"{OpSymbol} {Bar(bar)}"), bar);
+
+        static string Bar(double value) => PerformanceMonitor.Common.AlertMetricClassifier.FormatMeasurement(value);
     }
 
     /// <summary>The refusal for a written rule whose metric has a <c>groupBy</c> (#12845).</summary>
@@ -249,9 +251,10 @@ public sealed record CustomAlertRuleDefinition(
     public static (CustomAlertRuleDefinition? Definition, string? Error) TryParse(string definitionJson, bool enforceWriteRules = true)
     {
         JsonObject? root;
+        bool repeatedKey;
         try
         {
-            root = JsonNode.Parse(definitionJson) as JsonObject;
+            root = CustomViewValidation.ParseUniqueKeys(definitionJson, out repeatedKey) as JsonObject;
         }
         catch (JsonException ex)
         {
@@ -260,6 +263,11 @@ public sealed record CustomAlertRuleDefinition(
         catch (ArgumentException)
         {
             return (null, "definition is not valid JSON.");
+        }
+
+        if (repeatedKey)
+        {
+            return (null, "definition has the same key twice in one object. Keep one of them.");
         }
 
         if (root is null)

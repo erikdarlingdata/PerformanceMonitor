@@ -424,8 +424,8 @@ ON CONFLICT (server_id) DO UPDATE SET filled_since = EXCLUDED.filled_since, appl
         await using var s = await SeedAsync(30, 360, ct);
         var plan = await ResolveAsync(s, ct);
         AssertTakesThePartialDay(s, plan);
-        Assert.Equal(TimeSpan.FromHours(9) + TimeSpan.FromMinutes(10), s.Margin);
-        Assert.Equal(s.Day0.AddHours(-9).AddMinutes(-10), QueryStoreRegressionBaseline.WithMeasuredHighStart(plan, s.Margin).RecentHighStart);
+        Assert.Equal(TimeSpan.FromHours(9) + TimeSpan.FromMinutes(15), s.Margin);
+        Assert.Equal(s.Day0.AddHours(-9).AddMinutes(-15), QueryStoreRegressionBaseline.WithMeasuredHighStart(plan, s.Margin).RecentHighStart);
 
         var served = await RowsAsync(s, plan, ct);
         Assert.NotEqual(served, await RowsAsync(s, plan, ct, TimeSpan.FromHours(3)));

@@ -31,7 +31,7 @@ import { READ_FIELDS } from "../read-fields.js";
 import { getSession } from "../views-api.js";
 import { serverNamesForRows } from "../server-names.js";
 import { canCloseState, closeRequest, writeAccess, limitLine, SIGN_IN_SENTENCE, CLOSE_REASON_MAX_LENGTH } from "../investigation-writes.js";
-import { el, mount, onPageLeave, loadingStrip, emptyStrip, replyStrip, noticeStrip, listOnlyNote, errorStrip, readErrorStrip, readTool, apiGet, localTime, makeActivatable, rowsUnder } from "../util.js";
+import { el, mount, onPageLeave, loadingStrip, emptyStrip, replyStrip, noticeStrip, listOnlyNote, errorStrip, readErrorStrip, readTool, apiGet, localTime, makeRowPickable, rowsUnder } from "../util.js";
 
 /** The states the list read takes; an empty value is every state. */
 export const STATES = [
@@ -514,15 +514,14 @@ export function renderInvestigations(main, requestId) {
       dropRequest();
       return mount(body, emptyStrip("No investigation requests."));
     }
-    const onRow = (r, tr) => {
+    const onRow = (r, tr, cols) => {
       if (!r) return;
-      tr.style.cursor = "pointer";
       tr.setAttribute("title", "Show this request's report and journal");
-      makeActivatable(tr, () => {
+      makeRowPickable(tr, () => {
         if (closeDraft && String(closeDraft.requestId) !== String(r.request_id)) closeDraft = null;
         choices.requestId = r.request_id;
         loadDetail(r, true);
-      });
+      }, cols);
     };
     const parts = [];
     if (data.truncated) parts.push(noticeStrip("Showing the newest " + rows.length + " requests; older ones are not listed. Narrow the state or family."));

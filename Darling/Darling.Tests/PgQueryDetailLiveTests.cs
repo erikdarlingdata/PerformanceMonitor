@@ -189,6 +189,38 @@ public sealed class PgQueryDetailLiveTests
         });
     }
 
+    /// <summary>#14334: kernel counters that started before the range are no figure of the range. With no other database the part has no value and says why,
+    /// and beside a measured database only that one is summed.</summary>
+    [Fact]
+    public async Task KcacheCountersOlderThanTheRange_AreNotSummed_AndThePartSaysWhy()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            await SeedAsync(connection, ct, now);
+            async Task Kernel(DateTime at, string database, double cpu, DateTime since) =>
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO pg_kernel_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, exec_user_time_ms, exec_system_time_ms, plan_cpu_time_ms, exec_read_bytes, exec_write_bytes, minor_faults, major_faults, stats_since) "
+                    + "VALUES ($1, $2, $3, $4, $5, $6, $7, 0, 0, 8192, 0, 0, 0, $8)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, database, Flipped, cpu, DarlingMcpTestData.Naive(since));
+
+            await Kernel(now.AddMinutes(-40), "app", 90_000, now.AddDays(-9));
+            await Kernel(now.AddMinutes(-15), "app", 80_000, now.AddDays(-5));
+            var alone = await ReadAsync(postgres, Flipped, now, NoGate, ct);
+            Assert.Null(alone.Kcache.Value);
+            Assert.Equal(PgQueryDetailStatus.Unavailable, alone.Kcache.Status);
+            Assert.False(string.IsNullOrEmpty(alone.Kcache.Message));
+
+            await Kernel(now.AddMinutes(-40), "other", 100, now.AddDays(-9));
+            await Kernel(now.AddMinutes(-15), "other", 160, now.AddDays(-9));
+            var beside = await ReadAsync(postgres, Flipped, now, NoGate, ct);
+            Assert.Equal(PgQueryDetailStatus.Ok, beside.Kcache.Status);
+            Assert.Equal(60, beside.Kcache.Value!.UserMs);
+            Assert.Equal(1, beside.Kcache.Value.Databases);
+            Assert.False(string.IsNullOrEmpty(beside.Kcache.Message));
+        });
+    }
+
     /// <summary>#12364: a shape of estimated plans only has no duration to sum, so the answer carries null for it. It read 0 ms before, which a reader takes as a plan that ran in no time.</summary>
     [Fact]
     public async Task AShapeOfEstimatedPlansOnly_HasNullDurations_AndAMeasuredShapeKeepsItsNumbers()

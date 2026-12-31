@@ -87,7 +87,7 @@ function chartPanel(title, subtitle) {
     el("h3", {}, [title, el("span", { class: "panel-sub", text: " " + subtitle }), dbScopeChip("get_memory_grants")]),
     body,
   ]);
-  return { panel, body };
+  return { panel, body, title };
 }
 
 const SIZING_EMPTY = "No memory grant snapshots in this window, so there is no sizing to chart.";
@@ -127,6 +127,7 @@ export function memoryGrantChartPanels(server, ctx) {
       mount(target.body, [
         keptWindowStrip(res),
         zoomableLineChart({
+          title: target.title,
           atTime: { server },
           points,
           xKey: "collection_time",

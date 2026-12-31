@@ -324,6 +324,18 @@ try {
     /* The Fleet page filters its cards with cardMatches itself, handing it the forest's ancestor names. */
     const ancestors = groups.tagAncestorNames ? groups.tagAncestorNames(forest2) : undefined;
     out.fleetPage = cards2.filter((c) => groups.cardMatches(c, "BULK", ancestors)).map((c) => c.display_name);
+  } else if (scenario === "nameButton") {
+    const list = new FakeNode("div");
+    const pair = [card(1, "Twin", "twin-a", []), card(2, "Twin", "twin-b", []), card(3, "Solo", "solo", [])];
+    side.paintServerList(list, { cards: pair, tags: [] }, "solo");
+    out.rows = list.children.map((row) => ({
+      role: row.attrs.role ?? null,
+      stop: row.attrs.tabindex ?? null,
+      active: /\bactive\b/.test(row.className),
+      buttons: all(row, (n) => n.tag === "button" && !/fav-star|badge/.test(n.className)).map((n) => n.textContent),
+    }));
+    fire(list.children.find((n) => n.dataset.server === "solo"), "click");
+    out.hash = location.hash;
   } else if (scenario === "sharedNames") {
     const host = new FakeNode("div");
     const list = new FakeNode("div");

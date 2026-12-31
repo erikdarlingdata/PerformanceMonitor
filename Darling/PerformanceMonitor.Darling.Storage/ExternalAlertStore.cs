@@ -182,14 +182,31 @@ SET status = 'pending',
 WHERE pending_id = $1
   AND status = 'claimed'";
 
-    /// <summary>Marks every pending row past its deadline expired. No parameters.</summary>
+    /// <summary>Marks every pending row past its deadline expired and returns each one's subject. No parameters.</summary>
     public const string ExpireSql = @"
 UPDATE config.external_alert_pending
 SET status = 'expired',
     completed_at = now(),
     reason = 'not delivered before its deadline'
 WHERE status = 'pending'
-  AND expires_at <= now()";
+  AND expires_at <= now()
+RETURNING source_id, alert_key, server_name";
+
+    /// <summary>The subjects whose next row, waiting or in flight, is a fire. A waiting clear, or a fire behind one, keeps no subject firing. No parameters.</summary>
+    public const string LiveSubjectsSql = @"
+SELECT DISTINCT f.source_id, f.alert_key, f.server_name
+FROM config.external_alert_pending f
+WHERE f.status IN ('pending', 'claimed')
+  AND f.kind = 'fire'
+  AND NOT EXISTS (
+      SELECT 1
+      FROM config.external_alert_pending c
+      WHERE c.source_id = f.source_id
+        AND c.alert_key = f.alert_key
+        AND lower(c.server_name) IS NOT DISTINCT FROM lower(f.server_name)
+        AND c.kind = 'clear'
+        AND c.pending_id < f.pending_id
+        AND c.status IN ('pending', 'claimed'))";
 
     /// <summary>
     /// Marks every row a dead run left claimed interrupted, and never sends it. $1 the instant a claim must predate (UTC now minus the
@@ -349,6 +366,18 @@ WHERE source_id = $1 AND alert_key = $2 AND server_label = $3
   AND firing
   AND fired_severity IS NULL
 RETURNING 1";
+
+    /// <summary>
+    /// <see cref="AbandonFireSql"/> for a list of subjects, whose alerts expired. $1 source ids, $2 alert keys, $3 server labels,
+    /// one element of each per subject.
+    /// </summary>
+    public const string AbandonExpiredSql = @"
+UPDATE config.external_alert_state s
+SET firing = false
+FROM unnest($1::int[], $2::text[], $3::text[]) AS e(source_id, alert_key, server_label)
+WHERE s.source_id = e.source_id AND s.alert_key = e.alert_key AND s.server_label = e.server_label
+  AND s.firing
+  AND s.fired_severity IS NULL";
 
     /// <summary>
     /// Records a clear. $1 source_id, $2 alert_key, $3 server_label. Returns the severity the subject fired at when firing (empty when
@@ -562,12 +591,48 @@ ORDER BY s.source_name, p.status";
         return counts;
     }
 
-    /// <summary>Marks every pending row past its deadline expired. Returns how many.</summary>
-    public async Task<int> ExpireAsync(CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Marks every pending row past its deadline expired and, in the same transaction, ends the firing state of their subjects
+    /// that no send was confirmed for. A subject with another fire waiting or in flight is left to that row.
+    /// <paramref name="stateLabelOf"/> turns a submitted server name into the label the state is keyed on. Returns how many rows
+    /// expired and how many subjects ended.
+    /// </summary>
+    public async Task<(int Expired, int Ended)> ExpireAsync(
+        Func<string?, string> stateLabelOf, CancellationToken cancellationToken = default)
     {
-        await using var command = _dataSource.CreateCommand(ExpireSql);
-        command.CommandTimeout = _commandTimeoutSeconds;
-        return await command.ExecuteNonQueryAsync(cancellationToken);
+        ArgumentNullException.ThrowIfNull(stateLabelOf);
+        await using var connection = await _dataSource.OpenConnectionAsync(StoreSessionNames.ExternalAlerts, cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        var expired = await ReadSubjectsAsync(ExpireSql);
+        var ended = 0;
+        if (expired.Count > 0)
+        {
+            var subjects = expired.Except(await ReadSubjectsAsync(LiveSubjectsSql)).ToList();
+            await using var command = new NpgsqlCommand(AbandonExpiredSql, connection, transaction);
+            command.CommandTimeout = _commandTimeoutSeconds;
+            command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = subjects.Select(s => s.SourceId).ToArray() });
+            command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = subjects.Select(s => s.AlertKey).ToArray() });
+            command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = subjects.Select(s => s.Label).ToArray() });
+            ended = await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return (expired.Count, ended);
+
+        async Task<List<(int SourceId, string AlertKey, string Label)>> ReadSubjectsAsync(string sql)
+        {
+            var rows = new List<(int SourceId, string AlertKey, string Label)>();
+            await using var command = new NpgsqlCommand(sql, connection, transaction);
+            command.CommandTimeout = _commandTimeoutSeconds;
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                rows.Add((reader.GetInt32(0), reader.GetString(1), stateLabelOf(reader.IsDBNull(2) ? null : reader.GetString(2))));
+            }
+
+            return rows;
+        }
     }
 
     /// <summary>

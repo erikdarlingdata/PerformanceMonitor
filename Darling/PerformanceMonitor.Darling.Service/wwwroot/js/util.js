@@ -76,6 +76,85 @@ export function makeActivatable(node, handler) {
   });
 }
 
+/** True while the reader has text selected that starts inside `node`. */
+export function selectionInside(node) {
+  const sel = typeof window !== "undefined" && window.getSelection ? window.getSelection() : null;
+  return !!sel && !sel.isCollapsed && String(sel).length > 0 && !!sel.anchorNode && node.contains(sel.anchorNode);
+}
+
+const CONTROL_TAGS = /^(a|button|input|select|summary|textarea)$/i;
+const holdsControl = (node) =>
+  Array.from(node.children).some((c) => CONTROL_TAGS.test(c.tagName || "") || c.getAttribute("role") === "button" || holdsControl(c));
+
+const rowPicks = new WeakMap(); // table row -> its pick button
+
+/** The pick button makeRowPickable gave this row, or undefined. */
+export const rowPickButton = (tr) => rowPicks.get(tr);
+
+/**
+ * Makes a grid row pickable: a click anywhere on it, or Enter/Space on the one real button it gets, calls `handler`. The row stays a
+ * plain table row, because a role on it hides its cells from a screen reader and must not hold buttons (#14323).
+ * `cols` are the grid's columns, in cell order. Set the row's title first: it names the button when no cell can.
+ */
+export function makeRowPickable(tr, handler, cols = []) {
+  const cells = Array.from(tr.children);
+  const always = cells.filter((td, i) => !cols[i]?.group && !cols[i]?.exportOnly);
+  const usable = always.filter((td) => /[\p{L}\p{N}]/u.test(td.textContent) && !holdsControl(td));
+  const names = (td) => { const c = cols[cells.indexOf(td)]; return c?.name === true || c?.pin === true; };
+  const named = usable.find(names) || usable[0];
+  const td = named || always[0] || cells[0];
+  if (td) {
+    const button = el("button", { type: "button", class: named ? "row-pick" : "row-pick row-pick-alone" });
+    /* The cell's content is no longer its only child, so its whole text is kept under the cell. */
+    const whole = wholeOf(td);
+    if (whole) wholeTexts.set(td, whole);
+    if (!named) {
+      /* The stylesheet draws the word "Show", so Copy and the filter do not read it as the cell's text. */
+      button.setAttribute("aria-label", tr.getAttribute("title") || "Show");
+      td.insertBefore(button, td.firstChild);
+    } else {
+      if (!td.children.length) {
+        button.textContent = td.textContent;
+        td.textContent = "";
+      }
+      while (td.firstChild) {
+        const child = td.firstChild;
+        td.removeChild(child);
+        button.appendChild(child);
+      }
+      td.appendChild(button);
+    }
+    rowPicks.set(tr, button);
+  }
+  tr.style.cursor = "pointer";
+  /* The button has no handler: its click bubbles to here, so a key press picks once. */
+  tr.addEventListener("click", (e) => {
+    const control = e && e.target && e.target.closest ? e.target.closest('button, a, summary, [role="button"]') : null;
+    if (control && control !== rowPicks.get(tr)) return;
+    /* A click that ends a text selection is the reader copying. A key press on the button has detail 0. */
+    if (e && e.detail !== 0 && selectionInside(tr)) return;
+    handler(e);
+  });
+}
+
+/**
+ * Makes `wrap` a named keyboard stop while its content is wider or taller than the box, so the arrow keys can scroll it.
+ * A box that shows everything stays out of the tab order. Returns the box.
+ */
+export function namedWhenScrolling(wrap, name) {
+  if (typeof ResizeObserver !== "function") return wrap;
+  const observer = new ResizeObserver(() => {
+    const scrolls = wrap.scrollWidth > wrap.clientWidth || wrap.scrollHeight > wrap.clientHeight;
+    for (const [key, value] of [["tabindex", "0"], ["role", "region"], ["aria-label", name]]) {
+      if (scrolls) wrap.setAttribute(key, value);
+      else wrap.removeAttribute(key);
+    }
+  });
+  observer.observe(wrap);
+  observer.observe(wrap.firstChild);
+  return wrap;
+}
+
 function appendChildren(node, children) {
   if (children == null || children === false) return;
   if (Array.isArray(children)) {
@@ -130,8 +209,8 @@ export function truncate(s, max = 120) {
   return flat.length > max ? flat.slice(0, max - 1) + "…" : flat;
 }
 
-const wholeTexts = new WeakMap(); // disclosure node -> { text, flat }, for one drawn with `opts.whole`
-const wholeOf = (td) => (td.firstChild && !td.firstChild.nextSibling ? wholeTexts.get(td.firstChild) : undefined);
+const wholeTexts = new WeakMap(); // disclosure node, or the cell of a row's pick button -> { text, flat }, for one drawn with `opts.whole`
+const wholeOf = (td) => wholeTexts.get(td) || (td.firstChild && !td.firstChild.nextSibling ? wholeTexts.get(td.firstChild) : undefined);
 
 const noteCells = new WeakSet(); // cells that show a note in place of a value the row does not have
 

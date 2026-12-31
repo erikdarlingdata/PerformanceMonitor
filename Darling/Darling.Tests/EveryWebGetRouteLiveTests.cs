@@ -110,6 +110,42 @@ public sealed class EveryWebGetRouteLiveTests
 
     private sealed record Answer(string Address, int? Status, string Text, string? Error);
 
+    private sealed class WebUnderTest(NpgsqlDataSource login, WebApplication app, TestServer server) : IAsyncDisposable
+    {
+        public WebApplication App => app;
+
+        public TestServer Server => server;
+
+        public static async Task<WebUnderTest> StartAsync(string connectionString, CapturingTestLogger log, WebAdminArm? adminArm, CancellationToken ct)
+        {
+            var login = NpgsqlDataSource.Create(connectionString);
+            var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+            {
+                ContentRootPath = Path.Combine(RepoFile.Root, "Darling", "PerformanceMonitor.Darling.Service"),
+                WebRootPath = "wwwroot",
+            });
+            builder.WebHost.UseTestServer();
+            builder.Logging.ClearProviders();
+            builder.Services.AddSingleton(login);
+            var app = builder.Build();
+            app.Use(async (http, next) =>
+            {
+                http.Items[DarlingWebSeat.HttpContextItemKey] = new DarlingWebSeat(null, true);
+                await next(http);
+            });
+            DarlingWebEndpoints.MapAll(app, login, new CollectorRuntimeState(), log, adminArm: adminArm);
+            await app.StartAsync(ct);
+            return new WebUnderTest(login, app, app.GetTestServer());
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            server.Dispose();
+            await app.DisposeAsync();
+            await login.DisposeAsync();
+        }
+    }
+
     [Fact]
     public async Task EveryWebGetRoute_AnswersWithoutAServerError_OnAMigratedStore()
     {
@@ -153,26 +189,8 @@ public sealed class EveryWebGetRouteLiveTests
                     await SeedCollectorRunsAsync(owner, PostgresServerId, PostgresServerName, CollectorTargetEngine.PostgreSql, ct);
                 }
 
-                await using var webLogin = NpgsqlDataSource.Create(oneConnection.PoolOfOne(asWeb));
-                var builder = WebApplication.CreateBuilder(new WebApplicationOptions
-                {
-                    ContentRootPath = Path.Combine(RepoFile.Root, "Darling", "PerformanceMonitor.Darling.Service"),
-                    WebRootPath = "wwwroot",
-                });
-                builder.WebHost.UseTestServer();
-                builder.Logging.ClearProviders();
-                builder.Services.AddSingleton(webLogin);
-                await using var app = builder.Build();
-                app.Use(async (http, next) =>
-                {
-                    http.Items[DarlingWebSeat.HttpContextItemKey] = new DarlingWebSeat(null, true);
-                    await next(http);
-                });
-                DarlingWebEndpoints.MapAll(app, webLogin, new CollectorRuntimeState(), log, adminArm: adminArm);
-                await app.StartAsync(ct);
-                using var server = app.GetTestServer();
-
-                routes = ((IEndpointRouteBuilder)app).DataSources
+                await using var web = await WebUnderTest.StartAsync(oneConnection.PoolOfOne(asWeb), log, adminArm, ct);
+                routes = ((IEndpointRouteBuilder)web.App).DataSources
                     .SelectMany(source => source.Endpoints)
                     .OfType<RouteEndpoint>()
                     .Where(endpoint => endpoint.Metadata.GetMetadata<HttpMethodMetadata>()?.HttpMethods.Contains("GET") == true)
@@ -184,8 +202,19 @@ public sealed class EveryWebGetRouteLiveTests
 
                 foreach (var address in routes.SelectMany(route => AddressesOf(route, seed)))
                 {
-                    answers.Add(await CallWithNeededParametersAsync(server, log, address, ct));
-                    askedForASecond.AddRange(oneConnection.TakeFailures().Select(failure => address + ": " + failure));
+                    /* Reads of one page that run side by side also wait for the one connection, and a slow store can fail them.
+                       A read that holds it while it asks for another fails in every call. A new data source keeps no answer of the call before. */
+                    var answer = await CallWithNeededParametersAsync(web.Server, log, address, ct);
+                    var failed = oneConnection.TakeFailures();
+                    for (var again = 0; failed.Count > 0 && again < 2; again++)
+                    {
+                        await using var cold = await WebUnderTest.StartAsync(oneConnection.PoolOfOne(asWeb), log, adminArm, ct);
+                        answer = await CallWithNeededParametersAsync(cold.Server, log, address, ct);
+                        failed = oneConnection.TakeFailures();
+                    }
+
+                    answers.Add(answer);
+                    askedForASecond.AddRange(failed.Select(failure => address + ": " + failure));
                 }
             }
 

@@ -667,6 +667,74 @@ public sealed class PgTargetKernelTests
         return lookup;
     }
 
+    /// <summary>#14334: one login's entry is dropped, and the other login's counters started days before the previous collection. They are not the CPU of
+    /// one interval, so the three burn reads leave the delta out. A reset inside the interval still counts whole. In the last case only system time fell: the
+    /// stored start is the older login's and did not move.</summary>
+    [Theory]
+    [InlineData(-5 * 1440, 29_700_000.0, 0.0, 1.0)]
+    [InlineData(1, 29_700_000.0, 0.0, 100.0)]
+    [InlineData(-9 * 1440, 90_030_000.0, 60_000_000.0, 1.0)]
+    public async Task ABackwardsCounter_IsTheIntervalsCpu_OnlyWhenItStartedInsideIt(int startMinutesFromPrevious, double newestUserMs, double newestSystemMs, double expectedCores)
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the kernel reset read.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        /* Rolled back, so the shared store keeps no row. */
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        var previous = TruncateToMinutes(DateTime.UtcNow).AddMinutes(-10);
+        var newest = previous.AddMinutes(5);
+        var old = previous.AddDays(-9);
+        foreach (var (at, queryId, userMs, systemMs, since) in new[]
+        {
+            (previous, 7001L, 1_000_000.0, 0.0, old), (newest, 7001L, 1_300_000.0, 0.0, old),
+            (previous, 7002L, 90_000_000.0, 90_000_000.0, old), (newest, 7002L, newestUserMs, newestSystemMs, previous.AddMinutes(startMinutesFromPrevious)),
+        })
+        {
+            await using var insert = new NpgsqlCommand(
+                "INSERT INTO pg_kernel_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, exec_user_time_ms, exec_system_time_ms, plan_cpu_time_ms, exec_read_bytes, exec_write_bytes, minor_faults, major_faults, stats_since) "
+                + "VALUES ($1, $2, $3, $4, 'app', $5, $6, $7, 0, 0, 0, 0, 0, $8)", connection, transaction);
+            foreach (var value in new object[] { CollectionIdGenerator.Next(), at, AuroraServerId, AuroraServerName, queryId, userMs, systemMs, since })
+                insert.Parameters.AddWithValue(value);
+            await insert.ExecuteNonQueryAsync(ct);
+        }
+
+        /* One rated collection, so the peak, the tile's peak and the baseline's mean are the same number. */
+        foreach (var (sql, column, bindsClock) in new[]
+        {
+            (PgTargetFactCollector.PgTargetKernelCpuSql, "peak_cores_busy", false),
+            (PgTargetAnomalyDetector.CpuBurnTileWindowSql, "peak_cores_busy", true),
+            (PgTargetBaselineProvider.GetPgTargetBaselineQuery(MetricNames.PgCpuBurnCores)!, "mean_val", true),
+        })
+        {
+            await using var read = new NpgsqlCommand(sql, connection, transaction);
+            read.Parameters.AddWithValue(AuroraServerId);
+            read.Parameters.AddWithValue(previous.AddMinutes(-1));
+            read.Parameters.AddWithValue(newest.AddMinutes(1));
+            if (bindsClock)
+            {
+                read.Parameters.AddWithValue(old);
+                read.Parameters.AddWithValue(0);
+                read.Parameters.AddWithValue(0);
+            }
+
+            await using var reader = await read.ExecuteReaderAsync(ct);
+            var cores = new List<double>();
+            while (await reader.ReadAsync(ct))
+            {
+                if (reader[column] is not DBNull)
+                    cores.Add(Convert.ToDouble(reader[column], System.Globalization.CultureInfo.InvariantCulture));
+            }
+
+            Assert.NotEmpty(cores);
+            Assert.All(cores, value => Assert.Equal(expectedCores, value, 3));
+        }
+    }
+
     private static DateTime TruncateToMinutes(DateTime value) =>
         DateTime.SpecifyKind(new DateTime(value.Ticks - (value.Ticks % TimeSpan.TicksPerMinute)), DateTimeKind.Unspecified);
 

@@ -596,7 +596,7 @@ export function gridTable(rows, desc) {
     const rc = typeof desc.rowClass === "function" ? desc.rowClass(row) : desc.rowClass;
     const tr = el("tr", { class: typeof rc === "string" && rc ? rc : null }, cols.map((c) => exportOnlyCell(row, c)));
     trRow.set(tr, row);
-    if (typeof desc.onRow === "function") desc.onRow(row, tr);
+    if (typeof desc.onRow === "function") desc.onRow(row, tr, cols);
     return tr;
   });
   /* The rows are classified when the body attaches, so the headers are built after the grid has seen them. */

@@ -180,18 +180,41 @@ public sealed class PgAwsCostToolsLiveTests
         Assert.Equal(0, root.GetProperty("recommendations").GetArrayLength());
     }
 
-    [Fact]
-    public async Task AnAuroraInstanceEndpoint_ShowsTheClusterChecksAsUnavailable()
+    [Theory]
+    [InlineData("instance")]
+    [InlineData("writer")]
+    [InlineData("reader")]
+    public async Task AnAuroraInstanceEndpoint_ShowsTheClusterChecksAsUnavailable(string role)
     {
         var root = await AnswerAsync("aurora-postgres", async (connection, now, ct) =>
         {
             await DarlingMcpTestData.ExecAsync(connection, ct, ServerlessCpu, DarlingMcpTestData.Naive(now), ServerId, ServerName, 25.0);
-            await MemberAsync(connection, now, "solo", "instance", 4, 32, ct);
+            await MemberAsync(connection, now.AddDays(-1), "solo", "instance", 4, 32, ct);
+            await MemberAsync(connection, now, "solo", role, 4, 32, ct);
         });
 
         Assert.Equal(["io:unavailable", "serverless:ok", "readers:unavailable"], Checks(root));
         Assert.All(root.GetProperty("checks").EnumerateArray().Where(c => c.GetProperty("status").GetString() == "unavailable"),
             c => Assert.Contains("cluster writer endpoint", c.GetProperty("message").GetString()));
+    }
+
+    [Fact]
+    public async Task AClusterNamedLikeItsOnlyWriter_KeepsItsIoCheckAfterADayWithoutMetrics()
+    {
+        var root = await AnswerAsync("aurora-postgres", async (connection, now, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                """
+                INSERT INTO collect.pg_instance_metrics (collection_id, collection_time, server_id, server_name, source_id, metric_name, metric_time, metric_value, unit)
+                SELECT 1, t, $2, $3, 'solo', m, t, 1, 'count'
+                FROM generate_series($1::timestamp - interval '29 days', $1::timestamp - interval '2 days', interval '1 hour') AS t,
+                    unnest(ARRAY['VolumeReadIOPs', 'VolumeWriteIOPs']) AS m
+                """, DarlingMcpTestData.Naive(now), ServerId, ServerName);
+            await MemberAsync(connection, now, "solo", "writer", 4, 32, ct);
+        });
+
+        Assert.All(root.GetProperty("checks").EnumerateArray(),
+            c => Assert.DoesNotContain("cluster writer endpoint", c.GetProperty("message").GetString()));
     }
 
     [Fact]

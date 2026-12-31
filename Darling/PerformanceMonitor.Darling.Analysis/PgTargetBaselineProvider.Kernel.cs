@@ -56,15 +56,20 @@ series AS (
     FROM ranked
     WINDOW identity AS (PARTITION BY database_name, query_id ORDER BY collection_time)
 ),
+marked AS (
+    SELECT *, (stats_since IS DISTINCT FROM prev_since OR user_ms_total < prev_user OR system_ms_total < prev_system) AS reset_here
+    FROM series
+),
 deltas AS (
     SELECT
         collection_time,
         extract(epoch FROM (date_trunc('second', collection_time) - date_trunc('second', prev_time))) AS interval_sec,
-        CASE WHEN stats_since IS DISTINCT FROM prev_since OR user_ms_total < prev_user
+        CASE WHEN reset_here
              THEN user_ms_total + system_ms_total + plan_ms_total
              ELSE (user_ms_total - prev_user) + (system_ms_total - prev_system) + GREATEST(plan_ms_total - prev_plan, 0) END AS cpu_ms
-    FROM series
+    FROM marked
     WHERE prev_k = k - 1
+    AND   NOT coalesce(reset_here AND stats_since < prev_time, false)
 ),
 clean AS (
     SELECT collection_time,

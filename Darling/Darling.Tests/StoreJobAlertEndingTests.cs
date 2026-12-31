@@ -218,6 +218,51 @@ public sealed class StoreJobAlertEndingTests
     }
 
     [Theory]
+    [InlineData(Kind.Cadence, 1028)]
+    [InlineData(Kind.RetentionHold, 1)]
+    [InlineData(Kind.RawPurge, 1)]
+    public async Task DroppedJob_ClosesItsAlertOnce_ButAListedOrUnreadOneDoesNot(Kind kind, long jobId)
+    {
+        var rig = new Rig();
+        await ReadAsync(rig, kind, present: true);
+        Assert.Equal(1, rig.Deliverer.Sends);
+
+        await rig.Evaluator.ApplyDroppedStoreJobsAsync(null, Ct);
+        await rig.Evaluator.ApplyDroppedStoreJobsAsync(new[] { 5L, jobId }, Ct);
+        Assert.Equal(0, rig.Closed);
+
+        await rig.Evaluator.ApplyDroppedStoreJobsAsync(new[] { 5L }, Ct);
+        await rig.Evaluator.ApplyDroppedStoreJobsAsync(new[] { 5L }, Ct);
+        Assert.Contains($"job {jobId} ", Assert.Single(rig.History.Records).DetailText, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("storejob:", "Store Job Cadence Recovered")]
+    [InlineData("retentionhold:", "Retention Hold Cleared")]
+    [InlineData("rawpurgehorizon:", "Raw Purge Over Horizon Cleared")]
+    [InlineData("compressjob:", "Compression Job Recovered")]
+    [InlineData("refreshjob:", "Refresh Job Recovered")]
+    [InlineData("retentionjob:", "Retention Job Recovered")]
+    [InlineData("rollupstale:", "Daily Rollup Recovered")]
+    public async Task JobDroppedAcrossARestart_ClosesItsAlertOnce_AfterTheHistoryAnswers(string keyPrefix, string recovered)
+    {
+        var rig = new Rig();
+        rig.History.OpenKeys.AddRange(new[] { keyPrefix + "7", keyPrefix + "8" });
+        rig.History.OpenFire = new AlertHistoryFire(Start.AddHours(-3), 1, null);
+        rig.History.OpenFireThrows = true;
+        await rig.Evaluator.ApplyDroppedStoreJobsAsync(new[] { 8L }, Ct);
+        Assert.Equal(0, rig.Closed);
+
+        rig.History.OpenFireThrows = false;
+        await rig.Evaluator.ApplyDroppedStoreJobsAsync(new[] { 8L }, Ct);
+        await rig.Evaluator.ApplyDroppedStoreJobsAsync(new[] { 8L }, Ct);
+
+        var closing = Assert.Single(rig.History.Records);
+        Assert.Equal(recovered, closing.MetricName);
+        Assert.Contains("job 7 ", closing.DetailText, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData(Kind.ToastSlack)]
     [InlineData(Kind.PlanContentDefault)]
     [InlineData(Kind.PlanContentExpiry)]

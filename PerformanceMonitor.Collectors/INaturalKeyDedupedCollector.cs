@@ -36,4 +36,10 @@ public interface INaturalKeyDedupedCollector<TRow>
     List<TRow> DropAlreadyStored(
         List<TRow> rows,
         IReadOnlySet<(long InstanceId, string JobId, int StepId, DateTime RunDateTime)> storedKeys);
+
+    /// <summary>
+    /// Corrects what <c>ReadAsync</c> measured from the whole batch, given <paramref name="unstoredRows"/>, the result of
+    /// <see cref="DropAlreadyStored"/>. The host calls it once per batch, also when no row is left.
+    /// </summary>
+    void MeasureUnstored(List<TRow> unstoredRows, CollectorContext context);
 }

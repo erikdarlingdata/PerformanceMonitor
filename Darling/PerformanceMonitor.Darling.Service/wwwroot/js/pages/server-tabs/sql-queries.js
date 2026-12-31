@@ -181,6 +181,7 @@ export async function drawQueryTrend(slot, server, ctx, query, signal) {
     discontinuityStrip(trend.data),
     zoomableLineChart({
       atTime: { server },
+      title: "Query Trend",
       points: trend.data.trend || [],
       xKey: "collection_time",
       series: [

@@ -147,7 +147,7 @@
       // Least privilege: ALTER on each database you intend to force a plan in. ALTER SERVER STATE only if you want
       // to evict a plan. ALTER ANY CONNECTION only if you want an agent to kill a session (it can kill ANY session), together with VIEW SERVER PERFORMANCE STATE (SQL Server 2022 and later) or VIEW SERVER STATE (earlier versions).
       // An agent action also needs a Level 3 route and that server's action switch, which is off until the store owner
-      // turns it on (docs/darling-agent-dispatch.md).
+      // turns it on (https://docs.erikdarling.com/darling-agent-dispatch/).
       // An env:NAME or file:/path reference works everywhere. A DPAPI blob (--encrypt-password on THIS
       // machine, same format as encryptedPassword) still works for operator remediation, but agent server
       // actions (plan force, eviction, kill) refuse it: use a reference for those. There is deliberately
@@ -714,7 +714,7 @@
     //     "encryptedClientSecret": "<output of --encrypt-password>", // or "clientSecret" (env:/file: reference, or plaintext for dev; omit BOTH for a public client on PKCE alone)
     //     "scopes": "openid profile email",                  // optional; openid is always forced in
     //     "subjectClaim": "preferred_username",              // optional; default chain preferred_username -> email (only when email_verified) -> sub. When SET it is required -- no fallback.
-    //     "tokenSignIn": "on",                               // optional: on | loopback | off -- where web tokens (shared, named, group) may sign in once OIDC is set; loopback = only from this machine, off = OIDC only (docs/darling/configuration-web.md)
+    //     "tokenSignIn": "on",                               // optional: on | loopback | off -- where web tokens (shared, named, group) may sign in once OIDC is set; loopback = only from this machine, off = OIDC only (https://docs.erikdarling.com/darling/configuration-web/)
     //
     //     // Role mapping: omit all three for parity with the shared token (every signed-in user may edit).
     //     // With them, a claim value in adminRoles => edit; else viewerRoles => read-only (the server refuses

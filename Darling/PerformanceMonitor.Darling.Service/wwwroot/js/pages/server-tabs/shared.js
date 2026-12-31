@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { el, emptyMessageText, dbScopeState, ticksCarryUnit, noteStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, chartStartNotes, markPartialSubtitle, leftOutStrip, applyDataSubtitle, mount, clear, tagPill, truncate, loadingStrip, errorStrip, readErrorStrip, emptyStrip, dataClaimStrip, disclosure, noticeStrip, captionStrip, chartNote, getPath, localTime, parseUtc, windowFromHours, dbScopeChip, sourceSpan, applySourceSubtitle, setQueryWaitFilter, waitIsLinked, fmtPlain, fmtMs } from "../../util.js";
+import { el, makeRowPickable, rowPickButton, emptyMessageText, dbScopeState, ticksCarryUnit, noteStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, chartStartNotes, markPartialSubtitle, leftOutStrip, applyDataSubtitle, mount, clear, tagPill, truncate, loadingStrip, errorStrip, readErrorStrip, emptyStrip, dataClaimStrip, disclosure, noticeStrip, captionStrip, chartNote, getPath, localTime, parseUtc, windowFromHours, dbScopeChip, sourceSpan, applySourceSubtitle, setQueryWaitFilter, waitIsLinked, fmtPlain, fmtMs } from "../../util.js";
 import { renderPanel, panelEmptyStrip, emptyHeadline, saysClaim, setPanelSignal, getPanelSignal, drawController, loadingBodyClass, loadingClass, holdBodyClass, filledBodyClass, isEmptyLine, VIZ } from "../../panels.js";
 import { panelSlot, canReachPage } from "../../refresh-in-place.js";
 import { estimatedPlotPx } from "../../trend-points.js";
@@ -771,21 +771,8 @@ function rankedSlicer(kind, cmp) {
   };
   const mark = (tr, on) => {
     tr.className = on ? (tr.className + " row-selected").trim() : tr.className.split(" ").filter((c) => c !== "row-selected").join(" ");
-    tr.setAttribute("aria-pressed", on ? "true" : "false");
-  };
-  /* A row is picked by a click or Enter or Space ON THE ROW: a button inside it (the plan and History buttons) keeps its own click and its own keys. */
-  const pickable = (tr, handler) => {
-    tr.setAttribute("role", "button");
-    tr.setAttribute("tabindex", "0");
-    tr.addEventListener("click", (e) => {
-      if (e && e.target && e.target.closest && e.target.closest("button")) return;
-      handler(e);
-    });
-    tr.addEventListener("keydown", (e) => {
-      if (e.target !== tr || (e.key !== "Enter" && e.key !== " ")) return;
-      e.preventDefault();
-      handler(e);
-    });
+    const button = rowPickButton(tr);
+    if (button) button.setAttribute("aria-pressed", on ? "true" : "false");
   };
   return {
     node: slicer.node,
@@ -797,13 +784,11 @@ function rankedSlicer(kind, cmp) {
       /* A draw starts with no overlay: it comes back below for the picked row when that row is still among the rows. */
       loading++;
       slicer.clearOverlay();
-      return (row, tr) => {
+      return (row, tr, cols) => {
         if (!overlay.eligible(row)) return;
         const key = overlay.key(row);
-        tr.style.cursor = "pointer";
         tr.setAttribute("title", kind === "procedures" ? "Overlay this procedure's timeline on the time slicer" : "Overlay this query's timeline on the time slicer");
-        pickable(tr, (e) => {
-          if (e && e.type === "click" && selectionInside(tr)) return;
+        makeRowPickable(tr, () => {
           if (overlayPicks.get(pickKey) === key) {
             overlayPicks.delete(pickKey);
             mark(tr, false);
@@ -815,8 +800,8 @@ function rankedSlicer(kind, cmp) {
           for (const other of tr.parentNode ? tr.parentNode.children : []) if (other !== tr) mark(other, false);
           mark(tr, true);
           show(row);
-        });
-        tr.setAttribute("aria-pressed", "false");
+        }, cols);
+        mark(tr, false);
         /* A redraw (a sort, a narrowing, the 60 s rebuild) puts the pick back on the same row when it is still in the grid. */
         if (overlayPicks.get(pickKey) === key) {
           mark(tr, true);
@@ -1317,6 +1302,7 @@ export function serverTrendPanel(server, ctx, kind) {
       keptWindowStrip(res),
       zoomableLineChart({
         atTime: { server },
+        title: spec.title + " Trend",
         points,
         xKey: "time",
         series: spec.series.map((s, i) => ({ key: s.key, label: s.label, color: CATEGORICAL_COLORS[i % CATEGORICAL_COLORS.length] })),
@@ -1421,6 +1407,7 @@ export function seriesTrendPanel(server, ctx, kind) {
             spec.charts.length > 1 ? el("h4", { text: heading }) : null,
             zoomableLineChart({
               atTime: { server },
+              title: heading,
               points: mergeSeriesRows(drawn, "time", "v"),
               xKey: "time",
               series: drawn.map((d) => ({ key: d.key, label: d.label, color: d.color })),
@@ -1513,11 +1500,6 @@ export const COLLECTION_LOG_COLUMNS = [
   /* #7416: what a successful run left ("shred gated: 1"). The read keeps it out of error_message, so a note is never read as an error. */
   { key: "run_note", label: "Note", clamp: true, localizeText: true, plain: "counts", hideWhenEmpty: true },
 ];
-
-export function selectionInside(node) {
-  const sel = typeof window !== "undefined" && window.getSelection ? window.getSelection() : null;
-  return !!sel && !sel.isCollapsed && String(sel).length > 0 && !!sel.anchorNode && node.contains(sel.anchorNode);
-}
 
 /* Over the Collectors table when the server could not read the run times: its run-time columns are then left out, and a collector
    that never ran is not listed. */

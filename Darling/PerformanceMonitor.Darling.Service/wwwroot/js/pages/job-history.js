@@ -25,7 +25,7 @@ import { VIZ } from "../panels.js";
 import { pageRangePicker, windowOfSpec } from "../page-range.js";
 import { relativeSpec } from "../time-range.js";
 import { distinctLabels, orderServers } from "../server-order.js";
-import { el, mount, clear, onPageLeave, loadingStrip, emptyStrip, noticeStrip, errorStrip, readErrorStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, claimBlockedBy, plainEmptyStrip, localTime, makeActivatable, clampText } from "../util.js";
+import { el, mount, clear, onPageLeave, loadingStrip, emptyStrip, noticeStrip, errorStrip, readErrorStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, claimBlockedBy, plainEmptyStrip, localTime, makeRowPickable, clampText } from "../util.js";
 
 /** The default range, in hours. The range itself is the shared time range picker's (#5562). */
 export const DEFAULT_HOURS = 24;
@@ -73,11 +73,6 @@ function runKey(r) {
 
 /* The run whose detail pane is open; kept at module scope so the 60 s rebuild reopens the same pane. */
 let openRunKey = null;
-
-function selectionInside(node) {
-  const sel = typeof window !== "undefined" && window.getSelection ? window.getSelection() : null;
-  return !!sel && !sel.isCollapsed && String(sel).length > 0 && !!sel.anchorNode && node.contains(sel.anchorNode);
-}
 
 /* The filter state, kept across the 60 s rebuild. `jobDraft` is the job text as typed, applied on Enter or when
    the box loses focus; `job` is the text the last read used. */
@@ -412,15 +407,10 @@ export function renderJobHistory(main) {
       const reopen = openRunKey ? (data.runs || []).find((r) => runKey(r) === openRunKey) : null;
       if (reopen) openDetail(reopen);
       else openRunKey = null;
-      const onRow = (r, tr) => {
+      const onRow = (r, tr, cols) => {
         if (!r) return;
-        tr.style.cursor = "pointer";
         tr.setAttribute("title", "Show this run's whole message");
-        makeActivatable(tr, (e) => {
-          // A click that ends a text selection inside the row is the reader copying, not picking.
-          if (e && e.type === "click" && selectionInside(tr)) return;
-          openDetail(r);
-        });
+        makeRowPickable(tr, () => openDetail(r), cols);
       };
       mount(body, [
         kept,

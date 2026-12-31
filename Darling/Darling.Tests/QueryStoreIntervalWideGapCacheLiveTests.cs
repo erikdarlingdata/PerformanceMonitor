@@ -95,6 +95,25 @@ public sealed class QueryStoreIntervalWideGapCacheLiveTests
         Assert.Equal(2, QueryStoreIntervalWide.GapReadsForStoreForTests(rig.Connection));
     }
 
+    /// <summary>Both floor days start the read at filled_since, and only the later window reaches the hole.</summary>
+    [Fact]
+    public async Task MovedFloorDay_WithTheSameFilledSince_SeesAHoleOnlyItsLaterWindowReaches()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var day = QueryStoreIntervalWideBelowFloorLiveTests.S.AddDays(-20).Date;
+        await using var rig = await QueryStoreIntervalWideBelowFloorLiveTests.StartAsync(timescale: true, ct, logHoleFrom: day.AddDays(2).AddHours(6));
+        QueryStoreIntervalWide.ResetGapCacheForTests();
+        var filledSince = day.AddHours(12);
+
+        var before = await QueryStoreIntervalWide.MaxCollectionGapCachedAsync(
+            rig.Connection, QueryStoreIntervalWideBelowFloorLiveTests.ServerId, day.AddDays(-1), 5, 60, ct, filledSince: filledSince);
+        Assert.True(before < TimeSpan.FromHours(1), $"the first window's gap is {before}");
+
+        var after = await QueryStoreIntervalWide.MaxCollectionGapCachedAsync(
+            rig.Connection, QueryStoreIntervalWideBelowFloorLiveTests.ServerId, day, 5, 60, ct, filledSince: filledSince);
+        Assert.True(after >= TimeSpan.FromHours(3), $"the moved window's gap is {after}");
+    }
+
     [Fact]
     public async Task WindowEndInTheFutureOrInsideTheSettleMargin_IsNotCached_TheNextDecisionRereads()
     {

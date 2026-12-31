@@ -122,10 +122,7 @@ mem AS (
     GROUP BY 1
 ),
 alerts AS (
-    /* Actionable alerts only: exclude dismissed rows and resolution/good-news notices, mirroring
-       AlertMetricClassifier.IsResolution. The suffix list must match that method exactly — it is a
-       hand-maintained SQL copy, so widening one without the other silently counts recoveries
-       -- Collection Resumed, Agent Restarted, AG Sync Recovered -- as actionable alerts. */
+    /* Actionable alerts only: no dismissed rows and no recoveries. */
     SELECT date_trunc('day', alert_time) AS d, COUNT(*) AS c
     FROM v_config_alert_log
     WHERE server_id = $1 AND alert_time >= $2 AND alert_time < $3
@@ -133,13 +130,7 @@ alerts AS (
       /* #7086: a digest row paged nobody, so it is not actionable. That covers a fire an evaluator held back and Lite's
          analysis-single digest rows (#3712), which also carry notification_type 'digest'. */
       AND notification_type <> 'digest'
-      AND metric_name NOT LIKE '%Cleared%'
-      AND metric_name NOT LIKE '%Resolved%'
-      AND metric_name NOT LIKE '%Restored%'
-      AND metric_name NOT LIKE '%Resumed%'
-      AND (metric_name NOT LIKE '%Restarted%' OR metric_name = 'Instance Restarted')
-      AND metric_name NOT LIKE '%Recovered%'
-      AND metric_name NOT LIKE '%Reconnected%'
+      AND {AlertMetricClassifier.NotResolutionSql("metric_name")}
     GROUP BY 1
 ),
 day_spine AS (

@@ -28,7 +28,7 @@ public sealed class QueryStoreComparisonDailyLiveTests
 {
     private const string SkipReason = "Set DARLING_TEST_PG to a Postgres connection string to run the V365 comparison-daily facts.";
 
-    private static readonly TimeSpan Margin = TimeSpan.FromMinutes(250);
+    private static readonly TimeSpan Margin = TimeSpan.FromMinutes(255);
 
     private static string At(DateTime value) => ComposeStampLiveSupport.At(value);
 

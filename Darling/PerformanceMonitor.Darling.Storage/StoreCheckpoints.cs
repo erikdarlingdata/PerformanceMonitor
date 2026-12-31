@@ -89,6 +89,26 @@ INSERT INTO collect.store_checkpoints (kind, started_at, reason, flags, capture_
 VALUES ($1, " + StampToUtc("$2") + ", $3, $4, $5)";
 
     /// <summary>
+    /// Gives a start line to the row its complete line already made, when the sweep read the complete line first. The closest row of that kind
+    /// with no reason whose start, worked out from its total time, is within a few seconds. $1 kind, $2 log stamp, $3 reason, $4 flags.
+    /// </summary>
+    public static readonly string StartFillSql = @"
+UPDATE collect.store_checkpoints
+SET started_at = " + StampToUtc("$2") + @", reason = $3, flags = $4
+WHERE id = (
+    SELECT c.id
+    FROM collect.store_checkpoints AS c
+    CROSS JOIN (SELECT " + StampToUtc("$2") + @" AS started) AS s
+    WHERE c.kind = $1
+    AND   c.reason IS NULL
+    AND   c.flags IS NULL
+    AND   c.total_ms IS NOT NULL
+    AND   c.ended_at >= s.started
+    AND   c.started_at BETWEEN s.started - interval '5 seconds' AND s.started + interval '5 seconds'
+    ORDER BY abs(extract(epoch FROM (c.started_at - s.started))), c.id
+    LIMIT 1)";
+
+    /// <summary>
     /// The open row a complete line closes: the newest open one of that kind that started within a few seconds of the end time less
     /// the total time. With no total time ($3 NULL), the newest open one that started within a day before the end.
     /// $1 kind, $2 log stamp of the end, $3 total_ms or NULL.
@@ -387,6 +407,19 @@ FROM (SELECT " + StampToUtc("$2") + @" AS ended) AS e";
     {
         if (line.IsStart)
         {
+            await using (var fill = new NpgsqlCommand(StartFillSql, connection, transaction) { CommandTimeout = timeout })
+            {
+                fill.Parameters.AddWithValue(NpgsqlDbType.Text, line.Kind);
+                fill.Parameters.AddWithValue(NpgsqlDbType.Timestamp, line.Stamp);
+                fill.Parameters.AddWithValue(NpgsqlDbType.Text, line.Reason ?? (object)DBNull.Value);
+                fill.Parameters.AddWithValue(NpgsqlDbType.Text, line.Flags ?? (object)DBNull.Value);
+                var filled = await fill.ExecuteNonQueryAsync(cancellationToken);
+                if (filled > 0)
+                {
+                    return filled;
+                }
+            }
+
             await using var start = new NpgsqlCommand(StartInsertSql, connection, transaction) { CommandTimeout = timeout };
             start.Parameters.AddWithValue(NpgsqlDbType.Text, line.Kind);
             start.Parameters.AddWithValue(NpgsqlDbType.Timestamp, line.Stamp);

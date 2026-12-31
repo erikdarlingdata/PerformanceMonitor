@@ -41,3 +41,12 @@ jobs:
           # The body is read through the environment only, never inside the script text.
           PR_BODY: ${{ github.event.pull_request.body }}
         run: python3 .github/scripts/test-count-check.py HEAD^1 HEAD
+
+      # Fails when the diff removes tests, skips one, turns a warning off, raises a test's time limit or
+      # quarantines a test with no issue, and the body does not say so. It runs when the count failed too, so
+      # one run shows both. The rules are in the script's header.
+      - name: Check for lowered standards
+        if: ${{ success() || failure() }}
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python3 .github/scripts/standards-check.py HEAD^1 HEAD

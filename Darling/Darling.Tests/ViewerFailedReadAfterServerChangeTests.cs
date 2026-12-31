@@ -105,6 +105,55 @@ public sealed class ViewerFailedReadAfterServerChangeTests
         });
     }
 
+    /// <summary>#14353: while the count says that Recommendations is loading, the sentence of the read before is not shown under it.
+    /// Rows stay.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Recommendations_HidesTheOldSentenceWhenALoadStarts_AndKeepsTheRows(bool asFirstLoad)
+    {
+        StaTestThread.Run(async () =>
+        {
+            LoadTheme();
+            const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+            var tab = new FinOpsTab();
+            tab.Initialize(FailingStore(), null);
+            tab.SetServers([First, Second], First.ServerId, keepSelection: false);
+            var grid = (DataGrid)tab.FindName("FinOpsRecommendationsDataGrid");
+            var message = (TextBlock)tab.FindName("FinOpsRecommendationsNoDataMessage");
+            var count = (TextBlock)tab.FindName("FinOpsRecommendationsCountIndicator");
+            var manager = typeof(FinOpsTab).GetField("_finopsRecommendationsFilterMgr", hidden)!.GetValue(tab)!;
+            var oneRow = OneRow(manager.GetType().GetGenericArguments()[0]);
+            void Bind(IList rows) => manager.GetType().GetMethod("UpdateData")!.Invoke(manager, [rows]);
+            Bind((IList)Activator.CreateInstance(oneRow.GetType())!);
+            tab.MarkShown(grid, First);
+            message.Visibility = Visibility.Visible;
+            count.Text = "";
+
+            Task Start()
+            {
+                if (!asFirstLoad)
+                {
+                    return (Task)typeof(FinOpsTab).GetMethod("LoadFinOpsRecommendationsAsync", hidden, Type.EmptyTypes)!.Invoke(tab, null)!;
+                }
+
+                typeof(FinOpsTab).GetMethod("SayFirstLoad", hidden)!.Invoke(tab, [First, 11]);
+                return Task.CompletedTask;
+            }
+
+            var load = Start();
+            Assert.Equal(FinOpsRecommendationsCountText.Loading, count.Text);
+            Assert.Equal(Visibility.Collapsed, message.Visibility);
+            Assert.DoesNotContain(((Grid)grid.Parent).Children.OfType<TextBlock>(), t => t.Visibility == Visibility.Visible && t.Text.Length > 0);
+            await Record.ExceptionAsync(() => load);
+
+            Bind(oneRow);
+            load = Start();
+            Assert.Single(grid.Items);
+            await Record.ExceptionAsync(() => load);
+        });
+    }
+
     /// <summary>#13906: Server Inventory says it is loading while it has never been filled. A failure replaces that, and a reload keeps the rows.</summary>
     [Fact]
     public void ServerInventory_SaysLoadingUntilItsFirstAnswer_AndAReloadKeepsTheRows()

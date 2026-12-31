@@ -116,14 +116,18 @@ public sealed class WebCollectorRunHistoryTests
     }
 
     [Fact]
-    public void EnterOnAFocusedRow_PicksIt_AndASelectionClickDoesNot()
+    public void ARowsOwnButton_PicksIt_AndASelectionClickOrAnotherButtonDoesNot()
     {
         var r = Run();
 
         Assert.Equal("query_store", Assert.Single(r.GetProperty("enterPick").EnumerateArray()).GetString());
-        Assert.True(r.GetProperty("prevented").GetBoolean());
-        Assert.Equal("button", r.GetProperty("rowRole")[0].GetString());
-        Assert.Equal("0", r.GetProperty("rowRole")[1].GetString());
+        var shape = r.GetProperty("rowShape");
+        Assert.Equal(JsonValueKind.Null, shape.GetProperty("role").ValueKind);
+        Assert.Equal(JsonValueKind.Null, shape.GetProperty("tabindex").ValueKind);
+        var button = Assert.Single(shape.GetProperty("buttons").EnumerateArray());
+        Assert.Equal("button", button[0].GetString());
+        Assert.Equal("query_store", button[1].GetString());
+        Assert.Equal(0, r.GetProperty("nestedReads").GetInt32());
         Assert.Equal(0, r.GetProperty("selectionReads").GetInt32());
     }
 

@@ -54,8 +54,8 @@ public static class QueryStorePlanMap
 
     /// <summary>
     /// One row per fetched plan, with a NULL digest marker for XML the engine reports absent, so the probe does not
-    /// re-select it (#2312, V77). The COALESCEs never replace a digest or hash with NULL. <c>plan_hash</c> detects
-    /// in-place rewrites without decompressing the plan.
+    /// re-select it (#2312, V77). <c>plan_hash</c> detects in-place rewrites without decompressing the plan. A fetch
+    /// without XML keeps the stored digest unless both hashes are known and differ: that digest is another plan's.
     /// <para>Keep the ORDER BY: batch upserts locking rows in different orders deadlock (#1801).</para>
     /// </summary>
     public const string UpsertSql = @"INSERT INTO collect.query_store_plan_map
@@ -65,7 +65,8 @@ FROM unnest($1::integer[], $2::text[], $3::bigint[], $4::bytea[], $5::text[], $6
      AS batch(server_id, database_name, plan_id, digest, plan_hash, stamped)
 ORDER BY server_id, database_name, plan_id
 ON CONFLICT (server_id, database_name, plan_id) DO UPDATE SET
-    digest = COALESCE(EXCLUDED.digest, query_store_plan_map.digest),
+    digest = CASE WHEN EXCLUDED.digest IS NULL AND EXCLUDED.plan_hash <> query_store_plan_map.plan_hash THEN NULL
+                  ELSE COALESCE(EXCLUDED.digest, query_store_plan_map.digest) END,
     plan_hash = COALESCE(EXCLUDED.plan_hash, query_store_plan_map.plan_hash),
     last_seen = EXCLUDED.last_seen
 WHERE EXCLUDED.last_seen >= query_store_plan_map.last_seen";

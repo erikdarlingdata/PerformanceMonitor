@@ -120,6 +120,16 @@ public interface IAlertHistoryStore
         string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
         DateTime? sinceUtc, DateTime? untilUtc, bool countMuted = true) =>
         throw new NotSupportedException("This alert history store cannot read across servers.");
+
+    /// <summary>
+    /// The alert keys that start with <paramref name="alertKeyPrefix"/> and have an open fire row, under the rules of
+    /// <see cref="GetKeyedStandingAsync"/> (#14333). It finds the alert of a job no list names any more. A failed read throws,
+    /// and so does the default body, so a store that keeps no key never answers "nothing open".
+    /// </summary>
+    Task<System.Collections.Generic.IReadOnlyList<string>> GetOpenAlertKeysAsync(
+        string alertKeyPrefix, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
+        DateTime untilUtc) =>
+        throw new NotSupportedException("This alert history store cannot read alert keys.");
 }
 
 /// <summary>#7068: one fire row read back by <see cref="IAlertHistoryStore.GetOpenFireAsync"/>: when it was written, the

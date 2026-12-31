@@ -285,7 +285,7 @@ public static class RdsCloudWatchReader
             var refused = RdsControlPlaneUnavailableException.IsRefusal(ex);
 
             throw new RdsControlPlaneUnavailableException(
-                refused ? ex.Message : $"CloudWatch GetMetricData failed: {ex.Message}", refused, s_requiredActions, ex);
+                refused ? ex.Message : $"CloudWatch GetMetricData failed: {RdsControlPlaneUnavailableException.TextOf(ex)}", refused, s_requiredActions, ex);
         }
 
         return Enumerable.Range(0, asked.Count)
