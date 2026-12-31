@@ -107,7 +107,7 @@ public sealed class RdsInstanceClusterIngestor
             {
                 /* The ownership check failed for a reason of its own (a refused describe call, a throttle): its own actions are named. */
                 throw new RdsControlPlaneUnavailableException(
-                    ex.Message, RdsControlPlaneUnavailableException.IsRefusal(ex), s_endpointCheckActions, ex);
+                    RdsControlPlaneUnavailableException.TextOf(ex), RdsControlPlaneUnavailableException.IsRefusal(ex), s_endpointCheckActions, ex);
             }
 
             try

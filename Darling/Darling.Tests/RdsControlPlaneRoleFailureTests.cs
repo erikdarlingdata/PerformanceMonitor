@@ -64,6 +64,29 @@ public class RdsControlPlaneRoleFailureTests
         Assert.IsType<AwsRoleAssumeException>(thrown);
     }
 
+    /// <summary>A bad credential is no missing grant (#14314), also when AWS answers 400 or the fault is wrapped, and its text is not repeated.</summary>
+    [Theory]
+    [InlineData("ExpiredToken", 403, false)]
+    [InlineData("SignatureDoesNotMatch", 403, true)]
+    [InlineData("InvalidClientTokenId", 403, false)]
+    [InlineData("RequestTimeTooSkewed", 400, true)]
+    public async Task ARefusedCredential_IsNotAMissingGrant_AndItsTextIsNotStored(string code, int status, bool wrapped)
+    {
+        Exception fault = new AmazonServiceException("signed with TOKEN-TEXT", null, ErrorType.Sender, code, "r", (System.Net.HttpStatusCode)status);
+        fault = wrapped ? new InvalidOperationException("outer TOKEN-TEXT", fault) : fault;
+        await using var postgres = Unused();
+        var ingestor = new RdsInstanceClusterIngestor(
+            postgres, rdsClientFactory: _ => new PendingFailsRds(fault), verifier: RdsEndpointVerifier.ForTests(enforce: false));
+
+        var thrown = await Assert.ThrowsAsync<RdsControlPlaneUnavailableException>(
+            () => ingestor.IngestAsync(1, "s", InstanceHost, ConnectionString, null, cancellationToken: CancellationToken.None));
+
+        Assert.False(thrown.IsAuthorizationFailure);
+        Assert.Contains(code, thrown.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("TOKEN-TEXT", thrown.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("rds:", thrown.Message, StringComparison.Ordinal);
+    }
+
     private sealed class PendingFailsRds : AmazonRDSClient
     {
         private readonly Exception _fault;

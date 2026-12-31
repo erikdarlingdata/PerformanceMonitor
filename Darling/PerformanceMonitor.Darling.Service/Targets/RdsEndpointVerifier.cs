@@ -47,7 +47,8 @@ public sealed class RdsTargetLoginException : RdsEndpointMismatchException
 /// <param name="Role">writer or reader for a cluster member, instance for a stand-alone instance, replica for a read replica.</param>
 /// <param name="ParameterGroupStatus">AWS's text: for a cluster member <c>DBClusterParameterGroupStatus</c>, for an instance the distinct
 /// <c>ParameterApplyStatus</c> of its parameter groups. <c>pending-reboot</c> means a parameter change waits for a reboot.</param>
-/// <param name="AllocatedStorageGb">#12274: a stand-alone instance's allocated storage in GiB. Null for a cluster member.</param>
+/// <param name="AllocatedStorageGb">#12274: the allocated storage in GiB of an instance added by its own endpoint. Null for Aurora, which has none
+/// of its own, and for the members of a cluster endpoint.</param>
 /// <param name="MaxAllocatedStorageGb">#12274: the storage autoscaling ceiling in GiB when autoscaling is on, else null.</param>
 /// <param name="InstanceClass">The instance class. Null when AWS did not say or the describe call failed.</param>
 /// <param name="StorageType">The storage type, a cluster's repeated on each member. Null means unknown.</param>
@@ -450,14 +451,22 @@ public sealed class RdsEndpointVerifier
 
             var role = string.IsNullOrEmpty(instance.ReadReplicaSourceDBInstanceIdentifier) ? "instance" : "replica";
 
+            if (!string.IsNullOrEmpty(instance.DBClusterIdentifier))
+            {
+                role = await ClusterRoleAsync(client, instance.DBClusterIdentifier, parsed.Identifier, cancellationToken) ?? role;
+            }
+
+            /* AWS answers 1 GiB for every Aurora instance: its storage belongs to the cluster (#14314). */
+            var ownStorage = !IsAurora(instance.Engine);
+
             return (
                 [instance.Endpoint?.Address],
                 new RdsEndpointShape(
                     now,
                     [new RdsMemberShape(
                         instance.DBInstanceIdentifier ?? parsed.Identifier, role, statuses.Count == 0 ? null : string.Join(",", statuses),
-                        instance.AllocatedStorage > 0 ? instance.AllocatedStorage : null,
-                        instance.MaxAllocatedStorage > 0 ? instance.MaxAllocatedStorage : null,
+                        ownStorage && instance.AllocatedStorage > 0 ? instance.AllocatedStorage : null,
+                        ownStorage && instance.MaxAllocatedStorage > 0 ? instance.MaxAllocatedStorage : null,
                         NullIfEmpty(instance.DBInstanceClass), NullIfEmpty(instance.StorageType),
                         Status: NullIfEmpty(instance.DBInstanceStatus),
                         Iops: instance.Iops > 0 ? instance.Iops : null,
@@ -489,19 +498,43 @@ public sealed class RdsEndpointVerifier
 
         /* AWS leaves StorageType out for Aurora Standard. */
         var storageType = NullIfEmpty(cluster.StorageType)
-            ?? (cluster.Engine?.StartsWith("aurora", StringComparison.OrdinalIgnoreCase) == true ? "aurora" : null);
+            ?? (IsAurora(cluster.Engine) ? "aurora" : null);
         var scaling = cluster.ServerlessV2ScalingConfiguration;
 
         var members = (cluster.DBClusterMembers ?? [])
             .Where(member => !string.IsNullOrEmpty(member.DBInstanceIdentifier))
             .Select(member => new RdsMemberShape(
                 member.DBInstanceIdentifier,
-                member.IsClusterWriter == true ? "writer" : "reader",
+                MemberRole(member),
                 NullIfEmpty(member.DBClusterParameterGroupStatus),
                 StorageType: storageType, MinAcu: scaling?.MinCapacity, MaxAcu: scaling?.MaxCapacity))
             .ToList();
 
         return (addresses, new RdsEndpointShape(now, members));
+    }
+
+    private static bool IsAurora(string? engine) => engine?.StartsWith("aurora", StringComparison.OrdinalIgnoreCase) == true;
+
+    private static string MemberRole(DBClusterMember member) => member.IsClusterWriter == true ? "writer" : "reader";
+
+    /// <summary>The instance's role in its cluster's member list. Null when the call fails or the list does not name it: the instance stays verified.</summary>
+    private static async Task<string?> ClusterRoleAsync(
+        IAmazonRDS client, string clusterIdentifier, string instanceIdentifier, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var response = await client.DescribeDBClustersAsync(
+                new DescribeDBClustersRequest { DBClusterIdentifier = clusterIdentifier }, cancellationToken);
+
+            return (response.DBClusters?.FirstOrDefault()?.DBClusterMembers ?? [])
+                .Where(member => string.Equals(member.DBInstanceIdentifier, instanceIdentifier, StringComparison.OrdinalIgnoreCase))
+                .Select(MemberRole)
+                .FirstOrDefault();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
     }
 
     private static string? NullIfEmpty(string? value) => string.IsNullOrEmpty(value) ? null : value;

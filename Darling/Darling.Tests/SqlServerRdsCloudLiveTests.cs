@@ -116,6 +116,25 @@ public sealed class SqlServerRdsCloudLiveTests
     });
 
     [Fact]
+    public Task ARefusedCredential_NamesNoGrant() => WithStoreAsync(async (connection, store, ct) =>
+    {
+        var aws = new FakeAws();
+        aws.Rds.Fault = new AmazonServiceException(
+            "signed with TOKEN-TEXT", (Exception?)null, ErrorType.Sender, "ExpiredToken", "req-1", HttpStatusCode.Forbidden);
+        var run = Runs(store, aws, new AwsHostCredentials(_ => Task.CompletedTask));
+
+        foreach (var role in new string?[] { null, Role })
+        {
+            await run(s_collectors[0], Host, role, ct);
+            var (status, message) = await LastRunAsync(connection, s_collectors[0], ct);
+            Assert.Equal(role is null ? "SUCCESS" : "ERROR", status);
+            Assert.Contains("ExpiredToken", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("rds:", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("TOKEN-TEXT", message, StringComparison.Ordinal);
+        }
+    });
+
+    [Fact]
     public Task ARefusal_IsANoteWithoutARole_AndPermissionsWithOne() => WithStoreAsync(async (connection, store, ct) =>
     {
         var aws = new FakeAws();

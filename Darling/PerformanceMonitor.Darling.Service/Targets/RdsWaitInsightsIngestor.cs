@@ -267,7 +267,7 @@ public sealed class RdsWaitInsightsIngestor
                     }
                     catch (Exception ex) when (onOldWriter && ex is not OperationCanceledException && !IsPassing(ex))
                     {
-                        _logger?.LogWarning("Performance Insights waits of {Instance}, the writer of {Server} before the failover, could not be read: {Message}", span!.Writer, storageName, ex.Message);
+                        _logger?.LogWarning("Performance Insights waits of {Instance}, the writer of {Server} before the failover, could not be read: {Message}", span!.Writer, storageName, RdsControlPlaneUnavailableException.TextOf(ex));
 
                         oldUnreadable = true;
                         continue;
@@ -327,14 +327,14 @@ public sealed class RdsWaitInsightsIngestor
         {
             throw new PerformanceInsightsOffException(PerformanceInsightsOffException.WaitsSentence, ex);
         }
-        catch (Exception ex) when (!storing && ex is not OperationCanceledException)
+        catch (Exception ex) when (!storing && ex is not (OperationCanceledException or NpgsqlException))
         {
             _logger?.LogWarning(
                 "Performance Insights waits unavailable for {Server}: {Message} - waits by statement are skipped for this target this cycle, every other collector is unaffected.",
-                storageName, ex.Message);
+                storageName, RdsControlPlaneUnavailableException.TextOf(ex));
 
             throw new PiMetricsUnavailableException(
-                ex.Message, RdsLogUnavailableException.IsAuthorizationRefusal(ex), ex);
+                RdsControlPlaneUnavailableException.TextOf(ex), RdsLogUnavailableException.IsAuthorizationRefusal(ex), ex);
         }
 
         if (ownStatementsLeftOut > 0)
@@ -465,14 +465,17 @@ public sealed class RdsWaitInsightsIngestor
     /// <summary>How long after a failover its end can still be missing from the events of AWS.</summary>
     private static readonly TimeSpan FailoverEventDelay = TimeSpan.FromMinutes(10);
 
-    private static readonly string[] PassingCodes = { "Throttl", "ExpiredToken", "RequestExpired", "UnrecognizedClient", "InvalidClientTokenId" };
-
     /// <summary>
     /// A failure that says nothing about the instance, so the next run asks the same window again: no answer, a throttled call, a fault inside
     /// AWS, or credentials that failed. Access denied is an answer, or one refused instance would stop the collector for a day.
     /// </summary>
     internal static bool IsPassing(Exception ex)
     {
+        if (RdsControlPlaneUnavailableException.RejectedCredentialCode(ex) is not null)
+        {
+            return true;
+        }
+
         for (Exception? current = ex; current is not null; current = current.InnerException)
         {
             switch (current)
@@ -481,7 +484,7 @@ public sealed class RdsWaitInsightsIngestor
                     return true;
                 case Amazon.Runtime.AmazonServiceException aws:
                     return (int)aws.StatusCode is 0 or 429 or >= 500
-                        || PassingCodes.Any(code => aws.ErrorCode?.Contains(code, StringComparison.OrdinalIgnoreCase) == true);
+                        || aws.ErrorCode?.Contains("Throttl", StringComparison.OrdinalIgnoreCase) == true;
                 case Amazon.Runtime.AmazonClientException or System.Net.Http.HttpRequestException or System.IO.IOException or TimeoutException:
                     return true;
             }
@@ -549,7 +552,7 @@ public sealed class RdsWaitInsightsIngestor
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger?.LogDebug("The time of the failover of {Cluster} could not be read: {Message}", clusterId, ex.Message);
+            logger?.LogDebug("The time of the failover of {Cluster} could not be read: {Message}", clusterId, RdsControlPlaneUnavailableException.TextOf(ex));
             return Waited(span);
         }
 

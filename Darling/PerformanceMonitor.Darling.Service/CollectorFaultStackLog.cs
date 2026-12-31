@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using PerformanceMonitor.Darling.Service.Targets;
 
 namespace PerformanceMonitor.Darling.Service;
 
@@ -62,7 +63,10 @@ internal sealed class CollectorFaultStackLog
     {
         try
         {
-            return exception.ToString();
+            /* AWS's text for a rejected credential can repeat the signed request, and ToString prints every inner message (#14314). */
+            return RdsControlPlaneUnavailableException.RejectedCredentialCode(exception) is null
+                ? exception.ToString()
+                : $"{exception.GetType().FullName}: {RdsControlPlaneUnavailableException.TextOf(exception)}{Environment.NewLine}{exception.StackTrace}";
         }
         catch (Exception failure)
         {

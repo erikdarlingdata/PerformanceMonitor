@@ -60,13 +60,56 @@ public sealed class RdsControlPlaneUnavailableException : Exception
             + $"AWS said: {awsMessage}";
     }
 
+    /* Prefixes, because a service can add Exception to the code. */
+    private static readonly string[] s_rejectedCredentialCodes =
+    [
+        "ExpiredToken", "InvalidClientTokenId", "UnrecognizedClient", "SignatureDoesNotMatch", "InvalidSignature", "MissingAuthenticationToken",
+        "RequestExpired", "RequestTimeTooSkewed", "InvalidAccessKeyId", "IncompleteSignature",
+    ];
+
     /// <summary>
-    /// Whether <paramref name="ex"/> is AWS refusing the caller: an HTTP 403, an error code that names an access denial, or one
+    /// The error code when AWS does not accept the credential itself, else null. Read from the code of any exception in the chain, because some
+    /// services answer this with HTTP 400 and others with 403.
+    /// </summary>
+    public static string? RejectedCredentialCode(Exception ex)
+    {
+        for (var current = ex; current is not null; current = current.InnerException)
+        {
+            if (current is AmazonServiceException { ErrorCode: { } code }
+                && s_rejectedCredentialCodes.Any(known => code.StartsWith(known, StringComparison.OrdinalIgnoreCase)))
+            {
+                return code;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The text to store for <paramref name="ex"/>. A rejected credential gets a sentence of its own, because AWS's text can repeat the signed
+    /// request with its key and token.
+    /// </summary>
+    public static string TextOf(Exception ex)
+    {
+        ArgumentNullException.ThrowIfNull(ex);
+
+        return RejectedCredentialCode(ex) is { } code
+            ? $"AWS refused the credential itself ({code}): it is not valid or has expired, or the clock of the monitoring host is off"
+            : ex.Message;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="ex"/> is AWS refusing the caller for want of a grant, which a rejected credential is not: an HTTP 403, an error code that names an access denial, or one
     /// of the IAM message shapes <see cref="RdsLogUnavailableException.IsAuthorizationRefusal"/> already recognizes.
     /// </summary>
     public static bool IsRefusal(Exception ex)
     {
         ArgumentNullException.ThrowIfNull(ex);
+
+        if (RejectedCredentialCode(ex) is not null)
+        {
+            return false;
+        }
 
         for (var current = ex; current is not null; current = current.InnerException)
         {
@@ -90,9 +133,10 @@ public sealed class RdsControlPlaneUnavailableException : Exception
     {
         ArgumentNullException.ThrowIfNull(ex);
 
-        var code = ex is AmazonServiceException { ErrorCode: { Length: > 0 } errorCode } ? errorCode : ex.GetType().Name;
+        var code = RejectedCredentialCode(ex)
+            ?? (ex is AmazonServiceException { ErrorCode: { Length: > 0 } errorCode } ? errorCode : ex.GetType().Name);
 
-        return $"{call} failed [{code}]: {ex.Message}";
+        return $"{call} failed [{code}]: {TextOf(ex)}";
     }
 
     /// <summary>The class <see cref="FailureMessage"/> wrote into a stored message, or null when the message carries none.</summary>
