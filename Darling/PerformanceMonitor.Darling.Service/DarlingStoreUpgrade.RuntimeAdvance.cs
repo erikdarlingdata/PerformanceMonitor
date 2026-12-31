@@ -334,9 +334,10 @@ internal sealed partial class DarlingStoreUpgrade
     /// <paramref name="expectedDataMajor"/> (pre-upgrade) is compared against <c>PG_VERSION</c> as the binaries may not run.
     /// Refuses while a server runs on the data directory (#3927): Windows lets a directory holding a RUNNING executable move,
     /// which put an old backend under a newer postmaster. Returns whether the previous runtime is in place, and every false has
-    /// logged a CRITICAL naming the manual step.
+    /// logged a CRITICAL naming the manual step. <paramref name="blockPackage"/> records the package so no later start tries it.
+    /// Without it the next start tries again (#14277).
     /// </summary>
-    internal bool RevertRuntime(string runtimeRoot, string zipHash, string dataDirectory, int expectedDataMajor)
+    internal bool RevertRuntime(string runtimeRoot, string zipHash, string dataDirectory, int expectedDataMajor, bool blockPackage)
     {
         var pgsqlDirectory = Path.Combine(runtimeRoot, "pgsql");
         var previousRoot = PreviousRuntimeRootFor(runtimeRoot);
@@ -426,7 +427,7 @@ internal sealed partial class DarlingStoreUpgrade
         TryDeleteFile(RescueMarkerPath(runtimeRoot));
         TryEmptyDirectory(previousRoot);
 
-        /* Record the failing package so the next start does not run the same doomed upgrade again, and
+        /* Record a package that failed itself so the next start does not run the same doomed upgrade again, and
            drop the stamp so the runtime on disk is not claimed to be the shipped one. #3927: this is
            bookkeeping AFTER the revert, so a marker that will not write no longer reports the revert itself
            as failed. It did not fail, and the hand restore that message named would have pointed at a
@@ -436,7 +437,15 @@ internal sealed partial class DarlingStoreUpgrade
         var stampPath = Path.Combine(runtimeRoot, RuntimeStampFileName);
         try
         {
-            File.WriteAllText(blockedPath, zipHash);
+            if (blockPackage)
+            {
+                File.WriteAllText(blockedPath, zipHash);
+            }
+            else if (string.Equals(ReadTrimmedOrNull(blockedPath), zipHash, StringComparison.OrdinalIgnoreCase))
+            {
+                TryDeleteFile(blockedPath);
+            }
+
             TryDeleteFile(stampPath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

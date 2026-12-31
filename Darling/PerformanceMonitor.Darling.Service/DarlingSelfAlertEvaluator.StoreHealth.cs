@@ -1696,7 +1696,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
            what every failure report meant before these existed. */
         bool RuntimeReverted = true,
         bool ControlFileRestored = false,
-        bool DataDirectoryNotRestored = false);
+        bool DataDirectoryNotRestored = false,
+        /* True when the package was not blocked, so the next service start tries the upgrade again. */
+        bool TriesAgain = false);
 
     /// <summary>
     /// Reports the outcome of a store runtime upgrade once per service start (#1706). It is an event, not an edge machine, fired
@@ -1800,9 +1802,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     (report.ControlFileRestored
                         ? ". One thing had to be undone first: the upgrade ran in hard-link mode, and pg_upgrade had already renamed the old cluster's global\\pg_control to global\\pg_control.old, which it does so the old cluster cannot be started while the two share files. That rename was undone before the revert, and the new cluster was never started outside pg_upgrade, so the old cluster is intact. "
                         : ", because the upgrade had not modified the pre-upgrade data directory. ") +
-                    "The service will NOT retry this same package automatically, so the store stays on its current major until someone acts. " +
-                    "Investigate before the next release: a store that cannot move forward accumulates the version drift this machinery exists to end.";
-                shortAftermath = "reverted, still running";
+                    (report.TriesAgain
+                        ? "The failure can pass by itself (too little disk space, or a file another program held), so the service tries the upgrade again at its next start. " +
+                          "Clear the cause named above, then restart the service."
+                        : "The service will NOT retry this same package automatically, so the store stays on its current major until someone acts. " +
+                          "Investigate before the next release: a store that cannot move forward accumulates the version drift this machinery exists to end.");
+                shortAftermath = report.TriesAgain ? "reverted, still running, tried again at the next start" : "reverted, still running";
             }
 
             await FireAsync(
