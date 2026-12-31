@@ -1552,58 +1552,8 @@ public sealed partial class DarlingWorker
     public const string ResolveStoredQueryForActualPlanSql = ActualPlanStoredQuery.QueryStatsResolveSql; /* #5639: the viewer reads its prompt text with this same constant */
 
     /// <summary>The <c>query_store_stats</c> resolver: server_id + database_name + query_id to the captured text and stored plan.
-    /// $1 server_id, $2 database_name, $3 query_id. Isolation is NULL.
-    /// <para>
-    /// The plan-presence tiebreak leads the sort (#1556): the plan XML is stored on one runtime-stats interval per plan_id per
-    /// cycle, so <c>collection_time DESC</c> alone could land on a newer interval with a NULL plan.
-    /// </para></summary>
-    /* #2150: the text now comes from collect.query_store_text and only FALLS BACK to the fact row's own
-       column, which is where it lived before the cutover — pre-cutover rows keep working unchanged, and
-       post-cutover rows (NULL inline) resolve from the side table. The lookup is keyed on exactly the
-       identifier this resolver already has, and all three keys are the statement's own parameters, so it
-       is an uncorrelated scalar subquery: resolved once, then named once by the derived table so the
-       IS NOT NULL filter can test the RESOLVED text rather than the raw column. Testing the raw column
-       is the trap — it would exclude every post-cutover row, the whole set this change exists to serve. */
-    public static readonly string ResolveStoredQueryStoreForActualPlanSql = $@"
-SELECT r.query_text,
-       CASE WHEN m.plan_id IS NULL THEN r.query_plan_text ELSE d.query_plan_xml END AS query_plan_text,
-       NULL::text AS transaction_isolation_level,
-       d.query_plan_gz
-FROM
-(
-    SELECT
-        COALESCE
-        (
-            (
-                SELECT x.query_sql_text
-                FROM query_store_text AS x
-                WHERE x.server_id = $1
-                AND   x.database_name = $2
-                AND   x.query_id = $3
-            ),
-            s.query_text
-        ) AS query_text,
-        s.query_plan_text,
-        s.plan_id,
-        s.collection_time
-    FROM query_store_stats AS s
-    WHERE s.server_id = $1
-    AND   s.database_name = $2
-    AND   s.query_id = $3
-) AS r
-/* #5257: since #2210 the plan lives once in query_plan_dim, reached through collect.query_store_plan_map on
-   its primary key (server_id, database_name, plan_id) — the fact row's own column is a NULL placeholder. The
-   inline column answers ONLY for a plan_id the map has no row for (a pre-cutover plan): a map row with no
-   content behind it (a NULL-digest marker, or a digest whose dimension row is gone) is an absent plan, and
-   the inline column is not asked for it. */
-LEFT JOIN collect.query_store_plan_map AS m
-  ON  m.server_id = $1
-  AND m.database_name = $2
-  AND m.plan_id = r.plan_id
-{PayloadDimensions.RoutedPlanContentLateral("ds", "m.digest", "d")}
-WHERE r.query_text IS NOT NULL
-ORDER BY ((m.plan_id IS NULL AND r.query_plan_text IS NOT NULL) OR d.query_plan_xml IS NOT NULL OR d.query_plan_gz IS NOT NULL) DESC, r.collection_time DESC
-LIMIT 1";
+    /// $1 server_id, $2 database_name, $3 query_id. Isolation is NULL.</summary>
+    public static readonly string ResolveStoredQueryStoreForActualPlanSql = ActualPlanStoredQuery.QueryStoreResolveSql; /* #14224: the viewer reads its prompt text with this same SQL */
 
     /// <summary>The <c>query_snapshots</c> resolver: server_id + collection_time + session_id + request_id (+ database_name, matched
     /// like the other two resolvers, a row with no database matching a request with none) to the request's text, plan (live
@@ -1806,19 +1756,18 @@ LIMIT 1";
     };
 
     /// <summary>
-    /// #5639: the checks a <c>query_stats</c> actual-plan request must pass before the store is read. Returns the refusal
-    /// message, or null. The request needs the digest of the text the operator confirmed (older viewers without it are refused)
-    /// and a hash naming one query (an empty or all-zero hash would let the lookup pick any statement). A Query Store request names one
-    /// statement. A snapshot request is checked against the rows it matches (<see cref="ReadStoredActualPlanTextAsync"/>).
+    /// The checks an actual-plan request must pass before the store is read. Returns the refusal message, or null. A <c>query_stats</c>
+    /// (#5639) or Query Store (#14224) request needs the digest of the text the operator confirmed, and a <c>query_stats</c> one a hash
+    /// naming one query. A snapshot request is checked against the rows it matches (<see cref="ReadStoredActualPlanTextAsync"/>).
     /// </summary>
     internal static string? RefuseActualPlanRequest(ActualPlanRequest request)
     {
-        if (request.Source != ActualPlanSource.QueryStats)
+        if (request.Source == ActualPlanSource.QuerySnapshot)
         {
             return null;
         }
 
-        if (!QueryModificationDetector.IsUsableQueryHash(request.QueryHash))
+        if (request.Source == ActualPlanSource.QueryStats && !QueryModificationDetector.IsUsableQueryHash(request.QueryHash))
         {
             return "This row has no usable query hash (it is empty or all zeros), so the stored text cannot be tied to "
                 + "the statement you confirmed. Nothing was run.";
@@ -1835,13 +1784,12 @@ LIMIT 1";
 
     /// <summary>
     /// #5639: compares the confirmed text's digest with the digest of the resolved text. Returns the refusal on a mismatch, or
-    /// null when they match. A Query Store request carries no digest and is not compared. A snapshot request without one comes from
-    /// an older viewer, and the store read refuses it when it matches more than one statement (#13498).
+    /// null when they match. A snapshot request without a digest comes from an older viewer and is not compared: the store read
+    /// refuses it when it matches more than one statement (#13498).
     /// </summary>
     internal static string? RefuseChangedActualPlanText(ActualPlanRequest request, string resolvedQueryText)
     {
-        if (request.Source == ActualPlanSource.QueryStore
-            || (request.Source == ActualPlanSource.QuerySnapshot && request.ConfirmedSha256 is null))
+        if (request.Source == ActualPlanSource.QuerySnapshot && request.ConfirmedSha256 is null)
         {
             return null;
         }

@@ -28,17 +28,20 @@ public static class ViewerActualPlanFlow
     /// <summary>
     /// Runs the shared flow and returns the captured plan XML with the statement that ran, or null when it should not be opened (every null
     /// path has shown a message). Hand <see cref="ActualPlanCapture.QueryText"/> to the plan host, never the grid row's text: for a
-    /// <paramref name="queryStatsHash"/> request it is the stored statement the service ran (#5639). Consent runs BEFORE
+    /// <paramref name="queryStatsHash"/> or <paramref name="queryStoreQueryId"/> request it is the stored statement the service ran
+    /// (#5639). Consent runs BEFORE
     /// <paramref name="onStarted"/>.
     /// </summary>
     /// <param name="serverDisplayName">The server the prompt names (and the query runs on).</param>
     /// <param name="fetchPlanXml">Reads the stored estimated plan BEFORE the prompt to detect modification. Null, a null result, a failed
-    /// read or an unparseable plan count as "modifying" (#5639). Ignored for a <paramref name="queryStatsHash"/> request.</param>
+    /// read or an unparseable plan count as "modifying" (#5639). Ignored for a <paramref name="queryStatsHash"/> or
+    /// <paramref name="queryStoreQueryId"/> request.</param>
     /// <param name="databaseCount">How many databases the row's figures cover (#7695). Above 1, the prompt says the query also ran in the
     /// others.</param>
     /// <param name="queryStatsHash">Set for a <c>query_stats</c> request: the flow uses the latest stored text for this hash and
     /// <paramref name="databaseName"/> for prompt, modification check and request digest, ignoring <paramref name="queryText"/>,
     /// <paramref name="fetchPlanXml"/> and <paramref name="argsJson"/> (#5639). Null for Query Store and snapshot requests.</param>
+    /// <param name="queryStoreQueryId">Set for a Query Store request, which works as a <paramref name="queryStatsHash"/> one does (#14224).</param>
     public static async Task<ActualPlanCapture?> RequestActualPlanAsync(
         Window owner,
         ViewerDataService dataService,
@@ -52,7 +55,8 @@ public static class ViewerActualPlanFlow
         Action? onFinished,
         CancellationToken cancellationToken,
         string? queryStatsHash = null,
-        int databaseCount = 1)
+        int databaseCount = 1,
+        long? queryStoreQueryId = null)
     {
         /* A read-only seat can't enqueue a command — short-circuit with the explanation (the enqueue's
            ViewerReadOnlyException is the belt-and-braces backstop, handled below too). */
@@ -73,21 +77,24 @@ public static class ViewerActualPlanFlow
         try
         {
             string? estimatedPlanXml = null;
-            if (queryStatsHash != null)
+            if (queryStatsHash != null || queryStoreQueryId != null)
             {
-                /* #5639: a query_stats request (Top Queries, Query-Stats history, FinOps High Impact) runs the
-                   LATEST stored text for the hash and database, which is often not the text the grid row holds.
-                   Read that text now, from the same database and with the same SQL the service uses, so the
-                   prompt shows it and the request carries its digest. Nothing found, or a failed read, shows a
-                   message and sends nothing. */
-                QueryStatsActualPlanPreparation prepared;
+                /* The service runs the text stored now, which can differ from the grid row's (#5639, #14224). Read it with
+                   the service's own SQL, so the prompt shows it and the request carries its digest. Nothing found, or a
+                   failed read, shows a message and sends nothing. */
+                ActualPlanPreparation prepared;
                 try
                 {
                     Mouse.OverrideCursor = Cursors.Wait;
-                    prepared = await ViewerDataService.PrepareQueryStatsActualPlanAsync(
-                        () => Task.Run(() => dataService.ResolveQueryStatsActualPlanQueryAsync(
-                            serverId, databaseName, queryStatsHash, cancellationToken), cancellationToken),
-                        queryStatsHash, databaseName);
+                    prepared = queryStoreQueryId is long queryId
+                        ? await ViewerDataService.PrepareQueryStoreActualPlanAsync(
+                            () => Task.Run(() => dataService.ResolveQueryStoreActualPlanQueryAsync(
+                                serverId, databaseName, queryId, cancellationToken), cancellationToken),
+                            queryId, databaseName)
+                        : await ViewerDataService.PrepareQueryStatsActualPlanAsync(
+                            () => Task.Run(() => dataService.ResolveQueryStatsActualPlanQueryAsync(
+                                serverId, databaseName, queryStatsHash!, cancellationToken), cancellationToken),
+                            queryStatsHash!, databaseName);
                 }
                 catch (OperationCanceledException)
                 {
@@ -98,7 +105,7 @@ public static class ViewerActualPlanFlow
                     Mouse.OverrideCursor = null;
                 }
 
-                if (prepared.Lookup != QueryStatsActualPlanLookup.Ready)
+                if (prepared.Lookup != ActualPlanLookup.Ready)
                 {
                     ShowStoredTextUnavailable(owner, prepared);
                     return null;
@@ -267,9 +274,9 @@ public static class ViewerActualPlanFlow
     }
 
     /// <summary>#5639: nothing is prompted or sent when the text the service would run cannot be read.</summary>
-    private static void ShowStoredTextUnavailable(Window owner, QueryStatsActualPlanPreparation prepared)
+    private static void ShowStoredTextUnavailable(Window owner, ActualPlanPreparation prepared)
     {
-        if (prepared.Lookup == QueryStatsActualPlanLookup.NothingStored)
+        if (prepared.Lookup == ActualPlanLookup.NothingStored)
         {
             InAppMessage.Show(owner, "No Plan Available",
                 "No stored query text was found for this query, so there is nothing to run. Nothing was run.");

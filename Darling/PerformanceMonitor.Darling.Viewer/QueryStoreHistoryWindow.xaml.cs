@@ -65,6 +65,12 @@ public partial class QueryStoreHistoryWindow : Window
         ReadPlanText = id => _dataService.GetQueryStorePlanTextAsync(_serverId, _databaseName, _queryId, id);
         _planId = planId;
         _queryText = queryText;
+        if (queryText == QueryStoreTextStore.TextNotKept)
+        {
+            /* The id belongs to another statement now, so a re-run is not of the query this window shows (#14224). */
+            HistoryDataGrid.ContextMenu!.Items.OfType<MenuItem>().Single(item => item.Tag is "ActualPlan").IsEnabled = false;
+        }
+
         _startUtc = startUtc;
         _endUtc = endUtc;
 
@@ -321,27 +327,26 @@ public partial class QueryStoreHistoryWindow : Window
     }
 
     /// <summary>"Get Actual Plan" — asks the SERVICE to RE-EXECUTE this Query Store query (SET STATISTICS XML) and
-    /// floats the captured actual plan. Identifier-only: the service resolves the text from query_store_stats by
-    /// (query_id, database). Shared consent + data-modification flag + read-only guard via
+    /// floats the captured actual plan. The request holds the id, the database and the digest of the text the prompt shows, and
+    /// the service runs its stored text only when that matches (#14224). Shared consent + data-modification flag + read-only guard via
     /// <see cref="ViewerActualPlanFlow"/>.</summary>
     private async void GetActualPlan_Click(object sender, RoutedEventArgs e)
     {
         if (_queryId == 0) return;
 
         var planId = SelectedPlanId;
-        var argsJson = ViewerDataService.BuildActualPlanArgsForQueryStore(_queryId, _databaseName);
         var label = $"Actual Plan - QS {_queryId}/{planId}";
 
         _actualPlanCts?.Dispose();
         _actualPlanCts = new BackgroundCancelSource();
 
         var capture = await ViewerActualPlanFlow.RequestActualPlanAsync(
-            this, _dataService, _serverId, _serverName, _databaseName, _queryText,
-            () => _dataService.GetQueryStorePlanTextAsync(_serverId, _databaseName, _queryId, planId), /* #5639: read before the prompt; a failed read counts as no plan */
-            argsJson,
+            this, _dataService, _serverId, _serverName, _databaseName,
+            queryText: null, fetchPlanXml: null, argsJson: "",
             onStarted: () => System.Windows.Input.Mouse.OverrideCursor = System.Windows.Input.Cursors.Wait,
             onFinished: () => System.Windows.Input.Mouse.OverrideCursor = null,
-            _actualPlanCts.Token);
+            _actualPlanCts.Token,
+            queryStoreQueryId: _queryId);
 
         if (capture != null)
             await ViewerActualPlanFlow.OpenFloatingPlanAsync(this, _dataService, _serverId, capture.PlanXml, label, capture.QueryText, _databaseName);

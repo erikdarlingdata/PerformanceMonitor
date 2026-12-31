@@ -179,6 +179,10 @@ VALUES (1, $1 + interval '6 minutes', {ServerId}, 'srv', '{Db}', $2, $3, 'Regula
 
         Assert.Equal(("SELECT reused", null), await ServiceAsync(7));
         Assert.Null(await ServiceAsync(9));
+
+        await using var viewer = new ViewerDataService(connectionString);
+        Assert.Equal(new StoredActualPlanQuery("SELECT reused", null), await viewer.ResolveQueryStoreActualPlanQueryAsync(ServerId, Db, 7, ct));
+        Assert.Null(await viewer.ResolveQueryStoreActualPlanQueryAsync(ServerId, Db, 9, ct));
     });
 
     [Fact]

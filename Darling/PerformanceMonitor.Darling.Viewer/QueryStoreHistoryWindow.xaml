@@ -53,9 +53,9 @@
                     <MenuItem.Icon><TextBlock Text="&#x1F50D;"/></MenuItem.Icon>
                 </MenuItem>
                 <!-- Get Actual Plan (Dashboard parity): asks the SERVICE to RE-EXECUTE this Query Store query
-                     (identifier-only: query_id + database) and float the actual plan. The informed-consent +
+                     (query_id + database + text digest, never the text) and float the actual plan. The informed-consent +
                      data-modification flag runs before it executes. -->
-                <MenuItem Header="_Get Actual Plan (re-run)" Click="GetActualPlan_Click">
+                <MenuItem Header="_Get Actual Plan (re-run)" Tag="ActualPlan" Click="GetActualPlan_Click">
                     <MenuItem.Icon><TextBlock Text="&#x25B6;"/></MenuItem.Icon>
                 </MenuItem>
             </ContextMenu>

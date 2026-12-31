@@ -115,7 +115,7 @@ public sealed class ActualPlanRequestTests
     [Fact]
     public void QueryStoreBuilder_RoundTrips_AndIsQueryStoreSource()
     {
-        var args = ViewerDataService.BuildActualPlanArgsForQueryStore(4242L, "AdventureWorks");
+        var args = ViewerDataService.BuildActualPlanArgsForQueryStore(4242L, "AdventureWorks", "SELECT 1");
         Assert.True(ActualPlanRequest.TryParse(args, out var req));
         Assert.Equal(ActualPlanSource.QueryStore, req.Source);
         Assert.Equal(4242L, req.QueryId);
@@ -126,10 +126,11 @@ public sealed class ActualPlanRequestTests
     [Fact]
     public void QueryStorePayload_CarriesIdentifierOnly_NeverSqlText()
     {
-        var args = ViewerDataService.BuildActualPlanArgsForQueryStore(7L, "master");
+        var args = ViewerDataService.BuildActualPlanArgsForQueryStore(7L, "master", "SELECT 1");
         using var document = JsonDocument.Parse(args);
-        var names = document.RootElement.EnumerateObject().Select(p => p.Name).OrderBy(n => n).ToArray();
-        Assert.Equal(new[] { "databaseName", "queryId" }, names);
+        var names = document.RootElement.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+        Assert.Equal(new[] { "confirmedSha256", "databaseName", "queryId" }, names);
+        Assert.Equal(QueryTextDigest.Compute("SELECT 1"), document.RootElement.GetProperty("confirmedSha256").GetString());
     }
 
     // ── Wait drill-down surface (identifier = collection_time + session_id) ──
@@ -212,7 +213,7 @@ public sealed class ActualPlanRequestTests
             () => Task.FromResult<StoredActualPlanQuery?>(new StoredActualPlanQuery(StoredText, "<ShowPlanXML/>")),
             "0xABCD", "master");
 
-        Assert.Equal(QueryStatsActualPlanLookup.Ready, prepared.Lookup);
+        Assert.Equal(ActualPlanLookup.Ready, prepared.Lookup);
         Assert.Equal(StoredText, prepared.QueryText);
         Assert.Equal("<ShowPlanXML/>", prepared.PlanXml);
         Assert.True(ActualPlanRequest.TryParse(prepared.ArgsJson, out var req));
@@ -231,7 +232,7 @@ public sealed class ActualPlanRequestTests
         var prepared = await ViewerDataService.PrepareQueryStatsActualPlanAsync(
             () => Task.FromResult<StoredActualPlanQuery?>(null), "0xABCD", "master");
 
-        Assert.Equal(QueryStatsActualPlanLookup.NothingStored, prepared.Lookup);
+        Assert.Equal(ActualPlanLookup.NothingStored, prepared.Lookup);
         Assert.Equal("", prepared.ArgsJson);
         Assert.Equal("", prepared.QueryText);
     }
@@ -242,7 +243,7 @@ public sealed class ActualPlanRequestTests
         var prepared = await ViewerDataService.PrepareQueryStatsActualPlanAsync(
             () => Task.FromResult<StoredActualPlanQuery?>(new StoredActualPlanQuery("   ", null)), "0xABCD", "master");
 
-        Assert.Equal(QueryStatsActualPlanLookup.NothingStored, prepared.Lookup);
+        Assert.Equal(ActualPlanLookup.NothingStored, prepared.Lookup);
         Assert.Equal("", prepared.ArgsJson);
     }
 
@@ -252,7 +253,7 @@ public sealed class ActualPlanRequestTests
         var prepared = await ViewerDataService.PrepareQueryStatsActualPlanAsync(
             () => throw new InvalidOperationException("store is down"), "0xABCD", "master");
 
-        Assert.Equal(QueryStatsActualPlanLookup.ReadFailed, prepared.Lookup);
+        Assert.Equal(ActualPlanLookup.ReadFailed, prepared.Lookup);
         Assert.Equal("", prepared.ArgsJson);
         Assert.Equal("store is down", prepared.Error);
     }
@@ -277,7 +278,7 @@ public sealed class ActualPlanRequestTests
         var prepared = await ViewerDataService.PrepareQueryStatsActualPlanAsync(
             () => Task.FromResult<StoredActualPlanQuery?>(new StoredActualPlanQuery(ConfirmedText, "<ShowPlanXML/>")),
             "0xABCD", "master");
-        Assert.Equal(QueryStatsActualPlanLookup.Ready, prepared.Lookup);
+        Assert.Equal(ActualPlanLookup.Ready, prepared.Lookup);
 
         /* The flow adopts prepared.QueryText before the check and the run, and hands that to FromResult. */
         var capture = ActualPlanCapture.FromResult(
@@ -356,9 +357,13 @@ public sealed class ActualPlanRequestTests
 
     /// <summary>#14224: Query Store can give a query id to another statement, so the id alone does not name the confirmed text.</summary>
     [Fact]
-    public void AQueryStoreRequest_RunsOnlyTheConfirmedText()
+    public async Task AQueryStoreRequest_RunsOnlyTheConfirmedText()
     {
-        var request = new ActualPlanRequest(null, 42L, null, null, "master", QueryTextDigest.Compute(StoredText));
+        var prepared = await ViewerDataService.PrepareQueryStoreActualPlanAsync(
+            () => Task.FromResult<StoredActualPlanQuery?>(new StoredActualPlanQuery(StoredText, null)), 42L, "master");
+        Assert.Equal(StoredText, prepared.QueryText);
+        Assert.True(ActualPlanRequest.TryParse(prepared.ArgsJson, out var request));
+        Assert.Equal((ActualPlanSource.QueryStore, 42L), (request.Source, request.QueryId));
         Assert.Null(DarlingWorker.RefuseActualPlanRequest(request));
         Assert.Null(DarlingWorker.RefuseChangedActualPlanText(request, StoredText));
 
@@ -491,7 +496,7 @@ public sealed class ActualPlanDispatchTests
     public void ResolvePlan_RecognizesEveryIdentifierKind_WithATarget()
     {
         /* Every surface's args resolve to the one host-delegated command. */
-        var byQueryStore = ViewerDataService.BuildActualPlanArgsForQueryStore(9L, "master");
+        var byQueryStore = ViewerDataService.BuildActualPlanArgsForQueryStore(9L, "master", "SELECT 1");
         Assert.Equal(CommandKind.ExecuteActualPlan,
             DarlingCommandExecutor.ResolvePlan(Command(ViewerDataService.CommandExecuteActualPlan, target: 5, args: byQueryStore)).Kind);
 
