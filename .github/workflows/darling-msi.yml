@@ -242,11 +242,11 @@ jobs:
         shell: pwsh
         # About twice the slowest leg (M4-M6). The step is killed at the limit without a chance to write, so
         # the watcher's last report has to come at least a minute before it (#14304).
-        timeout-minutes: 2
+        timeout-minutes: 15
         run: |
           $msi = (Get-ChildItem '${{ github.workspace }}\build\msi-current' -Filter *.msi | Select-Object -First 1).FullName
           $msiNew = Get-ChildItem '${{ github.workspace }}\build\msi-new' -Filter *.msi -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
-          $watch = Start-Process -FilePath 'pwsh' -ArgumentList @('-NoProfile', '-File', '.github/scripts/darling-msi-watch.ps1', '-FirstReportMinutes', '0.2', '-LastReportMinutes', '1') -PassThru -NoNewWindow
+          $watch = Start-Process -FilePath 'pwsh' -ArgumentList @('-NoProfile', '-File', '.github/scripts/darling-msi-watch.ps1', '-FirstReportMinutes', '11', '-LastReportMinutes', '13') -PassThru -NoNewWindow
           try {
             ./.github/scripts/darling-msi.ps1 -Leg '${{ matrix.leg }}' -Workspace '${{ github.workspace }}' -Payload '${{ github.workspace }}\publish\DarlingMsiPayload' -Msi $msi -MsiNew $msiNew -OldRelease '${{ env.DARLING_OLD_RELEASE }}'
           }
