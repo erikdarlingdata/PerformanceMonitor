@@ -62,7 +62,7 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
     internal delegate Task<AlertDelivery?> RecordHeld(
         string metricName, string serverName, string currentValue, string thresholdValue,
         int serverId, AlertContext? context, double? numericCurrentValue, double? numericThresholdValue,
-        string? detailText, AlertHold hold, CancellationToken cancellationToken);
+        string? detailText, AlertHold hold, string? subject, CancellationToken cancellationToken);
 
     public LiteAlertDeliverer(
         EmailAlertService emailAlertService,
@@ -116,10 +116,10 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
         _resolveServerDeliveryOverride = serverManager.ResolveAlertDeliveryModeOverride;
 
         _recordHeld = (metricName, serverName, currentValue, thresholdValue, serverId, context,
-                numericCurrentValue, numericThresholdValue, detailText, hold, cancellationToken) =>
+                numericCurrentValue, numericThresholdValue, detailText, hold, subject, cancellationToken) =>
             emailAlertService.RecordHeldAlertAsync(
                 metricName, serverName, currentValue, thresholdValue, serverId, context,
-                numericCurrentValue, numericThresholdValue, detailText, hold, cancellationToken);
+                numericCurrentValue, numericThresholdValue, detailText, hold, subject, cancellationToken);
     }
 
     /// <summary>Test ctor: injected toast/send/override seams, no WPF or SMTP dependencies. The toast counts as shown unless it throws.</summary>
@@ -211,7 +211,7 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
                 return await _recordHeld(
                     outcome.MetricName, outcome.ServerName, outcome.CurrentValue, outcome.ThresholdValue,
                     serverId, outcome.Context, outcome.NumericCurrentValue, outcome.NumericThresholdValue,
-                    AlertDetailText.WithSampleAge(outcome.DetailText, outcome.Context), hold, cancellationToken);
+                    AlertDetailText.WithSampleAge(outcome.DetailText, outcome.Context), hold, outcome.Subject, cancellationToken);
             }
 
             /* Toast BEFORE the send, matching the old loop's order in every branch. #9142: the toast is one channel, not the

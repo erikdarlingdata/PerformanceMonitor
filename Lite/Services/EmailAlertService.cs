@@ -355,20 +355,26 @@ public class EmailAlertService : IFindingAlertSender
     public async Task<AlertDelivery?> RecordHeldAlertAsync(
         string metricName, string serverName, string currentValue, string thresholdValue, int serverId,
         AlertContext? context, double? numericCurrentValue, double? numericThresholdValue, string? detailText,
-        AlertHold hold, CancellationToken cancellationToken = default)
+        AlertHold hold, string? subject = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
             context ??= new AlertContext();
             context.Routing = hold.ToRouting();
+            var contextJson = AlertContextSerializer.Serialize(context);
+            if (subject is not null)
+            {
+                contextJson = AlertResolutionRecords.FireContextJson(contextJson, subject);
+            }
+
             var delivery = AlertDelivery.RoutedToDigest();
             await _historyStore.RecordAlertAsync(new AlertHistoryRecord(
                 serverId.ToString(), serverName, metricName,
                 currentValue, thresholdValue,
                 numericCurrentValue, numericThresholdValue,
                 delivery,
-                false, detailText, AlertContextSerializer.Serialize(context))
+                false, detailText, contextJson)
             {
                 AlertTimeUtc = AlertHistoryEscalationSeed.TruncateToMicroseconds(UtcNow()),
             });

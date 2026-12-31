@@ -49,9 +49,9 @@ public sealed class AlertHoldDeliveryTests
                         metric, server, current, threshold, id, context, numCur, numThr, muted, detail,
                         deliveryMode: mode, cancellationToken: token),
                 _ => null,
-                (metric, server, current, threshold, id, context, numCur, numThr, detail, hold, token) =>
+                (metric, server, current, threshold, id, context, numCur, numThr, detail, hold, subject, token) =>
                     emailAlerts.RecordHeldAlertAsync(
-                        metric, server, current, threshold, id, context, numCur, numThr, detail, hold, token));
+                        metric, server, current, threshold, id, context, numCur, numThr, detail, hold, subject, token));
             var ct = TestContext.Current.CancellationToken;
 
             var held = await deliverer.DeliverAndReportAsync(Outcome(hold: new AlertHold(Reason)), ct);
