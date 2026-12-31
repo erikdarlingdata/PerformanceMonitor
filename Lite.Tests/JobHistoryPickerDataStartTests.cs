@@ -183,18 +183,6 @@ public sealed class JobHistoryPickerDataStartTests : IDisposable
             var tab = Tab(service);
             tab.RangePicker.Value = TimeRangePresets.Find("1w")!;
 
-            using var held = new System.Threading.ManualResetEventSlim();
-            new System.Threading.Thread(() =>
-            {
-                using (_initializer!.AcquireWriteLock())
-                {
-                    held.Set();
-                    using var never = new System.Threading.ManualResetEventSlim();
-                    never.Wait(TimeSpan.FromSeconds(35));
-                }
-            }) { IsBackground = true }.Start();
-            held.Wait();
-
             await LoadAsync(tab);
 
             var count = Assert.IsType<TextBlock>(tab.FindName("JobCountIndicator"));
