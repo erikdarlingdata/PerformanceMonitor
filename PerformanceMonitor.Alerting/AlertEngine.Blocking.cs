@@ -106,7 +106,7 @@ public sealed partial class AlertEngine
     private async Task SaveClearWaitingAsync(string key, string metric, string waitingMetric)
     {
         var waiting = _eventClearDueSince.ContainsKey((key, metric))
-            || (metric == BlockingWatermarkMetric && _unpagedBlockingEpisode.ContainsKey(key));
+            || _unpagedEpisode.ContainsKey((key, metric));
         if (_savedClearWaiting.GetValueOrDefault((key, waitingMetric)) != waiting)
         {
             _savedClearWaiting[(key, waitingMetric)] = waiting;
@@ -218,7 +218,7 @@ public sealed partial class AlertEngine
         int savedBlockingWatermark = _lastAlertedBlockingCount.TryGetValue(key, out var labc) ? labc : 0; /* :138 */
         /* #13784: events that arrive while a clear waits are a new episode. The run that brought them has read past the old ones. */
         bool blockingNewEpisode = _settings.BlockingEnabled
-            && (_eventClearDueSince.ContainsKey((key, BlockingWatermarkMetric)) || _unpagedBlockingEpisode.ContainsKey(key));
+            && (_eventClearDueSince.ContainsKey((key, BlockingWatermarkMetric)) || _unpagedEpisode.ContainsKey((key, BlockingWatermarkMetric)));
         int blockingWatermark = blockingNewEpisode ? 0 : savedBlockingWatermark;
         bool blockingCooldownElapsed = CooldownElapsed(_lastBlockingAlert, key, now, alertCooldown); /* :139 */
         int blockingThreshold = Threshold(AlertThresholdKey.BlockingCountThreshold, key);
@@ -237,17 +237,14 @@ public sealed partial class AlertEngine
         string? blockingUnread = null;
         if (blockingDecision.Active)
         {
-            /* Only short or paged waits since the clear waited: the watermark stays above 0, so a restart opens the alert again, and the
-               episode goes on counting from 0, so the next new wait pages. */
-            if (blockingNewEpisode && !blockingDecision.Fire
-                && !BlockingPageRule.HasNewWait(newestLongWaitStamp, blockingLongWaitMark, newestCountWaitStamp, blockingCountWaitMark))
+            if (blockingNewEpisode && !blockingDecision.Fire)
             {
                 blockingDecision = blockingDecision with { Watermark = Math.Min(savedBlockingWatermark, effectiveBlockingCount) };
-                _unpagedBlockingEpisode[key] = true;
+                _unpagedEpisode[(key, BlockingWatermarkMetric)] = true;
             }
             else
             {
-                _unpagedBlockingEpisode.TryRemove(key, out _);
+                _unpagedEpisode.TryRemove((key, BlockingWatermarkMetric), out _);
             }
 
             var blockingCountedAt = _utcNow();
@@ -278,7 +275,7 @@ public sealed partial class AlertEngine
             }
 
             ForgetEventAlert(key, BlockingWatermarkMetric);
-            _unpagedBlockingEpisode.TryRemove(key, out _);
+            _unpagedEpisode.TryRemove((key, BlockingWatermarkMetric), out _);
         }
 
         _lastAlertedBlockingCount[key] = blockingDecision.Watermark;                /* :143 */
@@ -352,9 +349,15 @@ public sealed partial class AlertEngine
                sees the count above the watermark and fires again. */
             if (EveryChannelFailed(delivery))
             {
-                var unannouncedWatermark = Math.Min(blockingWatermark, effectiveBlockingCount);
+                var unannouncedWatermark = Math.Min(savedBlockingWatermark, effectiveBlockingCount);
                 _lastAlertedBlockingCount[key] = unannouncedWatermark;
                 await _stateStore.SaveEdgeTriggerWatermarkAsync(key, BlockingWatermarkMetric, unannouncedWatermark);
+                if (blockingNewEpisode)
+                {
+                    _unpagedEpisode[(key, BlockingWatermarkMetric)] = true;
+                    await SaveClearWaitingAsync(key, BlockingWatermarkMetric, BlockingClearWaitingMetric);
+                }
+
                 _pagedBlockingLongWait[key] = blockingLongWaitMark;
                 if (blockingDecision.LongWaitMark != blockingLongWaitMark)
                 {
@@ -757,7 +760,8 @@ public sealed partial class AlertEngine
         /* Edge-trigger the rolling 1-hour count (#1091) — :213-227. */
         int savedDeadlockWatermark = _lastAlertedDeadlockCount.TryGetValue(key, out var ladc) ? ladc : 0; /* :216 */
         /* #13784: events that arrive while a clear waits are a new episode. The run that brought them has read past the old ones. */
-        bool deadlockNewEpisode = _settings.DeadlockEnabled && _eventClearDueSince.ContainsKey((key, DeadlockWatermarkMetric));
+        bool deadlockNewEpisode = _settings.DeadlockEnabled
+            && (_eventClearDueSince.ContainsKey((key, DeadlockWatermarkMetric)) || _unpagedEpisode.ContainsKey((key, DeadlockWatermarkMetric)));
         int deadlockWatermark = deadlockNewEpisode ? 0 : savedDeadlockWatermark;
         if (deadlockNewEpisode && effectiveDeadlockCount >= deadlockThreshold)
         {
@@ -785,6 +789,16 @@ public sealed partial class AlertEngine
         string? deadlockUnread = null;
         if (deadlockDecision.Active)
         {
+            if (deadlockNewEpisode && !deadlockDecision.Fire)
+            {
+                deadlockDecision = deadlockDecision with { Watermark = Math.Min(savedDeadlockWatermark, effectiveDeadlockCount) };
+                _unpagedEpisode[(key, DeadlockWatermarkMetric)] = true;
+            }
+            else
+            {
+                _unpagedEpisode.TryRemove((key, DeadlockWatermarkMetric), out _);
+            }
+
             var deadlocksCountedAt = _utcNow();
             EventAlertStands(key, DeadlockWatermarkMetric, deadlockRows!
                 .Where(r => excludedDatabases.Count == 0 || !AlertContextBuilders.IsDeadlockExcluded(r, excludedDatabases))
@@ -809,6 +823,7 @@ public sealed partial class AlertEngine
             }
 
             ForgetEventAlert(key, DeadlockWatermarkMetric);
+            _unpagedEpisode.TryRemove((key, DeadlockWatermarkMetric), out _);
         }
 
         _lastAlertedDeadlockCount[key] = deadlockDecision.Watermark;                /* :221 */
@@ -889,9 +904,14 @@ public sealed partial class AlertEngine
             {
                 /* #5715: the tier goes back with the watermark, so the retry is still the escalation. */
                 _deadlockEscalation.Restore(key, priorDeadlockTier);
-                var unannouncedWatermark = Math.Min(deadlockWatermark, effectiveDeadlockCount);
+                var unannouncedWatermark = Math.Min(savedDeadlockWatermark, effectiveDeadlockCount);
                 _lastAlertedDeadlockCount[key] = unannouncedWatermark;
                 await _stateStore.SaveEdgeTriggerWatermarkAsync(key, DeadlockWatermarkMetric, unannouncedWatermark);
+                if (deadlockNewEpisode)
+                {
+                    _unpagedEpisode[(key, DeadlockWatermarkMetric)] = true;
+                    await SaveClearWaitingAsync(key, DeadlockWatermarkMetric, DeadlockClearWaitingMetric);
+                }
             }
         }
         else if (!deadlockDecision.Active && wasDeadlockActive)                     /* :262 */

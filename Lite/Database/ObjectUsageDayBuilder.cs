@@ -22,9 +22,16 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>What a pass of <see cref="ObjectUsageDayBuilder"/> did. <paramref name="Built"/> counts the day files, <paramref name="Marked"/> the
-/// markers. <paramref name="MoreDue"/>: due days are left that the next pass can build at once. <paramref name="Failed"/>: an IO error ended
+/// markers, <paramref name="Left"/> the due days that still have neither, without the skipped ones. <paramref name="Failed"/>: an IO error ended
 /// the pass, so the next one waits.</summary>
-internal readonly record struct ObjectUsageDayPass(int Built, int Marked, bool MoreDue, bool Failed);
+internal readonly record struct ObjectUsageDayPass(int Built, int Marked, int Left, bool Failed)
+{
+    /// <summary>Due days are left that the next pass can build.</summary>
+    internal bool MoreDue => Left > 0 && !Failed;
+
+    /// <summary>The next pass can follow at once: days are left, and this pass finished some.</summary>
+    internal bool GoesOn => MoreDue && Built + Marked > 0;
+}
 
 /// <summary>
 /// Finds the closed days of object usage whose sums have no file for the rows they hold now, and writes them (#14293, <see cref="ObjectUsageDayFiles"/>).
@@ -100,7 +107,7 @@ internal sealed class ObjectUsageDayBuilder(DuckDbInitializer duckDb, string arc
         }
         catch (Exception ex) when (IsIoError(ex))
         {
-            pass = pass with { MoreDue = false, Failed = true };
+            pass = pass with { Failed = true };
             logger?.Log(
                 _ioWarned ? LogLevel.Debug : LogLevel.Warning, ex,
                 "Could not write the object usage day files in {Folder}; the days are read from their rows and a later pass tries again",
@@ -123,12 +130,12 @@ internal sealed class ObjectUsageDayBuilder(DuckDbInitializer duckDb, string arc
     {
         var started = time.GetTimestamp();
         var textsChecked = new HashSet<(int ServerId, DateOnly Month)>();
+        pass = pass with { Left = due.Count };
         for (var i = 0; i < due.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (i > 0 && time.GetElapsedTime(started) >= budget)
             {
-                pass = pass with { MoreDue = true };
                 return;
             }
 
@@ -138,13 +145,10 @@ internal sealed class ObjectUsageDayBuilder(DuckDbInitializer duckDb, string arc
                 switch (BuildDay(holds, day))
                 {
                     case DayOutcome.Built:
-                        pass = pass with { Built = pass.Built + 1 };
+                        pass = pass with { Built = pass.Built + 1, Left = pass.Left - 1 };
                         break;
                     case DayOutcome.Marked:
-                        pass = pass with { Marked = pass.Marked + 1 };
-                        break;
-                    default:
-                        pass = pass with { MoreDue = true };
+                        pass = pass with { Marked = pass.Marked + 1, Left = pass.Left - 1 };
                         break;
                 }
             }
@@ -153,7 +157,7 @@ internal sealed class ObjectUsageDayBuilder(DuckDbInitializer duckDb, string arc
                 cancellationToken.ThrowIfCancellationRequested();
                 if (textsChecked.Add((day.ServerId, ObjectUsageDayFiles.MonthOf(day.Day))) && DeleteDamagedTexts(day, cancellationToken))
                 {
-                    pass = pass with { MoreDue = true };
+                    /* The day stays left: the next pass writes its texts again. */
                 }
                 else if (IsIoError(ex))
                 {
@@ -161,6 +165,7 @@ internal sealed class ObjectUsageDayBuilder(DuckDbInitializer duckDb, string arc
                 }
                 else
                 {
+                    pass = pass with { Left = pass.Left - 1 };
                     _skipped.Add((day.ServerId, day.Day, day.Fingerprint));
                     logger?.LogWarning(ex, "Could not build the object usage sums of {Day:yyyy-MM-dd} for server {ServerId}; the day is read from its rows", day.Day, day.ServerId);
                 }
