@@ -208,6 +208,21 @@ public sealed class ThresholdOverrideWebLiveTests
     }
 
     [Fact]
+    public async Task AsTheAdminRole_AStoredNameThatAnotherServerShows_ChangesTheStoredServerOnly()
+    {
+        await WithRoutesAsync("admin", async (owner, send, ct) =>
+        {
+            await ExecAsync(owner, "UPDATE collect.servers SET display_name = 'srv-7' WHERE server_id = 8", ct);
+
+            Assert.Equal(200, (await send("PUT", Json, """{"server_name":"srv-7","key":"cpu.threshold_percent","value":95}""")).Status);
+            Assert.Equal("95", await ScalarAsync(owner, "SELECT value FROM config.config_threshold_overrides WHERE server_id = 7", ct));
+
+            Assert.Equal(200, (await send("PUT", Json, """{"server_name":"srv-7","key":"cpu.threshold_percent","clear":true}""")).Status);
+            Assert.Equal("8:77", await ScalarAsync(owner, "SELECT string_agg(server_id || ':' || value, ',') FROM config.config_threshold_overrides", ct));
+        });
+    }
+
+    [Fact]
     public async Task AsTheAdminRole_ABadKeyOrBoundOrBody_IsRefusedBeforeAnyWrite()
     {
         await WithRoutesAsync("admin", async (owner, send, ct) =>

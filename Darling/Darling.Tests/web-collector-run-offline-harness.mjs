@@ -68,6 +68,8 @@ const CARDS = [
   { server_name: "srv-down", display_name: "srv-down", band: "Offline", connect_down_since: "2026-11-04T10:00:00", last_connect_error: "no route" },
   { server_name: "srv-stored", display_name: "srv-stored", band: "Warning", connect_down_since: "2026-11-04T10:00:00", last_connect_error: "no route" },
   { server_name: "srv-up", display_name: "srv-up", band: "Healthy", connect_down_since: null },
+  { server_name: "srv-other", display_name: "srv-twin", band: "Offline", connect_down_since: "2026-11-04T10:00:00", last_connect_error: "no route" },
+  { server_name: "srv-twin", display_name: "srv-twin", band: "Healthy", connect_down_since: null },
 ];
 globalThis.fetch = async (url) => {
   const u = new URL(String(url), "http://viewer.test");
@@ -93,7 +95,7 @@ try {
   };
   const settle = () => new Promise((r) => setTimeout(r, 50));
   const result = {};
-  for (const server of ["srv-down", "srv-stored", "srv-up"]) {
+  for (const server of ["srv-down", "srv-stored", "srv-up", "srv-other", "srv-twin"]) {
     const bar = run.collectorRunBar(server);
     await settle();
     const button = collect(bar, (n) => n.tag === "button" && n.textContent === "Run all collectors now")[0];
