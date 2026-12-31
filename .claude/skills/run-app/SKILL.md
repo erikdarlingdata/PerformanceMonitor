@@ -11,7 +11,7 @@ No route here needs a real SQL Server or a real store. Each one fills a new stor
 | --- | --- | --- | --- |
 | Web dashboard | `darling-ui-smoke.yml` | 10 to 13 minutes | `darling-ui-smoke`, folder `ui-smoke/out/layout` |
 | Viewer and Lite, the main tabs | `wpf-smoke.yml` with `skip_ui_walk=true` | 14 to 26 minutes | `wpf-smoke` |
-| Viewer and Lite, every tab scrolled to its end | `wpf-smoke.yml` | about 65 minutes | `ui-walk` |
+| Viewer and Lite, every tab scrolled to its end | `wpf-smoke.yml` | about 65 minutes | `ui-walk`, folders `lite`, `viewer-1280x800` and `viewer-max` |
 
 If you need one web page again and again, run it on your machine. For everything else, use CI. To change or test a dialog, read the `desktop-dialogs` skill too.
 

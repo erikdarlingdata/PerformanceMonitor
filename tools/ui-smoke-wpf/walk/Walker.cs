@@ -56,6 +56,8 @@ internal sealed class Walker : IDisposable
     private int _tabCounter;
     // True while the walk visits the main window's own tabs as well as the server's tab: once per size, with the first server (#10490).
     private bool _walkMainTabs = true;
+    // The server list is beside every tab, so its scrolled frames are saved with the first tab of a size only (#14197).
+    private bool _pickerFramed;
     // Folder names for the servers of this run: two names that differ only in punctuation share a slug, so the second gets a suffix (#10490).
     private readonly Dictionary<string, string> _serverDirs = new(StringComparer.Ordinal);
     private readonly HashSet<string> _usedServerDirs = new(StringComparer.OrdinalIgnoreCase);
@@ -116,6 +118,7 @@ internal sealed class Walker : IDisposable
         {
             if (Expired) { Stopped(); return; }
             _size = ApplySize(size);
+            _pickerFramed = false;
             _log.Sizes.Add(_size);
             Console.WriteLine("size " + size.Label + ": window " + _size.Window.Width + "x" + _size.Window.Height + (_size.Note.Length > 0 ? " (" + _size.Note + ")" : ""));
             EnsureSidebar();
@@ -126,6 +129,7 @@ internal sealed class Walker : IDisposable
             {
                 _log.Notes.Add("size " + size.Label + ": no server rows found in the server list, so the walk covers the window as it stands");
                 _server = NoServer;
+                _log.Plan.Start(size.Label, _server);
                 _log.Coverage.Add(new CoverageEntry(_server, size.Label, "not applicable", "walked here"));
                 WalkTabs(true);
                 continue;
@@ -144,6 +148,8 @@ internal sealed class Walker : IDisposable
                     continue;
                 }
 
+                _log.Plan.Start(size.Label, name);
+                _log.Plan.See(name, name);
                 var serverTab = tabWasOpen ? "already open" : WaitForServerTab();
                 // The main window's tabs are the same fleet-level pages whichever server is open, so the first server of a size walks them
                 // and each later server walks only its own tab.
@@ -156,7 +162,7 @@ internal sealed class Walker : IDisposable
 
         // The time can run out inside the last server of the last size: the tab walk and the scroll loop return early and the checks
         // at the top of the loops never see it, so the report would read as complete without this.
-        if (Expired) Stopped();
+        if (Expired && _log.Plan.Missed().Count > 0) Stopped();
     }
 
     private void Stopped()
@@ -320,7 +326,10 @@ internal sealed class Walker : IDisposable
             chosen.AddRange(rows.Where(r => !r.Header).Select(r => r.Name));
         }
 
-        return chosen.Take(_o.MaxServers).ToList();
+        chosen = chosen.Take(_o.MaxServers).ToList();
+        var absent = _o.Servers.Where(_log.MissingServers.Contains).ToList();
+        _log.Plan.SetServers(_size.Label, chosen.Union(absent).ToList());
+        return chosen;
     }
 
     /// <summary>The names of the rows realized now, and for each new name whether it is a group header.</summary>
@@ -537,7 +546,8 @@ internal sealed class Walker : IDisposable
         if (strips.Count == 0)
         {
             _log.Notes.Add(Where() + ": no tab strip in the window, so one frame of the window as it stands");
-            CaptureTab(new List<string> { "window" });
+            _log.Plan.See("window", "window");
+            if (CaptureTab(new List<string> { "window" })) _log.Plan.Reach("window");
             return;
         }
 
@@ -546,7 +556,7 @@ internal sealed class Walker : IDisposable
             .Select(t => SafeName(t))) + "]");
         _log.Notes.Add(Where() + ": top tab strip at the start of the walk " + string.Join(" ", names)
             + (mainTabs ? "" : ", only the server's own tab is walked, the main window's tabs were walked with the first server"));
-        foreach (var strip in strips) VisitStrip(strip, new List<string>());
+        foreach (var strip in strips) VisitStrip(strip, new List<string>(), "");
     }
 
     private static string SafeName(AutomationElement el)
@@ -555,7 +565,7 @@ internal sealed class Walker : IDisposable
         catch (Exception) { return "?"; }
     }
 
-    private void VisitStrip(AutomationElement strip, List<string> path)
+    private void VisitStrip(AutomationElement strip, List<string> path, string pathKey)
     {
         // The item list is read again on every step and the next step takes the first tab not handled yet, by name, so a tab that is
         // added while the walk runs is visited too, wherever in the strip it lands (#10490), and exactly once (#10500: by index,
@@ -566,24 +576,32 @@ internal sealed class Walker : IDisposable
         var handled = new Dictionary<string, int>(StringComparer.Ordinal);
         while (true)
         {
-            if (Expired) return;
             AutomationElement item;
+            string key;
             var i = -1;
             try
             {
                 var items = strip.FindAllChildren(cf => cf.ByControlType(ControlType.TabItem));
                 var keys = items.Select(StripKey).ToList();
+                // Planned before the time check, so a walk that stops here still knows which tabs it leaves.
+                for (var t = 0; t < items.Length; t++)
+                {
+                    var tabName = items[t].Properties.Name.ValueOrDefault ?? "";
+                    if (IsWalked(tabName, path)) _log.Plan.See(PlanKey(pathKey, path, keys[t], tabName), string.Join(" > ", path.Append(tabName.Length > 0 ? tabName : keys[t])));
+                }
+
+                if (Expired) return;
                 i = StripOrder.NextUnvisited(keys, handled);
                 if (i < 0) return;
                 handled[keys[i]] = handled.GetValueOrDefault(keys[i]) + 1;
                 item = items[i];
-                // Lite keeps a tab per opened server in the top strip. Another server's tab belongs to that server's own pass.
-                if (path.Count == 0 && IsOtherServersTab(item.Properties.Name.ValueOrDefault ?? "")) continue;
-                // A later server of a size walks only its own tab: the main window's tabs were walked with the first server.
-                if (path.Count == 0 && !_walkMainTabs && !IsOwnTab(item.Properties.Name.ValueOrDefault ?? "")) continue;
+                var itemName = item.Properties.Name.ValueOrDefault ?? "";
+                if (!IsWalked(itemName, path)) continue;
+                key = PlanKey(pathKey, path, keys[i], itemName);
                 if (!item.Properties.IsEnabled.ValueOrDefault)
                 {
                     _log.Notes.Add(Where() + ": tab '" + item.Properties.Name.ValueOrDefault + "' is disabled, skipped");
+                    _log.Plan.Reach(key);
                     continue;
                 }
 
@@ -602,11 +620,20 @@ internal sealed class Walker : IDisposable
             Thread.Sleep(_o.SettleMs);
             CheckStrayWindows();
 
-            if (Matches(here)) CaptureTab(here);
+            if (!Matches(here) || CaptureTab(here)) _log.Plan.Reach(key);
 
-            foreach (var nested in NestedStrips(item)) VisitStrip(nested, here);
+            foreach (var nested in NestedStrips(item)) VisitStrip(nested, here, key);
         }
     }
+
+    /// <summary>Whether this server's pass walks a tab. In the top strip, another server's tab belongs to that server's own pass, and a
+    /// later server of a size walks only its own tab because the first server walked the main window's tabs.</summary>
+    private bool IsWalked(string tabName, List<string> path) =>
+        path.Count > 0 || (!IsOtherServersTab(tabName) && (_walkMainTabs || IsOwnTab(tabName)));
+
+    /// <summary>The tab's key in the plan. The server's own tab is planned under the server's name before it opens.</summary>
+    private string PlanKey(string pathKey, List<string> path, string stripKey, string tabName) =>
+        WalkPlan.Key(pathKey, path.Count == 0 && IsOwnTab(tabName) ? _server : stripKey);
 
     /// <summary>What names a tab in the walk's own count of visits: its automation id, else its name, else empty. The display name is
     /// not stable, because the Collection Health tab's header changes on a refresh and a tab keyed by its name would be visited again
@@ -666,7 +693,8 @@ internal sealed class Walker : IDisposable
 
     private string Where() => _server + " / " + _size.Label;
 
-    private void CaptureTab(List<string> path)
+    /// <summary>Saves the tab's frames. False when the walk's time ran out before its last scrolled frame.</summary>
+    private bool CaptureTab(List<string> path)
     {
         var dir = Path.Combine(_o.Out, Slug(_size.Label), ServerDir(_server), (++_tabCounter).ToString("00") + "-" + Slug(string.Join("-", path), 80));
         Directory.CreateDirectory(dir);
@@ -679,9 +707,12 @@ internal sealed class Walker : IDisposable
 
         foreach (var (scroller, index) in FindScrollers(nodes).Select((s, i) => (s, i + 1)))
         {
-            if (Expired) return;
-            ScrollFrames(dir, tabPath, scroller, index);
+            if (Expired) return false;
+            if (!ScrollFrames(dir, tabPath, scroller, index)) return false;
         }
+
+        _pickerFramed = true;
+        return true;
     }
 
     /// <summary>Reads the page again while a visible Text on it starts with "Loading", for at most <see cref="LoadingRule.MaxWait"/>
@@ -822,6 +853,7 @@ internal sealed class Walker : IDisposable
         foreach (var n in nodes.Skip(1))
         {
             if (found.Count >= MaxScrollersPerTab || tested >= 400) break;
+            if (_pickerFramed && n.AutomationId == ServerPickerId) continue;
             if (n.Element is null || n.Rect.Width < 100 || n.Rect.Height < 80) continue;
             if (!s_scrollerTypes.Contains(n.ControlType) && !n.ClassName.Contains("Scroll", StringComparison.OrdinalIgnoreCase)) continue;
             tested++;
@@ -843,8 +875,9 @@ internal sealed class Walker : IDisposable
 
     /// <summary>Scrolls one scroller to the bottom in steps of 90% of its viewport, so each frame overlaps the last by about a tenth of
     /// the viewport, and saves a frame at each stop. The overlap in each frame's JSON is worked out from the positions the control
-    /// reports after each step, not from the step asked for. The scroller goes back to the top afterwards.</summary>
-    private void ScrollFrames(string dir, string tabPath, AutomationElement scroller, int index)
+    /// reports after each step, not from the step asked for. The scroller goes back to the top afterwards.
+    /// False when the walk's time ran out before the bottom.</summary>
+    private bool ScrollFrames(string dir, string tabPath, AutomationElement scroller, int index)
     {
         try
         {
@@ -852,7 +885,7 @@ internal sealed class Walker : IDisposable
             var id = scroller.Properties.AutomationId.ValueOrDefault ?? "";
             var label = "scroller " + index + " (" + (id.Length > 0 ? id : scroller.Properties.ClassName.ValueOrDefault) + ")";
             var view = sp.VerticalViewSize.ValueOrDefault / 100.0;
-            if (view <= 0 || view >= 1) return;
+            if (view <= 0 || view >= 1) return true;
 
             // Percent of the scrollable range one step moves: the step is a share of the viewport, and the range is content minus viewport.
             var stepPercent = ScrollStepOfViewport * view / (1 - view) * 100;
@@ -862,7 +895,7 @@ internal sealed class Walker : IDisposable
 
             for (var frameNo = 1; frameNo <= MaxScrollFrames && position < 99.9; frameNo++)
             {
-                if (Expired) break;
+                if (Expired) return false;
                 sp.SetScroll(-1, Math.Min(100, position + stepPercent));
                 Thread.Sleep(_o.SettleMs);
                 var after = sp.VerticalScrollPercent.ValueOrDefault;
@@ -892,6 +925,8 @@ internal sealed class Walker : IDisposable
         {
             _log.Notes.Add(Where() + " / " + tabPath + ": scrolling stopped (" + ex.Message.ReplaceLineEndings(" ") + ")");
         }
+
+        return true;
     }
 
     // ---- unexpected windows --------------------------------------------------------------------------------------------

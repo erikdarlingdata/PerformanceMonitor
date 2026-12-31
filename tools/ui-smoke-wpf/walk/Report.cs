@@ -45,6 +45,9 @@ internal sealed record PickerCount(string Size, int FirstPass, int AfterFullRead
 
 internal sealed class RunLog
 {
+    public RunLog(WalkPlan plan) => Plan = plan;
+
+    public WalkPlan Plan { get; }
     public List<PickerCount> PickerCounts { get; } = new();
 
     public List<CoverageEntry> Coverage { get; } = new();
@@ -59,7 +62,7 @@ internal sealed class RunLog
 
 internal static class Report
 {
-    public static void Write(Options o, RunLog log, DateTime startedUtc, string? fatal)
+    public static void Write(Options o, RunLog log, DateTime startedUtc, string? fatal, IReadOnlyList<string> notReached)
     {
         var sb = new StringBuilder();
         sb.AppendLine("# UI walk report");
@@ -75,6 +78,11 @@ internal static class Report
         sb.AppendLine();
 
         WriteCoverage(sb, o, log);
+
+        sb.AppendLine("## Not reached");
+        sb.AppendLine();
+        foreach (var line in notReached) sb.AppendLine(line);
+        sb.AppendLine();
 
         sb.AppendLine("## Sizes");
         sb.AppendLine();
