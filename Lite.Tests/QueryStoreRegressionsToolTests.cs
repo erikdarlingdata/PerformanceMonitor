@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -175,6 +176,80 @@ public sealed class QueryStoreRegressionsToolTests : IClassFixture<SharedDuckDbF
         Assert.Equal("CRITICAL", rows[12]);
         Assert.Equal("LOW", rows[13]);
         Assert.Equal("CRITICAL", rows[14]);
+    }
+
+    /// <summary>#14177: a query_id that Query Store gave to another statement (another hash and another text) is no regression, for cost or
+    /// for timeouts. It takes no place in the list either: at every limit the other rows are the ones listed without it.</summary>
+    [Fact]
+    public async Task AReusedQueryId_IsNoRegression_AndTakesNoPlaceInTheList()
+    {
+        var baseNow = Truncate(DateTime.UtcNow);
+        var service = new LocalDataService(_duckDb);
+        int[] limits = [1, 3, 4, 8, 50];
+
+        for (var id = 1; id <= 6; id++)
+        {
+            await SeedAsync(baseNow.AddHours(-40), 100, 1_000, 1_000, 3, id);
+            await SeedAsync(baseNow.AddMinutes(-30), 500, 10_000 * id, 10_000 * id, 5, id);
+        }
+
+        for (var id = 31; id <= 34; id++)
+            await SeedAsync(baseNow.AddMinutes(-30), 100 + id, 1_000, 1_000, 5, id, executionType: "Aborted");
+
+        async Task<List<string>> ListsAsync()
+        {
+            var lists = new List<string>();
+            foreach (var limit in limits)
+            {
+                var rows = await service.GetQueryStoreRegressionsAsync(_serverId, hoursBack: 24, maxRows: limit);
+                lists.Add(string.Join("; ", rows.Select(r =>
+                    $"{r.QueryId} {r.RegressionReason} {r.Severity} {r.BaselineDurationMs} {r.RecentDurationMs} {r.BaselineExecCount} {r.RecentExecCount} {r.RecentAbortedCount}{(limit == 50 ? $" of {r.TotalCount}" : "")}")));
+            }
+
+            return lists;
+        }
+
+        var without = await ListsAsync();
+        Assert.Equal(10, without[^1].Split("; ").Length);
+
+        for (var id = 101; id <= 109; id++)
+        {
+            await SeedAsync(baseNow.AddHours(-40), 100, 1_000, 1_000, 3, id, queryHash: "0xA", queryText: $"SELECT old_{id}");
+            await SeedAsync(baseNow.AddMinutes(-30), 500, 900_000, 900_000, 5, id, queryHash: "0xB", queryText: $"SELECT new_{id}");
+        }
+
+        /* The newest baseline row of this one holds no text: an older row of its hash does. */
+        await SeedAsync(baseNow.AddHours(-39), 100, 1_000, 1_000, 4, 101, queryHash: "0xA", queryText: null);
+
+        for (var id = 131; id <= 135; id++)
+        {
+            await SeedAsync(baseNow.AddHours(-40), 1, 1_000, 1_000, 3, id, executionType: "Aborted", queryHash: "0xA", queryText: $"SELECT old_{id}");
+            await SeedAsync(baseNow.AddMinutes(-30), 900, 1_000, 1_000, 5, id, executionType: "Aborted", queryHash: "0xB", queryText: $"SELECT new_{id}");
+        }
+
+        Assert.Equal(without, await ListsAsync());
+    }
+
+    /// <summary>#14177: a living statement can change its hash (its table was made again). The same text (21), a text that was not stored (22)
+    /// or a hash that was not stored (23) is the same statement, so its regression stays listed.</summary>
+    [Fact]
+    public async Task AStatementWhoseHashChanged_IsStillCompared()
+    {
+        var baseNow = Truncate(DateTime.UtcNow);
+        async Task PairAsync(long id, string? baselineHash, string? baselineText)
+        {
+            await SeedAsync(baseNow.AddHours(-40), 100, 1_000, 1_000, 3, id, queryHash: baselineHash, queryText: baselineText);
+            await SeedAsync(baseNow.AddMinutes(-30), 500, 10_000, 10_000, 5, id, queryHash: "0xB", queryText: "SELECT living");
+        }
+
+        await PairAsync(21, "0xA", "SELECT living");
+        await PairAsync(22, "0xA", null);
+        await PairAsync(23, null, "SELECT other");
+
+        var rows = await new LocalDataService(_duckDb).GetQueryStoreRegressionsAsync(_serverId, hoursBack: 24);
+
+        Assert.Equal("21,22,23", string.Join(",", rows.Select(r => r.QueryId).Order()));
+        Assert.All(rows, r => Assert.Equal((1.0, 10.0), (Math.Round(r.BaselineDurationMs, 6), Math.Round(r.RecentDurationMs, 6))));
     }
 
     [Fact]
@@ -529,7 +604,8 @@ VALUES ($1, $2, $3, 'query_store', $4, 'SUCCESS', 5)";
     }
 
     private async Task SeedAsync(
-        DateTime collectionTime, long executions, long avgDurationUs, long avgCpuUs, long intervalId, long queryId = 1, string database = Db, string executionType = "Regular")
+        DateTime collectionTime, long executions, long avgDurationUs, long avgCpuUs, long intervalId, long queryId = 1, string database = Db, string executionType = "Regular", string? queryHash = null,
+        string? queryText = "SELECT * FROM dbo.Widgets")
     {
         using var readLock = _duckDb.AcquireReadLock();
         var connection = await SeedConnectionAsync();
@@ -538,8 +614,8 @@ VALUES ($1, $2, $3, 'query_store', $4, 'SUCCESS', 5)";
 INSERT INTO query_store_stats
     (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
      execution_type_desc, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads,
-     runtime_stats_interval_id, query_text, last_execution_time)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)";
+     runtime_stats_interval_id, query_text, last_execution_time, query_hash)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)";
         cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
         cmd.Parameters.Add(new DuckDBParameter { Value = collectionTime });
         cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
@@ -553,8 +629,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)";
         cmd.Parameters.Add(new DuckDBParameter { Value = avgCpuUs });
         cmd.Parameters.Add(new DuckDBParameter { Value = 100L });
         cmd.Parameters.Add(new DuckDBParameter { Value = intervalId });
-        cmd.Parameters.Add(new DuckDBParameter { Value = "SELECT * FROM dbo.Widgets" });
+        cmd.Parameters.Add(new DuckDBParameter { Value = (object?)queryText ?? DBNull.Value });
         cmd.Parameters.Add(new DuckDBParameter { Value = collectionTime });
+        cmd.Parameters.Add(new DuckDBParameter { Value = (object?)queryHash ?? DBNull.Value });
         await cmd.ExecuteNonQueryAsync();
     }
 }

@@ -204,8 +204,7 @@ public partial class LocalDataService
         foreach (var excluded in excludeValues)
             command.Parameters.Add(new DuckDBParameter { Value = excluded });
 
-        var rows = new List<QueryStoreRegressionRow>();
-        var textKeys = new List<(long? Id, DateTime? Time)>();
+        var pageRows = new List<RegressionPageRow>();
         var hasBaseline = false;
         var hasRecent = false;
 
@@ -225,8 +224,13 @@ public partial class LocalDataService
                     if (reader.IsDBNull(39))
                         continue;
 
-                    textKeys.Add((reader.IsDBNull(14) ? null : reader.GetInt64(14), reader.IsDBNull(16) ? null : reader.GetDateTime(16)));
-                    rows.Add(ReadRegressionRow(reader));
+                    var row = ReadRegressionRow(reader);
+                    pageRows.Add(new RegressionPageRow(
+                        row, reader.GetBoolean(17),
+                        new TextKey(row.DatabaseName, row.QueryId, reader.IsDBNull(42) ? null : reader.GetString(42), reader.GetInt64(14), reader.GetDateTime(16)),
+                        reader.GetBoolean(43)
+                            ? new TextKey(row.DatabaseName, row.QueryId, reader.GetString(46), reader.GetInt64(44), reader.GetDateTime(45))
+                            : null));
                 }
 
                 return 0;
@@ -235,45 +239,86 @@ public partial class LocalDataService
 
         var relation = plan.SourceFor("query_store_stats");
 
-        /* #5381: the text sample, read by key for the returned rows only. */
-        var texts = await ReadQueryStoreTextByRowAsync(
-            connection, serverId,
-            textKeys.Where(k => k.Id.HasValue && k.Time.HasValue).Select(k => (k.Id!.Value, k.Time!.Value)), relation, _duckDb);
-        var sampleTexts = new string?[rows.Count];
-        var needWindowText = new List<(string DatabaseName, long QueryId)>();
-        for (var i = 0; i < rows.Count; i++)
+        /* #14177: a baseline under another hash is another statement's only when its text is another one too. A text that is not stored
+           proves nothing, so that row is compared as any other. */
+        var toJudge = pageRows.Where(p => p.OtherHashBaseline is not null).ToList();
+        var texts = await ReadTextsAsync(toJudge.SelectMany(p => new[] { p.Recent, p.OtherHashBaseline! }), baselineStartTime);
+        var reused = toJudge
+            .Where(p => texts.TryGetValue(p.Recent, out var recent) && texts.TryGetValue(p.OtherHashBaseline!, out var baseline)
+                && !string.Equals(recent, baseline, StringComparison.Ordinal))
+            .ToHashSet();
+        var listed = CutToLimit(pageRows.Where(p => !reused.Contains(p)).ToList(), maxRows);
+
+        /* #5381: the text sample, read by key for the listed rows only, from the latest kept row of each query. */
+        var samples = await ReadTextsAsync(listed.Select(p => p.Recent), startTime);
+        foreach (var page in listed)
         {
-            if (textKeys[i].Id.HasValue && textKeys[i].Time.HasValue)
+            page.Row.QueryTextSample = samples.GetValueOrDefault(page.Recent, "");
+            page.Row.TotalCount -= reused.Count;
+        }
+
+        return (listed.ConvertAll(p => p.Row), hasBaseline, hasRecent);
+
+        /* The text of each named row. A row that holds none takes the text its query has under the same hash after windowStart
+           (#11659: one read for all such rows). A key with no text is absent. */
+        async Task<Dictionary<TextKey, string>> ReadTextsAsync(IEnumerable<TextKey> wanted, DateTime windowStart)
+        {
+            var keys = wanted.Distinct().ToList();
+            var found = new Dictionary<TextKey, string>();
+            if (keys.Count == 0)
+                return found;
+
+            var byRow = await ReadQueryStoreTextByRowAsync(connection, serverId, keys.Select(k => (k.CollectionId, k.CollectionTime)), relation, _duckDb);
+            var without = new List<TextKey>();
+            foreach (var key in keys)
             {
-                texts.TryGetValue((textKeys[i].Id!.Value, textKeys[i].Time!.Value), out var text);
-                sampleTexts[i] = text;
-                if (text is null)
-                    needWindowText.Add((rows[i].DatabaseName, rows[i].QueryId));
+                if (byRow.TryGetValue((key.CollectionId, key.CollectionTime), out var text) && text is not null)
+                    found[key] = text;
+                else
+                    without.Add(key);
             }
-        }
 
-        /* The latest row carried no text: the old MAX skipped NULLs, so take any text the query has in the window. #11659: one read for
-           all such rows, not one per row. */
-        Dictionary<(string DatabaseName, long QueryId), string> windowTexts = needWindowText.Count == 0
-            ? new()
-            : await ReadQueryStoreWindowTextsAsync(connection, serverId, needWindowText, startTime, endTime);
-        for (var i = 0; i < rows.Count; i++)
-        {
-            var text = sampleTexts[i];
-            if (text is null && textKeys[i].Id.HasValue && textKeys[i].Time.HasValue)
-                windowTexts.TryGetValue((rows[i].DatabaseName, rows[i].QueryId), out text);
+            if (without.Count > 0)
+            {
+                var byHash = await ReadQueryStoreWindowTextsAsync(
+                    connection, serverId, without.Select(k => (k.DatabaseName, k.QueryId, k.QueryHash)), windowStart, endTime);
+                foreach (var key in without)
+                {
+                    if (byHash.TryGetValue((key.DatabaseName, key.QueryId, key.QueryHash), out var text))
+                        found[key] = text;
+                }
+            }
 
-            rows[i].QueryTextSample = text ?? "";
+            return found;
         }
+        }
+    }
 
-        return (rows, hasBaseline, hasRecent);
-        }
+    /// <summary>The <c>query_store_stats</c> row a text is read from, and the query and hash it belongs to.</summary>
+    private sealed record TextKey(string DatabaseName, long QueryId, string? QueryHash, long CollectionId, DateTime CollectionTime);
+
+    /// <summary>One row of the statement's page. <c>OtherHashBaseline</c> is the newest baseline row when its hash is not the recent one's.</summary>
+    private sealed record RegressionPageRow(QueryStoreRegressionRow Row, bool IsCost, TextKey Recent, TextKey? OtherHashBaseline);
+
+    /// <summary>
+    /// The list of at most <paramref name="maxRows"/> rows, in the page's order: rows listed only for timeouts or errors take their share of the
+    /// limit, or more when the cost rows leave places free, and the cost rows take the rest.
+    /// </summary>
+    private static List<RegressionPageRow> CutToLimit(List<RegressionPageRow> page, int maxRows)
+    {
+        var costs = page.Count(p => p.IsCost);
+        var failures = page.Count - costs;
+        var failureSlots = Math.Max(Math.Min(failures, maxRows / QueryStoreRegressionRules.FailureShareDivisor), Math.Min(failures, maxRows - costs));
+        return page.Where(p => p.IsCost).Take(maxRows - failureSlots)
+            .Concat(page.Where(p => !p.IsCost).Take(failureSlots))
+            .ToList();
     }
 
     /// <summary>
     /// #9362: the regressions statement. The page is a CTE so the one statement also answers the coverage facts (<c>has_baseline</c>,
     /// <c>has_recent</c>), and each page row carries <c>page_ord</c> to tell it from the all-NULL row an empty page leaves.
-    /// <c>internal</c> for tests.
+    /// The page is the list of at most the limit's rows, plus the rows that must be judged by their text first (<c>hash_differs</c>, #14177) and
+    /// the rows that follow when those leave: <see cref="CutToLimit"/> makes the list. <c>internal</c> for tests.
     /// </summary>
     internal static string RegressionsSql(
         string dbClause, int baselineParamIndex, string excludeClause, string baseHours, string recentHours, string baseEmpty, string limit)
@@ -292,6 +337,7 @@ WITH latest AS (
         collection_time,
         database_name,
         query_id,
+        query_hash,
         plan_id,
         execution_type_desc,
         execution_count,
@@ -310,8 +356,11 @@ WITH latest AS (
 ),
 deduped_baseline AS (
     SELECT
+        collection_id,
+        collection_time,
         database_name,
         query_id,
+        query_hash,
         plan_id,
         execution_type_desc,
         execution_count,
@@ -329,6 +378,7 @@ deduped_recent AS (
         collection_time,
         database_name,
         query_id,
+        query_hash,
         plan_id,
         execution_type_desc,
         execution_count,
@@ -344,6 +394,8 @@ baseline_performance AS (
     SELECT
         database_name,
         query_id,
+        /* The newest kept row: its hash, and the key its text is read by. Both columns of the order are NOT NULL. */
+        arg_max({'collection_id': collection_id, 'collection_time': collection_time, 'query_hash': query_hash}, (collection_time, collection_id)) AS newest,
         SUM(CAST(avg_duration_us AS DOUBLE PRECISION) * execution_count) FILTER (WHERE execution_type_desc = 'Regular')
             / NULLIF(SUM(execution_count) FILTER (WHERE execution_type_desc = 'Regular'), 0) / 1000.0 AS avg_duration_ms,
         SUM(CAST(avg_cpu_time_us AS DOUBLE PRECISION) * execution_count) FILTER (WHERE execution_type_desc = 'Regular')
@@ -364,6 +416,8 @@ recent_performance AS (
     SELECT
         database_name,
         query_id,
+        /* The newest kept row: its hash, and the key its text is read by. Both columns of the order are NOT NULL. */
+        arg_max({'collection_id': collection_id, 'collection_time': collection_time, 'query_hash': query_hash}, (collection_time, collection_id)) AS newest,
         SUM(CAST(avg_duration_us AS DOUBLE PRECISION) * execution_count) FILTER (WHERE execution_type_desc = 'Regular')
             / NULLIF(SUM(execution_count) FILTER (WHERE execution_type_desc = 'Regular'), 0) / 1000.0 AS avg_duration_ms,
         SUM(CAST(avg_cpu_time_us AS DOUBLE PRECISION) * execution_count) FILTER (WHERE execution_type_desc = 'Regular')
@@ -380,28 +434,6 @@ recent_performance AS (
     FROM deduped_recent
     WHERE rn = 1
     GROUP BY database_name, query_id
-),
-/* #5381: query_text is not carried through the windows above. The sample used to be MAX(query_text) over the
-   query's kept recent rows; it is read afterwards, by key, for the rows this statement returns, from the latest kept
-   row of each query: a query_id has one text for life in Query Store, so that is the same text. */
-recent_winner AS (
-    /* #9362: the newest kept row of each query in one aggregate instead of a ROW_NUMBER window. The struct key orders by
-       collection_time then collection_id, the order the window had (both descending), and both columns are NOT NULL. */
-    SELECT
-        database_name,
-        query_id,
-        newest.collection_id AS collection_id,
-        newest.collection_time AS collection_time
-    FROM
-    (
-        SELECT
-            database_name,
-            query_id,
-            arg_max({'collection_id': collection_id, 'collection_time': collection_time}, (collection_time, collection_id)) AS newest
-        FROM deduped_recent
-        WHERE rn = 1
-        GROUP BY database_name, query_id
-    ) x
 ),
 /* #6268: a query is a candidate when it has recent Regular runs, or recent Aborted or Exception runs reaching the minimum. */
 candidates AS (
@@ -435,7 +467,11 @@ joined AS (
         b.exception_cpu_us AS base_exception_cpu_us,
         r.exception_cpu_us AS recent_exception_cpu_us,
         b.exception_dur_us AS base_exception_dur_us,
-        r.exception_dur_us AS recent_exception_dur_us
+        r.exception_dur_us AS recent_exception_dur_us,
+        b.newest AS base_newest,
+        r.newest AS recent_newest,
+        /* #14177: maybe another statement under a reused query_id. The hash alone does not tell, the read compares the texts. */
+        COALESCE(b.newest.query_hash <> r.newest.query_hash, FALSE) AS hash_differs
     FROM candidates AS k
     JOIN recent_performance AS r ON r.database_name = k.database_name AND r.query_id = k.query_id
     LEFT JOIN baseline_performance AS b ON b.database_name = k.database_name AND b.query_id = k.query_id
@@ -486,23 +522,34 @@ qualified AS (
 ranked AS (
     SELECT
         q.*,
-        ROW_NUMBER() OVER
+        /* The place among the rows with no hash difference, which are certain to stay. */
+        COUNT(*) FILTER (WHERE NOT q.hash_differs) OVER
         (
             PARTITION BY q.is_cost
             ORDER BY CASE WHEN q.is_cost THEN COALESCE(q.additional_duration_ms, 0) ELSE CAST(q.recent_aborted_execs + q.recent_exception_execs AS DOUBLE PRECISION) END DESC,
                      q.database_name, q.query_id
-        ) AS class_rn,
-        COUNT(*) FILTER (WHERE q.is_cost) OVER () AS cost_total,
-        COUNT(*) FILTER (WHERE NOT q.is_cost) OVER () AS failure_total,
+            ROWS UNBOUNDED PRECEDING
+        ) AS certain_rn,
         COUNT(*) OVER () AS total_count
     FROM qualified AS q
 ),
 slots AS (
-    /* Failure-only rows: their share of the cap, or more when the cost rows leave slots free. Cost rows take the rest. */
+    /* Failure-only rows: their share of the cap, or more when the cost rows leave slots free. Cost rows take the rest. The rows
+       whose hash differs may still leave the list, so each class gets the most places it can have once they are judged. */
     SELECT
-        GREATEST(LEAST(MAX(failure_total), " + limit + @" // " + QueryStoreRegressionRules.FailureShareDivisor + @"),
-                 LEAST(MAX(failure_total), " + limit + @" - MAX(cost_total))) AS failure_slots
-    FROM ranked
+        " + limit + @" - GREATEST(LEAST(certain_failures, " + limit + @" // " + QueryStoreRegressionRules.FailureShareDivisor + @"),
+                 LEAST(certain_failures, " + limit + @" - cost_total)) AS cost_slots,
+        GREATEST(LEAST(failure_total, " + limit + @" // " + QueryStoreRegressionRules.FailureShareDivisor + @"),
+                 LEAST(failure_total, " + limit + @" - certain_costs)) AS failure_slots
+    FROM
+    (
+        SELECT
+            COUNT(*) FILTER (WHERE is_cost) AS cost_total,
+            COUNT(*) FILTER (WHERE NOT is_cost) AS failure_total,
+            COUNT(*) FILTER (WHERE is_cost AND NOT hash_differs) AS certain_costs,
+            COUNT(*) FILTER (WHERE NOT is_cost AND NOT hash_differs) AS certain_failures
+        FROM ranked
+    ) t
 ),
 page AS (
 SELECT
@@ -525,9 +572,9 @@ SELECT
         WHEN 2 THEN 'MEDIUM'
         ELSE 'LOW'
     END AS severity,
-    w.collection_id AS text_collection_id,
+    r.recent_newest.collection_id AS text_collection_id,
     r.last_execution_time,
-    w.collection_time AS text_collection_time,
+    r.recent_newest.collection_time AS text_collection_time,
     r.is_cost,
     r.is_timeouts,
     r.is_errors,
@@ -559,20 +606,19 @@ SELECT
                  r.recent_aborted_execs + r.recent_exception_execs DESC,
                  r.database_name,
                  r.query_id
-    ) AS page_ord
+    ) AS page_ord,
+    r.recent_newest.query_hash AS text_query_hash,
+    r.hash_differs,
+    r.base_newest
 FROM ranked AS r
 CROSS JOIN slots AS s
-LEFT JOIN recent_winner AS w
-  ON  w.database_name = r.database_name
-  AND w.query_id = r.query_id
-WHERE (r.is_cost AND r.class_rn <= " + limit + @" - s.failure_slots)
-OR    (NOT r.is_cost AND r.class_rn <= s.failure_slots)
+/* A row whose hash differs is returned only ahead of a certain row that has a place, so it can be judged and replaced. */
+WHERE r.certain_rn + CASE WHEN r.hash_differs THEN 1 ELSE 0 END <= CASE WHEN r.is_cost THEN s.cost_slots ELSE s.failure_slots END
 ORDER BY r.is_cost DESC,
          CASE WHEN r.is_cost THEN COALESCE(r.additional_duration_ms, 0) END DESC,
          r.recent_aborted_execs + r.recent_exception_execs DESC,
          r.database_name,
          r.query_id
-LIMIT " + limit + @"
 ),
 /* #9362: the coverage facts the empty answer needs, folded from the same `latest` (same span, partition, order, server and
    database clause as GetQueryStoreRegressionCoverageAsync, bound before the dropped-database exclusion as the probe is), so
@@ -584,7 +630,15 @@ coverage AS (
     FROM latest
     WHERE rn = 1
 )
-SELECT p.*, c.has_baseline, c.has_recent
+SELECT
+    p.* EXCLUDE (text_query_hash, hash_differs, base_newest),
+    c.has_baseline,
+    c.has_recent,
+    p.text_query_hash,
+    p.hash_differs,
+    p.base_newest.collection_id AS base_text_collection_id,
+    p.base_newest.collection_time AS base_text_collection_time,
+    p.base_newest.query_hash AS base_text_query_hash
 FROM coverage AS c
 LEFT JOIN page AS p ON TRUE
 ORDER BY p.page_ord";
