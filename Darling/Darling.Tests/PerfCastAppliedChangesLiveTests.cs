@@ -615,6 +615,27 @@ public sealed class PerfCastAppliedChangesLiveTests(SharedScratchStore shared) :
     private static List<string> SuggestedKeys(JsonElement root) =>
         root.GetProperty("applied_suggestions").EnumerateArray().Select(e => e.GetProperty("change_key").GetString()!).ToList();
 
+    /// <summary>#14238: a force older than the first compile of the stored statement has no known hash, so it is counted and not offered.</summary>
+    [Fact]
+    public async Task AForceOfAnEarlierStatement_IsCountedWithoutAHash_NotOfferedUnderTheNewOne()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            var watchId = await BaseWatchAsync(connection, postgres, ct);
+            foreach (var (queryId, compiled) in new[] { (511L, Now.AddHours(-1)), (512L, Now.AddHours(-3)) })
+            {
+                await ForceAsync(connection, watchId, "pf:" + queryId.ToString(CultureInfo.InvariantCulture), Now.AddHours(-2), queryId, ChangeWatchPlanForcing.Manual, ct);
+                await TextAsync(connection, queryId, "0xB" + queryId.ToString(CultureInfo.InvariantCulture), ct);
+                await ExecAsync(connection, ct, "UPDATE collect.query_store_text SET first_compiled = $2 WHERE server_id = $1 AND query_id = $3",
+                    Changed, DateTime.SpecifyKind(compiled, DateTimeKind.Unspecified), queryId);
+            }
+
+            var root = await WatchesAsync(postgres, ct);
+            Assert.Equal(["pf:512"], SuggestedKeys(root));
+            Assert.Equal(1, root.GetProperty("applied_suggestions_without_hash").GetInt32());
+        });
+    }
+
     [Fact]
     public async Task AManualPlanForceInTheLastSevenDays_IsOfferedWithRecordArgs_AndRecordingThemHidesIt()
     {

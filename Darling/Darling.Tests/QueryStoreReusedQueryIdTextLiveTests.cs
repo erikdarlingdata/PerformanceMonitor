@@ -8,6 +8,7 @@
 
 using System;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -183,6 +184,34 @@ VALUES (1, $1 + interval '6 minutes', {ServerId}, 'srv', '{Db}', $2, $3, 'Regula
         await using var viewer = new ViewerDataService(connectionString);
         Assert.Equal(new StoredActualPlanQuery("SELECT reused", null), await viewer.ResolveQueryStoreActualPlanQueryAsync(ServerId, Db, 7, ct));
         Assert.Null(await viewer.ResolveQueryStoreActualPlanQueryAsync(ServerId, Db, 9, ct));
+    });
+
+    /// <summary>#14238: a RECOMPILE hint in the text that took the query id says nothing about the plans of the earlier statement.</summary>
+    [Fact]
+    public Task ThePlanForcePrecheck_TestsOnlyTheTextOfThePlansOwnStatement() => RunAsync(async (connection, connectionString, ct) =>
+    {
+        await AddServerAsync(connection, ct);
+        await AddRowAsync(connection, 7, 71, "0xOLD", Compiled.AddHours(-1), ct);
+        await AddRowAsync(connection, 7, 72, "0xNEW", Compiled.AddHours(1), ct);
+        await AddRowAsync(connection, 8, 81, "0xA", Compiled.AddHours(-1), ct);
+        await QueryStoreTextWriter.WriteAsync(
+            connection, ServerId, Db,
+            [new FetchedQueryText(7, "SELECT 1 OPTION (RECOMPILE)", "0xNEW", Compiled), new FetchedQueryText(8, "SELECT 2 OPTION (RECOMPILE)", "0xA", Compiled.AddDays(-7))],
+            Landed, TimeoutSeconds, cancellationToken: ct);
+        await using var postgres = NpgsqlDataSource.Create(
+            new NpgsqlConnectionStringBuilder(connectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString);
+
+        async Task<(bool Warned, bool Unknown)> RecompileAsync(long queryId, long planId)
+        {
+            using var answer = JsonDocument.Parse(await DarlingMcpPlanForcePrecheckTools.GetPlanForcePrecheck(
+                postgres, Db, queryId, planId, "srv", as_of: "2026-01-14T06:00:00Z", cancellationToken: ct));
+            bool Has(string list, string key) => answer.RootElement.GetProperty(list).EnumerateArray().Any(e => e.GetProperty(key).GetString() == "recompile_hint");
+            return (Has("warnings", "code"), Has("unknown", "check"));
+        }
+
+        Assert.Equal((false, true), await RecompileAsync(7, 71));
+        Assert.Equal((true, false), await RecompileAsync(7, 72));
+        Assert.Equal((true, false), await RecompileAsync(8, 81));
     });
 
     [Fact]

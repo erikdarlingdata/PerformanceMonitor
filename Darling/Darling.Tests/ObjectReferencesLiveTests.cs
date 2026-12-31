@@ -200,6 +200,37 @@ public sealed class ObjectReferencesLiveTests
         Assert.Equal([("vOrders", 42L)], read.References.Select(r => (r.ObjectName, r.Executions)));
     }
 
+    /// <summary>#14238: the runs of an earlier statement do not count for the objects of the text that took its query id.</summary>
+    [Fact]
+    public async Task RunsOfAnEarlierStatement_DoNotCountForTheObjectsOfTheTextThatTookItsId()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var now = new DateTime(2026, 11, 14, 12, 0, 0);
+        var day = new DateOnly(2026, 11, 10);
+        var ran = now.AddDays(-4);
+        await PlantStatementAsync(connection, day, Db, 1, 40, "SELECT a FROM dbo.vReused", ran, ct);
+        await PlantStatementAsync(connection, day, Db, 2, 7, "SELECT a FROM dbo.vLiving", ran, ct);
+        await ExecuteAsync(connection, "UPDATE collect.query_store_top_daily SET query_hash = '0x01'", ct);
+        /* Query 2 also ran before its first compile. Its newest run of the day decides, so all its runs count. */
+        await PlantStatementAsync(connection, day, Db, 2, 5, null, ran.AddHours(-3), ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE collect.query_store_text SET first_compiled = CASE query_id WHEN 1 THEN $1::timestamp + interval '1 hour' ELSE $1::timestamp - interval '1 hour' END",
+            DarlingMcpTestData.Naive(ran));
+        await PlantBuiltAsync(connection, day, now.AddDays(-3), ct);
+        Assert.Equal(1, (await ObjectReferencesDaily.RunTickAsync(dataSource, now, NullLogger.Instance, ct)).Built);
+
+        var read = await DarlingObjectUsageReader.ReadReferencesAsync(dataSource, ServerId, Db, now.AddDays(-90), ct);
+        Assert.Equal([("vLiving", 12L)], read.References.Select(r => (r.ObjectName, r.Executions)));
+    }
+
     // ── The reads and the tool ──────────────────────────────────────────────────────────────
 
     [Fact]

@@ -254,6 +254,30 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         });
     }
 
+    /// <summary>#14238: a regression that last ran before an internal statement took its query id stays a target.</summary>
+    [Fact]
+    public async Task ARegressionWhoseIdLaterWentToAnInternalStatement_StaysATarget()
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            foreach (var (queryId, compiled) in new[] { (531L, AlertAt.AddMinutes(2)), (532L, AlertAt.AddDays(-1)) })
+            {
+                await PlantQueryStoreAsync(setup.Connection, ct, queryId, queryId * 10, 1, cpuUs: 1_000, lastExec: AlertAt.AddMinutes(-4));
+                await PlantQueryStoreAsync(setup.Connection, ct, queryId, queryId * 10 + 1, 2, cpuUs: 10_000, lastExec: AlertAt.AddMinutes(-1));
+                await DarlingMcpTestData.ExecAsync(setup.Connection, ct,
+                    "INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, last_seen, first_compiled) VALUES ($1, $2, $3, $4, $5, $6)",
+                    ServerId, Db, queryId,
+                    "(@csn bigint,@batch_size int)delete top(@batch_size) from sys.[change_tracking_1228027148] where sys_change_xdes_id < @csn",
+                    DarlingMcpTestData.Naive(AlertAt), DarlingMcpTestData.Naive(compiled));
+            }
+
+            var requestId = await OpenQueryPerformanceAndCaptureAsync(setup, ct);
+
+            var target = Assert.Single(Rows(await setup.Requests.ReadEvidenceAsync(requestId, ct), "regression_targets"));
+            Assert.Equal(531, target["query_id"]!.GetValue<long>());
+        });
+    }
+
     /// <summary>
     /// #7730: a statement the monitor sent before #7463 carries no marker. With the key backfill not yet run (V248 reopens it), the
     /// marker-only text test lets it through, so it is still a regression target (not vacuous); once the backfill has stamped the key

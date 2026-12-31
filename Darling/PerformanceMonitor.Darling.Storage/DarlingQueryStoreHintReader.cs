@@ -173,20 +173,20 @@ absent AS (
 
     /// <summary>
     /// Step 1 of the text lookup: each listed query's text from the newest part of the window. $1 server, $2 probe lower bound
-    /// (exclusive), $3 end (inclusive), then parallel arrays (database, query_id). The text dimension first, then the newest inline
-    /// text, as the grid resolves it, cut to <see cref="QueryTextChars"/> + 1 so the caller can tell a cut. No text returns null.
+    /// (exclusive), $3 end (inclusive), then parallel arrays (database, query_id, newest capture shown). The text dimension first
+    /// (<see cref="QueryStoreTextStore.TextFor"/> at the capture), then the newest inline text, as the grid resolves it, cut to <see cref="QueryTextChars"/> + 1 so the caller can tell a cut. No text returns null.
     /// <para>#11774: the inline fallback probes only the last <see cref="QueryTextProbeWindow"/>, since a query with no text would
     /// walk every chunk, each compressed one decompressing before it can reject a row. <see cref="QueryTextOlderSql"/> reads the
     /// older part for the queries this finds nothing for.</para>
     /// </summary>
-    public const string QueryTextProbeSql = @"
+    public static readonly string QueryTextProbeSql = $@"
 SELECT k.database_name, k.query_id, LEFT(COALESCE(
-    (SELECT x.query_sql_text FROM query_store_text AS x WHERE x.server_id = $1 AND x.database_name = k.database_name AND x.query_id = k.query_id),
+    (SELECT {QueryStoreTextStore.TextFor("x", "k.captured")} FROM query_store_text AS x WHERE x.server_id = $1 AND x.database_name = k.database_name AND x.query_id = k.query_id),
     (SELECT s.query_text FROM query_store_stats AS s
       WHERE s.server_id = $1 AND s.database_name = k.database_name AND s.query_id = k.query_id
       AND s.collection_time > $2 AND s.collection_time <= $3 AND s.query_text IS NOT NULL
       ORDER BY s.collection_time DESC, s.collection_id DESC LIMIT 1)), 1001)
-FROM unnest($4::text[], $5::bigint[]) AS k(database_name, query_id)";
+FROM unnest($4::text[], $5::bigint[], $6::timestamp[]) AS k(database_name, query_id, captured)";
 
     /// <summary>
     /// Step 2 of the text lookup: the newest inline text from the older part of the window, for queries step 1 found nothing for.
@@ -319,7 +319,7 @@ ORDER BY s.database_name, s.query_id, s.collection_time DESC, s.collection_id DE
         if (listed.Count == 0)
             return listed;
 
-        var keys = listed.Select(h => (h.DatabaseName, h.QueryId)).Distinct().ToList();
+        var keys = listed.GroupBy(h => (h.DatabaseName, h.QueryId)).Select(g => (g.Key.DatabaseName, g.Key.QueryId, g.Max(h => h.LastSeen))).ToList();
         var text = await ReadQueryTextsAsync(postgres, serverId, keys, start, end, commandTimeoutSeconds, cancellationToken);
 
         return listed
@@ -334,12 +334,12 @@ ORDER BY s.database_name, s.query_id, s.collection_time DESC, s.collection_id DE
     }
 
     /// <summary>
-    /// The text of each key (database, query_id) in the window, null for a key with none. #11774: step 1 probes the newest
+    /// The text of each key (database, query_id, its newest capture shown) in the window, null for a key with none. #11774: step 1 probes the newest
     /// <see cref="QueryTextProbeWindow"/> per query. Only when it left a key without text, and the window reaches further back, does
     /// step 2 read the rest of the window once for those keys.
     /// </summary>
     public static async Task<Dictionary<(string Database, long QueryId), string?>> ReadQueryTextsAsync(
-        NpgsqlDataSource postgres, int serverId, IReadOnlyList<(string Database, long QueryId)> keys, DateTime start, DateTime end,
+        NpgsqlDataSource postgres, int serverId, IReadOnlyList<(string Database, long QueryId, DateTime Captured)> keys, DateTime start, DateTime end,
         int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds,
         CancellationToken cancellationToken = default)
     {
@@ -350,7 +350,7 @@ ORDER BY s.database_name, s.query_id, s.collection_time DESC, s.collection_id DE
         var bound = to - QueryTextProbeWindow > from ? to - QueryTextProbeWindow : from;
 
         var text = new Dictionary<(string, long), string?>();
-        async Task RunAsync(string sql, DateTime lower, DateTime upper, IReadOnlyList<(string Database, long QueryId)> asked)
+        async Task RunAsync(string sql, DateTime lower, DateTime upper, IReadOnlyList<(string Database, long QueryId, DateTime Captured)> asked, bool withCaptured)
         {
             await using var command = postgres.CreateCommand(sql);
             command.CommandTimeout = commandTimeoutSeconds;
@@ -359,17 +359,19 @@ ORDER BY s.database_name, s.query_id, s.collection_time DESC, s.collection_id DE
             command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, upper);
             command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, asked.Select(k => k.Database).ToArray());
             command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Bigint, asked.Select(k => k.QueryId).ToArray());
+            if (withCaptured)
+                command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Timestamp, asked.Select(k => DateTime.SpecifyKind(k.Captured, DateTimeKind.Unspecified)).ToArray());
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
                 text[(reader.GetString(0), reader.GetInt64(1))] = reader.IsDBNull(2) ? null : reader.GetString(2);
         }
 
-        await RunAsync(QueryTextProbeSql, bound, to, keys);
+        await RunAsync(QueryTextProbeSql, bound, to, keys, withCaptured: true);
         if (bound <= from)
             return text;
-        var missing = keys.Where(k => text.GetValueOrDefault(k) is null).Distinct().ToList();
+        var missing = keys.Where(k => text.GetValueOrDefault((k.Database, k.QueryId)) is null).ToList();
         if (missing.Count > 0)
-            await RunAsync(QueryTextOlderSql, from, bound, missing);
+            await RunAsync(QueryTextOlderSql, from, bound, missing, withCaptured: false);
         return text;
     }
 }

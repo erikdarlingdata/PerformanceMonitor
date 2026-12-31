@@ -94,15 +94,16 @@ public static partial class DarlingHeadroomReader
     /// (database, query_id) and reach a hash through <c>collect.query_store_text</c> (same CONVERT form as query_stats).
     /// spills read <c>collect.query_stats</c>. One row per source, database and query id (spills per database), newest
     /// first. A plan correction row without a recommendation name is a database state row and links nothing, as does a row
-    /// without a database.
+    /// without a database, or one captured before the stored statement was first compiled.
     /// </summary>
-    internal const string CeilingsLinksSql = @"
+    internal static readonly string CeilingsLinksSql = $@"
 SELECT t.query_hash, 'forced_plan' AS source, f.database_name, f.query_id, max(f.collection_time) AS seen
 FROM collect.query_store_forced_plans AS f
 JOIN collect.query_store_text AS t
   ON  t.server_id = f.server_id
   AND t.database_name = f.database_name
   AND t.query_id = f.query_id
+  AND {QueryStoreTextStore.OfThisStatement("t", "f.collection_time")}
 WHERE f.server_id = $1
 AND   f.collection_time >= $3
 AND   f.collection_time < $4
@@ -115,6 +116,7 @@ JOIN collect.query_store_text AS t
   ON  t.server_id = p.server_id
   AND t.database_name = p.database_name
   AND t.query_id = p.query_id
+  AND {QueryStoreTextStore.OfThisStatement("t", "p.collection_time")}
 WHERE p.server_id = $1
 AND   p.collection_time >= $3
 AND   p.collection_time < $4

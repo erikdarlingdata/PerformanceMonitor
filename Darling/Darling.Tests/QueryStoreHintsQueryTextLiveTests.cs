@@ -104,7 +104,7 @@ FROM unnest($4::text[], $5::bigint[]) AS k(database_name, query_id)";
     {
         var connectionString = new NpgsqlConnectionStringBuilder(ScratchConnectionString.Value) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
         await using var dataSource = NpgsqlDataSource.Create(connectionString);
-        var read = await DarlingQueryStoreHintReader.ReadQueryTextsAsync(dataSource, ServerId, keys, end.AddHours(-hours), end, 120, ct);
+        var read = await DarlingQueryStoreHintReader.ReadQueryTextsAsync(dataSource, ServerId, keys.Select(k => (k.Db, k.Query, end)).ToList(), end.AddHours(-hours), end, 120, ct);
         return keys.Select(k => k.Db + "|" + k.Query.ToString(CultureInfo.InvariantCulture) + "|" + (read.GetValueOrDefault(k) ?? "<null>"))
             .OrderBy(r => r, StringComparer.Ordinal).ToList();
     }
@@ -192,6 +192,36 @@ FROM unnest($4::text[], $5::bigint[]) AS k(database_name, query_id)";
             Assert.Contains("A|8|newest row has no text, so this one", shipped);
             Assert.Contains("A|9|dimension wins over the older side", shipped);
             Assert.Contains("A|10|<null>", shipped);
+        });
+    }
+
+    /// <summary>#14238: a hint last captured before the stored statement was first compiled shows neither that text nor an inline one.</summary>
+    [Fact]
+    public async Task AHintOfAnEarlierStatement_DoesNotShowTheTextOfTheStatementThatTookItsId()
+    {
+        await RunStoreAsync(async (connection, end, ct) =>
+        {
+            foreach (var (query, compiledMinutesBeforeEnd) in new[] { (1L, 60), (2L, 600) })
+            {
+                await DimAsync(connection, end, "A", query, "SELECT stored", ct);
+                await StatsAsync(connection, end, "A", query, "SELECT inline", 5, query, ct);
+                await ExecAsync(connection, string.Create(CultureInfo.InvariantCulture,
+                    $"UPDATE collect.query_store_text SET first_compiled = timestamp '{Ts(end.AddMinutes(-compiledMinutesBeforeEnd))}' WHERE query_id = {query}"), ct);
+            }
+
+            /* Both queries' hints were captured two hours before the end: before query 1's first compile and after query 2's. */
+            var captured = end.AddMinutes(-120);
+            QueryStoreHintFact Hint(long query, DateTime lastSeen) => new("A", query, query, "OPTION (MAXDOP 1)", null, 0, "User", captured, lastSeen);
+            var connectionString = new NpgsqlConnectionStringBuilder(ScratchConnectionString.Value) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
+            await using var dataSource = NpgsqlDataSource.Create(connectionString);
+
+            var old = await DarlingQueryStoreHintReader.WithQueryTextAsync(
+                dataSource, ServerId, [Hint(1, captured), Hint(2, captured)], end.AddHours(-24), end, 120, ct);
+            Assert.Equal([QueryStoreTextStore.TextNotKept, "SELECT stored"], old.Select(h => h.QueryText));
+
+            var current = await DarlingQueryStoreHintReader.WithQueryTextAsync(
+                dataSource, ServerId, [Hint(1, end.AddMinutes(-5))], end.AddHours(-24), end, 120, ct);
+            Assert.Equal("SELECT stored", Assert.Single(current).QueryText);
         });
     }
 
