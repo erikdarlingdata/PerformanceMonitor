@@ -2010,7 +2010,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
             active[to] = true;
         }
 
-        if (stamps.TryGetValue(from, out var sent))
+        /* The stamp of an alert that reached nobody stays behind with its retry, so the alert is sent under the new key. */
+        if (stamps.TryGetValue(from, out var sent) && _stateRetries.StampedDueUtc(StateRetryKey(metric, from)) is null)
         {
             stamps.TryAdd(to, sent);
         }
