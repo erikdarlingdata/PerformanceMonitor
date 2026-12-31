@@ -310,10 +310,12 @@ ORDER BY h.hour";
     private static string ComparisonHourlyIdsCte(string idsName, string dedupedName, int? hoursParameter, int? daysParameter)
     {
         /* The rollup arms are one SELECT each over the same columns: the hourly rollup for the hours, the daily table (#11493) for the whole days. Each is aliased query_store_stats so the self-statement key test applies. */
-        string Arm(string table, string column, int parameter) => $$"""
+        /* #14177: a rollup row keeps no last execution time, so its hour or day end stands for it. */
+        string Arm(string table, string column, string width, int parameter) => $$"""
                 UNION ALL
                 SELECT query_store_stats.database_name, query_store_stats.query_hash, query_store_stats.query_id,
                        query_store_stats.exec_count, query_store_stats.duration_weight, query_store_stats.cpu_weight, query_store_stats.reads_weight,
+                       query_store_stats.{{column}} + interval '{{width}}' AS last_exec,
                        query_store_stats.inline_text
                 FROM {{table}} AS query_store_stats
                 WHERE query_store_stats.server_id = $1
@@ -323,8 +325,8 @@ ORDER BY h.hour";
                 /*SELFKEY:stats*/
 """;
 
-        var hourArm = hoursParameter is { } h ? Arm("collect.query_store_comparison_hourly", "hour", h) : string.Empty;
-        var dayArm = daysParameter is { } d ? Arm("collect.query_store_comparison_daily", "day", d) : string.Empty;
+        var hourArm = hoursParameter is { } h ? Arm("collect.query_store_comparison_hourly", "hour", "1 hour", h) : string.Empty;
+        var dayArm = daysParameter is { } d ? Arm("collect.query_store_comparison_daily", "day", "1 day", d) : string.Empty;
         return $$"""
         {{idsName}} AS (
             /* #11493: the whole days of the window come from the per-id daily table, the other whole hours from the per-id hourly rollup, the rest from the wide table's rows. All are (database, hash, query id) partials, so the sums
@@ -334,6 +336,7 @@ ORDER BY h.hour";
                    SUM(u.duration_weight) AS duration_weight,
                    SUM(u.cpu_weight) AS cpu_weight,
                    SUM(u.reads_weight) AS reads_weight,
+                   MAX(u.last_exec) AS last_exec,
                    MAX(u.inline_text) AS inline_text
             FROM (
                 SELECT qs.database_name, qs.query_hash, qs.query_id,
@@ -341,6 +344,7 @@ ORDER BY h.hour";
                        qs.execution_count * qs.avg_duration_us::double precision AS duration_weight,
                        qs.execution_count * qs.avg_cpu_time_us::double precision AS cpu_weight,
                        qs.execution_count * qs.avg_logical_io_reads::double precision AS reads_weight,
+                       qs.last_execution_time AS last_exec,
                        qs.query_text AS inline_text
                 FROM {{dedupedName}} qs
                 WHERE qs.rn = 1

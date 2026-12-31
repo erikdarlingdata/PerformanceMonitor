@@ -108,6 +108,20 @@ public sealed class QueryStoreRegressionsWindowTextBatchTests : IClassFixture<Sh
         Assert.Equal(one, six);
     }
 
+    /// <summary>#14177: the newest row of a reused query_id has no text. The window text comes from the rows of its own hash, not from the
+    /// other statement's, whose text is newer and greater. Timed-out runs list the row without a baseline.</summary>
+    [Fact]
+    public async Task TheTextFallback_OfAReusedQueryId_TakesTheTextOfTheNewestRowsHash()
+    {
+        await SeedAsync(DbA, 8, OlderDay, 150, 10_000, "own text", "0xNEW", "Aborted");
+        await SeedAsync(DbA, 8, NewerDay, 150, 10_000, "zzz other statement", "0xOLD", "Aborted");
+        await SeedAsync(DbA, 8, AsOf.AddMinutes(-10), 150, 10_000, null, "0xNEW", "Aborted");
+
+        var rows = await new LocalDataService(_duckDb).GetQueryStoreRegressionsAsync(_serverId, hoursBack: 2, maxRows: 50, asOfUtc: AsOf);
+
+        Assert.Equal("own text", Assert.Single(rows).QueryTextSample);
+    }
+
     private async Task<int> CountStatementsAsync(LocalDataService service)
     {
         var commands = 0;
@@ -140,7 +154,8 @@ public sealed class QueryStoreRegressionsWindowTextBatchTests : IClassFixture<Sh
         await SeedAsync(database, queryId, AsOf.AddMinutes(-10), 150, 10_000, latestText);
     }
 
-    private async Task SeedAsync(string database, long queryId, DateTime collectionTime, long executions, long avgCpuUs, string? text)
+    private async Task SeedAsync(string database, long queryId, DateTime collectionTime, long executions, long avgCpuUs, string? text,
+        string? queryHash = null, string executionType = "Regular")
     {
         using var readLock = _duckDb.AcquireReadLock();
         if (_seedConn is null)
@@ -154,8 +169,8 @@ public sealed class QueryStoreRegressionsWindowTextBatchTests : IClassFixture<Sh
 INSERT INTO query_store_stats
     (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
      execution_type_desc, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads,
-     runtime_stats_interval_id, query_text, last_execution_time)
-VALUES ($1, $2, $3, $4, $5, $6, 9, 'Regular', $7, $8, $8, 100, $9, $10, $2)";
+     runtime_stats_interval_id, query_text, last_execution_time, query_hash)
+VALUES ($1, $2, $3, $4, $5, $6, 9, $12, $7, $8, $8, 100, $9, $10, $2, $11)";
         cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
         cmd.Parameters.Add(new DuckDBParameter { Value = collectionTime });
         cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
@@ -166,6 +181,8 @@ VALUES ($1, $2, $3, $4, $5, $6, 9, 'Regular', $7, $8, $8, 100, $9, $10, $2)";
         cmd.Parameters.Add(new DuckDBParameter { Value = avgCpuUs });
         cmd.Parameters.Add(new DuckDBParameter { Value = _nextInterval++ });
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)text ?? DBNull.Value });
+        cmd.Parameters.Add(new DuckDBParameter { Value = (object?)queryHash ?? DBNull.Value });
+        cmd.Parameters.Add(new DuckDBParameter { Value = executionType });
         await cmd.ExecuteNonQueryAsync();
     }
 }

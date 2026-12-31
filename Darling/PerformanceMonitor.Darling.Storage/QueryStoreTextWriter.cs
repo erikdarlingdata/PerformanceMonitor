@@ -11,15 +11,16 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using NpgsqlTypes;
 using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>One statement's text as the fetch returned it.</summary>
-/// <param name="QueryHash">SQL Server's <c>query_hash</c>, the renumbering detector (#2312): query_id is
-/// only unique until a Query Store reset, so the stored hash is what lets the probe see that an id now
-/// names a DIFFERENT statement and refetch its text.</param>
-public readonly record struct FetchedQueryText(long QueryId, string? QueryText, string? QueryHash);
+/// <param name="QueryHash">SQL Server's <c>query_hash</c>. The probe compares it with the live one, and a changed hash is a
+/// reason to fetch the text again (#2312), not proof that the id names another statement (#14177).</param>
+/// <param name="FirstCompiledUtc">When Query Store first compiled the statement (UTC). Null is not known.</param>
+public readonly record struct FetchedQueryText(long QueryId, string? QueryText, string? QueryHash, DateTime? FirstCompiledUtc = null);
 
 /// <summary>
 /// Lands what the query-text fetch returned into <see cref="QueryStoreTextStore"/> (#2150). There is no content dimension to write
@@ -71,6 +72,7 @@ public static class QueryStoreTextWriter
         var bodies = new List<string?>(texts.Count);
         var hashes = new List<string?>(texts.Count);
         var stamps = new List<DateTime>(texts.Count);
+        var firstCompiled = new List<DateTime?>(texts.Count);
 
         /* Naive() on the stamp, not the raw UTC value: last_seen is a ::timestamp parameter, and Npgsql
            infers timestamptz from a Kind=Utc value and lets Postgres convert it into the session zone on the
@@ -95,6 +97,7 @@ public static class QueryStoreTextWriter
             bodies.Add(body);
             hashes.Add(text.QueryHash);
             stamps.Add(stamp);
+            firstCompiled.Add(text.FirstCompiledUtc is { } compiled ? QueryStorePlanMap.Naive(compiled) : null);
         }
 
         if (landed.Count == 0)
@@ -113,6 +116,7 @@ public static class QueryStoreTextWriter
         upsert.Parameters.AddWithValue(bodies.ToArray());
         upsert.Parameters.AddWithValue(hashes.ToArray());
         upsert.Parameters.AddWithValue(stamps.ToArray());
+        upsert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = firstCompiled.ToArray() });
         await upsert.ExecuteNonQueryAsync(cancellationToken);
 
         return landed;

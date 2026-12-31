@@ -91,7 +91,7 @@ public sealed class QueryStoreArchiveReadTests : IDisposable
     {
         var data = await SeedAndArchiveAsync();
         var candidates = await data.GetQueryStoreTopQueriesAsync(ServerId, hours, 300);
-        var keys = candidates.Select(r => (r.DatabaseName, r.QueryId)).Distinct().ToList();
+        var keys = candidates.Select<QueryStoreRow, (string DatabaseName, long QueryId, string? QueryHash)>(r => (r.DatabaseName, r.QueryId, r.QueryHash)).Distinct().ToList();
         Assert.True(keys.Count > 20, "the comparison needs a spread of candidates");
 
         using var connection = await data.OpenConnectionAsync();
@@ -106,7 +106,7 @@ public sealed class QueryStoreArchiveReadTests : IDisposable
     public async Task TheFloor_IsPushedIntoTheParquetScan_SoItReadsFewerRowsThanTheUnboundedLookup()
     {
         var data = await SeedAndArchiveAsync();
-        var keys = (await data.GetQueryStoreTopQueriesAsync(ServerId, 24, 300)).Select(r => (r.DatabaseName, r.QueryId)).Distinct().ToList();
+        var keys = (await data.GetQueryStoreTopQueriesAsync(ServerId, 24, 300)).Select<QueryStoreRow, (string DatabaseName, long QueryId, string? QueryHash)>(r => (r.DatabaseName, r.QueryId, r.QueryHash)).Distinct().ToList();
         var floor = _now.AddHours(-24).AddDays(-1);
 
         using var connection = await data.OpenConnectionAsync();

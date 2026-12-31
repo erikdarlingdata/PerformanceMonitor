@@ -1261,7 +1261,8 @@ EXECUTE [{escapedDbName}].sys.sp_executesql
     /// <summary>
     /// Statement text for one database (#2312), byte-budgeted like <see cref="BuildPlanFetchByIdsQuery"/>. No candidate window:
     /// <c>DATALENGTH(query_sql_text)</c> is cheap.
-    /// <para><c>query_hash</c> rides along because a Query Store reset renumbers <c>query_id</c>.</para>
+    /// <para><c>query_hash</c> rides along because a changed hash is a reason to read the text again. <c>first_compiled</c> (UTC) tells an
+    /// id that Query Store gave to another statement, which has a later time, from a living one, which keeps it (#14177).</para>
     /// <para><c>ROWS UNBOUNDED PRECEDING</c>: the <c>RANGE</c> default tie-groups peers and forces a spool.</para>
     /// </summary>
     public CollectorQuery BuildTextFetchByIdsQuery(string item, CollectorContext context, IReadOnlyList<long> queryIds, long budgetBytes)
@@ -1332,7 +1333,8 @@ EXECUTE [{escapedDbName}].sys.sp_executesql
 SELECT /* PerformanceMonitorLite */
     query_id = PerformanceMonitorLite.query_id,
     query_hash = CONVERT(varchar(64), PerformanceMonitorLite.query_hash, 1),
-    query_text_id = PerformanceMonitorLite.query_text_id
+    query_text_id = PerformanceMonitorLite.query_text_id,
+    first_compiled = CONVERT(datetime2(7), SWITCHOFFSET(PerformanceMonitorLite.initial_compile_start_time, '+00:00'))
 INTO #text_fetch_query
 FROM sys.query_store_query AS PerformanceMonitorLite
 WHERE PerformanceMonitorLite.query_id IN ({idList})
@@ -1358,12 +1360,14 @@ OPTION(RECOMPILE, HASH JOIN);
 SELECT /* PerformanceMonitorLite */
     query_id = b.query_id,
     query_hash = b.query_hash,
-    query_sql_text = b.query_sql_text
+    query_sql_text = b.query_sql_text,
+    first_compiled = b.first_compiled
 FROM
 (
     SELECT
         query_id = q.query_id,
         query_hash = q.query_hash,
+        first_compiled = q.first_compiled,
         query_sql_text = PerformanceMonitorLite.query_sql_text,
         text_bytes = PerformanceMonitorLite.text_bytes,
         running_bytes = SUM(PerformanceMonitorLite.text_bytes) OVER (ORDER BY q.query_id ROWS UNBOUNDED PRECEDING)

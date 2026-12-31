@@ -149,49 +149,52 @@ AND   query_id = $3
 AND   collection_time > $4
 AND   collection_time <= $5";
 
-    /// <summary>Most (database, query_id) keys one latest-row statement carries; each key is two parameters.</summary>
+    /// <summary>Most query keys one window-text statement carries.</summary>
     internal const int QueryStoreLatestRowKeyChunk = 100;
 
-    /// <summary>Most (database, query_id) keys one <see cref="ReadQueryStoreLatestRowsAsync"/> statement carries, two parameters each (#9195).</summary>
+    /// <summary>Most (database, query_id, query_hash) keys one <see cref="ReadQueryStoreLatestRowsAsync"/> statement carries, three parameters each (#9195).</summary>
     internal const int QueryStoreLatestRowStatementKeys = 500;
 
     /// <summary>
-    /// For each (database_name, query_id), the key (collection_id, collection_time) of its latest <c>v_query_store_stats</c> row over all
+    /// For each (database_name, query_id, query_hash), a NULL hash being a key of its own (#14177), the key (collection_id, collection_time) of its latest <c>v_query_store_stats</c> row over all
     /// history, whatever its text, found on narrow columns only. A key with no row is absent.
     /// <para>#9195: <paramref name="notBefore"/> is a bound every key has a row at or after, so each key's newest row is too. It lets
     /// the scan skip older Parquet row groups. The candidates travel in one statement (<see cref="QueryStoreLatestRowStatementKeys"/>),
     /// so the archive is scanned once.</para>
     /// </summary>
-    internal static async Task<Dictionary<(string DatabaseName, long QueryId), (long CollectionId, DateTime CollectionTime)>> ReadQueryStoreLatestRowsAsync(
-        LockedConnection connection, int serverId, IEnumerable<(string DatabaseName, long QueryId)> keys,
+    internal static async Task<Dictionary<(string DatabaseName, long QueryId, string? QueryHash), (long CollectionId, DateTime CollectionTime)>> ReadQueryStoreLatestRowsAsync(
+        LockedConnection connection, int serverId, IEnumerable<(string DatabaseName, long QueryId, string? QueryHash)> keys,
         string relation = "v_query_store_stats", DateTime? notBefore = null, CancellationToken cancellationToken = default)
     {
-        var result = new Dictionary<(string, long), (long, DateTime)>();
+        var result = new Dictionary<(string, long, string?), (long, DateTime)>();
         var distinct = keys.Distinct().ToList();
         for (var i = 0; i < distinct.Count; i += QueryStoreLatestRowStatementKeys)
         {
             var slice = distinct.Skip(i).Take(QueryStoreLatestRowStatementKeys).ToList();
             using var command = connection.CreateCommand();
-            /* The key list is parameters, never text: a database name is user data. $1 is the server; key n is ($2n, $2n+1), and the bound follows the last key. */
+            /* The key list is parameters, never text: a database name is user data. $1 is the server; key n is ($2 + 3n, $3 + 3n, $4 + 3n), and the bound follows the last key. */
             /* #7256: the latest row is searched in the relation the caller names, the hot table when the window did not reach the archive. */
             command.CommandText = SwapArchiveView(@"
 SELECT
     v.database_name,
     v.query_id,
+    v.query_hash,
     arg_max(v.collection_id, (v.collection_time, v.collection_id)) AS collection_id,
     MAX(v.collection_time) AS collection_time
 FROM v_query_store_stats v
-INNER JOIN (VALUES " + string.Join(", ", slice.Select((_, n) => $"(CAST(${2 + 2 * n} AS VARCHAR), CAST(${3 + 2 * n} AS BIGINT))")) + @") k(database_name, query_id)
+INNER JOIN (VALUES " + string.Join(", ", slice.Select((_, n) => $"(CAST(${2 + 3 * n} AS VARCHAR), CAST(${3 + 3 * n} AS BIGINT), CAST(${4 + 3 * n} AS VARCHAR))")) + @") k(database_name, query_id, query_hash)
   ON  k.database_name = v.database_name
   AND k.query_id = v.query_id
+  AND k.query_hash IS NOT DISTINCT FROM v.query_hash
 WHERE v.server_id = $1" + (notBefore is null ? "" : $@"
-AND   v.collection_time >= ${2 + 2 * slice.Count}") + @"
-GROUP BY v.database_name, v.query_id", "query_store_stats", relation);
+AND   v.collection_time >= ${2 + 3 * slice.Count}") + @"
+GROUP BY v.database_name, v.query_id, v.query_hash", "query_store_stats", relation);
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
-            foreach (var (databaseName, queryId) in slice)
+            foreach (var (databaseName, queryId, queryHash) in slice)
             {
                 command.Parameters.Add(new DuckDBParameter { Value = databaseName });
                 command.Parameters.Add(new DuckDBParameter { Value = queryId });
+                command.Parameters.Add(new DuckDBParameter { Value = (object?)queryHash ?? DBNull.Value });
             }
 
             if (notBefore is not null)
@@ -202,7 +205,7 @@ GROUP BY v.database_name, v.query_id", "query_store_stats", relation);
             using var reader = await command.ExecuteProfiledReaderAsync("query-store-top-latest-rows", cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
-                result[(reader.GetString(0), reader.GetInt64(1))] = (reader.GetInt64(2), reader.GetDateTime(3));
+                result[(reader.GetString(0), reader.GetInt64(1), reader.IsDBNull(2) ? null : reader.GetString(2))] = (reader.GetInt64(3), reader.GetDateTime(4));
             }
         }
 
@@ -210,11 +213,11 @@ GROUP BY v.database_name, v.query_id", "query_store_stats", relation);
     }
 
     /// <summary>
-    /// The latest NON-NULL <c>query_text</c> of one (database, query_id) over all history: the old top-queries lateral,
+    /// The latest NON-NULL <c>query_text</c> of one (database, query_id, query_hash) over all history,
     /// for ONE key. Only the rare candidate whose latest row carries no text gets here.
     /// </summary>
     internal static async Task<string?> ReadQueryStoreLatestNonNullTextAsync(
-        LockedConnection connection, int serverId, string databaseName, long queryId, string relation = "v_query_store_stats",
+        LockedConnection connection, int serverId, string databaseName, long queryId, string? queryHash, string relation = "v_query_store_stats",
         CancellationToken cancellationToken = default)
     {
         using var command = connection.CreateCommand();
@@ -224,6 +227,7 @@ FROM v_query_store_stats
 WHERE server_id = $1
 AND   query_id = $2
 AND   database_name = $3
+AND   query_hash IS NOT DISTINCT FROM CAST($4 AS VARCHAR)
 AND   query_text IS NOT NULL
 /* #5299 round 2 (N3): a tie on the time breaks on the row collected last - see GetTopQueriesByCpuAsync. */
 ORDER BY collection_time DESC, collection_id DESC
@@ -231,6 +235,7 @@ LIMIT 1", "query_store_stats", relation);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = queryId });
         command.Parameters.Add(new DuckDBParameter { Value = databaseName });
+        command.Parameters.Add(new DuckDBParameter { Value = (object?)queryHash ?? DBNull.Value });
         var value = await command.ExecuteScalarAsync(cancellationToken);
         return value is null or DBNull ? null : (string)value;
     }
@@ -270,53 +275,56 @@ LIMIT 1", "query_store_stats", relation);
     }
 
     /// <summary>
-    /// <see cref="ReadQueryStoreWindowTextAsync"/> for many keys in one statement per <see cref="QueryStoreLatestRowKeyChunk"/> keys (#11659).
+    /// <see cref="ReadQueryStoreWindowTextAsync"/> for many keys, each with its query_hash (#14177), in one statement per <see cref="QueryStoreLatestRowKeyChunk"/> keys (#11659).
     /// Inside (<paramref name="windowStart"/>, <paramref name="windowEnd"/>] only rows with a text count, the newest UTC day with one wins,
     /// and the greatest text of that day is the answer (an empty text is a text). A key with no text is absent. Keys travel as parameters.
     /// </summary>
-    internal static async Task<Dictionary<(string DatabaseName, long QueryId), string>> ReadQueryStoreWindowTextsAsync(
-        LockedConnection connection, int serverId, IEnumerable<(string DatabaseName, long QueryId)> keys, DateTime windowStart, DateTime windowEnd)
+    internal static async Task<Dictionary<(string DatabaseName, long QueryId, string? QueryHash), string>> ReadQueryStoreWindowTextsAsync(
+        LockedConnection connection, int serverId, IEnumerable<(string DatabaseName, long QueryId, string? QueryHash)> keys, DateTime windowStart, DateTime windowEnd)
     {
-        var result = new Dictionary<(string, long), string>();
+        var result = new Dictionary<(string, long, string?), string>();
         var distinct = keys.Distinct().ToList();
         for (var i = 0; i < distinct.Count; i += QueryStoreLatestRowKeyChunk)
         {
             var slice = distinct.Skip(i).Take(QueryStoreLatestRowKeyChunk).ToList();
             using var command = connection.CreateCommand();
-            /* $1 server, $2 and $3 the window; key n is ($4 + 2n, $5 + 2n). */
+            /* $1 server, $2 and $3 the window; key n is ($4 + 3n, $5 + 3n, $6 + 3n). */
             command.CommandText = @"
-SELECT x.database_name, x.query_id, x.query_text
+SELECT x.database_name, x.query_id, x.query_hash, x.query_text
 FROM
 (
     SELECT
         v.database_name,
         v.query_id,
+        v.query_hash,
         CAST(v.collection_time AS DATE) AS day,
         MAX(v.query_text) AS query_text
     FROM v_query_store_stats v
-    INNER JOIN (VALUES " + string.Join(", ", slice.Select((_, n) => $"(CAST(${4 + 2 * n} AS VARCHAR), CAST(${5 + 2 * n} AS BIGINT))")) + @") k(database_name, query_id)
+    INNER JOIN (VALUES " + string.Join(", ", slice.Select((_, n) => $"(CAST(${4 + 3 * n} AS VARCHAR), CAST(${5 + 3 * n} AS BIGINT), CAST(${6 + 3 * n} AS VARCHAR))")) + @") k(database_name, query_id, query_hash)
       ON  k.database_name = v.database_name
       AND k.query_id = v.query_id
+      AND k.query_hash IS NOT DISTINCT FROM v.query_hash
     WHERE v.server_id = $1
     AND   v.collection_time > $2
     AND   v.collection_time <= $3
     AND   v.query_text IS NOT NULL
-    GROUP BY v.database_name, v.query_id, CAST(v.collection_time AS DATE)
+    GROUP BY v.database_name, v.query_id, v.query_hash, CAST(v.collection_time AS DATE)
 ) x
-QUALIFY ROW_NUMBER() OVER (PARTITION BY x.database_name, x.query_id ORDER BY x.day DESC) = 1";
+QUALIFY ROW_NUMBER() OVER (PARTITION BY x.database_name, x.query_id, x.query_hash ORDER BY x.day DESC) = 1";
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = windowStart });
             command.Parameters.Add(new DuckDBParameter { Value = windowEnd });
-            foreach (var (databaseName, queryId) in slice)
+            foreach (var (databaseName, queryId, queryHash) in slice)
             {
                 command.Parameters.Add(new DuckDBParameter { Value = databaseName });
                 command.Parameters.Add(new DuckDBParameter { Value = queryId });
+                command.Parameters.Add(new DuckDBParameter { Value = (object?)queryHash ?? DBNull.Value });
             }
 
             using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
-                result[(reader.GetString(0), reader.GetInt64(1))] = reader.GetString(2);
+                result[(reader.GetString(0), reader.GetInt64(1), reader.IsDBNull(2) ? null : reader.GetString(2))] = reader.GetString(3);
             }
         }
 

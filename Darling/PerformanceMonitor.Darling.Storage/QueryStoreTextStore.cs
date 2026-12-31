@@ -58,24 +58,61 @@ public static class QueryStoreTextStore
     PRIMARY KEY (server_id, database_name, query_id)
 );";
 
+    /// <summary>The store schema version that has <c>first_compiled</c>.</summary>
+    public const int FirstCompiledVersion = 423;
+
+    /// <summary>
+    /// V423 (#14177): when Query Store first compiled the statement of this text, naive UTC. NULL is not known. A living
+    /// <c>query_id</c> keeps this time while its hash changes, and an id given to another statement has a later one.
+    /// </summary>
+    public const string AddFirstCompiledSql =
+        "ALTER TABLE collect.query_store_text ADD COLUMN IF NOT EXISTS first_compiled timestamp;";
+
+    /// <summary>What a reader shows for figures of an earlier statement of the same <c>query_id</c>.</summary>
+    public const string TextNotKept = "(Text not kept: Query Store gave this query id to another statement)";
+
+    /// <summary>
+    /// SQL for the text of figures that last ran at <paramref name="lastExecutionSql"/> (naive UTC): <see cref="TextNotKept"/> when the
+    /// stored statement was first compiled after them, else the stored text. A NULL on either side gives the stored text.
+    /// </summary>
+    public static string TextFor(string textAlias, string lastExecutionSql) =>
+        $"CASE WHEN {textAlias}.first_compiled > {lastExecutionSql} THEN '{TextNotKept}' ELSE {textAlias}.query_sql_text END";
+
+    /// <summary>
+    /// SQL that is true when figures that last ran at <paramref name="lastExecutionSql"/> (naive UTC) can belong to the stored
+    /// statement, and never NULL: a NULL on either side is true, as in <see cref="TextFor"/>.
+    /// </summary>
+    public static string OfThisStatement(string textAlias, string lastExecutionSql) =>
+        $"(({textAlias}.first_compiled > {lastExecutionSql}) IS NOT TRUE)";
+
+    /// <summary>
+    /// <see cref="OfThisStatement(string, string)"/> for a row that knows its statement's hash. A text stored without its first compile
+    /// time is of another statement when both hashes are known and differ (#10262).
+    /// </summary>
+    public static string OfThisStatement(string textAlias, string lastExecutionSql, string queryHashSql) =>
+        $"({OfThisStatement(textAlias, lastExecutionSql)} AND ({textAlias}.first_compiled IS NOT NULL OR {textAlias}.query_hash IS NULL"
+        + $" OR {queryHashSql} IS NULL OR {textAlias}.query_hash = {queryHashSql}))";
+
     /// <summary>
     /// Records what a text fetch landed.
     /// <para>The conflict arm overwrites the TEXT: a Query Store reset reuses <c>query_id</c> for a different statement
-    /// (#2312). <c>ORDER BY</c> the conflict key, because concurrent batches in different orders deadlock (#1801). The
+    /// (#2312). It overwrites <c>first_compiled</c> too, with NULL when the fetch has none, because a text and its time come from
+    /// the same fetch (#14177). <c>ORDER BY</c> the conflict key, because concurrent batches in different orders deadlock (#1801). The
     /// <c>WHERE</c> keeps the stamp monotonic, so an out-of-order write cannot age a row into the prune.</para>
     /// <para>The statement trigger (<see cref="QueryStoreTextSeen.TriggerSql"/>) writes seen rows after, so text rows lock
     /// first.</para>
     /// </summary>
     public const string UpsertSql = @"INSERT INTO collect.query_store_text
-    (server_id, database_name, query_id, query_sql_text, query_hash, last_seen)
-SELECT server_id, database_name, query_id, query_sql_text, query_hash, stamped
-FROM unnest($1::integer[], $2::text[], $3::bigint[], $4::text[], $5::text[], $6::timestamp[])
-     AS batch(server_id, database_name, query_id, query_sql_text, query_hash, stamped)
+    (server_id, database_name, query_id, query_sql_text, query_hash, last_seen, first_compiled)
+SELECT server_id, database_name, query_id, query_sql_text, query_hash, stamped, first_compiled
+FROM unnest($1::integer[], $2::text[], $3::bigint[], $4::text[], $5::text[], $6::timestamp[], $7::timestamp[])
+     AS batch(server_id, database_name, query_id, query_sql_text, query_hash, stamped, first_compiled)
 ORDER BY server_id, database_name, query_id
 ON CONFLICT (server_id, database_name, query_id) DO UPDATE SET
     query_sql_text = EXCLUDED.query_sql_text,
     query_hash = COALESCE(EXCLUDED.query_hash, query_store_text.query_hash),
-    last_seen = EXCLUDED.last_seen
+    last_seen = EXCLUDED.last_seen,
+    first_compiled = EXCLUDED.first_compiled
 WHERE EXCLUDED.last_seen >= query_store_text.last_seen";
 
     /// <summary>
@@ -134,7 +171,7 @@ WHERE s.last_seen < $5::timestamp - " + QueryStoreLivenessTouchGuard.GuardInterv
 
     /// <summary>
     /// Third statement: the missing-set probe (#2312). Per batch row, whether the text is held and its hash still matches.
-    /// <c>hash_stale</c> detects a Query Store reset, where the same id names another statement.
+    /// <c>hash_stale</c> is a reason to read the text again, not proof of a Query Store reset: a living id can change its hash (#14177).
     /// <para><c>stamped_at</c> is the seen row's <c>last_seen</c> read in the same transaction, NULL if not held. The probe cache
     /// counts confirmation from it (<see cref="FetchProbeVerdict.ConfirmedAtUtc"/>).</para>
     /// </summary>

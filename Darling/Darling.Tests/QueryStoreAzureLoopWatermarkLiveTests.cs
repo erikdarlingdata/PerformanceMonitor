@@ -478,9 +478,9 @@ public sealed class QueryStoreAzureLoopWatermarkLiveTests
                 throw new InvalidOperationException("injected read failure for " + readFaultOn);
             }
 
-            /* The by-ids text fetch answers query_id, query_hash and text for the database's one row. */
+            /* The by-ids text fetch answers query_id, query_hash, text and an unknown first compile time for the database's one row. */
             return new Reader(textFetch
-                ? owner.Rows.Select(r => new object[] { r[0], DBNull.Value, "SELECT " + owner.DatabaseName }).ToArray()
+                ? owner.Rows.Select(r => new object[] { r[0], DBNull.Value, "SELECT " + owner.DatabaseName, DBNull.Value }).ToArray()
                 : owner.Rows);
         }
     }

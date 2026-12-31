@@ -183,13 +183,14 @@ LEFT JOIN sys.query_store_replicas AS qsr
 ORDER BY qsrs.last_execution_time ASC
 OPTION(RECOMPILE);";
 
-    /// <summary>The text fetch as it was before #6257: one statement joining the query view to the text view.</summary>
+    /// <summary>The text fetch as one statement that joins the query view to the text view (#6257), with the columns of the shipped fetch.</summary>
     private const string OldTextFetch = @"SET NOCOUNT ON;
 
 SELECT /* PerformanceMonitorLite */
     query_id = qsq.query_id,
     query_hash = CONVERT(varchar(64), qsq.query_hash, 1),
-    query_sql_text = qst.query_sql_text
+    query_sql_text = qst.query_sql_text,
+    first_compiled = CONVERT(datetime2(7), SWITCHOFFSET(qsq.initial_compile_start_time, '+00:00'))
 INTO #text_fetch
 FROM sys.query_store_query AS qsq
 JOIN sys.query_store_query_text AS qst
@@ -200,12 +201,14 @@ OPTION(RECOMPILE, HASH JOIN);
 SELECT /* PerformanceMonitorLite */
     query_id = b.query_id,
     query_hash = b.query_hash,
-    query_sql_text = b.query_sql_text
+    query_sql_text = b.query_sql_text,
+    first_compiled = b.first_compiled
 FROM
 (
     SELECT
         query_id = t.query_id,
         query_hash = t.query_hash,
+        first_compiled = t.first_compiled,
         query_sql_text = t.query_sql_text,
         text_bytes = COALESCE(DATALENGTH(t.query_sql_text), 0),
         running_bytes = SUM(COALESCE(DATALENGTH(t.query_sql_text), 0)) OVER (ORDER BY t.query_id ROWS UNBOUNDED PRECEDING)
