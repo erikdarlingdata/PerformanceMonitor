@@ -154,6 +154,12 @@ let route = "startup";
 const pageError = (e) => pageErrors.push(route + ": " + (e && e.stack ? e.stack.split("\n").slice(0, 4).join(" | ") : String(e)));
 process.on("unhandledRejection", pageError);
 process.on("uncaughtException", pageError);
+let finished = false;
+process.on("exit", () => {
+  if (finished) return;
+  console.error("stopped before the end, on " + pageErrors.join(" || "));
+  process.exitCode = 1;
+});
 
 /* ── the made-up replies ── */
 const TIME = new Date(Date.now() - 600000).toISOString();
@@ -256,7 +262,11 @@ for (const r of routes) {
   if (mode === "collect") {
     for (const b of buttons) {
       created = [];
-      b.click();
+      try {
+        b.click();
+      } catch (e) {
+        pageError(e);
+      }
       const box = created.filter((n) => n.classList.contains("grid-filter-input")).pop();
       if (!box) continue;
       box.value = "x";
@@ -279,4 +289,5 @@ if (mode === "collect") {
   const lost = saved.flatMap((s) => s.columns.filter((c) => !c.on).map((c) => ({ table: tableOf(s.key), column: c.id.split("\u0001")[0] })));
   console.log(JSON.stringify({ tables: saved.length, lost }));
 }
+finished = true;
 process.exit(0);
