@@ -68,8 +68,8 @@ FROM (VALUES (1, 'RESOURCE_SEMAPHORE', 900000), (2, 'THREADPOOL', 400000), (3, '
              (5, 'PAGEIOLATCH_SH', 1500000), (6, 'LCK_M_X', 800000), (7, 'WRITELOG', 300000)) AS w (n, wait_type, wait_ms)
 CROSS JOIN generate_series(0, 20) AS s;
 
-INSERT INTO cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sqlserver_cpu_utilization, other_process_cpu_utilization)
-SELECT 920000000 + s, $3::timestamp - make_interval(mins => 10 * s), $1, $2, CASE WHEN s = 3 THEN 99 ELSE 85 END, 3
+INSERT INTO cpu_utilization_stats (collection_id, collection_time, sample_time, server_id, server_name, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT 920000000 + s, $3::timestamp - make_interval(mins => 10 * s), $3::timestamp - make_interval(mins => 10 * s), $1, $2, CASE WHEN s = 3 THEN 99 ELSE 85 END, 3
 FROM generate_series(0, 20) AS s;
 
 INSERT INTO memory_grant_stats (collection_id, collection_time, server_id, server_name, resource_semaphore_id, waiter_count, grantee_count)
