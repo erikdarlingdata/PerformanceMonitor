@@ -456,6 +456,63 @@ public sealed class CollectorRunTimeSweepTests : IDisposable
         }
     }
 
+    /* Import Settings keeps the id the server had in the old file, so the server comes back under the removed one's id (#14274). */
+    private async Task<ServerConnection> RemoveAndImportAgainAsync(RemoteCollectorService service, ServerManager servers, ServerConnection server)
+    {
+        var exported = Path.Combine(_dir, "exported-servers.json");
+        File.Copy(Path.Combine(_dir, "servers.json"), exported);
+        await service.DropLongQueryTraceOfRemovedServerAsync(server, CancellationToken.None);
+        service.DeleteRemovedServer(server);
+        Assert.Empty(servers.GetAllServers());
+
+        Assert.Equal(1, servers.ImportServersFromFile(exported).Imported);
+        var imported = Assert.Single(servers.GetAllServers());
+        Assert.Equal(server.Id, imported.Id);
+        Assert.NotSame(server, imported);
+        return imported;
+    }
+
+    [Fact]
+    public async Task ARemovedServerThatIsImportedAgain_IsCollectedAgain()
+    {
+        var (duckDb, servers, server) = await OpenAsync();
+        try
+        {
+            var service = new RemoteCollectorService(duckDb, servers, NewScheduler(server, ("no_such_imported", 15, null)));
+            var imported = await RemoveAndImportAgainAsync(service, servers, server);
+
+            await service.RunDueCollectorsAsync(DateTime.UtcNow, CancellationToken.None);
+
+            Assert.Equal(1, await RowsAsync(duckDb, imported, "no_such_imported"));
+        }
+        finally
+        {
+            duckDb.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task AQueuedRunOfTheRemovedServer_StaysStopped_AfterTheServerIsImportedAgain()
+    {
+        var (duckDb, servers, server) = await OpenAsync();
+        try
+        {
+            var service = new RemoteCollectorService(duckDb, servers, NewScheduler(server, ("no_such_queued", 15, null)));
+            var imported = await RemoveAndImportAgainAsync(service, servers, server);
+
+            await service.RunCollectorAsync(server, "no_such_queued", null, CancellationToken.None);
+            Assert.Equal(0, await RowsAsync(duckDb, server, "no_such_queued"));
+
+            await service.RunCollectorAsync(imported, "no_such_queued", null, CancellationToken.None);
+            await service.RunCollectorAsync(server, "no_such_queued", null, CancellationToken.None);
+            Assert.Equal(1, await RowsAsync(duckDb, server, "no_such_queued"));
+        }
+        finally
+        {
+            duckDb.Dispose();
+        }
+    }
+
     [Fact]
     public async Task AServerWhoseRemovalFailed_StaysRegistered_AndIsCollectedAgain()
     {
