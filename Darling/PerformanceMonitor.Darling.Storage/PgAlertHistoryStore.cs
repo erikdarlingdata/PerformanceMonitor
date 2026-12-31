@@ -248,8 +248,19 @@ AND   notification_type IN ('webhook', 'email+webhook')", "WebhookAlert");
             return AlertHistoryStanding.Empty;
         }
 
-        return await ReadStandingAsync(sid.Value, null, metricName, resolutionMetricNames, sinceUtc, untilUtc, countMuted);
+        return await ReadStandingAsync(sid.Value, null, metricName, resolutionMetricNames, sinceUtc, untilUtc, StandingFilter(countMuted));
     }
+
+    /// <summary>See <see cref="IAlertHistoryStore.GetReachedStandingAsync"/>.</summary>
+    public async Task<AlertHistoryStanding> GetReachedStandingAsync(
+        string serverId, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
+        DateTime? untilUtc) =>
+        AlertHistoryServerIdentity.OpenFireScope(serverId, metricName) is { } sid
+            ? await ReadStandingAsync(sid, null, metricName, resolutionMetricNames, null, untilUtc, AlertHistoryEscalationSeed.ReachedByChannelFilter)
+            : AlertHistoryStanding.Empty;
+
+    private static string StandingFilter(bool countMuted) =>
+        AlertHistoryEscalationSeed.KeepUnlessEveryChannelFailedFilter + (countMuted ? "" : AlertHistoryEscalationSeed.ExcludeMutedFilter);
 
     /// <summary>
     /// #12592: <see cref="IAlertHistoryStore.GetStandingAcrossServersAsync"/>. <c>idx_config_alert_log_time</c> leads with
@@ -259,7 +270,7 @@ AND   notification_type IN ('webhook', 'email+webhook')", "WebhookAlert");
     public async Task<AlertHistoryStanding> GetStandingAcrossServersAsync(
         string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
         DateTime? sinceUtc, DateTime? untilUtc, bool countMuted = true) =>
-        await ReadStandingAsync(null, null, metricName, resolutionMetricNames, sinceUtc, untilUtc, countMuted);
+        await ReadStandingAsync(null, null, metricName, resolutionMetricNames, sinceUtc, untilUtc, StandingFilter(countMuted));
 
     /// <summary>
     /// #7076: <see cref="IAlertHistoryStore.GetKeyedStandingAsync"/> over the <c>server_id</c> 0 bucket, narrowed to one exact <c>alert_key</c>,
@@ -271,7 +282,7 @@ AND   notification_type IN ('webhook', 'email+webhook')", "WebhookAlert");
         DateTime? sinceUtc, DateTime? untilUtc, bool countMuted = true) =>
         string.IsNullOrEmpty(alertKey)
             ? AlertHistoryStanding.Empty
-            : await ReadStandingAsync(0, alertKey, metricName, resolutionMetricNames, sinceUtc, untilUtc, countMuted);
+            : await ReadStandingAsync(0, alertKey, metricName, resolutionMetricNames, sinceUtc, untilUtc, StandingFilter(countMuted));
 
     /// <summary>
     /// <see cref="IAlertHistoryStore.GetOpenAlertKeysAsync"/> over the <c>server_id</c> 0 bucket (#14333). A key is open when no
@@ -326,7 +337,7 @@ WHERE NOT EXISTS
 
     private async Task<AlertHistoryStanding> ReadStandingAsync(
         int? sidValue, string? alertKey, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
-        DateTime? sinceUtc, DateTime? untilUtc, bool countMuted)
+        DateTime? sinceUtc, DateTime? untilUtc, string fireFilter)
     {
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
 
@@ -343,9 +354,8 @@ AND   metric_name = $2
 AND   alert_time >= COALESCE($3, '-infinity'::timestamp)
 AND   alert_time < COALESCE($4, 'infinity'::timestamp)"
             + (alertKey is null ? "" : "\nAND   alert_key = $5")
-            + AlertHistoryEscalationSeed.KeepUnlessEveryChannelFailedFilter
+            + fireFilter
             + AlertHistoryEscalationSeed.ExcludeDigestFilter
-            + (countMuted ? "" : AlertHistoryEscalationSeed.ExcludeMutedFilter)
             + "\nORDER BY alert_time DESC\nLIMIT " + StandingRowCap.ToString(CultureInfo.InvariantCulture), connection) { CommandTimeout = _commandTimeoutSeconds })
         {
             fireCommand.Parameters.AddWithValue(serverValue);

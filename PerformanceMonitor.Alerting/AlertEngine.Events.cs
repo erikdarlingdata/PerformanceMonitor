@@ -201,13 +201,10 @@ public sealed partial class AlertEngine
                 _activeLongRunningJobAlert[key] = false;
                 await ClearOccurrencesAsync(key, AnomalousJobWatermarkMetric);                            /* :618 */
                 readClock.Restart();
-                if (!suppressed)                                                    /* :619 */
-                {
-                    await NotifyResolutionAsync(new AlertResolution(
-                        key, serverName, "Long-Running Job",
-                        "Long-Running Jobs Cleared",                                /* :622 */
-                        $"{serverName}: No jobs exceeding threshold"), ct);         /* :623 */
-                }
+                await ClearAsync(new AlertResolution(
+                    key, serverName, "Long-Running Job",
+                    "Long-Running Jobs Cleared",                                /* :622 */
+                    $"{serverName}: No jobs exceeding threshold"), suppressed, now, ct);         /* :623 */
             }
             _checkFailures.Succeeded((key, "anomalous jobs"));
         }
@@ -609,14 +606,11 @@ public sealed partial class AlertEngine
                    accurate state, and leaving a stale memory behind would swallow the next real episode. */
                 await _stateStore.ClearDatabaseStateAlertedAsync(key, dbName);
 
-                if (!suppressed)
-                {
-                    await NotifyResolutionAsync(new AlertResolution(
-                        key, serverName, DatabaseStateTokens.MetricName,
-                        "Database State Resolved",
-                        $"{serverName}: {dbName} back to expected state",
-                        Subject: dbName), ct);
-                }
+                await ClearAsync(new AlertResolution(
+                    key, serverName, DatabaseStateTokens.MetricName,
+                    "Database State Resolved",
+                    $"{serverName}: {dbName} back to expected state",
+                    Subject: dbName), suppressed, now, ct);
             }
         }
     }
@@ -1431,16 +1425,16 @@ public sealed partial class AlertEngine
                 active.Remove(planKey);
                 _lastForcePlanAlert.TryRemove(key + "|" + planKey, out _);
                 /* #7086: the first-failure memory stays (see its field); a plan only ever held has no page to resolve. */
-                if (!suppressed && recoveredPlan.Paged)
+                if (recoveredPlan.Paged)
                 {
                     /* Named from the identity we stored when it fired, never from the internal key: an
                        operator reads this in a toast, an email and a history row. */
-                    await NotifyResolutionAsync(new AlertResolution(
+                    await ClearAsync(new AlertResolution(
                         key, serverName, ForcePlanTokens.MetricName,
                         "Forced Plan Failing Resolved",
                         $"{serverName}: {lastSeen.DatabaseName} query {lastSeen.QueryId} plan {lastSeen.PlanId}{(unreadReason is null ? ForcePlanCleared : ForcePlanClearedUnread + unreadReason)}",
                         Subject: planKey,
-                        NotRechecked: unreadReason is not null), ct);
+                        NotRechecked: unreadReason is not null), suppressed, now, ct);
                 }
             }
         }

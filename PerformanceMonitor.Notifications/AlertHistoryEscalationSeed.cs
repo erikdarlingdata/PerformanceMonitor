@@ -31,6 +31,14 @@ public static class AlertHistoryEscalationSeed
     /// <summary>SQL that drops muted rows, for a family whose engine fire site does not record a muted fire's tier.</summary>
     public const string ExcludeMutedFilter = "\nAND   NOT muted";
 
+    /// <summary>SQL that keeps the fires a remote channel sent, for a store with no tray.</summary>
+    public const string ReachedByChannelFilter = "\nAND   alert_sent" + ExcludeMutedFilter;
+
+    /// <summary>SQL that keeps the fires that reached somebody in Lite. A row with a failed send does not say whether the toast
+    /// showed, so it counts as reached.</summary>
+    public const string ReachedByChannelOrTrayFilter =
+        "\nAND   (alert_sent OR send_error IS NOT NULL OR notification_type = '" + AlertDelivery.ChannelTray + "')" + ExcludeMutedFilter;
+
     /// <summary>
     /// Truncates <paramref name="value"/> to the microsecond both stores keep (a .NET tick is 100 ns and is not
     /// stored), so a window bound and a stored row compare at one precision and <see cref="Resolve"/>'s tie
