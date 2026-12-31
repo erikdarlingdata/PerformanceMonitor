@@ -73,7 +73,7 @@ public static class DarlingPgKernelStatsReader
 
     /// <summary>The newest-minus-oldest differencing of every (database, query) series in the window, the CTEs both the ranked read and the #12291 summary read build on. $1 server_id, $2/$3 window.</summary>
     /// <remarks>#14350: nothing here needs the range sorted. TimescaleDB's <c>first()</c>/<c>last()</c> would do it in one scan, but a store on plain
-    /// PostgreSQL has neither. <c>max()</c> picks a series' one row at that time, and the join on the time gives the hash a second key.</remarks>
+    /// PostgreSQL has neither. <c>max()</c> picks a series' one row at that time.</remarks>
     private const string DifferencedCtes = """
         bounds AS (
             SELECT database_name, query_id, max(collection_time) AS newest_time, min(collection_time) AS oldest_time
@@ -102,11 +102,10 @@ public static class DarlingPgKernelStatsReader
                 max(k.exec_write_bytes) FILTER (WHERE k.collection_time = b.oldest_time) AS o_writes,
                 max(k.major_faults) FILTER (WHERE k.collection_time = b.oldest_time) AS o_majflts
             FROM bounds AS b
-            CROSS JOIN LATERAL (VALUES (b.newest_time), (b.oldest_time)) AS e (end_time)
             JOIN pg_kernel_stats AS k
               ON  k.query_id = b.query_id
-              AND k.collection_time = e.end_time
               AND k.database_name IS NOT DISTINCT FROM b.database_name
+              AND (k.collection_time = b.newest_time OR k.collection_time = b.oldest_time)
             WHERE k.server_id = $1
             AND   k.collection_time >= $2
             AND   k.collection_time <= $3
