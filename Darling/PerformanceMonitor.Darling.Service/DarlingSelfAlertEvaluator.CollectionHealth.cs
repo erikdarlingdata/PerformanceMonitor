@@ -2052,7 +2052,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                         _activeDagDisconnected, _lastDagDisconnectAlert, DagLinkDisconnectedMetric, key, serverId, serverName, link.DagName, link.MemberAgName,
                         sweepGeneration, cancellationToken))
                 {
-                    return;
+                    continue;
                 }
 
                 if (DagAlertPolicy.IsDisconnected(link.ConnectedStateDesc))
@@ -2097,7 +2097,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     _activeDagNotHealthy, _lastDagNotHealthyAlert, DagLinkNotHealthyMetric, key, serverId, serverName, link.DagName,
                     link.MemberAgName, sweepGeneration, cancellationToken))
             {
-                return;
+                continue;
             }
 
             if (health == DagHealthJudgement.Unhealthy)
@@ -2182,7 +2182,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                         _activeDagLag, _lastDagLagAlert, DagLagMetric, key, serverId, serverName, first.DagName, first.MemberAgName,
                         sweepGeneration, cancellationToken))
                 {
-                    return;
+                    continue;
                 }
 
                 _activeDagLag[key] = true;
@@ -2237,7 +2237,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <summary>
     /// Before a server's first judgement of a link, takes over the alert an earlier process left open under that server: it is active, and
     /// its last send counts unless this process judged the link before. A failed read is tried again at the next judgement. False when
-    /// the sweep became stale meanwhile, and then nothing is kept.
+    /// the sweep became stale or another server took the link over meanwhile, and then nothing is kept for the link.
     /// </summary>
     private async Task<bool> TakeOverDagAlertAsync(
         ConcurrentDictionary<string, bool> active, ConcurrentDictionary<string, DateTime> stamps, string metric, string key,
@@ -2248,7 +2248,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         if (!_dagHistoryRead.ContainsKey(readKey))
         {
             var rows = await ReadDagHistoryAsync(metric, serverId, sweepGeneration, cancellationToken);
-            if (IsStaleSweep(serverId, sweepGeneration))
+            if (IsStaleSweep(serverId, sweepGeneration)
+                || !_dagAuthority.TryGetValue(key, out var judge) || judge.ServerId != serverId)
             {
                 return false;
             }
