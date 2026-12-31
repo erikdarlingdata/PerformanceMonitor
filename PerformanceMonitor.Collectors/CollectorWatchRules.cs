@@ -37,7 +37,8 @@ public static class CollectorWatchRules
     public const string BehindRunPredicateSql =
         "(status = 'SUCCESS' AND COALESCE(error_message, '') LIKE '%" + AgentActivityCollector.HasMoreMeasurement + "=1%')";
 
-    /// <summary>How Lite's logged message starts when a capture session could not be created or started, before the session's kind.</summary>
+    /// <summary>How Lite's logged message starts when a capture session could not be created or started, before the session's kind.
+    /// A run that could not connect starts in another way, because its session can still be recording (#14254).</summary>
     public const string SessionEnsureFailed = "Failed to ensure ";
 
     /// <summary>How Lite's logged message starts when a capture session's read was refused, before the session's kind.</summary>
