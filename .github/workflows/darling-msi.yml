@@ -69,7 +69,7 @@ jobs:
     timeout-minutes: 60
     env:
       GH_TOKEN: ${{ github.token }}
-      # The release whose script install M2-M3 must not take over (the one darling-upgrade-shapes.yml uses as current).
+      # The release whose script install M2-M3 must not take over.
       DARLING_OLD_RELEASE: '3.10.0'
     strategy:
       fail-fast: false
