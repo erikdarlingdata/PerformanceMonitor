@@ -47,7 +47,7 @@ public sealed class CpuCatchUpWindowLiveTests
         Assert.Equal(End, cpu.LastSample);
 
         /* 180 CPU-seconds of queries against 10 percent of one core for an hour, 360 seconds. */
-        var share = CpuAttribution.Compute(180, End.AddHours(-1), End, cpu.SampleCount, cpu.FirstSample, cpu.LastSample, cpu.AvgSqlCpuPercent, 1, "no core count");
+        var share = CpuAttribution.Compute(180, End.AddHours(-1), End, cpu.SampleCount, cpu.FirstSample, cpu.LastSample, cpu.AvgSqlCpuPercent, 1);
         Assert.Equal(0.5, share.AttributedCpuRatio);
     }
 
