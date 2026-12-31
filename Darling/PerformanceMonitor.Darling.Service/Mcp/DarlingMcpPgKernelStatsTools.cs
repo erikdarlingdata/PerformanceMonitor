@@ -118,7 +118,8 @@ public sealed class DarlingMcpPgKernelStatsTools
         var rows = truncated ? page.Rows.Take(limit).ToList() : page.Rows;
 
         var windowTotalCpuMs = page.WindowTotalCpuMs;
-        var returnedCpuMs = rows.Sum(r => r.TotalCpuMs ?? 0);
+        /* #14334: null when rows came back and none has a figure. Sum() alone gives 0 for that. */
+        var returnedCpuMs = rows.Count > 0 && rows.All(r => r.TotalCpuMs is null) ? null : rows.Sum(r => r.TotalCpuMs);
         var resetInWindow = rows.Any(r => r.CounterReset && !r.CountersOlderThanWindow);
 
         var queries = rows.Select(r => new
@@ -137,7 +138,7 @@ public sealed class DarlingMcpPgKernelStatsTools
             user_cpu_ms = Round1(r.ExecUserTimeMs),
             system_cpu_ms = Round1(r.ExecSystemTimeMs),
             /* Of the WINDOW's CPU, never of the page's — see the remarks. */
-            pct_of_total_cpu = r.TotalCpuMs is null ? null : windowTotalCpuMs > 0 ? Round1(r.TotalCpuMs / windowTotalCpuMs * 100) : 0,
+            pct_of_total_cpu = ShareOfTotal(r.TotalCpuMs, windowTotalCpuMs),
             device_read_bytes = r.ExecReadBytes,
             device_write_bytes = r.ExecWriteBytes,
             /* Bytes AND megabytes, the convention get_pg_index_usage already follows: an agent wants
@@ -168,9 +169,9 @@ public sealed class DarlingMcpPgKernelStatsTools
             order = "cpu_ms_desc",
             /* The WINDOW's CPU, across every series — the denominator of every pct_of_total_cpu above.
                NOT the sum of the rows; that is returned_cpu_ms. */
-            total_cpu_ms = Math.Round(windowTotalCpuMs, 1),
-            returned_cpu_ms = Math.Round(returnedCpuMs, 1),
-            returned_pct_of_total = windowTotalCpuMs > 0 ? Math.Round(returnedCpuMs / windowTotalCpuMs * 100, 1) : 0,
+            total_cpu_ms = Round1(windowTotalCpuMs),
+            returned_cpu_ms = Round1(returnedCpuMs),
+            returned_pct_of_total = ShareOfTotal(returnedCpuMs, windowTotalCpuMs),
             series_without_figures = page.SeriesWithoutFigures,
             series_without_figures_note = DarlingPgKernelStatsReader.WithoutFiguresNote(page.SeriesWithoutFigures, "statement"),
             note = "CPU is measured by the OPERATING SYSTEM, not by PostgreSQL. device_read_bytes and "
@@ -188,6 +189,10 @@ public sealed class DarlingMcpPgKernelStatsTools
         }, McpHelpers.JsonOptions);
         return notice is null || notice.Value.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
     }
+
+    /// <summary>A percentage of the window's CPU: null when either side is unknown, 0 when the window burned none.</summary>
+    private static double? ShareOfTotal(double? cpuMs, double? totalMs) =>
+        cpuMs is null || totalMs is null ? null : totalMs > 0 ? Round1(cpuMs / totalMs * 100) : 0;
 
     private static double? Round1(double? value) => value is { } v ? Math.Round(v, 1) : null;
 }

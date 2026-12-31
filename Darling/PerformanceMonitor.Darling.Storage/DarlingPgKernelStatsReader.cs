@@ -27,7 +27,7 @@ public static class DarlingPgKernelStatsReader
     /// <param name="ExecReadBytes">Bytes that reached the DEVICE. Zero means the page cache served the
     /// read, not that nothing was read.</param>
     /// <param name="CounterReset">The extension's counters were reset inside the window, so the figures
-    /// cover only the time since. Detected from <c>stats_since</c> moving or a counter going backwards.</param>
+    /// cover only the time since. Detected from <c>stats_since</c> moving or any counter going backwards.</param>
     /// <param name="CountersOlderThanWindow">The counters were reset, yet what is left started before the window, so it holds CPU from before it
     /// (#14334). The five figures are then null, never 0.</param>
     /// <param name="QueryText">#7428: the statement text for <see cref="QueryId"/> in <c>collect.pg_statement_text</c>, or null when the
@@ -49,10 +49,11 @@ public static class DarlingPgKernelStatsReader
     /// <summary>
     /// One page of per-query CPU plus the denominator its shares are taken over (#3541 A7).
     /// <para><c>WindowTotalCpuMs</c> is user plus system CPU across EVERY (database, query) series in the window, not the page. It comes off the same
-    /// statement as a window aggregate before <c>LIMIT</c>, and sits on the page and not on <see cref="PgKernelStatRow"/> because it is a fact about the window.</para>
+    /// statement as a window aggregate before <c>LIMIT</c>, and sits on the page and not on <see cref="PgKernelStatRow"/> because it is a fact about the window.
+    /// Null when the window has series and none of them has a figure, 0 when it has no series.</para>
     /// <para><c>SeriesWithoutFigures</c> counts the window's series that total leaves out (<see cref="PgKernelStatRow.CountersOlderThanWindow"/>), on the page or not.</para>
     /// </summary>
-    public sealed record PgKernelStatsPage(List<PgKernelStatRow> Rows, double WindowTotalCpuMs, long SeriesWithoutFigures = 0);
+    public sealed record PgKernelStatsPage(List<PgKernelStatRow> Rows, double? WindowTotalCpuMs, long SeriesWithoutFigures = 0);
 
     /// <summary>Why <paramref name="count"/> statements or databases (<paramref name="noun"/>) have no kernel figures, or null when all have them.</summary>
     public static string? WithoutFiguresNote(long count, string noun) => count <= 0
@@ -116,7 +117,11 @@ public static class DarlingPgKernelStatsReader
                 n.collection_time,
                 n.stats_since,
                 (n.stats_since IS DISTINCT FROM o.stats_since)
-                    OR n.exec_user_time_ms < o.exec_user_time_ms          AS counter_reset,
+                    OR n.exec_user_time_ms   < o.exec_user_time_ms
+                    OR n.exec_system_time_ms < o.exec_system_time_ms
+                    OR n.exec_read_bytes     < o.exec_read_bytes
+                    OR n.exec_write_bytes    < o.exec_write_bytes
+                    OR n.major_faults        < o.major_faults             AS counter_reset,
                 n.exec_user_time_ms   AS n_user,
                 n.exec_system_time_ms AS n_system,
                 n.exec_read_bytes     AS n_reads,
@@ -273,7 +278,7 @@ public static class DarlingPgKernelStatsReader
         ArgumentNullException.ThrowIfNull(postgres);
 
         var rows = new List<PgKernelStatRow>();
-        double windowTotalCpuMs = 0;
+        double? windowTotalCpuMs = 0;
         long seriesWithoutFigures = 0;
         await using var command = postgres.CreateCommand(queryId is null ? PgKernelStatsSql : PgKernelStatsPinnedSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
@@ -295,7 +300,7 @@ public static class DarlingPgKernelStatsReader
             double? userMs = older ? null : reader.IsDBNull(2) ? 0 : reader.GetDouble(2);
             double? systemMs = older ? null : reader.IsDBNull(3) ? 0 : reader.GetDouble(3);
             /* Identical on every row (OVER () with no partition); the last write wins with the same number. */
-            windowTotalCpuMs = reader.IsDBNull(9) ? 0 : Convert.ToDouble(reader.GetValue(9));
+            windowTotalCpuMs = reader.IsDBNull(9) ? null : Convert.ToDouble(reader.GetValue(9));
             seriesWithoutFigures = reader.GetInt64(12);
 
             rows.Add(new PgKernelStatRow(

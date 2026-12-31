@@ -48,7 +48,7 @@ GROUP BY l.collection_time";
     /// <summary>
     /// Window kernel CPU from <c>pg_kernel_stats</c>, differenced per (database, <c>query_id</c>) and rated per collection. The
     /// baseline and <c>PgTargetAnomalyDetector.CpuBurnWindowSql</c> read its aliases. <c>$1</c> server_id, <c>$2</c>/<c>$3</c>
-    /// window (naive UTC). Reset (<c>stats_since</c> changed or counter went backwards) contributes the current value whole, not 0,
+    /// window (naive UTC). Reset (<c>stats_since</c> changed, or user or system time went backwards) contributes the current value whole, not 0,
     /// unless those counters started before the previous collection: then they are not this interval's and the delta is left out (#14334).
     /// A delta counts only when the previous row is the preceding collection (<c>prev_k = k - 1</c>): only top statements are kept,
     /// so a returning one would spike. <c>k</c> is a <c>DENSE_RANK</c> because a join to a distinct-times CTE times out.
@@ -91,22 +91,26 @@ series AS (
     FROM ranked
     WINDOW identity AS (PARTITION BY database_name, query_id ORDER BY collection_time)
 ),
+marked AS (
+    SELECT *, (stats_since IS DISTINCT FROM prev_since OR user_ms_total < prev_user OR system_ms_total < prev_system) AS reset_here
+    FROM series
+),
 deltas AS (
     SELECT
         collection_time,
         database_name,
         query_id,
         extract(epoch FROM (date_trunc('second', collection_time) - date_trunc('second', prev_time))) AS interval_sec,
-        (stats_since IS DISTINCT FROM prev_since OR user_ms_total < prev_user) AS reset_here,
-        CASE WHEN stats_since IS DISTINCT FROM prev_since OR user_ms_total < prev_user
+        reset_here,
+        CASE WHEN reset_here
              THEN user_ms_total   ELSE user_ms_total   - prev_user   END AS user_ms,
-        CASE WHEN stats_since IS DISTINCT FROM prev_since OR user_ms_total < prev_user
+        CASE WHEN reset_here
              THEN system_ms_total ELSE system_ms_total - prev_system END AS system_ms,
-        CASE WHEN stats_since IS DISTINCT FROM prev_since OR user_ms_total < prev_user
+        CASE WHEN reset_here
              THEN plan_ms_total   ELSE GREATEST(plan_ms_total - prev_plan, 0) END AS plan_ms
-    FROM series
+    FROM marked
     WHERE prev_k = k - 1
-    AND   NOT coalesce((stats_since IS DISTINCT FROM prev_since OR user_ms_total < prev_user) AND stats_since < prev_time, false)
+    AND   NOT coalesce(reset_here AND stats_since < prev_time, false)
 ),
 rated AS (
     SELECT *
