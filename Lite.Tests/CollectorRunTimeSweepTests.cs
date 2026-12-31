@@ -422,6 +422,40 @@ public sealed class CollectorRunTimeSweepTests : IDisposable
         }
     }
 
+    /* #14274: the removal begins inside the first collector's session ensure, which then fails as it does once the
+       credential is gone. */
+    [Fact]
+    public async Task AServerRemovedDuringTheSweep_StartsNoFurtherCollector_AndLeavesNoHealthEntry()
+    {
+        var (duckDb, servers, server) = await OpenAsync();
+        try
+        {
+            servers.GetConnectionStatus(server.Id).SqlEngineEdition = 5;
+            var serverId = RemoteCollectorService.GetServerId(server);
+            var scheduler = NewScheduler(server, ("blocked_process_report", 15, null), ("no_such_second", 15, null));
+            var service = new RemoteCollectorService(duckDb, servers, scheduler);
+            var ensures = 0;
+            service.XeSessionDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "alpha" });
+            service.XeSessionDatabaseEnsureOverrideForTests = async (_, _, _, _) =>
+            {
+                ensures++;
+                await service.DropLongQueryTraceOfRemovedServerAsync(server, CancellationToken.None);
+                service.ClearHealthForServer(serverId);
+                throw new InvalidOperationException("no credential");
+            };
+
+            await service.RunDueCollectorsAsync(DateTime.UtcNow, CancellationToken.None);
+
+            Assert.Equal(1, ensures);
+            Assert.Equal(0, await RowsAsync(duckDb, server, "no_such_second"));
+            Assert.Equal(0, service.GetHealthSummary(serverId).TotalCollectors);
+        }
+        finally
+        {
+            duckDb.Dispose();
+        }
+    }
+
     [Fact]
     public async Task AFailingCollectorThatRunsEveryFifteenMinutes_StillTriesAgainOnTheNextSweep()
     {
