@@ -139,8 +139,8 @@ public sealed class DarlingSecretFileAccessTests
 
     /// <summary>Each secret file is created with its ACL: none is written through a plain create and hardened after.</summary>
     [Theory]
-    [InlineData("DarlingManagedPostgres.cs", "private async Task InitializeClusterAsync(", "File.WriteAllText(_credentialPath", "WriteHardenedText(_credentialPath")]
-    [InlineData("DarlingManagedPostgres.cs", "private async Task InitializeClusterAsync(", "File.WriteAllText(passwordFile", "WriteHardenedText(passwordFile")]
+    [InlineData("DarlingManagedPostgres.cs", "internal async Task InitializeClusterAsync(", "File.WriteAllText(_credentialPath", "WriteHardenedText(_credentialPath")]
+    [InlineData("DarlingManagedPostgres.cs", "internal async Task InitializeClusterAsync(", "File.WriteAllText(passwordFile", "WriteHardenedText(passwordFile")]
     [InlineData("DarlingManagedRoles.cs", "private static void PersistRoleCredential(", "File.WriteAllText(", "DarlingFileSecurity.CreateHardenedFile(temporary, credential.AllowInteractiveRead)")]
     [InlineData("DarlingStoreUpgrade.cs", "var preUpgradeCopy = Path.Combine(parent, PreUpgradeAutoConfFileName);", "File.Copy(sourcePath, preUpgradeCopy", "DarlingFileSecurity.CreateHardenedFile(preUpgradeCopy, allowInteractiveRead: false)")]
     [InlineData("DarlingStoreUpgrade.cs", "internal async Task InitializeNewClusterAsync(", "File.WriteAllText(passwordFile", "DarlingManagedPostgres.WriteHardenedText(passwordFile")]
