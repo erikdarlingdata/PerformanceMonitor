@@ -61,6 +61,32 @@ public sealed class ScratchPostgresTemplateLiveTests
             await ScalarAsync<long>(scratch.ConnectionString, "SELECT count(*) FROM darling_schema_version", ct));
     }
 
+    /// <summary>A second is a move inside one chunk, which TimescaleDB itself allows. The refusal names the helper to use.</summary>
+    [Fact]
+    public async Task AnUpdateOfCollectionTime_IsRefusedAtEveryHour_AndAnotherColumnIsNot()
+    {
+        var baseConnectionString = BaseConnectionString();
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        if (scratch.TimescaleEnabled)
+        {
+            Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
+        }
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES (1, 1, 'moved', 'wait_stats', TIMESTAMP '2026-01-10 12:00:00', 10, 'SUCCESS', 1)");
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.collection_log SET collection_time = collection_time, duration_ms = 20");
+
+        var refused = await Assert.ThrowsAsync<PostgresException>(() =>
+            DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.collection_log SET collection_time = collection_time + interval '1 second'"));
+
+        Assert.Equal(PostgresErrorCodes.RaiseException, refused.SqlState);
+        Assert.Contains(nameof(DarlingMcpTestData.MoveRowsAsync), refused.MessageText, StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// TimescaleDB starts a scheduler on CREATE EXTENSION, which a clone never runs. Without one, a job the test
     /// schedules on its store would silently never run.

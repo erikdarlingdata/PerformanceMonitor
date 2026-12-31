@@ -112,8 +112,8 @@ SELECT $1 + x.n, $2 - interval '5 minutes', $3, $4, x.db, x.q, x.p, 'Regular', 1
        $2 - interval '10 minutes', 5, 5000, 7000, 1, false, 0
 FROM (VALUES (1, 'DbA', 100, 10), (2, 'DbA', 200, 19), (3, 'DbZ', 400, 40)) AS x(n, db, q, p)",
             CollectionIdGenerator.Next(), now, ServerId, ServerName);
-        await DarlingMcpTestData.ExecAsync(connection, ct,
-            @"UPDATE query_store_stats SET collection_time = $1 - interval '1 hour' WHERE server_id = $2 AND database_name = 'DbZ'", now, ServerId);
+        await DarlingMcpTestData.MoveRowsAsync(connection, ct, "query_store_stats",
+            $"collection_time = {DarlingMcpTestData.Literal(now.AddHours(-1))}", $"server_id = {ServerId} AND database_name = 'DbZ'");
 
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         return await body(postgres, ct);

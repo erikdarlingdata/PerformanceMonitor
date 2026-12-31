@@ -216,8 +216,8 @@ public sealed class FinOpsProvisioningTrendSevenDaysLiveTests
         {
             for (var i = 1; i <= 12; i++)
                 await SeedCpuAsync(connection, nowUtc.AddMinutes(-i), ct);
-            await DarlingMcpTestData.ExecAsync(connection, ct,
-                "UPDATE memory_stats SET collection_time = $2, total_server_memory_mb = 1000, target_server_memory_mb = 1000, buffer_pool_mb = 200 WHERE server_id = $1", ServerId, old);
+            await DarlingMcpTestData.MoveRowsAsync(connection, ct, "memory_stats",
+                $"collection_time = {DarlingMcpTestData.Literal(old)}, total_server_memory_mb = 1000, target_server_memory_mb = 1000, buffer_pool_mb = 200", $"server_id = {ServerId}");
         }
 
         using var doc = JsonDocument.Parse(await DarlingMcpFinOpsTools.GetFinOps(dataSource, "utilization", ServerName, 24, 10, cancellationToken: ct));
