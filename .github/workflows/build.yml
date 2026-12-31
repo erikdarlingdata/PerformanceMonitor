@@ -513,14 +513,50 @@ jobs:
           name: DarlingExport-unsigned
           path: publish/DarlingExport/
 
+      # A rerun keeps the run's artifacts, so requests that an earlier attempt got signed are not asked for again.
+      - name: Download what an earlier attempt signed
+        if: github.event_name == 'release' && github.run_attempt > 1
+        uses: actions/download-artifact@v8
+        with:
+          pattern: signed-*
+          path: earlier-signed
+
+      - name: Reuse what an earlier attempt signed
+        if: github.event_name == 'release' && github.run_attempt > 1
+        id: reuse
+        shell: pwsh
+        run: |
+          $root = 'earlier-signed'
+          # download-artifact makes no folder per artifact when only one matches. Lite is signed first, so only
+          # Lite can be alone.
+          $liteAlone = Test-Path "$root/PerformanceMonitorLite.exe" -PathType Leaf
+          New-Item -ItemType Directory -Force -Path signed | Out-Null
+          $reused = @{}
+          foreach ($item in @(
+              @{ Output = 'lite'; Folder = 'Lite' }
+              @{ Output = 'darling'; Folder = 'Darling' }
+              @{ Output = 'darling-export'; Folder = 'DarlingExport' }
+              @{ Output = 'darling-msi'; Folder = 'DarlingMsi' }
+              @{ Output = 'lite-velopack'; Folder = 'Lite-Velopack' }
+              @{ Output = 'darlingviewer-velopack'; Folder = 'DarlingViewer-Velopack' })) {
+            $source = if ($item.Output -eq 'lite' -and $liteAlone) { $root } else { "$root/signed-$($item.Folder)" }
+            $reuse = [bool](Get-ChildItem $source -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)
+            # The MSI holds the files of signed/Darling, so the two are reused together or not at all.
+            if ($item.Output -eq 'darling-msi' -and -not $reused['darling']) { $reuse = $false }
+            if ($reuse) { Move-Item $source "signed/$($item.Folder)" -ErrorAction Stop }
+            $reused[$item.Output] = $reuse
+            "$($item.Output)=$($reuse.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+            Write-Host "$($item.Folder): $(if ($reuse) { 'reused from an earlier attempt' } else { 'needs a signing request' })"
+          }
+
       # v3 of this action talks to SignPath's Pipeline Connector, which needs the SignPath
       # GitHub App installed on this repository (v2's connector did not). Without it every
       # attempt fails with "Failed to retrieve GitHub App token" (erikdarlingdata/PerformanceStudio#569,
       # which hit this on that repo's first v3 release run). The app has been installed here
-      # since 2026-09-24. SignPath signs only a run's first 3 attempts: if signing keeps
-      # failing, fix the cause and start a fresh release run instead of re-running this one.
+      # since 2026-09-24. SignPath signs only a run's first 3 attempts: a rerun asks
+      # only for what is not signed yet, but after the third attempt only a fresh release run can sign.
       - name: Sign Lite
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' && steps.reuse.outputs.lite != 'true'
         uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
@@ -530,10 +566,20 @@ jobs:
           artifact-configuration-slug: 'Lite'
           github-artifact-id: '${{ steps.upload-lite.outputs.artifact-id }}'
           wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 10800
           output-artifact-directory: 'signed/Lite'
 
+      - name: Keep the signed Lite for a rerun
+        if: github.event_name == 'release' && steps.reuse.outputs.lite != 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: signed-Lite
+          path: signed/Lite
+          if-no-files-found: error
+          retention-days: 3
+
       - name: Sign Darling
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' && steps.reuse.outputs.darling != 'true'
         uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
@@ -543,12 +589,22 @@ jobs:
           artifact-configuration-slug: 'Darling'
           github-artifact-id: '${{ steps.upload-darling.outputs.artifact-id }}'
           wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 10800
           output-artifact-directory: 'signed/Darling'
+
+      - name: Keep the signed Darling for a rerun
+        if: github.event_name == 'release' && steps.reuse.outputs.darling != 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: signed-Darling
+          path: signed/Darling
+          if-no-files-found: error
+          retention-days: 3
 
       # Needs the SignPath artifact configuration 'DarlingExport' (the same rules as 'Darling': sign every exe and dll).
       # A step that names a slug that does not exist fails the release (the standing #1340 prerequisite).
       - name: Sign Darling Export
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' && steps.reuse.outputs.darling-export != 'true'
         uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
@@ -558,7 +614,17 @@ jobs:
           artifact-configuration-slug: 'DarlingExport'
           github-artifact-id: '${{ steps.upload-darling-export.outputs.artifact-id }}'
           wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 10800
           output-artifact-directory: 'signed/DarlingExport'
+
+      - name: Keep the signed DarlingExport for a rerun
+        if: github.event_name == 'release' && steps.reuse.outputs.darling-export != 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: signed-DarlingExport
+          path: signed/DarlingExport
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Replace with signed artifacts
         if: github.event_name == 'release'
@@ -623,7 +689,7 @@ jobs:
           path: build/msi/*.msi
 
       - name: Sign Darling MSI
-        if: github.event_name == 'release' && vars.DARLING_MSI_SIGNING == 'true'
+        if: github.event_name == 'release' && vars.DARLING_MSI_SIGNING == 'true' && steps.reuse.outputs.darling-msi != 'true'
         uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
@@ -633,7 +699,17 @@ jobs:
           artifact-configuration-slug: 'DarlingMsi'
           github-artifact-id: '${{ steps.upload-darling-msi.outputs.artifact-id }}'
           wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 10800
           output-artifact-directory: 'signed/DarlingMsi'
+
+      - name: Keep the signed DarlingMsi for a rerun
+        if: github.event_name == 'release' && vars.DARLING_MSI_SIGNING == 'true' && steps.reuse.outputs.darling-msi != 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: signed-DarlingMsi
+          path: signed/DarlingMsi
+          if-no-files-found: error
+          retention-days: 3
 
       # The release asset is PerformanceMonitorDarling-<version>.msi, the MSI's own file name. Exactly one signed MSI
       # must come back; anything else fails here rather than shipping the wrong file.
@@ -668,7 +744,7 @@ jobs:
           path: publish/DarlingViewer-velopack/
 
       - name: Sign Lite (Velopack)
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' && steps.reuse.outputs.lite-velopack != 'true'
         uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
@@ -678,7 +754,17 @@ jobs:
           artifact-configuration-slug: 'Lite'
           github-artifact-id: '${{ steps.upload-lite-velopack.outputs.artifact-id }}'
           wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 10800
           output-artifact-directory: 'signed/Lite-Velopack'
+
+      - name: Keep the signed Lite-Velopack for a rerun
+        if: github.event_name == 'release' && steps.reuse.outputs.lite-velopack != 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: signed-Lite-Velopack
+          path: signed/Lite-Velopack
+          if-no-files-found: error
+          retention-days: 3
 
       # The remote-seat viewer (#1555) has its OWN 'DarlingViewer' artifact configuration — the
       # co-located-zip 'Darling' slug signs a service+viewer\ tree layout, which does not match
@@ -686,7 +772,7 @@ jobs:
       # workflow lives outside the repo on signpath.io, and a step naming a slug that does not
       # exist fails the release — the standing #1340 SignPath prerequisite.
       - name: Sign Darling Viewer (Velopack)
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' && steps.reuse.outputs.darlingviewer-velopack != 'true'
         uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
@@ -696,7 +782,17 @@ jobs:
           artifact-configuration-slug: 'DarlingViewer'
           github-artifact-id: '${{ steps.upload-darlingviewer-velopack.outputs.artifact-id }}'
           wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 10800
           output-artifact-directory: 'signed/DarlingViewer-Velopack'
+
+      - name: Keep the signed DarlingViewer-Velopack for a rerun
+        if: github.event_name == 'release' && steps.reuse.outputs.darlingviewer-velopack != 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: signed-DarlingViewer-Velopack
+          path: signed/DarlingViewer-Velopack
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Create Velopack releases (Lite + Darling Viewer)
         if: github.event_name == 'release'
@@ -791,6 +887,7 @@ jobs:
       # both. min-matches="0" means an EMPTY submission would succeed and sign nothing, which
       # the per-product configurations refuse with min-matches="1"; postpack_signing.py's
       # collect mode asserts a non-empty staging set for exactly that reason.
+      # A rerun asks for this request again: `vpk pack` runs again, and Setup.exe holds the new package.
       - name: Sign the executables Velopack generates
         if: github.event_name == 'release'
         uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
@@ -802,6 +899,7 @@ jobs:
           artifact-configuration-slug: 'SignTemplate'
           github-artifact-id: '${{ steps.upload-postpack.outputs.artifact-id }}'
           wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 10800
           output-artifact-directory: 'postpack/signed'
 
       # Setup.exe is overwritten; each Portable.zip is rebuilt member by member so every entry
