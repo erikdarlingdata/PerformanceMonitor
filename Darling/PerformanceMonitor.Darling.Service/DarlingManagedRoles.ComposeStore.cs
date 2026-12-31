@@ -49,7 +49,7 @@ public static partial class DarlingManagedRoles
         var u = userId.ToString(CultureInfo.InvariantCulture);
         return path == ComposeCredentialVolumeRoot || path.StartsWith(ComposeCredentialVolumeRoot + "/", StringComparison.Ordinal)
             ? $"{ComposeVolumeOwnershipCommand(userId)} "
-                + "(on Kubernetes, run the one-off root Job under Container user in docs/darling/security.md instead)"
+                + $"(on Kubernetes, run the one-off root Job under Container user in {DocsSite.DarlingSecurity} instead)"
             : $"chown -R {u}:{u} '{path}'";
     }
 

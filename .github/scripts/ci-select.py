@@ -2094,6 +2094,9 @@ DOC_PATTERNS = (
     "llms.txt",
     "tools/changelog/archive-census.txt",
     "docs/**/*.{md,svg,png,jpg,jpeg,gif}",
+    "mkdocs.yml",
+    "docs/overrides/**",
+    "docs/stylesheets/**",
     "Screenshots/**/*.{md,svg,png,jpg,jpeg,gif}",
 )
 

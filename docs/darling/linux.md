@@ -20,7 +20,7 @@ Every step ends with a proof point. If a proof point does not appear, stop at th
 
 ## Install and upgrade with the scripts
 
-The tarball has `install-darling.sh`, `upgrade-darling.sh`, `darling.service` and `darling.linux.sample.json` in its root ([#9688](https://github.com/erikdarlingdata/PerformanceMonitor/issues/9688)). The scripts do steps 5 to 8 of this page and the upgrade, with the same paths, and they check their own work. The numbered steps stay the reference for what the scripts do, and for a host where you do them by hand.
+The tarball has `install-darling.sh`, `upgrade-darling.sh`, `darling.service`, `darling.linux.sample.json` and a short `README.txt` in its root ([#9688](https://github.com/erikdarlingdata/PerformanceMonitor/issues/9688)). The scripts do steps 5 to 8 of this page and the upgrade, with the same paths, and they check their own work. The numbered steps stay the reference for what the scripts do, and for a host where you do them by hand.
 
 **Install.** Do steps 1 to 4 first. Then check the tarball against the hash on the release page, extract it into a new folder that only root can write, and run its script. The folder is not `/opt/darling`: the script puts the build there.
 

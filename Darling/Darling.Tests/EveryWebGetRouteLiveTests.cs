@@ -23,6 +23,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Hosting;
@@ -137,52 +138,64 @@ public sealed class EveryWebGetRouteLiveTests
                 SearchPath = DarlingStoreConnection.StoreSearchPath,
             }.ConnectionString;
             using var oneConnection = new OneConnectionWatch(timeoutSeconds: 4);
-            await using var webLogin = NpgsqlDataSource.Create(oneConnection.PoolOfOne(asWeb));
             using var adminArm = await AdminArmLive.BuildAsync(owner, scratch, roleName, AdminArmShape.Admin, ct);
-
-            var builder = WebApplication.CreateBuilder(new WebApplicationOptions
-            {
-                ContentRootPath = Path.Combine(RepoFile.Root, "Darling", "PerformanceMonitor.Darling.Service"),
-                WebRootPath = "wwwroot",
-            });
-            builder.WebHost.UseTestServer();
-            builder.Logging.ClearProviders();
-            builder.Services.AddSingleton(webLogin);
-            await using var app = builder.Build();
-            app.Use(async (http, next) =>
-            {
-                http.Items[DarlingWebSeat.HttpContextItemKey] = new DarlingWebSeat(null, true);
-                await next(http);
-            });
             var log = new CapturingTestLogger();
-            DarlingWebEndpoints.MapAll(app, webLogin, new CollectorRuntimeState(), log, adminArm: adminArm);
-            await app.StartAsync(ct);
-            using var server = app.GetTestServer();
-
-            var routes = ((IEndpointRouteBuilder)app).DataSources
-                .SelectMany(source => source.Endpoints)
-                .OfType<RouteEndpoint>()
-                .Where(endpoint => endpoint.Metadata.GetMetadata<HttpMethodMetadata>()?.HttpMethods.Contains("GET") == true)
-                .Select(endpoint => endpoint.RoutePattern.RawText!)
-                .Distinct(StringComparer.Ordinal)
-                .Order(StringComparer.Ordinal)
-                .ToList();
-            Assert.True(routes.Count >= FewestRoutes, $"Only {routes.Count} GET routes were found.");
-
+            List<string> routes = [];
             var answers = new List<Answer>();
             var askedForASecond = new List<string>();
-            foreach (var address in routes.SelectMany(route => AddressesOf(route, seed)))
+            /* Some statements run only when no collector run is logged, others only when one is, so every address is called in both states.
+               Each state has its own data source: collection health is held for a minute per data source. */
+            foreach (var runsLogged in new[] { false, true })
             {
-                answers.Add(await CallWithNeededParametersAsync(server, log, address, ct));
-                askedForASecond.AddRange(oneConnection.TakeFailures().Select(failure => address + ": " + failure));
+                if (runsLogged)
+                {
+                    await SeedCollectorRunsAsync(owner, SqlServerId, SqlServerName, CollectorTargetEngine.SqlServer, ct);
+                    await SeedCollectorRunsAsync(owner, PostgresServerId, PostgresServerName, CollectorTargetEngine.PostgreSql, ct);
+                }
+
+                await using var webLogin = NpgsqlDataSource.Create(oneConnection.PoolOfOne(asWeb));
+                var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+                {
+                    ContentRootPath = Path.Combine(RepoFile.Root, "Darling", "PerformanceMonitor.Darling.Service"),
+                    WebRootPath = "wwwroot",
+                });
+                builder.WebHost.UseTestServer();
+                builder.Logging.ClearProviders();
+                builder.Services.AddSingleton(webLogin);
+                await using var app = builder.Build();
+                app.Use(async (http, next) =>
+                {
+                    http.Items[DarlingWebSeat.HttpContextItemKey] = new DarlingWebSeat(null, true);
+                    await next(http);
+                });
+                DarlingWebEndpoints.MapAll(app, webLogin, new CollectorRuntimeState(), log, adminArm: adminArm);
+                await app.StartAsync(ct);
+                using var server = app.GetTestServer();
+
+                routes = ((IEndpointRouteBuilder)app).DataSources
+                    .SelectMany(source => source.Endpoints)
+                    .OfType<RouteEndpoint>()
+                    .Where(endpoint => endpoint.Metadata.GetMetadata<HttpMethodMetadata>()?.HttpMethods.Contains("GET") == true)
+                    .Select(endpoint => endpoint.RoutePattern.RawText!)
+                    .Distinct(StringComparer.Ordinal)
+                    .Order(StringComparer.Ordinal)
+                    .ToList();
+                Assert.True(routes.Count >= FewestRoutes, $"Only {routes.Count} GET routes were found.");
+
+                foreach (var address in routes.SelectMany(route => AddressesOf(route, seed)))
+                {
+                    answers.Add(await CallWithNeededParametersAsync(server, log, address, ct));
+                    askedForASecond.AddRange(oneConnection.TakeFailures().Select(failure => address + ": " + failure));
+                }
             }
 
             Assert.True(askedForASecond.Count == 0,
                 $"{askedForASecond.Count} read(s) asked the store for a second connection while they held one:{Environment.NewLine}"
                 + string.Join(Environment.NewLine, askedForASecond));
 
-            var failures = answers.Where(answer => answer.Error is not null).ToList();
-            var refused = answers.Where(answer => answer.Status is >= 400 and < 500 && !answer.Address.StartsWith(TokensRoute, StringComparison.Ordinal)).ToList();
+            var failures = answers.Where(answer => answer.Error is not null).DistinctBy(answer => answer.Address).ToList();
+            var refused = answers.Where(answer => answer.Status is >= 400 and < 500 && !answer.Address.StartsWith(TokensRoute, StringComparison.Ordinal))
+                .DistinctBy(answer => answer.Address).ToList();
             Assert.True(failures.Count == 0 && refused.Count == 0,
                 $"{routes.Count} GET routes, {answers.Count} calls: {failures.Count} failed, {refused.Count} refused before the read ran.{Environment.NewLine}"
                 + string.Join(Environment.NewLine, failures.Select(f => $"FAILED {f.Status?.ToString(CultureInfo.InvariantCulture) ?? "no answer"} {f.Address}: {OneLine(f.Error!)}")
@@ -368,6 +381,22 @@ public sealed class EveryWebGetRouteLiveTests
             await CommandAsync(owner, "snapshot_now", ct),
             await CommandAsync(owner, "fetch_active_queries", ct),
             await CommandAsync(owner, "analyze_now", ct));
+    }
+
+    /// <summary>One good run of every collector of the engine. The names come from the catalog, so a new collector is covered.</summary>
+    private static async Task SeedCollectorRunsAsync(NpgsqlDataSource owner, int serverId, string serverName, CollectorTargetEngine engine, CancellationToken ct)
+    {
+        var collectors = CollectorCatalog.All.Where(c => c.TargetEngine == engine).Select(c => c.Name).Distinct(StringComparer.Ordinal).ToArray();
+        Assert.NotEmpty(collectors);
+        await using var command = owner.CreateCommand("""
+            INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+            SELECT $1::bigint * 1000 + run.n, $1, $2, run.collector, now() AT TIME ZONE 'UTC' - interval '5 minutes', 10, 'SUCCESS', 0
+            FROM unnest($3::text[]) WITH ORDINALITY AS run (collector, n)
+            """);
+        command.Parameters.Add(new NpgsqlParameter { Value = serverId });
+        command.Parameters.Add(new NpgsqlParameter { Value = serverName });
+        command.Parameters.Add(new NpgsqlParameter { Value = collectors });
+        Assert.Equal(collectors.Length, await command.ExecuteNonQueryAsync(ct));
     }
 
     private static Task<string> CommandAsync(NpgsqlDataSource owner, string type, CancellationToken ct) =>

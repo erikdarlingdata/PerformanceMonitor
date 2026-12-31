@@ -31,6 +31,7 @@ on:
       - 'Darling/tools/*.ps1'
       - '.github/workflows/darling-msi.yml'
       - '.github/scripts/darling-msi.ps1'
+      - '.github/scripts/darling-msi-watch.ps1'
       - '.github/scripts/assert-msi-signatures.ps1'
       # #9358: what can change the payload the package is built from: the package versions and build properties, the
       # projects the service and the viewer ship (their project references, all of them) and the viewer's lock file (the
@@ -239,11 +240,17 @@ jobs:
 
       - name: Run the leg
         shell: pwsh
-        timeout-minutes: 40
+        # About twice the slowest leg (M4-M6). The step is killed at the limit without a chance to write, so
+        # the watcher's last report has to come at least a minute before it (#14304).
+        timeout-minutes: 15
         run: |
           $msi = (Get-ChildItem '${{ github.workspace }}\build\msi-current' -Filter *.msi | Select-Object -First 1).FullName
           $msiNew = Get-ChildItem '${{ github.workspace }}\build\msi-new' -Filter *.msi -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
-          ./.github/scripts/darling-msi.ps1 -Leg '${{ matrix.leg }}' -Workspace '${{ github.workspace }}' -Payload '${{ github.workspace }}\publish\DarlingMsiPayload' -Msi $msi -MsiNew $msiNew -OldRelease '${{ env.DARLING_OLD_RELEASE }}'
+          $watch = Start-Process -FilePath 'pwsh' -ArgumentList @('-NoProfile', '-File', '.github/scripts/darling-msi-watch.ps1', '-FirstReportMinutes', '11', '-LastReportMinutes', '13') -PassThru -NoNewWindow
+          try {
+            ./.github/scripts/darling-msi.ps1 -Leg '${{ matrix.leg }}' -Workspace '${{ github.workspace }}' -Payload '${{ github.workspace }}\publish\DarlingMsiPayload' -Msi $msi -MsiNew $msiNew -OldRelease '${{ env.DARLING_OLD_RELEASE }}'
+          }
+          finally { Stop-Process -Id $watch.Id -Force -ErrorAction SilentlyContinue }
 
       - name: Service log tail
         if: always()

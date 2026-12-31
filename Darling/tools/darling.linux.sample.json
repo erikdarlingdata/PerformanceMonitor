@@ -1,7 +1,7 @@
 {
   // The Linux starting point for /etc/darling/darling.json (#9688). install-darling.sh copies it there when
-  // no config exists yet. Comments are allowed. Every field is in docs/darling/configuration.md, and
-  // docs/darling/linux.md walks through this file.
+  // no config exists yet. Comments are allowed. Every field is in https://docs.erikdarling.com/darling/configuration/, and
+  // https://docs.erikdarling.com/darling/linux/ walks through this file.
   //
   // Nothing secret goes in this file. Each secret is a file: reference to a file that only the darling
   // user can read (mode 600), or an env:NAME reference.
