@@ -950,7 +950,9 @@ public sealed class DarlingMcpHealthParserTools
             return WitnessStatus(
                 "unavailable",
                 RingBufferTruncationNote.HealthParserMessage(eventType, c.DisplayName, hoursBack, truncation, truncatedRuns, c.RawEventCount, noneQualifiedBecause),
-                sourceObserved: true, c.LastCapturedAt, lastCapturedOfTypeAt: lastOfType, eventsInWindow: c.RawEventCount, notificationCounts: c.NotificationCounts);
+                sourceObserved: true, c.LastCapturedAt, lastCapturedOfTypeAt: lastOfType, eventsInWindow: c.RawEventCount,
+                hints: new Dictionary<string, object?> { [WebDataStartNote.RangeLineHint] = RingBufferTruncationNote.PanelLine },
+                notificationCounts: c.NotificationCounts);
         }
 
         if (c.RawEventCount > 0)
