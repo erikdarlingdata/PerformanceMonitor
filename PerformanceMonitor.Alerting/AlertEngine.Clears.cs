@@ -89,7 +89,7 @@ public sealed partial class AlertEngine
 
     /// <summary>
     /// Whether an alert of the ended incident reached anyone, and forgets it. For an incident from before this process the alert
-    /// history answers. When it cannot be read, the answer is yes.
+    /// history answers. When that read fails, the answer is yes.
     /// </summary>
     private async Task<bool> TakeReachedSomebodyAsync(AlertResolution resolution, CancellationToken ct)
     {
@@ -100,7 +100,7 @@ public sealed partial class AlertEngine
             return true;
         }
 
-        if (!firstClear)
+        if (!firstClear || _openFireReader is null)
         {
             return false;
         }

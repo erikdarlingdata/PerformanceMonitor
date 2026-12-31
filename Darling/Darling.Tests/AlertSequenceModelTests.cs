@@ -347,7 +347,8 @@ public sealed class AlertSequenceModelTests
                 got.Add(cpu ? $"{w.SendResult} {(o.Severity == AlertSeverityLevel.Critical ? 2 : 1)}" : w.SendResult);
                 if (w.SendResult == "told")
                 {
-                    fires.Add((w.Now, o.Severity ?? AlertSeverityLevel.Warning));
+                    /* A row after the clear of the same pass, as in the stores. */
+                    fires.Add((w.Now.AddMilliseconds(1), o.Severity ?? AlertSeverityLevel.Warning));
                 }
             }
 
