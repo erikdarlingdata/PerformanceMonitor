@@ -661,7 +661,7 @@ public sealed class ViewerFinOpsNewestAnswerTests
     }
 
     /// <summary>Reads that wait far longer than <see cref="Within"/>, so a held read ends by the switch and not by its own time limit.</summary>
-    internal static ViewerReadFanOut.Scope LongReads() => ViewerReadFanOut.Of(ViewerReadFanOut.MaxConcurrentReads);
+    internal static WidestReadDeadline LongReads() => new();
 
     /// <summary>A guard against a wait that never ends. A test that passes does not come near it.</summary>
     internal static Task Within(Task wait) => wait.WaitAsync(TimeSpan.FromSeconds(20));
