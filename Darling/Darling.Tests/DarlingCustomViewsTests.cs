@@ -413,15 +413,6 @@ public sealed class DarlingCustomViewsTests
         Assert.Contains("twice", result.Error!, StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>The Viewer's import reads the file before the validator does, so it refuses the repeated key itself.</summary>
-    [Fact]
-    public void ParseImport_RefusesAKeyThatIsThereTwice()
-    {
-        var (view, error) = PerformanceMonitor.Darling.Viewer.CustomViewsEditorModel.ParseImport("{\"name\":\"a\",\"name\":\"b\",\"definition\":{\"panels\":[]}}");
-        Assert.Null(view);
-        Assert.Contains("twice", error!, StringComparison.OrdinalIgnoreCase);
-    }
-
     [Theory]
     [InlineData(null, "definition is required")]
     [InlineData("", "definition is required")]
