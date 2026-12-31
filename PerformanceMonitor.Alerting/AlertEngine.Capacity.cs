@@ -569,9 +569,9 @@ public sealed partial class AlertEngine
 
             if (incidentOpen && breaching)
             {
-                /* The first sweep of this process that finds the incident open: the collection of the newest open fire that reached
-                   somebody counts as reported (its fire time is at or after that collection's time). */
-                var standingRead = await ReadFirstStandingAsync(key, TempDbGrowthFitPersistenceMetric, TempDbGrowthFitResolvedTitle, ct, onlyReached: true);
+                /* The first sweep of this process that finds the incident open: a fire the history shows open is a standing one, and
+                   the collection it was told on counts as reported (its fire time is at or after that collection's time). */
+                var standingRead = await ReadFirstStandingAsync(key, TempDbGrowthFitPersistenceMetric, TempDbGrowthFitResolvedTitle, ct);
                 readClock.Restart();
                 if (standingRead?.NewestOpen() is { } standingFire)
                 {
