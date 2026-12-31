@@ -927,15 +927,18 @@ ORDER BY cl.collection_time";
     /// #8146: the ring-buffer-loss runs of the collector that read one read's window (inclusive, naive UTC), summed, with the same window rule as
     /// <see cref="GetTruncatedCollectorRunsInWindowAsync"/> (the loss a run measures is the span BEFORE it ran). The SQL pattern is a pre-filter
     /// built from the note labels, so <c>LossWindow.FromRuns</c> decides every returned row. Null when no run logged lost events or a cut-off ring buffer.
+    /// A failed read is logged and gives <c>LossWindow.Unread</c> (#14235).
     /// Darling twin: <c>DarlingSystemHealthReader.GetLossRunsInWindowAsync</c>.
     /// </summary>
     public async Task<PerformanceMonitor.Common.RingBufferLossNote.LossWindow?> GetLossRunsInWindowAsync(
         int serverId, string collectorName, DateTime startUtc, DateTime endUtc)
     {
-        using var connection = await OpenConnectionAsync();
-        using var command = connection.CreateCommand();
+        try
+        {
+            using var connection = await OpenConnectionAsync();
+            using var command = connection.CreateCommand();
 
-        command.CommandText = $@"
+            command.CommandText = $@"
 SELECT cl.collection_time,
        cl.error_message
 FROM v_collection_log AS cl
@@ -955,15 +958,21 @@ AND   cl.status = 'SUCCESS'
 AND   regexp_matches(cl.error_message, '({PerformanceMonitor.Common.RingBufferLossNote.EvictedLabel}|{PerformanceMonitor.Common.RingBufferLossNote.DroppedLabel}|{PerformanceMonitor.Common.RingBufferLossNote.UnknownLabel}|{PerformanceMonitor.Common.RingBufferTruncationNote.TruncatedLabel})=0*[1-9]')
 ORDER BY cl.collection_time";
 
-        command.Parameters.Add(new DuckDBParameter { Value = serverId });
-        command.Parameters.Add(new DuckDBParameter { Value = collectorName });
-        command.Parameters.Add(new DuckDBParameter { Value = startUtc });
-        command.Parameters.Add(new DuckDBParameter { Value = endUtc });
-        using var reader = await command.ExecuteReaderAsync();
-        var runs = new List<(DateTime CollectionTime, string? Note)>();
-        while (await reader.ReadAsync())
-            runs.Add((reader.GetDateTime(0), reader.IsDBNull(1) ? null : reader.GetString(1)));
-        return PerformanceMonitor.Common.RingBufferLossNote.LossWindow.FromRuns(runs);
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = collectorName });
+            command.Parameters.Add(new DuckDBParameter { Value = startUtc });
+            command.Parameters.Add(new DuckDBParameter { Value = endUtc });
+            using var reader = await command.ExecuteReaderAsync();
+            var runs = new List<(DateTime CollectionTime, string? Note)>();
+            while (await reader.ReadAsync())
+                runs.Add((reader.GetDateTime(0), reader.IsDBNull(1) ? null : reader.GetString(1)));
+            return PerformanceMonitor.Common.RingBufferLossNote.LossWindow.FromRuns(runs);
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            AppLogger.Warn("SystemEvents", $"The {collectorName} lost-events read failed for server {serverId}: {ex.Message}");
+            return PerformanceMonitor.Common.RingBufferLossNote.LossWindow.Unread(startUtc, endUtc);
+        }
     }
 
     /// <summary>

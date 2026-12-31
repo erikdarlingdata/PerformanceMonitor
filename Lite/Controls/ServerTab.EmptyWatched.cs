@@ -149,24 +149,16 @@ public partial class ServerTab : UserControl
         }, loss);
 
     /// <summary>
-    /// <paramref name="ownText"/> with the loss clause when the collector's runs over the range logged lost events, else null (#13066).
-    /// A failed read is logged and gives null.
+    /// <paramref name="ownText"/> with the loss clause when the collector's runs over the range logged lost events or could not be read
+    /// (#14235), else null (#13066).
     /// </summary>
     internal static async Task<string?> LossSentenceAsync(
         LocalDataService dataService, int serverId, string collectorName, string ownText, DateTime startUtc, DateTime endUtc, TimeZoneInfo zone)
     {
-        try
-        {
-            var loss = await Task.Run(() => dataService.GetLossRunsInWindowAsync(serverId, collectorName, startUtc, endUtc));
-            return loss is { } window && !ReadScope.IsCancelled
-                ? RingBufferLossAnswer.EmptyText(ownText, window, t => DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss"))
-                : null;
-        }
-        catch (Exception ex) when (!ReadScope.IsCancelled)
-        {
-            AppLogger.Warn("ServerTab", $"The {collectorName} lost-events read failed: {ex.Message}");
-            return null;
-        }
+        var loss = await Task.Run(() => dataService.GetLossRunsInWindowAsync(serverId, collectorName, startUtc, endUtc));
+        return loss is { } window && !ReadScope.IsCancelled
+            ? RingBufferLossAnswer.EmptyText(ownText, window, t => DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss"))
+            : null;
     }
 
     private Task<string?> LossSentenceAsync(string collectorName, string ownText, DateTime startUtc, DateTime endUtc) =>

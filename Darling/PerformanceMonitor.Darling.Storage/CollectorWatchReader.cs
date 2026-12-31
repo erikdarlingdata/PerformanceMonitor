@@ -26,7 +26,9 @@ public static class CollectorWatchReader
 {
     /// <summary>$1 server_id, $2 collector, $3 start, $4 end, $5 gap in minutes. A hole is cut to the part inside the range.
     /// <c>CardWatchReader</c> repeats the reach of one gap on each side as outer bounds, so change both together.</summary>
-    public const string WatchSql = $$"""
+    public const string WatchSql = WatchRunsSql + WatchSumsSql;
+
+    private const string WatchRunsSql = $$"""
         WITH ok AS (
             SELECT collection_time AS t, status AS s, rows_collected AS n, {{CollectorWatchRules.GoodRunPredicateSql}} AS ok,
                    {{CollectorWatchRules.LostRunPredicateSql}} AS lost,
@@ -37,6 +39,12 @@ public static class CollectorWatchReader
             AND   collector_name = $2
             AND   collection_time > $3 - make_interval(mins => $5)
             AND   collection_time <= $4 + make_interval(mins => $5)
+
+        """;
+
+    /// <summary>The second part of <see cref="WatchSql"/>, over the runs <c>ok</c> holds. <c>CardWatchReader</c> also puts it over the runs of many
+    /// ranges at once, so change both together (#14243).</summary>
+    internal const string WatchSumsSql = """
         ), r AS (
             SELECT ok.*, MAX(t) FILTER (WHERE ok) OVER (ORDER BY t ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS p
             FROM ok

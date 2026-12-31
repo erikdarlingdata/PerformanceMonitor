@@ -67,6 +67,41 @@ public static class CardWatchReader
                hole_total, fresh_hole_total)
         """;
 
+    /// <summary>The answer of <see cref="s_cardWatchSql"/> with the runs of all spans read once: the read per span takes a collector's scattered
+    /// pages one after the other, and this one asks for many ahead (#14243). $1 to $7 are the same, $8 the distinct collectors.</summary>
+    private static readonly string s_cardWatchOneReadSql = $"""
+        WITH spans AS (
+            SELECT *
+            FROM unnest($1::integer[], $2::text[], $3::timestamp[], $4::timestamp[], $5::integer[]) WITH ORDINALITY
+                AS p(server_id, collector_name, start_at, end_at, gap, at)
+        ), l AS MATERIALIZED (
+            SELECT server_id, collector_name, collection_time AS t, status AS s, rows_collected AS n, {CollectorWatchRules.GoodRunPredicateSql} AS ok,
+                   {CollectorWatchRules.LostRunPredicateSql} AS lost,
+                   {CollectorWatchRules.RestartedRunPredicateSql} AS fresh
+            FROM collect.collection_log
+            WHERE collection_time > $6
+            AND   collection_time <= $7
+            AND   server_id = ANY($1::integer[])
+            AND   collector_name = ANY($8::text[])
+        ), ok AS (
+            SELECT p.at, p.start_at, p.end_at, p.gap, l.t, CASE WHEN NOT l.ok THEN l.s END AS s, l.n, l.ok, l.lost, l.fresh,
+                   l.t > p.start_at AND l.t <= p.end_at AS i
+            FROM spans AS p
+            LEFT JOIN l
+              ON  l.server_id = p.server_id
+              AND l.collector_name = p.collector_name
+              AND l.t > p.start_at - make_interval(mins => p.gap)
+              AND l.t <= p.end_at + make_interval(mins => p.gap)
+
+        {CollectorWatchReader.WatchSumsSql
+            .Replace("OVER (ORDER BY", "OVER (PARTITION BY at ORDER BY", StringComparison.Ordinal)
+            .Replace("OVER ()", "OVER (PARTITION BY at)", StringComparison.Ordinal)
+            .Replace("FROM g", ", at FROM g GROUP BY at", StringComparison.Ordinal)
+            .Replace("$3", "start_at", StringComparison.Ordinal)
+            .Replace("$4", "end_at", StringComparison.Ordinal)
+            .Replace("$5", "gap", StringComparison.Ordinal)}
+        """;
+
     /// <summary><see cref="CollectorWatchReader.PriorRunSql"/> once per span, its position first: $1 server ids, $2 collectors, $3 starts,
     /// $4 the runs that can have caught up, $5 and $6 the bounds of every span's runs (#13080).</summary>
     private static readonly string s_cardPriorRunSql = $"""
@@ -138,7 +173,8 @@ public static class CardWatchReader
         }
 
         var ranges = await ReadSpansAsync(
-            postgres, [.. pairs.Select(p => new Span(p.ServerId, p.Collector, start, end))], now, startWhenAdded, commandTimeoutSeconds, cancellationToken);
+            postgres, [.. pairs.Select(p => new Span(p.ServerId, p.Collector, start, end))], now, startWhenAdded, oneRead: true, commandTimeoutSeconds,
+            cancellationToken);
         return ranges.ToDictionary(r => (r.Key.ServerId, r.Key.Collector), r => r.Value);
     }
 
@@ -160,7 +196,7 @@ public static class CardWatchReader
             var ranges = await ReadSpansAsync(
                 postgres,
                 [.. asked.SelectMany(day => s_dayCollectors.Select(c => new Span(serverId, c, day, WatchedRange.ClipEnd(day.AddDays(1), last))))],
-                now, startWhenAdded: false, commandTimeoutSeconds, cancellationToken);
+                now, startWhenAdded: false, oneRead: false, commandTimeoutSeconds, cancellationToken);
             var verdicts = ranges.ToDictionary(
                 r => (r.Key.StartUtc, r.Key.Collector), r => (r.Value with { HeldFromUtc = r.Value.StartUtc }).Judge(formatTime, overRows: true));
             var gated = (await FleetEngineGatedCollectors.ReadAsync(postgres, commandTimeoutSeconds, cancellationToken)).GetValueOrDefault(serverId);
@@ -197,7 +233,7 @@ public static class CardWatchReader
 
     /// <summary>The facts for every span, in one read for all. A span of a server or collector nobody knows is not in the answer.</summary>
     private static async Task<Dictionary<Span, WatchedRange>> ReadSpansAsync(
-        NpgsqlDataSource postgres, IReadOnlyCollection<Span> spans, DateTime now, bool startWhenAdded, int commandTimeoutSeconds,
+        NpgsqlDataSource postgres, IReadOnlyCollection<Span> spans, DateTime now, bool startWhenAdded, bool oneRead, int commandTimeoutSeconds,
         CancellationToken cancellationToken)
     {
         var ranges = new Dictionary<Span, WatchedRange>();
@@ -277,7 +313,7 @@ public static class CardWatchReader
         }
 
         var gaps = asked.Select(a => (int)WatchedRange.Gap(a.Start, a.Span.EndUtc, a.Interval).TotalMinutes).ToArray();
-        await using (var watch = postgres.CreateCommand(s_cardWatchSql))
+        await using (var watch = postgres.CreateCommand(oneRead ? s_cardWatchOneReadSql : s_cardWatchSql))
         {
             watch.CommandTimeout = commandTimeoutSeconds;
             AddPairs(watch, asked.Select(a => a.Span));
@@ -286,6 +322,11 @@ public static class CardWatchReader
             watch.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = gaps });
             AddTimestamp(watch, asked.Min(a => a.Start).AddMinutes(-gaps.Max()));
             AddTimestamp(watch, asked.Max(a => a.Span.EndUtc).AddMinutes(gaps.Max()));
+            if (oneRead)
+            {
+                watch.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = asked.Select(a => a.Span.Collector).Distinct().ToArray() });
+            }
+
             await using var runs = await watch.ExecuteReaderAsync(cancellationToken);
             DateTime? At(int ordinal) => runs.IsDBNull(ordinal) ? null : DateTime.SpecifyKind(runs.GetDateTime(ordinal), DateTimeKind.Utc);
             while (await runs.ReadAsync(cancellationToken))
