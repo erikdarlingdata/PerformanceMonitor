@@ -1498,7 +1498,7 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
             {
                 using var writeLock = _store!.AcquireWriteLock(TimeSpan.FromSeconds(30));
                 held.Set();
-                Thread.Sleep(1000);
+                TestWait.Elapse(TimeSpan.FromSeconds(1));
                 ObjectUsageDaySums.NoteAsked(_store!, ThirdServerId, _today.AddHours(12));
             });
             writer.Start();
