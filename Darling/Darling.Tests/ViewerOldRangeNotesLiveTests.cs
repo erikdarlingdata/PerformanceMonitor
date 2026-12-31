@@ -278,7 +278,8 @@ public sealed class ViewerOldRangeNotesLiveTests
         Assert.Equal((null, now.AddDays(-60)), await StartsAsync());
     }
 
-    /// <summary>#14292: the charts have their start while the picker's read still waits. The picker then names the older hourly row.</summary>
+    /// <summary>#14292: the charts have their start while the picker's read still waits. The picker then names the older hourly row. A read
+    /// that is out when the tab closes ends with it.</summary>
     [Fact]
     public Task TheChartsStart_DoesNotWaitForThePickersStart()
     {
@@ -293,13 +294,10 @@ public sealed class ViewerOldRangeNotesLiveTests
             var ct = TestContext.Current.CancellationToken;
             var picker = (TimeRangePicker)tab.FindName("RangePicker");
             var lanes = (CorrelatedTimelineLanesControl)tab.FindName("OverviewLanes");
+            const string lockHourly = "LOCK TABLE collect.query_stats_hourly IN ACCESS EXCLUSIVE MODE";
             await using (var hold = await store!.BeginTransactionAsync(ct))
             {
-                await using (var take = new NpgsqlCommand("LOCK TABLE collect.query_stats_hourly IN ACCESS EXCLUSIVE MODE", store, hold))
-                {
-                    await take.ExecuteNonQueryAsync(ct);
-                }
-
+                await RunAsync(store, lockHourly, ct);
                 await tab.RefreshServerDataStartAsync().WaitAsync(TimeSpan.FromSeconds(8), ct);
                 Assert.Equal(end.AddDays(-30), tab.ServerDataStartUtc);
                 Assert.Equal(end.AddDays(-30), lanes.ServerDataStartUtc);
@@ -311,6 +309,14 @@ public sealed class ViewerOldRangeNotesLiveTests
             await tab.PickerDataStartRead;
             Assert.Equal(end.AddDays(-60), picker.DataStartUtc);
             Assert.Equal(end.AddDays(-30), tab.ServerDataStartUtc);
+
+            ExpireDataStart(tab);
+            await using var closing = await store!.BeginTransactionAsync(ct);
+            await RunAsync(store, lockHourly, ct);
+            await tab.RefreshServerDataStartAsync().WaitAsync(TimeSpan.FromSeconds(8), ct);
+            Assert.False(tab.PickerDataStartRead.IsCompleted);
+            tab.Dispose();
+            await tab.PickerDataStartRead.WaitAsync(TimeSpan.FromSeconds(8), ct);
         });
     }
 
@@ -346,31 +352,24 @@ public sealed class ViewerOldRangeNotesLiveTests
             Assert.Equal(end.AddDays(-50), picker.DataStartUtc);
         });
 
-    /// <summary>#14292: a cancelled picker read leaves the charts' start alone and is read again at the next refresh. A failed one waits its turn.</summary>
+    /// <summary>#14292: a failed picker read leaves the note out and the charts' start alone, and is not read again before its turn.</summary>
     [Fact]
-    public Task ACancelledPickerRead_IsReadAgainAtTheNextRefresh() =>
+    public Task AFailedPickerRead_LeavesTheChartsStart_AndWaitsItsTurn() =>
         ViewerWatchedRangeEmptyLiveTests.RunTabAsync(24, (connection, _, end) => SeedStartsAsync(connection, end, hourly: false), 0, async (tab, _, end) =>
         {
             var picker = (TimeRangePicker)tab.FindName("RangePicker");
             var reads = 0;
-            tab.PickerDataStartReadOverride = _ => ++reads == 1
-                ? Task.FromException<DateTime?>(new OperationCanceledException())
-                : Task.FromResult<DateTime?>(end.AddDays(-50));
+            tab.PickerDataStartReadOverride = _ => { reads++; return Task.FromResult<DateTime?>(end.AddDays(-50)); };
             await tab.RefreshServerDataStartAsync();
             await tab.PickerDataStartRead;
-            Assert.Equal(end.AddDays(-30), tab.ServerDataStartUtc);
-            Assert.Null(picker.DataStartUtc);
-
-            await tab.RefreshServerDataStartAsync();
-            await tab.PickerDataStartRead;
-            Assert.Equal((2, end.AddDays(-50)), (reads, picker.DataStartUtc));
+            Assert.Equal((1, end.AddDays(-50)), (reads, picker.DataStartUtc));
 
             tab.PickerDataStartReadOverride = _ => { reads++; return Task.FromException<DateTime?>(new TimeoutException()); };
             ExpireDataStart(tab);
             await tab.RefreshServerDataStartAsync();
             await tab.PickerDataStartRead;
             await tab.RefreshServerDataStartAsync();
-            Assert.Equal((3, (DateTime?)null), (reads, picker.DataStartUtc));
+            Assert.Equal((2, (DateTime?)null), (reads, picker.DataStartUtc));
             Assert.Equal(end.AddDays(-30), tab.ServerDataStartUtc);
         });
 

@@ -430,11 +430,6 @@ public partial class ViewerServerTab
     {
         if (DateTime.UtcNow - _serverDataStartReadUtc < ServerDataStartMaxAge)
         {
-            if (_pickerDataStartCancelled)
-            {
-                StartPickerDataStartRead(_serverDataStartUtc);
-            }
-
             return;
         }
 
@@ -463,18 +458,16 @@ public partial class ViewerServerTab
 
     /* Counts the picker's reads, so one that ends after a newer read, a failed refresh or the tab's close writes nothing. */
     private int _pickerDataStartGeneration;
-    private bool _pickerDataStartCancelled;
-    private bool _pickerDataStartClosed;
+    private readonly System.Threading.CancellationTokenSource _pickerDataStartClosed = new();
 
     private void StartPickerDataStartRead(DateTime? start)
     {
-        if (_pickerDataStartClosed)
+        if (_pickerDataStartClosed.IsCancellationRequested)
         {
             return;
         }
 
         var generation = ++_pickerDataStartGeneration;
-        _pickerDataStartCancelled = false;
         if (_server.IsPostgres)
         {
             RangePicker.DataStartUtc = start;
@@ -492,12 +485,11 @@ public partial class ViewerServerTab
             /* It runs beside the charts' reads, so it takes the deadline of a full fan-out. */
             using var fanOut = ViewerReadFanOut.Of(ViewerReadFanOut.MaxConcurrentReads);
             pickerStart = await (PickerDataStartReadOverride?.Invoke(start)
-                ?? _dataService.GetPickerDataStartAsync(_server.ServerId, _server.IsPostgres, start));
+                ?? _dataService.GetPickerDataStartAsync(_server.ServerId, _server.IsPostgres, start, _pickerDataStartClosed.Token));
         }
         catch (OperationCanceledException)
         {
-            _pickerDataStartCancelled |= generation == _pickerDataStartGeneration;
-            return;
+            return; // the tab closed
         }
         catch (Exception ex)
         {
@@ -512,11 +504,15 @@ public partial class ViewerServerTab
         }
     }
 
-    /// <summary>Called when the tab closes: a picker read that is still out writes nothing, and none starts.</summary>
+    /// <summary>Called when the tab closes: a picker read that is still out is cancelled and writes nothing, and none starts.</summary>
     private void DisposePickerDataStartRead()
     {
-        _pickerDataStartClosed = true;
         _pickerDataStartGeneration++;
+        if (!_pickerDataStartClosed.IsCancellationRequested)
+        {
+            _pickerDataStartClosed.Cancel();
+            _pickerDataStartClosed.Dispose();
+        }
     }
 
     /// <summary>The X axis start of a time chart over [start, end] (#7386), in the charts' OLE automation dates.</summary>
