@@ -127,8 +127,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /* #6912: the captures named by the last pass that found any down, so a recovery can say which came back. */
     private readonly ConcurrentDictionary<string, string> _lastCaptureDownList = new();
     private readonly ConcurrentDictionary<string, bool> _activeAgentDown = new();
-    /* #6875: the Identity Capacity alert's standing state, the same two maps as Agent Not Running. */
-    private readonly ConcurrentDictionary<string, bool> _activeIdentityCapacity = new();
+    /* #6875: the Identity Capacity alert's standing state. The value names the alerted databases not yet read as fine (#14256). */
+    private readonly ConcurrentDictionary<string, IReadOnlySet<string>> _activeIdentityCapacity = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastIdentityCapacityAlert = new();
     private readonly Func<bool> _identityCapacityEnabled;
     private readonly Func<int> _identityCapacityWarningPercent;
@@ -139,8 +139,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, bool> _activeAgentAlertGaps = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastAgentAlertGapAlert = new();
     private readonly Func<bool> _agentAlertSetupEnabled;
-    /* #6873: the database protection alerts' standing state, keyed by StateRetryKey(metric, server key) so the three alerts of one server stand and clear on their own. */
-    private readonly ConcurrentDictionary<string, bool> _activeDatabaseProtection = new();
+    /* #6873: the database protection alerts' standing state, keyed by StateRetryKey(metric, server key) so the three alerts of one server stand and clear on their own.
+       The value names the alerted databases not yet read as fine (#14256). */
+    private readonly ConcurrentDictionary<string, IReadOnlySet<string>> _activeDatabaseProtection = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastDatabaseProtectionAlert = new();
     private readonly Func<bool> _backupOverdueEnabled;
     private readonly Func<bool> _logBackupOverdueEnabled;
@@ -216,7 +217,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
        cost and requires the factor on that too. The two are an AND, so this alert can only fire on a
        subset of what it fired on before, and CostRegression.ThresholdMsPerRun is the bound the fired alert
        reports so the threshold a reader falsifies against is the one that selected the row. */
-    private readonly ConcurrentDictionary<string, string> _activeCostRegression = new();
+    private readonly ConcurrentDictionary<string, (string ServerName, double AddedMsPerRun)> _activeCostRegression = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastCostRegressionAlert = new();
 
     /// <summary>#2707: the <c>collect.collector_cost</c> row this key last fired on, keyed like

@@ -89,7 +89,7 @@ public sealed class CollectorCostRegressionPerRunTests
             await InsertCostAsync(connection, ct, Day0, CadenceRecovered, 3000, 300_000);  /* 100 ms/run: flat */
             await InsertCostAsync(connection, ct, Day0, PerRunSlower,     1000, 300_000);  /* 300 ms/run: 3x   */
 
-            var regressions = await DarlingCollectorCostReader.GetCostRegressionsAsync(
+            var (regressions, _) = await DarlingCollectorCostReader.GetCostRegressionsAsync(
                 /* addedMsFloor 0: this fixture pins the #2846 per-run property in isolation. The #3316
                    materiality floor has its own adversarial fixture and would otherwise be a second
                    reason this test could fail. */

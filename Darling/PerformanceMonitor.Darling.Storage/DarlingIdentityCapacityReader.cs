@@ -17,6 +17,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -186,6 +187,62 @@ LEFT JOIN (
   ON f.database_name = c.database_name AND f.schema_name = c.schema_name AND f.table_name = c.table_name AND f.column_name = c.column_name
 ORDER BY c.percent_used DESC NULLS LAST, n.database_name, c.schema_name, c.table_name, c.column_name";
 
+    /// <summary>The collector's own database scope of server $1 (#3477): one row, the lower-case <c>names</c>, empty when there is no scope.</summary>
+    private const string ScopeSql = @"(
+        SELECT COALESCE(array_agg(lower(btrim(s.name, E' \t\r\n'))) FILTER (WHERE btrim(s.name, E' \t\r\n') <> ''), ARRAY[]::text[]) AS names
+        FROM unnest(COALESCE(
+            (SELECT cs.databases FROM config.config_collector_schedules AS cs WHERE cs.collector_name = 'identity_capacity' AND cs.server_id = $1),
+            (SELECT cs.databases FROM config.config_collector_schedules AS cs WHERE cs.collector_name = 'identity_capacity' AND cs.server_id IS NULL),
+            ARRAY[]::text[])) AS s(name))";
+
+    /// <summary>
+    /// Which of the databases in $2 the collector leaves out on purpose (#14256): outside its scope, or its newest skip row in the window
+    /// ($3 start, $4 end) has a reason in $5 and comes from the collector's newest run. $1 server. Asked only for databases without a scan
+    /// in the window. A run is logged after its rows, within the 10 minutes, and a run that reads nothing shows only in the log.
+    /// </summary>
+    public const string LeftOutSql = @"
+SELECT a.database_name
+FROM unnest($2::text[]) AS a(database_name)
+CROSS JOIN " + ScopeSql + @" AS scope
+WHERE (cardinality(scope.names) > 0 AND lower(a.database_name) <> ALL(scope.names))
+OR    EXISTS (
+    SELECT 1
+    FROM (
+        SELECT i.skip_reason, i.collection_time FROM collect.identity_capacity AS i
+        WHERE i.server_id = $1 AND i.database_name = a.database_name AND i.column_name IS NULL AND i.skip_reason IS NOT NULL
+        AND   i.collection_time > $3 AND i.collection_time <= $4
+        ORDER BY i.collection_time DESC LIMIT 1) AS newest
+    WHERE newest.skip_reason = ANY($5::text[])
+    AND   NOT EXISTS (
+        SELECT 1 FROM collect.collection_log AS l
+        WHERE l.server_id = $1 AND l.collector_name = 'identity_capacity'
+        AND   l.collection_time > $3 AND l.collection_time <= $4
+        AND   l.collection_time > newest.collection_time + interval '10 minutes'))";
+
+    /// <summary>
+    /// Which of the databases in $2 an Azure SQL Database server no longer lists (#14256): the newest complete run logged in the window ($3 start,
+    /// $4 end) has no row for it. $1 server. A run is complete when it succeeded without a note. Its rows are all newer than the log row before
+    /// it, looked up outside the window too, since <c>duration_ms</c> leaves out the time to connect. Elsewhere a RESTORING database is not listed either.
+    /// </summary>
+    public const string DroppedOnAzureSql = @"
+SELECT a.database_name
+FROM unnest($2::text[]) AS a(database_name)
+CROSS JOIN (
+    SELECT COALESCE((
+        SELECT p.collection_time FROM collect.collection_log AS p
+        WHERE p.server_id = $1 AND p.collector_name = 'identity_capacity' AND p.collection_time < l.collection_time
+        ORDER BY p.collection_time DESC LIMIT 1), '-infinity'::timestamp) AS started_after
+    FROM collect.collection_log AS l
+    WHERE l.server_id = $1 AND l.collector_name = 'identity_capacity'
+    AND   l.collection_time > $3 AND l.collection_time <= $4
+    AND   l.status = 'SUCCESS' AND l.error_message IS NULL
+    ORDER BY l.collection_time DESC LIMIT 1) AS run
+WHERE EXISTS (SELECT 1 FROM collect.servers AS s WHERE s.server_id = $1 AND s.sql_engine_edition = 5)
+AND   NOT EXISTS (
+    SELECT 1 FROM collect.identity_capacity AS i
+    WHERE i.server_id = $1 AND i.database_name = a.database_name
+    AND   i.collection_time > run.started_after AND i.collection_time <= $4)";
+
     /// <summary>
     /// Online user databases in the newest config capture at or before the end, each with its newest marker up to then and the window's
     /// newest skip reason (the reader drops those marked in the window). A skip row has NULL <c>column_name</c> too, so a marker read adds
@@ -205,12 +262,7 @@ SELECT d.database_name,
        d.capture_time
 FROM (
     SELECT DISTINCT v.database_name, v.capture_time FROM v_database_config AS v
-    CROSS JOIN (
-        SELECT COALESCE(array_agg(lower(btrim(s.name, E' \t\r\n'))) FILTER (WHERE btrim(s.name, E' \t\r\n') <> ''), ARRAY[]::text[]) AS names
-        FROM unnest(COALESCE(
-            (SELECT cs.databases FROM config.config_collector_schedules AS cs WHERE cs.collector_name = 'identity_capacity' AND cs.server_id = $1),
-            (SELECT cs.databases FROM config.config_collector_schedules AS cs WHERE cs.collector_name = 'identity_capacity' AND cs.server_id IS NULL),
-            ARRAY[]::text[])) AS s(name)) AS scope
+    CROSS JOIN {ScopeSql} AS scope
     WHERE v.server_id = $1
     AND   v.capture_time = (SELECT MAX(capture_time) FROM v_database_config WHERE server_id = $1 AND capture_time <= $2)
     AND   v.state_desc = 'ONLINE'
@@ -225,19 +277,63 @@ ORDER BY lower(d.database_name), d.database_name";
     /// <see cref="ScanSql"/>. <see cref="IdentityCapacityRead.NotYetScanned"/> and <see cref="IdentityCapacityRead.SkippedOnPurpose"/>
     /// are null, so a caller that needs them uses <see cref="ReadAsync"/>.
     /// </summary>
+    /// <param name="alerted">Databases with an open alert (#14256). One without a scan in the window is still named in
+    /// <see cref="IdentityCapacityRead.Omitted"/> when it is dropped, OFFLINE, excluded or left out by the collector on purpose.</param>
     public static async Task<IdentityCapacityRead> ReadNewestScansAsync(
         NpgsqlDataSource postgres, int serverId, DatabaseFilter databases, DateTime start, DateTime end,
         int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds,
         ILogger? logger = null,
+        IReadOnlySet<string>? alerted = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
         var (scanned, columns) = await ReadScansAsync(postgres, serverId, databases, start, end, commandTimeoutSeconds, cancellationToken);
         var current = await ReadCurrentDatabasesAsync(postgres, serverId, databases, end, logger, cancellationToken);
         var notOnline = await ReadNotOnlineDatabasesAsync(postgres, serverId, databases, end, logger, cancellationToken);
+        /* An alerted database with no scan takes part in the dropped and OFFLINE check only, then leaves the scanned list again. */
+        var unscanned = (alerted ?? new HashSet<string>()).Where(name => scanned.TryAdd(name, DateTime.MinValue)).ToList();
         var gone = OmitGone(scanned, columns, current, notOnline);
+        foreach (var name in unscanned)
+            scanned.Remove(name);
+
+        var unjudged = unscanned.Except(gone.Omitted, StringComparer.Ordinal).ToArray();
+        if (unjudged.Length > 0)
+            gone.Omitted.AddRange(await ReadLeftOutAsync(postgres, serverId, unjudged, start, end, commandTimeoutSeconds, cancellationToken));
+
         await MarkExcludedAsync(postgres, serverId, columns, commandTimeoutSeconds, cancellationToken);
         return Assemble(scanned, columns, null, null, gone);
+    }
+
+    /// <summary>The databases in <paramref name="names"/> the collector will not scan again: on the server's Excluded Databases list, left out on
+    /// purpose (<see cref="LeftOutSql"/>) or dropped on Azure SQL Database (<see cref="DroppedOnAzureSql"/>). Each read asks only for the rest.</summary>
+    private static async Task<List<string>> ReadLeftOutAsync(
+        NpgsqlDataSource postgres, int serverId, string[] names, DateTime start, DateTime end, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        var excluded = await DarlingDatabaseProtectionReader.ReadExcludedAsync(postgres, serverId, commandTimeoutSeconds, cancellationToken);
+        var leftOut = names.Where(name => DatabaseNamePattern.MatchesAny(excluded, name)).ToList();
+        await AddAsync(LeftOutSql, new[] { IdentityCapacityCollector.SkipSecondary, IdentityCapacityCollector.SkipSnapshot });
+        await AddAsync(DroppedOnAzureSql);
+        return leftOut;
+
+        async Task AddAsync(string sql, string[]? skipReasons = null)
+        {
+            var rest = names.Except(leftOut, StringComparer.Ordinal).ToArray();
+            if (rest.Length == 0)
+                return;
+
+            await using var command = postgres.CreateCommand(sql);
+            command.CommandTimeout = commandTimeoutSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, rest);
+            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+            if (skipReasons is not null)
+                command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, skipReasons);
+
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+                leftOut.Add(reader.GetString(0));
+        }
     }
 
     /// <summary>

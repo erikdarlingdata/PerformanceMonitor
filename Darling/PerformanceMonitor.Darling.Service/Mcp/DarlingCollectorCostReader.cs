@@ -115,7 +115,8 @@ ORDER BY day";
 
         return rows;
     }
-    /// <summary>The self-alert's query: a collector whose latest day's cost per run regressed against its baseline (#2674).
+    /// <summary>The self-alert's query: every pair with rows in the window, <c>risen</c> when its latest day's cost per run regressed against its
+    /// baseline (#2674), <c>scorable</c> when it has the baseline to say so either way (#14256).
     /// $1 = baseline start (naive UTC), $2 = baseline floor ms, $3 = factor (mean AND p95), $4 = minimum added ms per day.
     ///
     /// <para>Per run, not day totals (#2846), which cannot tell costlier runs from more runs. The baseline is run-weighted. No
@@ -172,23 +173,30 @@ scored AS
            a.baseline_total_ms::double precision
                / nullif(a.baseline_total_runs, 0)  AS baseline_ms_per_run
     FROM agg AS a
+),
+judged AS
+(
+    SELECT sc.*,
+           COALESCE(sc.baseline_days >= 3
+                AND sc.baseline_cost_days >= 3
+                AND sc.observed_span >= interval '3 days'
+                AND sc.baseline_ms >= $2
+                AND sc.latest_ms_per_run IS NOT NULL
+                AND sc.baseline_ms_per_run IS NOT NULL
+                AND sc.baseline_p95_ms_per_run IS NOT NULL, false) AS scorable
+    FROM scored AS sc
 )
-SELECT sc.server_id, COALESCE(s.display_name, s.server_name) AS server_name, sc.collector_name,
-       sc.latest_ms, sc.baseline_ms, sc.latest_metric_time,
-       sc.latest_runs, sc.latest_ms_per_run, sc.baseline_ms_per_run, sc.baseline_p95_ms_per_run
-FROM scored AS sc
-JOIN collect.servers AS s ON s.server_id = sc.server_id
-WHERE sc.baseline_days >= 3
-AND   sc.baseline_cost_days >= 3
-AND   sc.observed_span >= interval '3 days'
-AND   sc.baseline_ms >= $2
-AND   sc.latest_ms_per_run IS NOT NULL
-AND   sc.baseline_ms_per_run IS NOT NULL
-AND   sc.baseline_p95_ms_per_run IS NOT NULL
-AND   sc.latest_ms_per_run > sc.baseline_ms_per_run * $3
-AND   sc.latest_ms_per_run > sc.baseline_p95_ms_per_run * $3
-AND   (sc.latest_ms_per_run - sc.baseline_ms_per_run) * sc.latest_runs >= $4
-ORDER BY (sc.latest_ms_per_run - sc.baseline_ms_per_run) DESC";
+SELECT j.server_id, COALESCE(s.display_name, s.server_name) AS server_name, j.collector_name,
+       j.latest_ms, j.baseline_ms, j.latest_metric_time,
+       j.latest_runs, j.latest_ms_per_run, j.baseline_ms_per_run, j.baseline_p95_ms_per_run,
+       j.scorable,
+       j.scorable
+           AND j.latest_ms_per_run > j.baseline_ms_per_run * $3
+           AND j.latest_ms_per_run > j.baseline_p95_ms_per_run * $3
+           AND (j.latest_ms_per_run - j.baseline_ms_per_run) * j.latest_runs >= $4 AS risen
+FROM judged AS j
+JOIN collect.servers AS s ON s.server_id = j.server_id
+ORDER BY (j.latest_ms_per_run - j.baseline_ms_per_run) DESC NULLS LAST";
 
     /// <summary>#2846: the predicate compares <see cref="LatestMsPerRun"/> and <see cref="BaselineMsPerRun"/>. The daily totals
     /// and run count are carried so the alert text shows the volume behind the ratio. Positional and required so the compiler
@@ -216,11 +224,16 @@ ORDER BY (sc.latest_ms_per_run - sc.baseline_ms_per_run) DESC";
         public double AddedMsPerDay => (LatestMsPerRun - BaselineMsPerRun) * LatestRuns;
     }
 
-    public static async Task<List<CostRegression>> GetCostRegressionsAsync(
+    /// <summary>One pair with rows in the window (#14256). A pair that is not <paramref name="Scorable"/> is neither risen nor fine.</summary>
+    public sealed record CostPair(int ServerId, string CollectorName, long LatestRuns, bool Scorable, bool Risen);
+
+    /// <summary>The pairs that rose, and every pair with rows. A pair in neither list has no rows left.</summary>
+    public static async Task<(List<CostRegression> Risen, List<CostPair> Pairs)> GetCostRegressionsAsync(
         NpgsqlDataSource postgres, DateTime baselineSinceUtc, long baselineFloorMs, double factor,
         long addedMsFloor, CancellationToken cancellationToken = default)
     {
-        var rows = new List<CostRegression>();
+        var risen = new List<CostRegression>();
+        var pairs = new List<CostPair>();
         await using var command = postgres.CreateCommand(RegressionSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         command.Parameters.AddWithValue(baselineSinceUtc);
@@ -231,7 +244,15 @@ ORDER BY (sc.latest_ms_per_run - sc.baseline_ms_per_run) DESC";
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            rows.Add(new CostRegression(
+            var pair = new CostPair(
+                reader.GetInt32(0), reader.GetString(2), reader.IsDBNull(6) ? 0 : reader.GetInt64(6), reader.GetBoolean(10), reader.GetBoolean(11));
+            pairs.Add(pair);
+            if (!pair.Risen)
+            {
+                continue;
+            }
+
+            risen.Add(new CostRegression(
                 reader.GetInt32(0),
                 reader.GetString(1),
                 reader.GetString(2),
@@ -244,7 +265,7 @@ ORDER BY (sc.latest_ms_per_run - sc.baseline_ms_per_run) DESC";
                 reader.GetDouble(9)));
         }
 
-        return rows;
+        return (risen, pairs);
     }
 
     /// <summary>

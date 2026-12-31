@@ -157,7 +157,7 @@ public sealed class IdentityCapacityExclusionTests
         var h = new DarlingSelfAlertTests.Harness { IdentityCapacityEnabled = true };
         var e = h.Build();
         var excluded = Column("Client001", "Lookup", 99.0, Exclusion(1, null, "Client%"));
-        IdentityCapacityRead Read(params IdentityColumnFact[] columns) => new(columns, new[] { new IdentityScannedDatabase("Client001", T0) });
+        IdentityCapacityRead Read(params IdentityColumnFact[] columns) => new(columns, new[] { new IdentityScannedDatabase("Client001", T0), new IdentityScannedDatabase("Sales", T0) });
 
         /* Only the excluded column is at a bar: nothing fires. */
         await e.ApplyIdentityCapacityAsync(ServerId, Name, Read(excluded), Ct);

@@ -109,6 +109,26 @@ public sealed class IdentityCapacityAlertTests
         Assert.Equal(4, h.Deliverer.Outcomes.Count);
     }
 
+    /// <summary>#14256: scans of other databases say nothing about the one that was alerted.</summary>
+    [Fact]
+    public async Task AnAlertedDatabaseWithNoScanInTheRead_HoldsTheClear_UntilItIsScannedAgain()
+    {
+        var h = new DarlingSelfAlertTests.Harness { IdentityCapacityEnabled = true };
+        var e = h.Build();
+        await e.ApplyIdentityCapacityAsync(ServerId, Name, Read(Column("Sales", "Orders", 95)), Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        var other = new IdentityScannedDatabase("Audit", T0);
+        await e.ApplyIdentityCapacityAsync(ServerId, Name, new IdentityCapacityRead([], [other]), Ct);
+        Assert.Empty(h.History.Records);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        var good = new IdentityCapacityRead([], [other, new IdentityScannedDatabase("Sales", T0)]);
+        await e.ApplyIdentityCapacityAsync(ServerId, Name, good, Ct);
+        await e.ApplyIdentityCapacityAsync(ServerId, Name, good, Ct);
+        Assert.Single(h.History.Records);
+    }
+
     [Fact]
     public async Task APerDatabaseOverride_MovesTheBarsOfThatDatabaseOnly_AndNoScanJudgesNothing()
     {

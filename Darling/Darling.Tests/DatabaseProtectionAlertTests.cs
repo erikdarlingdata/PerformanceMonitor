@@ -128,6 +128,105 @@ public sealed class DatabaseProtectionAlertTests
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
     }
 
+    /// <summary>#14256: a fact that can no longer be read is not a backup that ran. The alerts stay open and quiet until the alerted database is read again.</summary>
+    [Fact]
+    public async Task AnAlertedDatabaseThatCannotBeRead_HoldsTheClear_UntilItIsReadAgain()
+    {
+        var h = AllOn();
+        var e = h.Build();
+        await e.ApplyDatabaseProtectionAsync(ServerId, Name, ReadAt(h.Now, c => new[]
+        {
+            Db("Sales", c, TimeSpan.FromDays(30), TimeSpan.FromDays(5), TimeSpan.FromDays(60)),
+            Healthy("Audit", c),
+        }), Ct);
+        Assert.Equal(3, h.Deliverer.Outcomes.Count);
+
+        await e.ApplyDatabaseProtectionAsync(ServerId, Name, ReadAt(h.Now, c => new[]
+        {
+            Db("Sales", c, fullState: DatabaseProtectionCollector.BackupUnavailable, logState: DatabaseProtectionCollector.BackupUnavailable,
+                checkDbState: DatabaseProtectionCollector.CheckDbUnknown),
+            Healthy("Audit", c),
+        }), Ct);
+        Assert.Empty(h.History.Records);
+        Assert.Equal(3, h.Deliverer.Outcomes.Count);
+
+        var good = ReadAt(h.Now, c => new[] { Healthy("Sales", c), Healthy("Audit", c) });
+        await e.ApplyDatabaseProtectionAsync(ServerId, Name, good, Ct);
+        await e.ApplyDatabaseProtectionAsync(ServerId, Name, good, Ct);
+        Assert.Equal(3, h.History.Records.Count);
+        Assert.Equal(3, h.History.Records.Select(r => r.MetricName).Distinct().Count());
+        Assert.Equal(3, h.Deliverer.Outcomes.Count);
+    }
+
+    /// <summary>#14256: an availability group database whose listener moved to a replica with error logs still to read has no CHECKDB answer yet.</summary>
+    [Fact]
+    public async Task AnAlertedDatabaseWhoseErrorLogsAreStillBeingRead_HoldsTheClear_UntilACheckIsFound()
+    {
+        var h = AllOn();
+        var e = h.Build();
+        DatabaseProtectionRead Replica(TimeSpan? checkAgo) => ReadAt(h.Now, c => new[]
+        {
+            Healthy("Sales", c) with
+            {
+                ReplicaRole = "PRIMARY", ErrorLogState = DatabaseProtectionCollector.ErrorLogRead, ErrorLogBackfillComplete = checkAgo is not null,
+                ErrorLogCheckDbTime = checkAgo is { } ago ? c - ago : null, ErrorLogCheckDbErrors = checkAgo is null ? null : 0,
+            },
+        });
+        var late = Replica(TimeSpan.FromDays(60));
+        var pending = Replica(null);
+
+        await e.ApplyDatabaseProtectionAsync(ServerId, Name, late, Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+        await e.ApplyDatabaseProtectionAsync(ServerId, Name, pending, Ct);
+        Assert.Empty(h.History.Records);
+        await e.ApplyDatabaseProtectionAsync(ServerId, Name, late, Ct);
+        await e.ApplyDatabaseProtectionAsync(ServerId, Name, pending, Ct);
+        Assert.Empty(h.History.Records);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        await e.ApplyDatabaseProtectionAsync(ServerId, Name, Replica(TimeSpan.FromDays(1)), Ct);
+        Assert.Equal("CHECKDB Overdue Cleared", Assert.Single(h.History.Records).MetricName);
+    }
+
+    /// <summary>#14256: a CHECKDB time can be unknown for good, so a database that was never in the alert does not hold it.</summary>
+    [Fact]
+    public async Task AnotherDatabaseThatCannotBeRead_DoesNotHoldTheClear()
+    {
+        var h = AllOn();
+        var e = h.Build();
+        DatabaseProtectionFact Unread(DateTime c) =>
+            Db("Audit", c, TimeSpan.FromDays(1), TimeSpan.FromMinutes(10), checkDbState: DatabaseProtectionCollector.CheckDbUnknown);
+
+        await e.ApplyDatabaseProtectionAsync(ServerId, Name, ReadAt(h.Now, c => new[]
+        {
+            Db("Sales", c, TimeSpan.FromDays(1), TimeSpan.FromMinutes(10), TimeSpan.FromDays(60)), Unread(c),
+        }), Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        await e.ApplyDatabaseProtectionAsync(ServerId, Name, ReadAt(h.Now, c => new[] { Healthy("Sales", c), Unread(c) }), Ct);
+        Assert.Single(h.History.Records);
+    }
+
+    /// <summary>#14256: a database that became unreadable while another one was still overdue is not forgotten, and one the server no longer has holds nothing.</summary>
+    [Fact]
+    public async Task AnAlertedDatabaseThatBecameUnreadableEarlier_StillHoldsTheClear_UntilItIsGone()
+    {
+        var h = AllOn();
+        var e = h.Build();
+        DatabaseProtectionFact Late(string name, DateTime c) => Db(name, c, TimeSpan.FromDays(30), TimeSpan.FromMinutes(10), TimeSpan.FromDays(3));
+        DatabaseProtectionFact Unread(DateTime c) =>
+            Db("Sales", c, logAgo: TimeSpan.FromMinutes(10), checkDbAgo: TimeSpan.FromDays(3), fullState: DatabaseProtectionCollector.BackupUnavailable);
+
+        await e.ApplyDatabaseProtectionAsync(ServerId, Name, ReadAt(h.Now, c => new[] { Late("Sales", c), Late("Orders", c) }), Ct);
+        await e.ApplyDatabaseProtectionAsync(ServerId, Name, ReadAt(h.Now, c => new[] { Unread(c), Late("Orders", c) }), Ct);
+        await e.ApplyDatabaseProtectionAsync(ServerId, Name, ReadAt(h.Now, c => new[] { Unread(c), Healthy("Orders", c) }), Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+        Assert.Empty(h.History.Records);
+
+        await e.ApplyDatabaseProtectionAsync(ServerId, Name, ReadAt(h.Now, c => new[] { Healthy("Orders", c) }), Ct);
+        Assert.Single(h.History.Records);
+    }
+
     [Fact]
     public async Task AServerWithHundredsOfOverdueDatabases_NamesTheOldestFew_AndCountsTheRest()
     {

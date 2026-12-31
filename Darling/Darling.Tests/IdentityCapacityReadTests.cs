@@ -969,6 +969,147 @@ VALUES ($1,$2,$3,$4,$5,'dbo',$6,'Id',$7,$8,$9::numeric,$10::numeric,$11::numeric
         });
     }
 
+    /// <summary>#14256: the alerted database's last scan leaves the window while another database is still scanned. The alert stays open while the server
+    /// still has the database, and clears once the newest snapshot no longer lists it.</summary>
+    [Fact]
+    public async Task TheAlert_ForADatabaseWhoseLastScanLeftTheWindow_StaysOpen_UntilTheDatabaseIsDropped()
+    {
+        var now = DateTime.UtcNow;
+        var h = new DarlingSelfAlertTests.Harness { IdentityCapacityEnabled = true, Now = now.AddDays(-8) };
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await Marker(c, ct, DataId, DataServer, "Sales", now.AddDays(-8).AddHours(-1));
+            await Column(c, ct, "Sales", "Orders", "int", 10, "2147483647", "1", "1", 100.0, now.AddDays(-8).AddHours(-1));
+            await Marker(c, ct, DataId, DataServer, "Audit", now.AddHours(-1));
+            await State(c, ct, "Sales", "ONLINE", now.AddMinutes(-40));
+            await State(c, ct, "Audit", "ONLINE", now.AddMinutes(-40));
+        }, async (postgres, ct) =>
+        {
+            var e = h.Build();
+            await e.ApplyIdentityCapacityAsync(DataId, DataServer, await e.ReadIdentityCapacityAsync(postgres, DataId, ct), ct);
+            Assert.Single(h.Deliverer.Outcomes);
+
+            h.Now = now;
+            await e.ApplyIdentityCapacityAsync(DataId, DataServer, await e.ReadIdentityCapacityAsync(postgres, DataId, ct), ct);
+            Assert.Empty(h.History.Records);
+
+            await using (var connection = new NpgsqlConnection(_storeConnectionString))
+            {
+                await connection.OpenAsync(ct);
+                await State(connection, ct, "Audit", "ONLINE", now.AddMinutes(-10));
+            }
+
+            await e.ApplyIdentityCapacityAsync(DataId, DataServer, await e.ReadIdentityCapacityAsync(postgres, DataId, ct), ct);
+            Assert.Single(h.History.Records);
+        });
+    }
+
+    /// <summary>#14256: a database the collector leaves out on purpose is never scanned again, so its alert clears. One the login cannot open still has
+    /// its full column, so that alert stays, and so does one whose skip row is older than the collector's newest run.</summary>
+    [Theory]
+    [InlineData(null, "audit", 1, true)]
+    [InlineData(null, "SALES", 1, false)]
+    [InlineData(IdentityCapacityCollector.SkipSecondary, null, 1, true)]
+    [InlineData(IdentityCapacityCollector.SkipSnapshot, null, 1, true)]
+    [InlineData(IdentityCapacityCollector.SkipNoAccess, null, 1, false)]
+    [InlineData(IdentityCapacityCollector.SkipSecondary, null, 49, false)]
+    [InlineData(IdentityCapacityCollector.SkipSnapshot, null, 49, false)]
+    public async Task TheAlert_ForADatabaseTheCollectorNoLongerScans_ClearsOnlyWhenItIsLeftOutOnPurpose(string? skipReason, string? scope, int skipHoursAgo, bool clears)
+    {
+        var now = DateTime.UtcNow;
+        var h = new DarlingSelfAlertTests.Harness { IdentityCapacityEnabled = true, Now = now.AddDays(-8) };
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await Marker(c, ct, DataId, DataServer, "Sales", now.AddDays(-8).AddHours(-1));
+            await Column(c, ct, "Sales", "Orders", "int", 10, "2147483647", "1", "1", 100.0, now.AddDays(-8).AddHours(-1));
+            await Marker(c, ct, DataId, DataServer, "Audit", now.AddHours(-1));
+            await State(c, ct, "Sales", "ONLINE", now.AddMinutes(-40));
+            await State(c, ct, "Audit", "ONLINE", now.AddMinutes(-40));
+            if (skipReason is not null)
+            {
+                await Skip(c, ct, "Sales", IdentityCapacityCollector.SkipNoAccess, now.AddHours(-skipHoursAgo - 2));
+                await Skip(c, ct, "Sales", skipReason, now.AddHours(-skipHoursAgo));
+            }
+
+            /* The newest run, logged a few minutes after the rows it wrote. */
+            await RunLogged(c, ct, now.AddMinutes(-56), null);
+        }, async (postgres, ct) =>
+        {
+            var e = h.Build();
+            await e.ApplyIdentityCapacityAsync(DataId, DataServer, await e.ReadIdentityCapacityAsync(postgres, DataId, ct), ct);
+            Assert.Single(h.Deliverer.Outcomes);
+
+            if (scope is not null)
+            {
+                await SetScopeAsync(postgres, DataId, [scope], ct);
+            }
+
+            h.Now = now;
+            await e.ApplyIdentityCapacityAsync(DataId, DataServer, await e.ReadIdentityCapacityAsync(postgres, DataId, ct), ct);
+            Assert.Equal(clears ? 1 : 0, h.History.Records.Count);
+            Assert.Single(h.Deliverer.Outcomes);
+        });
+    }
+
+    /// <summary>#14256: a database on the Excluded Databases list, or one an Azure SQL Database server's complete run no longer lists, is never scanned
+    /// again, so its alert clears and another database can alert. A partial run, a server that is not Azure, and a run that listed it before the window keep it.</summary>
+    [Theory]
+    [InlineData("sales", 3, true, null, true)]
+    [InlineData("Sal*", 3, true, null, true)]
+    [InlineData("Audit", 3, true, null, false)]
+    [InlineData(null, 3, true, null, false)]
+    [InlineData(null, 5, true, null, true)]
+    [InlineData(null, 5, true, "1 of 2 databases failed", false)]
+    [InlineData(null, 5, false, null, false)]
+    public async Task TheAlert_ForAnExcludedOrDroppedDatabase_ClearsAndLetsAnotherDatabaseAlert(string? excluded, int edition, bool laterRun, string? note, bool clears)
+    {
+        var now = DateTime.UtcNow;
+        var h = new DarlingSelfAlertTests.Harness { IdentityCapacityEnabled = true, Now = now.AddDays(-7) };
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct, "UPDATE collect.servers SET sql_engine_edition = $2 WHERE server_id = $1", DataId, edition);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO config.config_monitored_servers (server_id, name, host, excluded_databases) VALUES ($1, $2, 'h1', $3)",
+                DataId, DataServer, excluded is null ? Array.Empty<string>() : new[] { excluded });
+
+            /* The run that listed Sales started just before the later window and was logged just inside it. */
+            await Marker(c, ct, DataId, DataServer, "Sales", now.AddDays(-7).AddMinutes(-1));
+            await Column(c, ct, "Sales", "Orders", "int", 10, "2147483647", "1", "1", 100.0, now.AddDays(-7).AddMinutes(-1));
+            await RunLogged(c, ct, now.AddDays(-7).AddMinutes(1), null);
+            if (laterRun)
+            {
+                await Marker(c, ct, DataId, DataServer, "Audit", now.AddHours(-1));
+                await RunLogged(c, ct, now.AddMinutes(-56), note);
+            }
+        }, async (postgres, ct) =>
+        {
+            var e = h.Build();
+            await e.ApplyIdentityCapacityAsync(DataId, DataServer, await e.ReadIdentityCapacityAsync(postgres, DataId, ct), ct);
+            Assert.Single(h.Deliverer.Outcomes);
+
+            h.Now = now;
+            await e.ApplyIdentityCapacityAsync(DataId, DataServer, await e.ReadIdentityCapacityAsync(postgres, DataId, ct), ct);
+            Assert.Equal(clears ? 1 : 0, h.History.Records.Count);
+            Assert.Single(h.Deliverer.Outcomes);
+            if (!clears)
+            {
+                return;
+            }
+
+            await using var connection = new NpgsqlConnection(_storeConnectionString);
+            await connection.OpenAsync(ct);
+            await Marker(connection, ct, DataId, DataServer, "Audit", now.AddMinutes(-5));
+            await Column(connection, ct, "Audit", "Events", "int", 10, "2147483647", "1", "1", 100.0, now.AddMinutes(-5));
+            await e.ApplyIdentityCapacityAsync(DataId, DataServer, await e.ReadIdentityCapacityAsync(postgres, DataId, ct), ct);
+            Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        });
+    }
+
+    private static Task RunLogged(NpgsqlConnection c, CancellationToken ct, DateTime at, string? note) =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            "INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected) VALUES ($1,$2,$3,'identity_capacity',$4,1000,'SUCCESS',NULLIF($5, ''),1)",
+            CollectionIdGenerator.Next(), DataId, DataServer, DarlingMcpTestData.Naive(at), note ?? "");
+
     /// <summary>#10247 review: a database RECOVERING (a restart or failover passing through) keeps its last scan, so an open alert neither clears nor
     /// fires again when the next snapshot says ONLINE. Only OFFLINE leaves a database out.</summary>
     [Fact]
