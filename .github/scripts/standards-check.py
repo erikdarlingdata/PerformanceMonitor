@@ -43,7 +43,7 @@ SUPPRESS = re.compile(r'\bSuppressMessage(?:Attribute)?\s*\(\s*"[^"\n]*"\s*,\s*"
 NOWARN = re.compile(r'<NoWarn\b[^>]*>([^<]*)</NoWarn>|\bNoWarn\s*=\s*"([^"]*)"')
 NUMBER = re.compile(r"(?<![\w.#])\d[\d_]*(?:\.\d[\d_]*)?")
 # A bare upper-case LIMIT is the SQL keyword.
-TIME_LIMIT = re.compile(r"(?i:timeout|budget|deadline|patience)|[Ll]imit|_LIMIT")
+TIME_LIMIT = re.compile(r"(?i:timeout|budget|deadline|patience)|[Ll]imit|_LIMIT|\bWaitAsync\(|\bCancelAfter\(")
 
 
 class FileDiff:
@@ -119,10 +119,22 @@ def test_methods(text):
 
 
 def is_guarded(text, position):
-    """Whether the statement at `position` is the first one under an `if`, `else` or `catch`."""
+    """Whether the statement at `position` is under an `if`, `else` or `catch`: right after it, or anywhere in its block."""
     before = re.sub(r"/\*[^*]*\*/\s*$", "", text[:position]).rstrip()
-    if before.endswith("{"):
-        before = before[:-1].rstrip()
+    return follows_condition(before) or follows_condition(before_block(before))
+
+
+def before_block(text):
+    """The text before the innermost block that is still open at the end of `text`."""
+    depth = 0
+    for i in range(len(text) - 1, -1, -1):
+        depth += {"}": 1, "{": -1}.get(text[i], 0)
+        if depth < 0:
+            return text[:i].rstrip()
+    return ""
+
+
+def follows_condition(before):
     if before.endswith(")"):
         depth = 0
         for i in range(len(before) - 1, -1, -1):

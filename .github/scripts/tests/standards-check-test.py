@@ -109,7 +109,10 @@ check("SkipWhen and SkipUnless", {A: base_a}, {A: test_class(
 check("Assert.Skip under a condition", {A: base_a}, {A: test_class(
     "ATests", one, two, fact("Three", 'if (Find("node") is null)\n        {\n            Assert.Skip("no node");\n        }'),
     fact("Four", 'if (x) Assert.Skip("no database");'),
+    fact("Six", 'if (Find("node") is null)\n        {\n            Assert.False(onCi, $"no {tool}");\n            Assert.Skip("no node");\n        }'),
     fact("Five", 'try { Run(); }\n        catch (E ex) when (ex.Code is 1)\n        {\n            /* why */\n            Assert.Skip("no");\n        }'))})
+check("Assert.Skip after a condition", {A: base_a}, {A: test_class(
+    "ATests", one, two, fact("Three", 'if (x)\n        {\n            Run();\n        }\n\n        Assert.Skip("why");'))}, "skip", LOWERED)
 check("a constant named Skip", {A: base_a}, {A: base_a.replace("{\n", '{\n    private const string Skip = "none";\n', 1)})
 check("a reworded skip", {A: loaded}, {A: loaded.replace('"why"', '"a better reason"')})
 
@@ -127,6 +130,9 @@ check("a pragma restore", {"App/C.cs": source}, {"App/C.cs": "#pragma warning re
 # time-limit
 wait = test_class("ATests", fact("One", "var timeout = TimeSpan.FromSeconds(30);"), two, three)
 check("a raised timeout", {A: wait}, {A: wait.replace("(30)", "(60)")}, "time-limit", LOWERED)
+for call in ("await task.WaitAsync(TimeSpan.FromSeconds(30));", "source.CancelAfter(TimeSpan.FromSeconds(30));"):
+    waits = test_class("ATests", fact("One", call), two, three)
+    check("a longer wait: " + call, {A: waits}, {A: waits.replace("(30)", "(60)")}, "time-limit", LOWERED)
 check("a lowered timeout", {A: wait}, {A: wait.replace("(30)", "(20)")})
 check("a raised number that is no limit", {A: base_a.replace("true", "x == 30")}, {A: base_a.replace("true", "x == 60")})
 sql = test_class("ATests", fact("One", 'Assert.Contains("LIMIT 50", sql);'), two, three)
