@@ -129,7 +129,7 @@ export function makeRowPickable(tr, handler, cols = []) {
   tr.style.cursor = "pointer";
   /* The button has no handler: its click bubbles to here, so a key press picks once. */
   tr.addEventListener("click", (e) => {
-    const control = e && e.target && e.target.closest ? e.target.closest('button, a, [role="button"]') : null;
+    const control = e && e.target && e.target.closest ? e.target.closest('button, a, summary, [role="button"]') : null;
     if (control && control !== rowPicks.get(tr)) return;
     /* A click that ends a text selection is the reader copying. A key press on the button has detail 0. */
     if (e && e.detail !== 0 && selectionInside(tr)) return;
