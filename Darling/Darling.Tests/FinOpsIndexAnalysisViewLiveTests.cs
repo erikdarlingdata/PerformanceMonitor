@@ -172,7 +172,7 @@ public sealed class FinOpsIndexAnalysisViewLiveTests
     }
 
     [Fact]
-    public async Task ServerWithNoIndexRows_AnswersEmpty_AndAPostgresTargetAnswersNotCollected()
+    public async Task ServerWithNoIndexRows_AnswersUnavailable_AndAPostgresTargetAnswersNotCollected()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(Cs), "Set DARLING_TEST_PG to run the live index_analysis view test.");
         var ct = TestContext.Current.CancellationToken;
@@ -181,8 +181,8 @@ public sealed class FinOpsIndexAnalysisViewLiveTests
 
         using (var doc = await ToolAsync(pg, ServerNameB, ct: ct))
         {
-            Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
-            Assert.Contains("No index statistics were collected", doc.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Equal("unavailable", doc.RootElement.GetProperty("status").GetString());
+            Assert.Contains("get_collection_health", doc.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
         }
 
         /* index_object_stats is a SQL Server collector, so a PostgreSQL target is a permanent gap, not an empty window. */

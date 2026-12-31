@@ -487,6 +487,14 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
         {
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
 
+            /* No run at all: nothing was looked at, so this is not a clean result. */
+            Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(await DarlingMcpAgTools.GetAgHealth(postgres, ServerName)));
+
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,'ag_replica_states',$4,12,'SUCCESS',0)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-1)));
+
             var json = await DarlingMcpAgTools.GetAgHealth(postgres, ServerName);
 
             Assert.False(McpHelpers.IsErrorEnvelope(json), $"tool returned an error: {json}");
