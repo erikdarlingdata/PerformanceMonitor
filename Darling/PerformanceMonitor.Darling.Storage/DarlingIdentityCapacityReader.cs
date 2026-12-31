@@ -196,17 +196,27 @@ ORDER BY c.percent_used DESC NULLS LAST, n.database_name, c.schema_name, c.table
 
     /// <summary>
     /// Which of the databases in $2 the collector leaves out on purpose (#14256): outside its scope, or its newest skip row in the window
-    /// ($3 start, $4 end) has a reason in $5. $1 server. Asked only for databases without a scan in the window.
+    /// ($3 start, $4 end) has a reason in $5 and comes from the collector's newest run. $1 server. Asked only for databases without a scan
+    /// in the window. A run is logged after its rows, within the 10 minutes, and a run that reads nothing shows only in the log.
     /// </summary>
     public const string LeftOutSql = @"
 SELECT a.database_name
 FROM unnest($2::text[]) AS a(database_name)
 CROSS JOIN " + ScopeSql + @" AS scope
 WHERE (cardinality(scope.names) > 0 AND lower(a.database_name) <> ALL(scope.names))
-OR    (SELECT i.skip_reason FROM collect.identity_capacity AS i
-       WHERE i.server_id = $1 AND i.database_name = a.database_name AND i.column_name IS NULL AND i.skip_reason IS NOT NULL
-       AND   i.collection_time > $3 AND i.collection_time <= $4
-       ORDER BY i.collection_time DESC LIMIT 1) = ANY($5::text[])";
+OR    EXISTS (
+    SELECT 1
+    FROM (
+        SELECT i.skip_reason, i.collection_time FROM collect.identity_capacity AS i
+        WHERE i.server_id = $1 AND i.database_name = a.database_name AND i.column_name IS NULL AND i.skip_reason IS NOT NULL
+        AND   i.collection_time > $3 AND i.collection_time <= $4
+        ORDER BY i.collection_time DESC LIMIT 1) AS newest
+    WHERE newest.skip_reason = ANY($5::text[])
+    AND   NOT EXISTS (
+        SELECT 1 FROM collect.collection_log AS l
+        WHERE l.server_id = $1 AND l.collector_name = 'identity_capacity'
+        AND   l.collection_time > $3 AND l.collection_time <= $4
+        AND   l.collection_time > newest.collection_time + interval '10 minutes'))";
 
     /// <summary>
     /// Online user databases in the newest config capture at or before the end, each with its newest marker up to then and the window's
