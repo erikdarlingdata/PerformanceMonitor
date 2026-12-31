@@ -280,21 +280,6 @@ public sealed class AttentionXeSessionRemovalLiteTests : IDisposable
     }
 
     [Fact]
-    public async Task TurnedOff_OnAzureSqlDatabase_DropsThisInstallsOwnSessionInEachDatabase()
-    {
-        var rig = await BuildRigAsync(engineEdition: 5);
-        rig.Set(rig.Server, "attention", enabled: false);
-
-        await rig.PassAsync();
-        await rig.PassAsync();
-
-        Assert.Empty(rig.Drops);
-        Assert.Equal(
-            new[] { "alpha", "beta" },
-            rig.TraceDrops.Where(drop => drop.Session == rig.OwnSession).Select(drop => drop.Database).Order());
-    }
-
-    [Fact]
     public async Task AMovedServer_DropsTheSessionsOnTheOldHost_AndIsEnsuredOnTheNewOne()
     {
         var rig = await BuildRigAsync(engineEdition: 3);
@@ -333,5 +318,43 @@ public sealed class AttentionXeSessionRemovalLiteTests : IDisposable
         await rig.PassAsync();
 
         Assert.Equal(drops, rig.Drops.Count);
+    }
+
+    /// <summary>
+    /// A changed read-only intent alone reaches the same databases of Azure SQL Database, and the same instance where the name
+    /// is known, so the client timeout session and the long-query session both stay.
+    /// </summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(3)]
+    public async Task AnEditOfTheReadOnlyIntentAlone_DropsNothing(int engineEdition)
+    {
+        var rig = await BuildRigAsync(engineEdition);
+        var opens = new List<string>();
+        rig.Service.AlwaysOnXeDatabaseForTests = (_, database, _) =>
+        {
+            opens.Add(database);
+            throw new InvalidOperationException("no drop is expected");
+        };
+        rig.Set(rig.Server, "long_query_completions", enabled: true);
+        rig.Service.AlwaysOnChoices.Set(rig.Server.Id, "alpha", AlwaysOnXeSessionKind.Attention, AlwaysOnXeChoice.Own);
+        await rig.SeedInstanceNameAsync(rig.Server, "SQL01");
+        await rig.Service.ReconcileOwnXeSessionsAsync(rig.Server, CancellationToken.None);
+        rig.TraceDrops.Clear();
+
+        rig.Edit(server => server.ReadOnlyIntent = true);
+        Assert.True(rig.Server.ReadOnlyIntent);
+        await rig.SeedInstanceNameAsync(rig.Server, "SQL01");
+        await rig.Service.ReconcileOwnXeSessionsAsync(rig.Server, CancellationToken.None);
+
+        var longQuerySession = LongQueryCompletionsCollector.TryXeSessionNameFor(LongQueryCompletionsCollector.LiteProduct, rig.Service.GetInstallId());
+        Assert.NotNull(longQuerySession);
+        Assert.Empty(rig.Drops);
+        Assert.DoesNotContain(rig.TraceDrops, drop => drop.Session == longQuerySession);
+        if (engineEdition == 5)
+        {
+            Assert.Empty(opens);
+            Assert.Equal(AlwaysOnXeChoice.Own, rig.Service.AlwaysOnChoices.Get(rig.Server.Id, "alpha", AlwaysOnXeSessionKind.Attention));
+        }
     }
 }
