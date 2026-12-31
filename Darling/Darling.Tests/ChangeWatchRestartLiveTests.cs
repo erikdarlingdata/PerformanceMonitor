@@ -615,17 +615,41 @@ public sealed class ChangeWatchRestartLiveTests(SharedScratchStore shared) : ICl
         });
     }
 
-    /// <summary>One <c>cpu_utilization_stats</c> sample a minute over [start, start + 60 minutes] at <paramref name="percent"/>.</summary>
-    private static async Task SeedCpuAsync(NpgsqlConnection c, DateTime start, int percent, CancellationToken ct)
+    /// <summary>One <c>cpu_utilization_stats</c> sample a minute over [start, start + 60 minutes] at <paramref name="percent"/>. The server's own clock is
+    /// <paramref name="clockFastMinutes"/> fast.</summary>
+    private static async Task SeedCpuAsync(NpgsqlConnection c, DateTime start, int percent, CancellationToken ct, int clockFastMinutes = 0)
     {
         for (var minute = 1; minute <= 60; minute++)
         {
+            var stamp = Naive(start.AddMinutes(minute + clockFastMinutes));
             await SeedAsync(c, "cpu_utilization_stats", new Dictionary<string, object>
             {
                 ["server_id"] = ServerId, ["server_name"] = ServerName, ["collection_time"] = Naive(start.AddMinutes(minute)),
-                ["sample_time_utc"] = Naive(start.AddMinutes(minute)), ["sqlserver_cpu_utilization"] = percent,
+                ["sample_time"] = stamp, ["sample_time_utc"] = stamp, ["sqlserver_cpu_utilization"] = percent,
             }, ct);
         }
+    }
+
+    /// <summary>A server whose clock is wrong by 40 minutes, with high CPU only after the change: each window averages the samples measured in it.</summary>
+    [Theory]
+    [InlineData(40)]
+    [InlineData(-40)]
+    public async Task CpuOnAServerWithAWrongClock_IsComparedAtTheTimeItWasMeasured(int clockFastMinutes)
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var change = h.Now.AddMinutes(-150);
+            await SeedCpuAsync(h.Connection, change.AddMinutes(-60), 20, ct, clockFastMinutes);
+            await SeedCpuAsync(h.Connection, change, 70, ct, clockFastMinutes);
+            await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
+
+            await OnTimeRunsAsync(h, ct);
+            await h.NewPass().EvaluateDueAsync(ct);
+
+            var (_, _, json) = await ClosedWatchAsync(h, ct);
+            var cpu = Assert.Single(json.GetProperty("measures").EnumerateArray(), m => m.GetProperty("measure").GetString() == "avg_cpu_percent");
+            Assert.Equal((20.0, 70.0), (cpu.GetProperty("before").GetDouble(), cpu.GetProperty("after").GetDouble()));
+        });
     }
 
     /// <summary>

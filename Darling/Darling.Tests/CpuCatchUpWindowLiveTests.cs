@@ -124,6 +124,42 @@ public sealed class CpuCatchUpWindowLiveTests
         Assert.Equal(60, spike.Metadata["window_samples"]);
     }
 
+    [Fact]
+    public async Task ACatchUpBatch_CountsInTheBaselineHoursItWasMeasuredIn()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await CreateStoreAsync(ct);
+        await using var postgres = await SeedAsync(scratch, End, ct, samples: 0);
+        var collected = End.AddDays(-7);
+        await using (var connection = await postgres.OpenConnectionAsync(ct))
+        {
+            /* A normal sample every 15 minutes for 30 days, except in the four hours the batch holds. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, """
+                INSERT INTO cpu_utilization_stats
+                    (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization)
+                SELECT 20000 + g, t.at, $1, 'cpu-catch-up', t.at, t.at, 10, 0
+                FROM generate_series(1, 2880) AS g
+                CROSS JOIN LATERAL (SELECT $2::timestamp - make_interval(mins => g * 15) AS at) AS t
+                WHERE t.at < $3::timestamp - INTERVAL '4 hours' OR t.at >= $3::timestamp
+                """, QuietNow, End, collected);
+            await DarlingMcpTestData.ExecAsync(connection, ct, """
+                INSERT INTO cpu_utilization_stats
+                    (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization)
+                SELECT g, $2::timestamp, $1, 'cpu-catch-up', t.at, t.at, 90, 0
+                FROM generate_series(1, 240) AS g
+                CROSS JOIN LATERAL (SELECT $2::timestamp - make_interval(mins => g) AS at) AS t
+                """, QuietNow, collected);
+        }
+
+        var provider = new PgBaselineProvider(postgres);
+        var atCollection = await provider.GetBaselineAsync(QuietNow, MetricNames.Cpu, DateTime.SpecifyKind(End, DateTimeKind.Utc), ct);
+        Assert.Equal((16L, 10.0), ((long)atCollection.SampleCount, Math.Round(atCollection.Mean, 3)));
+
+        /* Three normal weeks of 4 samples, and the batch's 60. */
+        var measured = await provider.GetBaselineAsync(QuietNow, MetricNames.Cpu, DateTime.SpecifyKind(End.AddHours(-1), DateTimeKind.Utc), ct);
+        Assert.Equal((72L, Math.Round((12 * 10 + 60 * 90) / 72.0, 3)), ((long)measured.SampleCount, Math.Round(measured.Mean, 3)));
+    }
+
     private static AnalysisContext Context(int serverId, CancellationToken ct, DateTime? start = null) => new()
     {
         ServerId = serverId,
