@@ -1168,15 +1168,14 @@ public sealed partial class DarlingWorker
                overwritten by a set that never loaded them. The pairs half never skips a pass, so it has no cap. The watermark half
                does skip, so its third failed read in a row seeds it empty (SeedLoadCap) and the pass carries on, and a state table that
                stays unreadable cannot hold deadlock pages back for good. */
-            var watermarkSeeded = _pgDeadlockWatermarkSeeded.ContainsKey(key);
-            if (!watermarkSeeded || !_pgDeadlockPairsSeeded.ContainsKey(key))
+            var watermarkSeeded = _pgDeadlockAlert.IsWatermarkSeeded(key);
+            if (!watermarkSeeded || !_pgDeadlockAlert.ArePairsSeeded(key))
             {
                 var seeded = await SeedPgDeadlockStateAsync(
-                    stateStore, key, metricName,
-                    _pgDeadlockUnannouncedNew.GetOrAdd(key, _ => new HashSet<string>(StringComparer.Ordinal)),
+                    stateStore, key, metricName, _pgDeadlockAlert.UnannouncedNew(key),
                     waiting =>
                     {
-                        var restored = _pgDeadlockRestoredForGate.GetOrAdd(key, _ => new HashSet<string>(StringComparer.Ordinal));
+                        var restored = _pgDeadlockAlert.RestoredForGate(key);
                         lock (restored)
                         {
                             restored.UnionWith(waiting);
@@ -1185,18 +1184,10 @@ public sealed partial class DarlingWorker
                     loadWatermark: !watermarkSeeded,
                     seedWatermarkEmptyAfterFailure: ex => _seedLoadCap.RecordFailedLoad(
                         _logger, nameof(PgAlertStateStore), key, "deadlock count watermark", ex,
-                        "PostgreSQL deadlock watermark seed", readClock.ElapsedMilliseconds));
+                        "PostgreSQL deadlock watermark seed", readClock.ElapsedMilliseconds),
+                    loadWithWatermark: () => _pgDeadlockAlert.LoadClearWaitingAsync(stateStore, key));
                 readClock.Restart();
-                _pgDeadlockWatermarkSeeded.TryAdd(key, true);
-                if (seeded.PairsRead)
-                {
-                    _pgDeadlockPairsSeeded.TryAdd(key, true);
-                }
-
-                if (seeded.Watermark.HasValue)
-                {
-                    _lastAlertedPgDeadlockCount[key] = seeded.Watermark.Value;
-                }
+                _pgDeadlockAlert.Seed(key, seeded, DateTime.UtcNow);
             }
 
             var now = DateTime.UtcNow;
@@ -1208,11 +1199,6 @@ public sealed partial class DarlingWorker
             var rows = await DarlingPgDeadlockReader.GetDeadlocksAsync(
                 _postgres, runtime.ServerId, windowStart, now, limit: PgDeadlockReadLimit, cancellationToken);
             readClock.Restart();
-            var count = rows.Count;
-
-            var cooldown = TimeSpan.FromMinutes(Math.Max(1, _alertCooldownMinutes));
-            var watermark = _lastAlertedPgDeadlockCount.TryGetValue(key, out var wm) ? wm : 0;
-            var cooldownElapsed = !LastFiredStamp.TryGet(_lastPgDeadlockAlert, key, now, out var last) || now - last >= cooldown;
 
             /* #3444: read ONCE, then handed to the gate and the delivered message alike, so the two cannot
                quote different numbers when a store reload swaps config.Alerts mid-evaluation. The rate tiers
@@ -1228,163 +1214,10 @@ public sealed partial class DarlingWorker
                failure pages (a gate that cannot read its counts must not silence the alert). */
             var patterns = await CountPgDeadlockPatternsAsync(key, runtime.ServerId, rows, now, cancellationToken);
             readClock.Restart();
-            var pageWorthy = PgDeadlockPagesNow(count, patterns.NewKeys.Count, patterns.StoreOk);
-
-            /* #7295: a restored pair whose page never went out is paged by running the gate from 0, because the watermark in
-               memory or in the saved row may already sit at this count. That is true only of a pair this count kept. A restored
-               pair that left the hour is dropped, no page is owed for it, and lowering the watermark for it would page the hour's
-               reports again, those a page already carried, once the cooldown ran out. The watermark stays where the seed found it. */
-            if (patterns.RestoredPairKept)
-            {
-                watermark = 0;
-            }
-
-            /* A hold does not use the page cooldown (it never stamps it), so it is decided with the cooldown open: every
-               new report of a known pair writes its own held row, even right after a page. */
-            var decision = RollingCountAlertGate.Evaluate(
-                count, threshold, watermark, cooldownElapsed || !pageWorthy, suppressed: false);
-            _lastAlertedPgDeadlockCount[key] = decision.Watermark;
-            if (decision.Watermark != watermark)
-            {
-                /* On-change only (#1145's own contract) — persist AFTER the in-memory update so a
-                   store failure never desyncs the two; the in-memory watermark still gates this
-                   process even if the write is lost, same posture as every other watermark save
-                   in this codebase. */
-                await stateStore.SaveEdgeTriggerWatermarkAsync(key, metricName, decision.Watermark);
-                readClock.Restart();
-            }
-
-            var wasActive = _activePgDeadlockAlert.TryGetValue(key, out var activeBefore) && activeBefore;
-            _activePgDeadlockAlert[key] = decision.Active || wasActive;
-            if (decision.Active)
-            {
-                RememberPgReading(_newestPgDeadlockReading, key, rows.Max(r => (DateTime?)r.OccurredAtUtc));
-            }
-
-            if (decision.Fire)
-            {
-                if (pageWorthy)
-                {
-                    _lastPgDeadlockAlert[key] = now;
-                }
-
-                var mute = JudgeMute(new AlertMuteContext
-                {
-                    ServerName = snapshot.ServerName,
-                    ServerId = snapshot.ServerId,
-                    MetricName = metricName,
-                    /* #12626: one event per report, so a rule naming a statement covers all of them or none. */
-                    Events = rows.Select(r => new AlertMuteEvent(Queries: new[] { r.VictimStatement })).ToList(),
-                });
-
-                var deadlockDetail = BuildPgDeadlockDetailText(rows, patterns);
-                var heldDeadlock = pageWorthy
-                    ? null
-                    : new AlertHold(
-                        $"known deadlock pair, {count} {(count == 1 ? "report" : "reports")} in the last hour "
-                        + $"(pages at {PgDeadlockPageReports} reports or a new pair): "
-                        + PgDeadlockPairText(rows.Count > 0 ? patterns.KeyOf(rows[0]) : null));
-
-                /* #3653 (A8e, the PostgreSQL host): GRADE the fire the gate already decided on, exactly as
-                   #3660 graded the SQL Server twin — the same AlertEngine.GradeDeadlockFire, on the same
-                   count over the same window, against the same store-tunable pair. Until now this arm passed
-                   Severity: null, so every PostgreSQL Deadlocks Detected row rendered red by NAME (#3635's
-                   replay arm): one deadlock and a storm wore one colour. The count IS the hourly rate here
-                   (the window is AlertEngine.RollingCountWindowHours, one hour, the same constant the
-                   grader divides by), so Critical lands at deadlock_critical_per_hour (shipped 20/hr —
-                   #3368's measured tier, inside the empty interval of 14,448 production server-hours) and
-                   Warning everywhere else; the band's Healthy maps to Warning too, because the count knob
-                   above already decided this fire was asked for and a delivered alert is never rendered as
-                   nothing. The tiers are DarlingAlertSettings.DeadlockRateThresholds — the V120 knobs the
-                   PostgreSQL fleet card bands this same server on since #3638 — not the shipped Default, so
-                   an operator who moved the card's Critical tier sees the alert row move with it.
-
-                   The instrument is the alert's own, deliberately: the deduped pg_deadlocks report count
-                   the message quotes, not the pg_stat_database.deadlocks difference the card bands on.
-                   Grading a row on a number it does not display would be a second card/alert
-                   disagreement in place of the one this ends, and the counter is not in hand here — it is
-                   the fleet reader's own read (FleetPgDeadlockSql), so reusing it would cost one more
-                   alert-path store read per PostgreSQL server per sweep for a number the row cannot show.
-                   The two instruments differ when the log capture misses what the server counted, in
-                   which case the row is graded on the smaller, honest number. One stated edge: the read
-                   above caps at 50 distinct reports, so the count — and therefore the grade — saturates
-                   there; a Critical tier raised past 50/hr is unreachable on this host (the shipped 20 is
-                   well under it, and the message quotes the same capped count, so grade and text agree).
-
-                   The tier rides the outcome only, like every graded fire in this file (the Tier-0 trio and
-                   Poison Wait pass finding.Severity the same way): this host's one deliverer folds it into
-                   the persisted context (#2090) before the row is written, which is what #3635's grids and
-                   get_alert_history read. The SQL engine sets both because it serves two SKUs' deliverers;
-                   this host serves one. */
-                var delivery = await _alertDeliverer.DeliverAndReportAsync(
-                    new AlertOutcome(
-                        key,
-                        snapshot.ServerName,
-                        metricName,
-                        count.ToString(CultureInfo.InvariantCulture),
-                        threshold.ToString(CultureInfo.InvariantCulture),
-                        Context: AlertSampleAge.Stamp(
-                            new AlertContext
-                            {
-                                Incidents = rows.Select(BuildPgDeadlockIncident).ToList(),
-                            },
-                            "deadlock", AlertSampleAge.Newest(rows.Select(r => r.OccurredAtUtc)), now),
-                        DetailText: deadlockDetail,
-                        NumericCurrentValue: count,
-                        NumericThresholdValue: threshold,
-                        Muted: mute.Muted,
-                        Severity: AlertEngine.GradeDeadlockFire(count, rateTiers),
-                        ShortMessage: $"{count} {(count == 1 ? "deadlock" : "deadlocks")} in the last hour",
-                        /* A mute rule's digest action (#7083) holds the row the same as a known pair does. */
-                        Hold: mute.Hold ?? heldDeadlock),
-                    cancellationToken);
-                readClock.Restart();
-
-                if (!pageWorthy)
-                {
-                    /* A held row is not a page: no cooldown stamp, no failed-send backoff, no unannounced-pair reset. */
-                    return;
-                }
-
-                /* #4795: the cooldown stamp above and the count watermark (moved to this count by the gate,
-                   and saved, before the send) were both written ahead of delivery. A send that reached no
-                   channel gets the stamp back-dated, and the watermark goes back to the value it had before
-                   this fire, in memory and in the saved row: the retry sweep then sees the count above the
-                   watermark and fires again at the same count, instead of waiting for the count to rise.
-                   The SQL Server twin does the same (#4752). */
-                if (!FailedSendBackoff.EveryChannelFailed(delivery))
-                {
-                    /* The pairs this page carried are announced; a failed send keeps them for the retry sweep. */
-                    _pgDeadlockUnannouncedNew.TryRemove(key, out _);
-                    /* #7295: the saved row is cleared only once the stored pairs have been read into memory. While the seed read is
-                       still failing, a fresh pair can page, and clearing then would delete a restart's saved pair that the retry has
-                       not yet loaded, so its page would be lost. The replace hook holds back the same way. */
-                    if (_pgDeadlockPairsSeeded.ContainsKey(key))
-                    {
-                        await stateStore.ClearUnannouncedPairsAsync(key);
-                    }
-
-                    readClock.Restart();
-                }
-
-                if (AfterPgFire(metricName, _lastPgDeadlockAlert, key, now, cooldown, delivery))
-                {
-                    var unannouncedWatermark = PgUnannouncedWatermark(watermark, count);
-                    _lastAlertedPgDeadlockCount[key] = unannouncedWatermark;
-                    if (unannouncedWatermark != decision.Watermark)
-                    {
-                        await stateStore.SaveEdgeTriggerWatermarkAsync(key, metricName, unannouncedWatermark);
-                        readClock.Restart();
-                    }
-                }
-            }
-            else if (!decision.Active && wasActive)
-            {
-                await ResolvePgWhenRecheckedAsync(
-                    _activePgDeadlockAlert, _newestPgDeadlockReading, snapshot, runtime.ServerId, metricName,
-                    OpenEngineAlerts.DeadlocksClearedTitle, $"{snapshot.ServerName}: No deadlocks in the last hour",
-                    PgDeadlocksCollector.Instance.Name, AlertEngine.RollingCountWindowHours * 60, now, cancellationToken);
-            }
+            await _pgDeadlockAlert.ApplyAsync(
+                snapshot, runtime.ServerId, rows, patterns, threshold, rateTiers,
+                TimeSpan.FromMinutes(Math.Max(1, _alertCooldownMinutes)), now, stateStore, stateStore.ClearUnannouncedPairsAsync,
+                readClock.Restart, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -1442,15 +1275,15 @@ public sealed partial class DarlingWorker
         CancellationToken cancellationToken) =>
         CountPgDeadlockPatternsAsync(
             new DeadlockSignatureStore(_postgres!, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds),
-            _pgDeadlockCounted.GetOrAdd(serverKey, _ => new Dictionary<string, DateTime>(StringComparer.Ordinal)),
-            _pgDeadlockUnannouncedNew.GetOrAdd(serverKey, _ => new HashSet<string>(StringComparer.Ordinal)),
+            _pgDeadlockAlert.Counted(serverKey),
+            _pgDeadlockAlert.UnannouncedNew(serverKey),
             fresh => _deadlockRollup?.NoteNewSignatures(serverKey, fresh),
             _logger, serverKey, serverId, rows, now,
-            (waiting, _) => _pgDeadlockPairsSeeded.ContainsKey(serverKey)
+            (waiting, _) => _pgDeadlockAlert.ArePairsSeeded(serverKey)
                 ? new PgAlertStateStore(_postgres!, _logger).ReplaceUnannouncedPairsAsync(serverKey, waiting)
                 : Task.CompletedTask,
             cancellationToken,
-            _pgDeadlockRestoredForGate.GetOrAdd(serverKey, _ => new HashSet<string>(StringComparer.Ordinal)));
+            _pgDeadlockAlert.RestoredForGate(serverKey));
 
     /// <summary>
     /// The counting with its state handed in so it runs against a real store. New pairs also go to
@@ -1482,7 +1315,7 @@ public sealed partial class DarlingWorker
     internal static async Task<PgDeadlockSeed> SeedPgDeadlockStateAsync(
         PgAlertStateStore stateStore, string serverKey, string metricName, HashSet<string> unannounced,
         Action<IReadOnlyCollection<string>>? noteNewForAgentGate, bool loadWatermark = true,
-        Func<Exception, bool>? seedWatermarkEmptyAfterFailure = null)
+        Func<Exception, bool>? seedWatermarkEmptyAfterFailure = null, Func<Task>? loadWithWatermark = null)
     {
         int? watermark = null;
         if (loadWatermark)
@@ -1490,6 +1323,10 @@ public sealed partial class DarlingWorker
             try
             {
                 watermark = await stateStore.LoadEdgeTriggerWatermarkAsync(serverKey, metricName);
+                if (loadWithWatermark is not null)
+                {
+                    await loadWithWatermark();
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException && seedWatermarkEmptyAfterFailure is not null)
             {

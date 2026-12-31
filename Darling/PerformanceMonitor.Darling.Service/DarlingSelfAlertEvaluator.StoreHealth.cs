@@ -202,9 +202,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private async Task SeedStandingDiskPressureAsync(CancellationToken cancellationToken)
     {
         if (await SeedStandingStateAsync(
-                _lastDiskPressureAlert, DiskKey, DiskKey, StoreKey(DiskKey), DiskPressureMetric, cancellationToken)
-            && _standingReads.TryGetValue(StateRetryKey(DiskPressureMetric, StoreKey(DiskKey)), out var rows)
-            && rows.OpenFor(_ => true, null) is { } standing)
+                _lastDiskPressureAlert, DiskKey, DiskKey, StoreKey(DiskKey), DiskPressureMetric, cancellationToken) is { } standing)
         {
             _lastAlertedDiskPressurePercent[DiskKey] = standing.CurrentValue;
         }
@@ -1050,7 +1048,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <summary>
     /// Edge-applies one alert for all broken or never-firing custom rules (a <c>pg_*</c> rename can break many): fires on
     /// entry and when a rule joins the set (#5493), repeats per <c>connection_refire_minutes</c>, resolves when all are
-    /// healthy. Gated on alerts. The detail never holds the compiled SQL, only rule id/name and the parse error.
+    /// healthy (<see cref="CustomAlertHealthReport.EveryRuleJudged"/> for an alert from before the start). Gated on alerts. The detail never holds the compiled SQL, only rule id/name and the parse error.
     /// </summary>
     internal async Task ApplyCustomRuleHealthAsync(CustomAlertHealthReport report, CancellationToken cancellationToken)
     {
@@ -1063,8 +1061,18 @@ internal sealed partial class DarlingSelfAlertEvaluator
         if (report.HasIssues)
         {
             _activeCustomRuleHealth[CustomRuleHealthKey] = true;
-            await SeedStandingStateAsync(
-                _lastCustomRuleHealthAlert, CustomRuleHealthKey, CustomRuleHealthKey, StoreKey(CustomRuleHealthKey), CustomRuleHealthMetric, cancellationToken);
+            if (await SeedStandingStateAsync(
+                _lastCustomRuleHealthAlert, CustomRuleHealthKey, CustomRuleHealthKey, StoreKey(CustomRuleHealthKey), CustomRuleHealthMetric, cancellationToken) is { } seededFrom)
+            {
+                _customRuleHealthFromHistory = true;
+                /* The rules the open alert named, so one it did not name is news below. */
+                if (AlertContextSerializer.TryReadStandingFor(seededFrom.ContextJson) is { } namedRules)
+                {
+                    _customRuleHealthIds[CustomRuleHealthKey] = namedRules
+                        .Select(id => long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var ruleId) ? ruleId : (long?)null)
+                        .OfType<long>().ToHashSet();
+                }
+            }
 
             /* #5493: a state alert (see ApplyCaptureDownAsync): one alert on entry, a repeat only per
                connection_refire_minutes. The CURRENT report is rendered each time it is sent, so a rule that breaks
@@ -1109,14 +1117,18 @@ internal sealed partial class DarlingSelfAlertEvaluator
                        as a count); the healthy bound is 0. */
                     numericCurrentValue: report.TotalIssues,
                     numericThresholdValue: 0,
-                    cancellationToken);
+                    cancellationToken,
+                    context: new AlertContext { StandingFor = currentIds.Order().Select(id => id.ToString(CultureInfo.InvariantCulture)).ToList() });
                 NoteStateSend(CustomRuleHealthMetric, CustomRuleHealthKey, delivery);
             }
         }
-        else if (SawStateClear(CustomRuleHealthMetric, CustomRuleHealthKey) && _activeCustomRuleHealth.TryRemove(CustomRuleHealthKey, out var was) && was)
+        else if ((report.EveryRuleJudged || (_activeCustomRuleHealth.ContainsKey(CustomRuleHealthKey) && !_customRuleHealthFromHistory))
+            && SawStateClear(CustomRuleHealthMetric, CustomRuleHealthKey) && await EpisodeEndedAsync(
+            _activeCustomRuleHealth, CustomRuleHealthKey, CustomRuleHealthMetric, StoreKey(CustomRuleHealthKey), cancellationToken))
         {
             EndStateAlert(_lastCustomRuleHealthAlert, CustomRuleHealthKey, CustomRuleHealthMetric, CustomRuleHealthKey);
             _customRuleHealthIds.TryRemove(CustomRuleHealthKey, out _);
+            _customRuleHealthFromHistory = false;
             await RecordResolutionAsync(new AlertResolution(
                 StoreKey(CustomRuleHealthKey), _storeLabel, CustomRuleHealthMetric,
                 CustomRuleHealthResolvedMetric,
@@ -1245,7 +1257,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 NoteStateSend(ExternalAlertsUndeliveredMetric, ExternalAlertsKey, delivery);
             }
         }
-        else if (SawStateClear(ExternalAlertsUndeliveredMetric, ExternalAlertsKey) && _activeExternalAlerts.TryRemove(ExternalAlertsKey, out var was) && was)
+        else if (SawStateClear(ExternalAlertsUndeliveredMetric, ExternalAlertsKey) && await EpisodeEndedAsync(
+            _activeExternalAlerts, ExternalAlertsKey, ExternalAlertsUndeliveredMetric, StoreKey(ExternalAlertsKey), cancellationToken))
         {
             EndStateAlert(_lastExternalAlertsAlert, ExternalAlertsKey, ExternalAlertsUndeliveredMetric, ExternalAlertsKey);
             await RecordResolutionAsync(new AlertResolution(
@@ -2125,7 +2138,7 @@ WHERE c.is_enabled";
         catch (Exception ex)
         {
             /* NOT counted by #3013's swallowed-read counter: the report is a parameter built from the worker's
-               in-memory gate counts, and this method performs no store read. */
+               in-memory gate counts, and the history reads count their own failures. */
             _logger?.LogError(ex, "Fleet gate self-alert failed: {Message}", ex.Message);
         }
 
@@ -2163,16 +2176,31 @@ WHERE c.is_enabled";
         var now = _utcNow();
         var standing = _activeFleetGate.TryGetValue(FleetGateKey, out var was) && was;
 
+        /* An alert an earlier process left open stands until its quiet hour is over, like one this process sent. */
+        if (!standing && !report.IsBehind
+            && await ReadFireLeftOpenAsync(FleetGateKey, FleetGateMetric, StoreKey(FleetGateKey), cancellationToken) is { } leftOpen)
+        {
+            _activeFleetGate[FleetGateKey] = true;
+            _lastFleetGateAlert[FleetGateKey] = leftOpen.FireAtUtc;
+            standing = true;
+        }
+
         if (!standing)
         {
             if (!report.IsBehind)
             {
-                SawStateClear(FleetGateMetric, FleetGateKey);
+                /* An alert the history could not be asked about may still be in its quiet hour, so only an answered read settles it. */
+                if (_endedEpisodeChecked.ContainsKey(StateRetryKey(FleetGateMetric, FleetGateKey)))
+                {
+                    SawStateClear(FleetGateMetric, FleetGateKey);
+                }
+
                 return;
             }
 
             await SeedStandingStateAsync(_lastFleetGateAlert, FleetGateKey, FleetGateKey, StoreKey(FleetGateKey), FleetGateMetric, cancellationToken);
             _activeFleetGate[FleetGateKey] = true;
+            _endedEpisodeChecked[StateRetryKey(FleetGateMetric, FleetGateKey)] = true;
             _fleetGateQuietSince.TryRemove(FleetGateKey, out _);
         }
         else if (report.IsQuiet)

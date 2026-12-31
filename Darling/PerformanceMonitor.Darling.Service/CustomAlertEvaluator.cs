@@ -65,6 +65,9 @@ public sealed class CustomAlertEvaluator
     /// Not persisted, so a restart restarts the window and raises no false alarm.</summary>
     private readonly ConcurrentDictionary<long, DateTime> _noDataSinceUtc = new();
 
+    /// <summary>The rules that gave a value, or a proven empty window, since the start: only these are known to bring data.</summary>
+    private readonly ConcurrentDictionary<long, bool> _provenRules = new();
+
     /// <summary>
     /// #4795: the longest a custom rule waits before it sends an alert again after every channel failed to deliver
     /// it. A rule has no cooldown, so this caps the 1, 2, 4 ... minute wait <see cref="FailedSendBackoff"/> hands back.
@@ -315,6 +318,7 @@ public sealed class CustomAlertEvaluator
             // the no-data flag: no rows is that source's normal state. A collector that did not run (a timeout under heavy blocking, a
             // stall during a long job) leaves the same empty window and proves nothing, so it falls to the no-data freeze below.
             _noDataSinceUtc.TryRemove(row.Id, out _);
+            _provenRules[row.Id] = true;
             var clearedState = await ApplyValueAsync(
                 row, def, serverId, displayName, now, nextDue, null, state, cancellationToken);
             await _stateStore.SaveAsync(row.Id, serverId, clearedState, cancellationToken);
@@ -334,6 +338,7 @@ public sealed class CustomAlertEvaluator
         // #3304: any real value clears the no-data run; a rule with data on even one in-scope server is
         // firing-eligible and must never be flagged as never-firing.
         _noDataSinceUtc.TryRemove(row.Id, out _);
+        _provenRules[row.Id] = true;
 
         var newState = await ApplyValueAsync(
             row, def, serverId, displayName, now, nextDue, value.Value, state, cancellationToken,
@@ -1036,6 +1041,14 @@ public sealed class CustomAlertEvaluator
             }
         }
 
+        foreach (var id in _provenRules.Keys)
+        {
+            if (!liveIds.Contains(id))
+            {
+                _provenRules.TryRemove(id, out _);
+            }
+        }
+
         _cache = parsed;
         _brokenRules = broken;
         _cacheRefreshedUtc = DateTime.UtcNow;
@@ -1178,6 +1191,7 @@ public sealed class CustomAlertEvaluator
 
         var now = DateTime.UtcNow;
         var neverFiring = new List<CustomAlertRuleHealthIssue>();
+        var everyRuleJudged = true;
         foreach (var p in parsed)
         {
             var since = _noDataSinceUtc.TryGetValue(p.Row.Id, out var s) ? s : (DateTime?)null;
@@ -1188,9 +1202,13 @@ public sealed class CustomAlertEvaluator
             {
                 neverFiring.Add(issue);
             }
+            else if (!_provenRules.ContainsKey(p.Row.Id))
+            {
+                everyRuleJudged = false;
+            }
         }
 
-        return new CustomAlertHealthReport(_brokenRules, neverFiring);
+        return new CustomAlertHealthReport(_brokenRules, neverFiring) { EveryRuleJudged = everyRuleJudged };
     }
 
     /// <summary>
@@ -1325,6 +1343,10 @@ public sealed record CustomAlertHealthReport(
 {
     public static readonly CustomAlertHealthReport Empty =
         new(Array.Empty<CustomAlertRuleHealthIssue>(), Array.Empty<CustomAlertRuleHealthIssue>());
+
+    /// <summary>False while a rule without an issue has given no value since the start, so its no-data window is still open and an
+    /// empty report does not prove that every rule is healthy.</summary>
+    public bool EveryRuleJudged { get; init; } = true;
 
     /// <summary>Total unhealthy rules across both categories.</summary>
     public int TotalIssues => BrokenRules.Count + NeverFiringRules.Count;

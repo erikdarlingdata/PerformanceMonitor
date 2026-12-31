@@ -157,6 +157,12 @@ public class AlertContext
     /// </summary>
     public string? PolicyJobStep { get; set; }
 
+    /// <summary>
+    /// The databases or rule ids an alert with one state for many of them stands for, all of them, also those its text only counts.
+    /// The restart seed reads it. Null on rows without it.
+    /// </summary>
+    public List<string>? StandingFor { get; set; }
+
     /// <summary>The newest source sample behind this alert (#5642): its source label, its UTC instant, and its
     /// age computed ONCE at fire time. Null when the alert has no UTC instant to age (a pre-V134 local stamp, a
     /// live read, or a check not yet wired). Persisted with the alert's context, so the age never drifts at
@@ -373,7 +379,9 @@ public record AlertContextDto(
     /* #13309: left out of the JSON when null, so only a firing that stores another unit carries it. */
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ValueUnit = null,
     /* #13872: left out of the JSON when null, so only an AG replica alert carries it. */
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AgReplicaIdentity = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AgReplicaIdentity = null,
+    /* #14256: left out of the JSON when null, so only an alert that stands for several databases or rules carries it. */
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? StandingFor = null);
 
 /// <summary>
 /// The engine alert a held analysis finding was attached to (#7084), as the delivered row's metric and its UTC fire time.
@@ -730,7 +738,8 @@ public static class AlertContextSerializer
             /* #7084 part 4: the open engine alert this finding was attached to. Already the persisted shape. */
             context.AttachedTo,
             context.ValueUnit,
-            context.AgReplicaIdentity);
+            context.AgReplicaIdentity,
+            context.StandingFor);
         return JsonSerializer.Serialize(dto);
     }
 
@@ -814,6 +823,33 @@ public static class AlertContextSerializer
             }
 
             return step.GetString();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The names a persisted alert-history row stands for (<see cref="AlertContext.StandingFor"/>), or <c>null</c> when it carries
+    /// none or the JSON is unparseable. Reads the one property, for the reason <see cref="TryReadRoute"/> gives.
+    /// </summary>
+    public static IReadOnlyList<string>? TryReadStandingFor(string? contextJson)
+    {
+        if (string.IsNullOrWhiteSpace(contextJson))
+            return null;
+
+        try
+        {
+            using var document = JsonDocument.Parse(contextJson);
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty(nameof(AlertContextDto.StandingFor), out var names)
+                || names.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            return names.EnumerateArray().Where(n => n.ValueKind == JsonValueKind.String).Select(n => n.GetString()!).ToList();
         }
         catch (JsonException)
         {
@@ -1127,6 +1163,8 @@ public static class AlertContextSerializer
             /* #7076: the policy job step this firing announced, null on every other alert and every row written before this
                member existed. */
             context.PolicyJobStep = dto.PolicyJobStep;
+
+            context.StandingFor = dto.StandingFor;
 
             /* #5654: the external source that raised this firing, null on every alert not raised through the store's
                submission function and every row written before this member existed. */

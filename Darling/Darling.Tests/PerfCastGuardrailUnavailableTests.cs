@@ -57,7 +57,7 @@ public sealed class PerfCastGuardrailUnavailableTests
     [Fact]
     public async Task AGuardrailThatReads_IsPassedOn_WithNoAssumption()
     {
-        var read = PerfCastGuardrail.Evaluate([true, true, true, false, false], 2);
+        var read = PerfCastGuardrail.Evaluate([true, true, true, true, true, true], 2);
         var (guardrail, gap) = await ViewerDataService.GuardrailOrUnavailableAsync(_ => Task.FromResult(read), "srv-a", 30, CancellationToken.None);
         Assert.Same(read, guardrail);
         Assert.Null(gap);

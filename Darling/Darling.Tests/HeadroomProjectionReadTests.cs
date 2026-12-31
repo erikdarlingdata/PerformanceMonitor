@@ -1453,7 +1453,7 @@ CROSS JOIN LATERAL (SELECT (CASE WHEN d >= -13 THEN 2000 + 100 * d ELSE 700 END)
                 "days", "hours",
             })
                 Assert.True(cpu.TryGetProperty(field, out _), field);
-            foreach (var field in new[] { "tripped", "missed_of_last_5", "checks", "tolerance_cpu_points", "band_shown", "sentence" })
+            foreach (var field in new[] { "tripped", "missed", "checks", "tolerance_cpu_points", "band_shown", "sentence" })
                 Assert.True(cpu.GetProperty("guardrail").TryGetProperty(field, out _), field);
         });
     }
