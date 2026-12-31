@@ -606,12 +606,11 @@ FROM ({source}) s";
     }
 
     /// <summary>
-    /// #11245: the by-key text step and the whole regressions read with the per-day statements over the archive view (before) and over only the
-    /// files that can hold each day (after), interleaved, <c>PM_RUNS</c> rounds. The first call and the next one are both timed. DuckDB's own caches stay warm in one process, so a fresh process costs more on both sides.
-    /// Every round asserts both sides return the same texts.
+    /// #11245: the by-key text step and the whole regressions read, <c>PM_RUNS</c> rounds, the first call and the next one both timed.
+    /// Every round asserts the same texts. DuckDB's own caches stay warm in one process, so a fresh process costs more.
     /// </summary>
     [Fact]
-    public async Task ArchivedQueryStore_TextFilePruning_BeforeAndAfter()
+    public async Task ArchivedQueryStore_TextByRowAndWholeRead()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness: set PM_TIMING_HARNESS=1 to run.");
         var token = TestContext.Current.CancellationToken;
@@ -666,43 +665,31 @@ FROM ({source}) s";
         Keep($"keys {keys.Count} over {keys.Select(k => k.Item2.Date).Distinct().Count()} days, 4-day keys {keys4.Count} over {keys4.Select(k => k.Item2.Date).Distinct().Count()} days, archive files {_duckDb!.ArchiveParquetFiles("query_store_stats").Count}");
         var keySets = new[] { ("text", keys), ("text4", keys4) };
         var names = keySets.Select(k => k.Item1).Concat(["whole"])
-            .SelectMany(n => new[] { $"{n} before cold", $"{n} before repeat", $"{n} after cold", $"{n} after repeat" }).ToArray();
+            .SelectMany(n => new[] { $"{n} cold", $"{n} repeat" }).ToArray();
         var times = names.ToDictionary(n => n, _ => new List<long>());
         var reference = new Dictionary<string, List<KeyValuePair<(long, DateTime), string?>>>();
-        try
+        for (var rep = 0; rep < EnvInt("PM_RUNS", 7); rep++)
         {
-            for (var rep = 0; rep < EnvInt("PM_RUNS", 7); rep++)
+            foreach (var (setName, setKeys) in keySets)
             {
-                foreach (var after in rep % 2 == 0 ? new[] { false, true } : new[] { true, false })
+                foreach (var phase in new[] { "cold", "repeat" })
                 {
-                    var side = after ? "after" : "before";
-                    QueryStoreTextFiles.Enabled = after;
-                    foreach (var (setName, setKeys) in keySets)
-                    {
-                        foreach (var phase in new[] { "cold", "repeat" })
-                        {
-                            Dictionary<(long CollectionId, DateTime CollectionTime), string?>? texts = null;
-                            times[$"{setName} {side} {phase}"].Add(await TimeAsync(async () =>
-                                texts = await LocalDataService.ReadQueryStoreTextByRowAsync(held, serverId, setKeys, relation, _duckDb)));
-                            var ordered = texts!.OrderBy(kv => kv.Key.CollectionId).ThenBy(kv => kv.Key.CollectionTime)
-                                .Select(kv => KeyValuePair.Create((kv.Key.CollectionId, kv.Key.CollectionTime), kv.Value)).ToList();
-                            /* The first answer of the run, from either side, is the reference every other answer must equal. */
-                            if (!reference.TryGetValue(setName, out var first)) reference[setName] = first = ordered;
-                            Assert.Equal(first, ordered);
-                        }
-                    }
-
-                    foreach (var phase in new[] { "cold", "repeat" })
-                    {
-                        times[$"whole {side} {phase}"].Add(await TimeAsync(async () =>
-                            await service.GetQueryStoreRegressionsWithCoverageAsync(serverId, 168, 31, null, asOfUtc: end, dataStartUtc: baselineStart)));
-                    }
+                    Dictionary<(long CollectionId, DateTime CollectionTime), string?>? texts = null;
+                    times[$"{setName} {phase}"].Add(await TimeAsync(async () =>
+                        texts = await LocalDataService.ReadQueryStoreTextByRowAsync(held, serverId, setKeys, relation)));
+                    var ordered = texts!.OrderBy(kv => kv.Key.CollectionId).ThenBy(kv => kv.Key.CollectionTime)
+                        .Select(kv => KeyValuePair.Create((kv.Key.CollectionId, kv.Key.CollectionTime), kv.Value)).ToList();
+                    /* The first answer of the run is the reference every other answer must equal. */
+                    if (!reference.TryGetValue(setName, out var first)) reference[setName] = first = ordered;
+                    Assert.Equal(first, ordered);
                 }
             }
-        }
-        finally
-        {
-            QueryStoreTextFiles.Enabled = true;
+
+            foreach (var phase in new[] { "cold", "repeat" })
+            {
+                times[$"whole {phase}"].Add(await TimeAsync(async () =>
+                    await service.GetQueryStoreRegressionsWithCoverageAsync(serverId, 168, 31, null, asOfUtc: end, dataStartUtc: baselineStart)));
+            }
         }
 
         foreach (var name in names)

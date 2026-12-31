@@ -1257,7 +1257,6 @@
     "PerformanceMonitorLite.Tests.QueryStoreReplicaConnectionTestTests": 0.8,
     "PerformanceMonitorLite.Tests.QueryStoreReplicaPersistenceTests": 0.01,
     "PerformanceMonitorLite.Tests.QueryStoreTextByRowHotFirstTests": 0.53,
-    "PerformanceMonitorLite.Tests.QueryStoreTextFilePruningTests": 2.49,
     "PerformanceMonitorLite.Tests.QueryStoreTopBudgetTests": 1.88,
     "PerformanceMonitorLite.Tests.QueryStoreWeekFileCutTests": 1.77,
     "PerformanceMonitorLite.Tests.QueryStoreWeekReadSeamsTests": 1.33,

@@ -33,6 +33,7 @@ public sealed class QueryStoreTextByRowHotFirstTests : IDisposable
 
     public void Dispose()
     {
+        LocalDataService.QueryStoreTextStatements.Value = null;
         _duckDb?.Dispose();
         try { Directory.Delete(_tempDir, recursive: true); }
         catch (IOException) { /* best-effort cleanup */ }
@@ -101,5 +102,57 @@ public sealed class QueryStoreTextByRowHotFirstTests : IDisposable
             new Dictionary<(long, DateTime), string?> { [(1L, At.AddDays(-2))] = "archived text", [(2L, At)] = "hot text", [(3L, At)] = "text of three, archived" }
                 .OrderBy(kv => kv.Key.Item1).ToList(),
             texts.OrderBy(kv => kv.Key.CollectionId).Select(kv => KeyValuePair.Create((kv.Key.CollectionId, kv.Key.CollectionTime), kv.Value)).ToList());
+    }
+
+    /// <summary>One statement asks the hot table and one asks the relation for the rest, however many UTC days the rows span (#14285).</summary>
+    [Fact]
+    public async Task RowsOverTenDays_AreReadInOneStatementPerSource()
+    {
+        const long HeldTwice = 1, NoText = 2, Absent = 9999;
+        await SeedAsync();
+        Exec("DELETE FROM query_store_stats");
+        static bool IsArchived(long id) => id / 10 % 2 == 0;
+        static DateTime TimeOf(long id) => At.AddDays(-(id % 10)).AddSeconds(id);
+
+        /* Each of the ten days has rows in the file and rows in the hot table. */
+        var ids = Enumerable.Range(1, 900).Select(i => (long)i).ToList();
+        Exec(InsertHead + string.Join(", ", ids.Where(IsArchived).Select(id => Row(id, TimeOf(id), id == NoText ? null : $"text {id}"))));
+        var file = Path.Combine(_duckDb!.ArchivePath, "20261121_query_store_stats.parquet").Replace('\\', '/');
+        Exec($"COPY (SELECT * FROM {LiteTextDimensions.HotSource("query_store_stats")}) TO '{file}' ({ParquetCompaction.ArchiveCopyOptions})");
+        Exec("DELETE FROM query_store_stats");
+        Exec(InsertHead + string.Join(", ", ids.Where(id => !IsArchived(id)).Select(id => Row(id, TimeOf(id), $"text {id}")).Append(Row(HeldTwice, TimeOf(HeldTwice), null))));
+        await _duckDb.CreateArchiveViewsAsync();
+        using var connection = await new LocalDataService(_duckDb).OpenConnectionAsync();
+        var statements = new List<string>();
+        LocalDataService.QueryStoreTextStatements.Value = statements;
+
+        var texts = await LocalDataService.ReadQueryStoreTextByRowAsync(
+            connection, ServerId, ids.Append(Absent).Select(id => (id, TimeOf(id))), "v_query_store_stats");
+
+        Assert.Equal(ids.Count, texts.Count);
+        Assert.All(ids, id => Assert.Equal(id == NoText ? null : $"text {id}", texts[(id, TimeOf(id))]));
+        Assert.Equal(2, statements.Count);
+        Assert.Contains(LiteTextDimensions.HotSource("query_store_stats"), statements[0], StringComparison.Ordinal);
+        Assert.Contains("FROM v_query_store_stats", statements[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task MoreRowsThanOneStatementCarries_AreReadInTwo()
+    {
+        await SeedAsync();
+        Exec("DELETE FROM query_store_stats");
+        static DateTime TimeOf(long id) => At.AddDays(-(id % 10)).AddSeconds(id);
+        var ids = Enumerable.Range(1, 4100).Select(i => (long)i).ToList();
+        Exec(InsertHead + string.Join(", ", ids.Select(id => Row(id, TimeOf(id), $"text {id}"))));
+        using var connection = await new LocalDataService(_duckDb!).OpenConnectionAsync();
+        var statements = new List<string>();
+        LocalDataService.QueryStoreTextStatements.Value = statements;
+
+        var texts = await LocalDataService.ReadQueryStoreTextByRowAsync(
+            connection, ServerId, ids.Select(id => (id, TimeOf(id))), LiteTextDimensions.HotSource("query_store_stats"));
+
+        Assert.Equal(ids.Count, texts.Count);
+        Assert.All(ids, id => Assert.Equal($"text {id}", texts[(id, TimeOf(id))]));
+        Assert.Equal(2, statements.Count);
     }
 }
