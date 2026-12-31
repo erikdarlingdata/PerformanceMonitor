@@ -135,10 +135,12 @@ public sealed class ViewerEmptyReasonTests
         var tab = new ServerActionsTab();
         var grid = (DataGrid)tab.FindName("ServersGrid");
         var state = new ServerActionSwitchState("kill_session", Valid: false, Enabled: true, "tester", DateTime.UtcNow);
-        grid.ItemsSource = new List<ServerActionViewRow> { new(new ServerActionSwitchRow(1, "server", "sqlserver", [state]), state) };
         var window = new Window { Content = tab, Width = 900, Height = 600 };
         try
         {
+            StaTestThread.Settle(window);
+            /* The grid makes a column per property for rows it gets before its style. */
+            grid.ItemsSource = new List<ServerActionViewRow> { new(new ServerActionSwitchRow(1, "server", "sqlserver", [state]), state) };
             StaTestThread.Settle(window);
             var action = grid.Columns.Single(c => Equals(c.Header, "Action"));
             Assert.True(action.ActualWidth >= 220, $"The Action column is {action.ActualWidth} wide.");
