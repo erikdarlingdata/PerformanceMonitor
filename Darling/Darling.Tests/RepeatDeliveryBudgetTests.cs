@@ -855,6 +855,177 @@ public sealed class RepeatDeliveryBudgetTests
         Assert.Same(context, render.Context);
     }
 
+    /* ─────────────── what a fold learns later ─────────────── */
+
+    [Fact]
+    public void AFoldsTicket_IsNamedOnlyByACarrierThatWentOutAfterIt()
+    {
+        var budget = new RepeatDeliveryBudget();
+        budget.Commit(budget.Evaluate(Metric, "SRV-A", Repeat(T0, Fingerprint("SRV-A")), Window, true));
+        var ticket = Assert.Single(budget.Evaluate(
+            Metric, "SRV-B", Repeat(T0 + TimeSpan.FromMinutes(1), Fingerprint("SRV-B")), Window, true).FoldedTickets);
+        Assert.False(ticket.Named);
+
+        var failed = budget.Evaluate(Metric, "SRV-A", Repeat(T0 + Window, Fingerprint("SRV-A")), Window, true);
+        budget.Release(failed);
+        Assert.False(ticket.Named);
+
+        var carrier = budget.Evaluate(Metric, "SRV-A", Repeat(T0 + Window, Fingerprint("SRV-A")), Window, true);
+        var inFlight = Assert.Single(budget.Evaluate(
+            Metric, "SRV-B", Repeat(T0 + Window + TimeSpan.FromSeconds(1), Fingerprint("SRV-B")), Window, true).FoldedTickets);
+        budget.Commit(carrier);
+        Assert.True(ticket.Named);
+        Assert.False(inFlight.Named);
+
+        var expired = Assert.Single(budget.Evaluate(
+            Metric, "SRV-C", Repeat(T0 + Window + TimeSpan.FromMinutes(1), Fingerprint("SRV-C")), Window, true).FoldedTickets);
+        budget.Commit(budget.Evaluate(
+            Metric, "SRV-A", Repeat(T0 + TimeSpan.FromTicks(Window.Ticks * 5), Fingerprint("SRV-A")), Window, true));
+        Assert.False(expired.Named);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OnTheWire_AFoldedDelivery_LearnsThatTheNextMessageNamedIt(bool byEmail)
+    {
+        using var endpoint = new CapturingWebhookEndpoint();
+        using var smtp = new CapturingSmtpEndpoint();
+        var history = new SeedingSetHistoryStore(Fleet.Skip(1).Select(Fingerprint), DateTime.UtcNow - StaleDelivery);
+        var deliverer = byEmail ? BuildEmailOnlyDeliverer(smtp, history) : BuildDeliverer(endpoint, history);
+        var ct = TestContext.Current.CancellationToken;
+
+        await deliverer.DeliverAsync(Outcome(Fleet[1]), ct);
+        var folded = await deliverer.DeliverAndReportAsync(Outcome(Fleet[2]), ct);
+        Assert.Equal(AlertDelivery.ChannelFolded, folded?.Channel);
+        Assert.False(folded!.NamedElsewhere);
+
+        await deliverer.DeliverAsync(Outcome(Fleet[0]), ct);
+        Assert.True(folded.NamedElsewhere);
+    }
+
+    [Fact]
+    public void AFoldWhileACarrierIsInFlight_StaysForTheNextCarrier_WhichNamesIt()
+    {
+        var budget = OpenWindow();
+        var first = Fold(budget, "SRV-B", 1);
+        var carrier = Carry(budget, "SRV-C", 2);
+        var inFlight = Fold(budget, "SRV-B", 3);
+
+        budget.Commit(carrier);
+        Assert.True(first.Named);
+        Assert.False(inFlight.Named);
+
+        var next = Carry(budget, "SRV-D", 4);
+        Assert.Equal(1, next.RosterEntryCount);
+        Assert.Single(RosterEntries(next));
+        budget.Commit(next);
+        Assert.True(inFlight.Named);
+        Assert.Equal(0, Carry(budget, "SRV-E", 5).RosterEntryCount);
+    }
+
+    [Fact]
+    public void AfterACarrierFailed_TheNextOneNamesTheFoldsBeforeAndAfterIt()
+    {
+        var budget = OpenWindow();
+        var before = Fold(budget, "SRV-B", 1);
+        budget.Release(Carry(budget, "SRV-C", 2));
+        var after = Fold(budget, "SRV-B", 3);
+        Assert.False(before.Named);
+        Assert.False(after.Named);
+
+        var next = Carry(budget, "SRV-D", 4);
+        Assert.Equal(1, next.RosterEntryCount);
+        budget.Commit(next);
+        Assert.True(before.Named);
+        Assert.True(after.Named);
+        Assert.Equal(0, Carry(budget, "SRV-E", 5).RosterEntryCount);
+    }
+
+    [Theory]
+    [InlineData(true, false, true, false, 1)]
+    [InlineData(false, true, true, true, 0)]
+    [InlineData(true, true, true, true, 0)]
+    public void OfTwoCarriersInFlight_EachNamesTheFoldsItsOwnRosterHeld(
+        bool olderDelivers, bool newerDelivers, bool firstNamed, bool secondNamed, int left)
+    {
+        var budget = OpenWindow();
+        var first = Fold(budget, "SRV-B", 1);
+        var older = Carry(budget, "SRV-C", 2);
+        var second = Fold(budget, "SRV-B", 3);
+        var newer = Carry(budget, "SRV-D", 4);
+
+        /* The newer one answers first, so the older one's answer must not take a name back. */
+        Settle(budget, newer, newerDelivers);
+        Settle(budget, older, olderDelivers);
+
+        Assert.Equal(firstNamed, first.Named);
+        Assert.Equal(secondNamed, second.Named);
+        Assert.Equal(left, Carry(budget, "SRV-E", 5).RosterEntryCount);
+    }
+
+    [Theory]
+    [InlineData("{\"text\":\"{{metric}} on {{server}}\"}", 0, false)]
+    [InlineData("{\"text\":\"{{context}}\"}", 0, true)]
+    [InlineData("{\"alert\":{{context_json}}}", 0, true)]
+    [InlineData("", 0, true)]
+    [InlineData("{\"text\":\"{{metric}} on {{server}}\"}", 200, true)]
+    [InlineData("{\"text\":\"{{metric}} on {{server}}\"}", 400, false)]
+    [InlineData("{\"text\":\"{{context}}\"}", 400, true)]
+    public async Task OnTheWire_AFoldIsNamed_OnlyWhenAChannelThatDeliveredShowedTheRoster(string template, int teamsStatus, bool named)
+    {
+        using var generic = new CapturingWebhookEndpoint();
+        using var teams = new CapturingWebhookEndpoint(teamsStatus == 0 ? 200 : teamsStatus);
+        var history = new SeedingSetHistoryStore(Fleet.Skip(1).Select(Fingerprint), DateTime.UtcNow - StaleDelivery);
+        var deliverer = BuildDeliverer(teams, history, config =>
+        {
+            config.Webhooks.TeamsUrl = teamsStatus == 0 ? string.Empty : teams.Url;
+            config.Webhooks.GenericUrl = generic.Url;
+            config.Webhooks.GenericBodyTemplate = template;
+        });
+        var ct = TestContext.Current.CancellationToken;
+
+        await deliverer.DeliverAsync(Outcome(Fleet[1]), ct);
+        var folded = await deliverer.DeliverAndReportAsync(Outcome(Fleet[2]), ct);
+        Assert.Equal(AlertDelivery.ChannelFolded, folded?.Channel);
+
+        var carrier = await deliverer.DeliverAndReportAsync(Outcome(Fleet[0]), ct);
+        Assert.True(carrier?.Sent);
+        Assert.Equal(2, generic.Bodies.Count);
+        Assert.Equal(named, folded!.NamedElsewhere);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OnTheWire_ALongRosterCutBySlack_NamesOnlyTheFoldsThatAnyDeliveredMessageShowedWhole(bool alsoTeams)
+    {
+        using var slack = new CapturingWebhookEndpoint();
+        using var teams = new CapturingWebhookEndpoint();
+        var servers = Enumerable.Range(1, 90).Select(static n => $"LONG-{n:000}").ToList();
+        var history = new SeedingSetHistoryStore(servers.Append(Fleet[1]).Select(Fingerprint), DateTime.UtcNow - StaleDelivery);
+        var deliverer = BuildDeliverer(teams, history, config =>
+        {
+            config.Webhooks.TeamsUrl = alsoTeams ? teams.Url : string.Empty;
+            config.Webhooks.SlackUrl = slack.Url;
+        });
+        var ct = TestContext.Current.CancellationToken;
+
+        await deliverer.DeliverAsync(Outcome(Fleet[1]), ct);
+        var folds = new List<(string Server, AlertDelivery Delivery)>();
+        foreach (var server in servers)
+        {
+            folds.Add((server, (await deliverer.DeliverAndReportAsync(Outcome(server), ct))!));
+        }
+
+        Assert.All(folds, static f => Assert.Equal(AlertDelivery.ChannelFolded, f.Delivery.Channel));
+        Assert.True((await deliverer.DeliverAndReportAsync(Outcome(Fleet[0]), ct))?.Sent);
+
+        var shown = servers.Where(s => System.Text.RegularExpressions.Regex.IsMatch(slack.Bodies[^1], s + @" \([^()]*\)")).ToList();
+        Assert.InRange(shown.Count, 1, servers.Count - 1);
+        Assert.Equal(alsoTeams ? servers : shown, folds.Where(static f => f.Delivery.NamedElsewhere).Select(static f => f.Server));
+    }
+
     /* ─────────────── fixtures ─────────────── */
 
     /* Longer than the display truncation so the roster's own eliding is exercised, and unique inside the
@@ -877,6 +1048,34 @@ public sealed class RepeatDeliveryBudgetTests
        filter" rather than "nothing to show". */
     private static IncidentCooldown.Decision MetricLevelRepeat(DateTime atUtc) =>
         new(true, new[] { "webhook:1:High CPU" }, atUtc, null, false);
+
+    /* A budget whose repeat window SRV-A's message opened at T0. */
+    private static RepeatDeliveryBudget OpenWindow()
+    {
+        var budget = new RepeatDeliveryBudget();
+        budget.Commit(budget.Evaluate(Metric, "SRV-A", Repeat(T0, Fingerprint("SRV-A")), Window, true));
+        return budget;
+    }
+
+    private static RosterTicket Fold(RepeatDeliveryBudget budget, string server, int minute) =>
+        Assert.Single(budget.Evaluate(
+            Metric, server, Repeat(T0 + TimeSpan.FromMinutes(minute), Fingerprint(server)), Window, true).FoldedTickets);
+
+    /* A first notice, which posts inside the window and carries the roster. */
+    private static RepeatDeliveryBudget.Decision Carry(RepeatDeliveryBudget budget, string server, int minute) =>
+        budget.Evaluate(Metric, server, FirstNotice(T0 + TimeSpan.FromMinutes(minute), Fingerprint(server)), Window, true);
+
+    private static void Settle(RepeatDeliveryBudget budget, RepeatDeliveryBudget.Decision carrier, bool delivered)
+    {
+        if (delivered)
+        {
+            budget.Commit(carrier);
+        }
+        else
+        {
+            budget.Release(carrier);
+        }
+    }
 
     private static IReadOnlyList<string> RosterEntries(RepeatDeliveryBudget.Decision decision)
     {

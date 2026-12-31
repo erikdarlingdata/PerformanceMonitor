@@ -99,6 +99,50 @@ public sealed class DuckDbInitializerRebuildNoticeTests : IDisposable
         Assert.Equal(exportDir, outcome.ExportFolder);
     }
 
+    /// <summary>The day-sums catalog vouches for the other sums tables, so an import that fails at one of them must not leave it loaded (#14178).</summary>
+    [Fact]
+    public async Task ImportFailingAtTheUsageTexts_LeavesNoneOfTheDaySumsTables()
+    {
+        var path = Path.Combine(_dir, "sums.duckdb");
+        using (var conn = new DuckDBConnection($"Data Source={path}"))
+        {
+            conn.Open();
+            foreach (var sql in ObjectUsageDaySums.TableStatements().Concat(
+            [
+                "INSERT INTO object_usage_day_catalog VALUES (1, DATE '2026-11-10', 1, 1, 5, NULL, NULL, true)",
+                "INSERT INTO object_usage_day_statements (server_id, day, database_name, query_id, executions, text_hash) VALUES (1, DATE '2026-11-10', 'Db', 1, 5, 7)",
+                "INSERT INTO object_usage_day_modules (server_id, day, database_name, module_name, executions) VALUES (1, DATE '2026-11-10', 'Db', 'dbo.p', 5)",
+                "INSERT INTO object_usage_day_texts VALUES (1, DATE '2026-11-10', 'Db', 1, 7)",
+                "INSERT INTO object_usage_text_dim VALUES (7, 'SELECT a FROM dbo.v')",
+            ]))
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = sql;
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        /* The import loads the text table after the catalog, so an unreadable text file fails it partway. */
+        using var initializer = new DuckDbInitializer(path)
+        {
+            MoveFileForTests = (source, destination) =>
+            {
+                File.Move(source, destination);
+                if (string.Equals(source, path, StringComparison.Ordinal))
+                    File.WriteAllText(Assert.Single(Directory.GetFiles(_archive, "object_usage_text_dim*.parquet", SearchOption.AllDirectories)), "not a parquet file");
+            }
+        };
+
+        await initializer.MigrateViaParquetAsync(_archive);
+
+        Assert.NotNull(initializer.RebuildOutcome?.ExportFolder);
+        using var after = new DuckDBConnection($"Data Source={path}");
+        after.Open();
+        using var present = after.CreateCommand();
+        present.CommandText = ObjectUsageDaySums.TablesPresentSql;
+        Assert.Equal(0L, (long)present.ExecuteScalar()!);
+    }
+
     [Fact]
     public void NoticeText_NamesTheBackupPath_AndTheExportFolderOnlyWhenThereIsOne()
     {

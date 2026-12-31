@@ -142,6 +142,7 @@ public sealed class EmailSendCore
         CancellationToken cancellationToken = default)
     {
         var emailOutcome = AlertChannelOutcome.NotAttempted;
+        IReadOnlyList<RosterTicket>? emailTickets = null;
         string? sendError = null;
 
         /* #3598: the email channel's routing decision, resolved AFTER this path's own cooldown and budget say
@@ -315,6 +316,7 @@ public sealed class EmailSendCore
             else if (budget is not null)
             {
                 emailOutcome = AlertChannelOutcome.Folded;
+                emailTickets = budget.FoldedTickets;
 
                 /* Debug, not Information: a fold happens on every sweep of every co-affected server, which
                    is the volume this issue is about. The aggregate worth a log line is the carrier's roster
@@ -363,7 +365,11 @@ public sealed class EmailSendCore
 
         return new EmailFanoutResult(
             emailOutcome, sendError, webhook.Outcome, webhook.SendError, anyChannelConfigured,
-            webhook.Route ?? emailRoute, channelOutcomes, webhook.GenericDedupKey, webhook.PagerDutyDedupKey);
+            webhook.Route ?? emailRoute, channelOutcomes, webhook.GenericDedupKey, webhook.PagerDutyDedupKey)
+        {
+            EmailTickets = emailTickets,
+            WebhookTickets = webhook.FoldedTickets
+        };
     }
 
     /// <summary>Gets email delivery health summary (consecutive failures + last error).</summary>
@@ -559,6 +565,12 @@ public readonly record struct EmailFanoutResult(
     string? GenericDedupKey = null,
     string? PagerDutyDedupKey = null)
 {
+    /// <summary>The roster tickets of the pairs the email channel folded, null when it folded nothing.</summary>
+    public IReadOnlyList<RosterTicket>? EmailTickets { get; init; }
+
+    /// <summary><see cref="WebhookFanoutResult.FoldedTickets"/>, for <see cref="AlertDelivery.NamedElsewhere"/>.</summary>
+    public IReadOnlyList<RosterTicket>? WebhookTickets { get; init; }
+
     /// <summary>Whether an SMTP send was attempted — configured, outside its cooldown, and not folded.</summary>
     public bool EmailAttempted =>
         EmailOutcome is AlertChannelOutcome.Delivered or AlertChannelOutcome.Failed;
