@@ -146,6 +146,35 @@ VALUES ($1, $2, $3, $4, $2, 'rpc_completed', 'testdb', 'EXEC p', 5000000)",
         Assert.Equal(JsonValueKind.Null, loss.GetProperty("evicted_events").ValueKind);
     }
 
+    /* #14235: a failed lost-events read costs neither the rows nor the empty status, and the empty answer is no plain all-clear. */
+    [Fact]
+    public async Task AFailedLossRead_KeepsTheRows_AndIsNoAllClear()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedDeadlockAsync(Anchor.AddHours(-2));
+        foreach (var collector in new[] { DeadlocksCollector.Instance.Name, BlockedProcessReportCollector.Instance.Name })
+        {
+            await SeedRunAsync(collector, Anchor.AddHours(-3), null);
+            await SeedRunAsync(collector, Anchor.AddMinutes(-2), null);
+        }
+
+        Task<string> BlockedAsync() => McpBlockingTools.GetBlockedProcessReports(Service(), _serverManager, ServerName, 24, 15, as_of: AsOf);
+        var plain = Root(await BlockedAsync());
+
+        /* Reading a note through the view is a bad cast, so only a read that looks at the notes fails. */
+        await ExecuteAsync("CREATE OR REPLACE VIEW v_collection_log AS SELECT * REPLACE (CAST(CAST(collector_name AS INTEGER) AS VARCHAR) AS error_message) FROM collection_log");
+
+        var rows = Root(await DeadlocksAsync());
+        Assert.Equal(1, rows.GetProperty("deadlocks_returned").GetInt32());
+        Assert.True(rows.GetProperty("ring_buffer_loss").GetProperty("read_failed").GetBoolean());
+
+        var empty = Root(await BlockedAsync());
+        Assert.Equal("empty", plain.GetProperty("status").GetString());
+        Assert.Equal("empty", empty.GetProperty("status").GetString());
+        Assert.NotEqual(plain.GetProperty("message").GetString(), empty.GetProperty("message").GetString());
+        Assert.True(empty.GetProperty("hints").GetProperty("ring_buffer_loss").GetProperty("read_failed").GetBoolean());
+    }
+
     /* The loss rides BESIDE the #4966 window keys, not instead of them. */
     [Fact]
     public async Task EmptyAnswer_KeepsItsWindowKeysBesideRingBufferLoss()
