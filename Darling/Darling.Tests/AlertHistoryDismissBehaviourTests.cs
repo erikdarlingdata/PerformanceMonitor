@@ -254,6 +254,18 @@ public sealed class AlertHistoryDismissBehaviourTests
         Assert.Equal(new[] { false, true }, r.GetProperty("checked").EnumerateArray().Select(e => e.GetBoolean()).ToArray());
     }
 
+    /// <summary>#14190: each row's link carries its own server's id, also while the server cards load and after that read failed. The name
+    /// alone is no answer here: the first server's display name is the second one's connection name.</summary>
+    [Fact]
+    public void TheTriageLink_CarriesTheRowsServerId_WithNoServerCards()
+    {
+        var r = Run("nameOfAnotherServer");
+        foreach (var state in new[] { "loading", "failed" })
+        {
+            Assert.Equal(new[] { "-7", "2", "3" }, r.GetProperty(state).EnumerateArray().Select(e => e.GetString()).ToArray());
+        }
+    }
+
     [Fact]
     public void TheStatusLine_SaysHowManyWereDismissedAndHowManyWereAlreadyGone()
     {
