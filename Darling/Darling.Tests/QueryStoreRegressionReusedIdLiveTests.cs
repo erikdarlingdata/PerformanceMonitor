@@ -1,0 +1,227 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+using PartialDay = Darling.Tests.QueryStoreRegressionsRecentPartialDayLiveTests;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #14177: after a clear, Query Store gives a query_id to another statement. A baseline older than the text row's first compile
+/// belongs to the earlier statement, so the id is not listed. The store is read through every form of the statement: raw, the
+/// wide table, latest, the daily totals and the 4-day blocks.
+/// </summary>
+/* #1776 own-store: deliberately NOT [Collection("live-postgres")]. The test reaches DARLING_TEST_PG only to CREATE and DROP its
+   own database through ScratchPostgres (inside SeedAsync) and works entirely inside it. */
+public sealed class QueryStoreRegressionReusedIdLiveTests
+{
+    private const int ServerId = 9606;
+
+    /// <summary>First compiled at the window start, four times as slow from there on.</summary>
+    private const long Reused = 1;
+
+    /// <summary>First compiled inside the baseline, so the baseline holds runs of both statements.</summary>
+    private const long ReusedInsideBaseline = 6;
+
+    /// <summary>Its hash changes at the window start, its first compile lies before the baseline.</summary>
+    private const long LivingStatement = 11;
+
+    /// <summary>The text row does not know the first compile.</summary>
+    private const long UnknownFirstCompile = 16;
+
+    /// <summary>First compiled at the window start, with Aborted and Exception runs only.</summary>
+    private const long ReusedAndFailing = 21;
+
+    private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    private const string SkipReason = "Set DARLING_TEST_PG to a Postgres connection string to run the #14177 live tests.";
+
+    private static string Stamp(DateTime value) => value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+
+    private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 300 };
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>
+    /// The seed's store with its window start moved to the midnight where the newest whole 4-day block begins, so each side holds a
+    /// whole block on any date. The five ids above get four times the cost per run from there on. The returned store shares the
+    /// connections of <paramref name="seeded"/>, which the caller disposes.
+    /// </summary>
+    private static async Task<PartialDay.Store> SeedReusedIdsAsync(PartialDay.Store seeded, CancellationToken ct)
+    {
+        var recentBlock = PlanRegressionBlock.BlockStart(DateOnly.FromDateTime(seeded.Day0)).AddDays(-PlanRegressionBlock.BlockDays);
+        var start = recentBlock.ToDateTime(TimeOnly.MinValue);
+        var s = new PartialDay.Store
+        {
+            Scratch = seeded.Scratch,
+            Connection = seeded.Connection,
+            Postgres = seeded.Postgres,
+            Day0 = seeded.Day0,
+            Now = seeded.Now,
+            Start = start,
+            BaselineStart = start.AddDays(-DarlingQueryStoreRegressionReader.BaselineLookbackDays),
+            PartialDay = seeded.PartialDay,
+            Through = seeded.Through,
+            Margin = seeded.Margin,
+            IntervalMinutes = seeded.IntervalMinutes,
+        };
+
+        var isRecent = $"last_execution_time >= TIMESTAMP '{Stamp(start)}'";
+        await ExecAsync(s.Connection, $@"
+UPDATE collect.query_store_interval_latest
+SET avg_cpu_time_us = CASE WHEN {isRecent} THEN 400000 ELSE 100000 END,
+    avg_duration_us = CASE WHEN {isRecent} THEN 440000 ELSE 110000 END,
+    query_hash = CASE WHEN {isRecent} THEN '0xBB' ELSE '0xAA' END
+WHERE server_id = {ServerId} AND query_id IN ({Reused}, {ReusedInsideBaseline}, {LivingStatement}, {UnknownFirstCompile}, {ReusedAndFailing});
+
+/* The wide table: every Regular interval, and beside each one of the failing id an Aborted and an Exception row. */
+INSERT INTO collect.query_store_interval_wide
+(collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,
+ query_text, query_hash, execution_count, avg_duration_us, avg_cpu_time_us, runtime_stats_interval_id)
+SELECT l.collection_time, l.server_id, l.database_name, l.query_id, l.plan_id, o.outcome, l.first_execution_time, l.last_execution_time,
+       l.query_text, l.query_hash, CASE WHEN o.outcome = 'Regular' THEN l.execution_count WHEN l.{isRecent} THEN 20 ELSE 1 END,
+       l.avg_duration_us, l.avg_cpu_time_us, l.runtime_stats_interval_id
+FROM collect.query_store_interval_latest AS l
+CROSS JOIN (VALUES ('Regular'), ('Aborted'), ('Exception')) AS o(outcome)
+WHERE l.server_id = {ServerId}
+AND   (o.outcome = 'Regular' OR l.query_id = {ReusedAndFailing});
+
+DELETE FROM collect.query_store_interval_wide
+WHERE server_id = {ServerId} AND query_id = {ReusedAndFailing} AND execution_type_desc = 'Regular';
+DELETE FROM collect.query_store_interval_latest
+WHERE server_id = {ServerId} AND query_id = {ReusedAndFailing};
+
+DELETE FROM collect.query_store_text WHERE server_id = {ServerId} AND query_id IN ({Reused}, {ReusedInsideBaseline}, {LivingStatement}, {UnknownFirstCompile}, {ReusedAndFailing});
+INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, last_seen, first_compiled)
+SELECT DISTINCT w.server_id, w.database_name, w.query_id, 'SELECT ' || w.query_id, TIMESTAMP '{Stamp(s.Now)}',
+       CASE w.query_id
+           WHEN {ReusedInsideBaseline} THEN TIMESTAMP '{Stamp(start.AddDays(-2))}'
+           WHEN {LivingStatement} THEN TIMESTAMP '{Stamp(s.BaselineStart.AddDays(-1))}'
+           WHEN {UnknownFirstCompile} THEN NULL
+           ELSE TIMESTAMP '{Stamp(start)}' END
+FROM collect.query_store_interval_wide AS w
+WHERE w.server_id = {ServerId} AND w.query_id IN ({Reused}, {ReusedInsideBaseline}, {LivingStatement}, {UnknownFirstCompile}, {ReusedAndFailing});
+
+/* The raw fallback reads the same rows from query_store_stats. */
+INSERT INTO collect.query_store_stats
+(collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, first_execution_time,
+ last_execution_time, query_text, query_hash, execution_count, avg_duration_us, avg_cpu_time_us, runtime_stats_interval_id)
+SELECT row_number() OVER (ORDER BY w.query_id, w.plan_id, w.runtime_stats_interval_id, w.execution_type_desc), w.collection_time, w.server_id, 'qspartial',
+       w.database_name, w.query_id, w.plan_id, w.execution_type_desc, w.first_execution_time, w.last_execution_time, w.query_text, w.query_hash,
+       w.execution_count, w.avg_duration_us, w.avg_cpu_time_us, w.runtime_stats_interval_id
+FROM collect.query_store_interval_wide AS w
+WHERE w.server_id = {ServerId};
+
+/* Every day and block is built again from the changed rows. */
+DELETE FROM collect.plan_regression_block WHERE server_id = {ServerId};
+DELETE FROM collect.plan_regression_block_built WHERE server_id = {ServerId};
+DELETE FROM collect.plan_regression_daily WHERE server_id = {ServerId};
+DELETE FROM collect.plan_regression_daily_built WHERE server_id = {ServerId};", ct);
+        await s.RebuildAsync(ct);
+        await ExecAsync(s.Connection, "ANALYZE collect.query_store_interval_latest; ANALYZE collect.query_store_interval_wide; ANALYZE collect.query_store_stats; ANALYZE collect.plan_regression_daily", ct);
+        return s;
+    }
+
+    /// <summary>The answer of each form of the statement over the store.</summary>
+    private static async Task<List<(string Form, List<DarlingQueryStoreRegressionReader.RegressionRow> Rows)>> ReadEveryFormAsync(PartialDay.Store s, CancellationToken ct)
+    {
+        QueryStoreRegressionBaseline.Plan blocks;
+        await using (var transaction = await s.Connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct))
+        {
+            blocks = await QueryStoreRegressionBaseline.ResolveAsync(
+                s.Connection, transaction, ServerId, s.BaselineStart, s.Start, 60, null, ct, windowEnd: s.Now, takeBlocks: true);
+            await transaction.RollbackAsync(ct);
+        }
+
+        Assert.True(QueryStoreRegressionBaseline.TakesRunBlocks(blocks), "the baseline arm takes no block");
+        Assert.True(QueryStoreRegressionBaseline.TakesRecentBlocks(blocks), "the recent arm takes no block");
+
+        var daily = await PartialDay.ResolveAsync(s, ct);
+        Assert.True(daily.BuiltDayCount > 0 && QueryStoreRegressionBaseline.ReadsRecentDays(daily), "an arm takes no daily totals");
+        Assert.False(QueryStoreRegressionBaseline.TakesRunBlocks(daily) || QueryStoreRegressionBaseline.TakesRecentBlocks(daily), "the daily form takes a block");
+
+        var live = QueryStoreRegressionBaseline.AllLive(s.Start);
+        var answers = new List<(string, List<DarlingQueryStoreRegressionReader.RegressionRow>)>();
+        foreach (var (form, plan) in new[]
+        {
+            ("blocks", blocks),
+            ("daily totals", daily),
+            ("latest with baseline daily totals", daily with { RecentDays = [] }),
+            ("latest", live with { RegularFromLatest = true }),
+            ("wide", live),
+        })
+        {
+            await using var command = PartialDay.Command(s, s.Connection, plan, s.Margin);
+            answers.Add((form, await ReadAsync(command, ct)));
+        }
+
+        foreach (var (form, plan) in new[] { ("raw with baseline daily totals", daily with { RecentDays = [] }), ("raw", live) })
+        {
+            await using var command = new NpgsqlCommand(
+                DarlingQueryStoreRegressionReader.BuildSql(wide: false, useDailyTotals: plan.BuiltDayCount > 0), s.Connection) { CommandTimeout = 300 };
+            DarlingQueryStoreRegressionReader.AddParameters(command, ServerId, s.Start, s.Now, DatabaseFilter.All, 5000, s.BaselineStart, plan);
+            answers.Add((form, await ReadAsync(command, ct)));
+        }
+
+        return answers;
+    }
+
+    private static async Task<List<DarlingQueryStoreRegressionReader.RegressionRow>> ReadAsync(NpgsqlCommand command, CancellationToken ct)
+    {
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        return await DarlingQueryStoreRegressionReader.ReadRowsAsync(reader, ct);
+    }
+
+    [Fact]
+    public async Task AnIdWithAnEarlierStatementInTheBaseline_IsNotListed_AndALivingOrUnknownOneIs_OnEveryForm()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var seeded = await PartialDay.SeedAsync(15 * 60, 60, ct);
+        var s = await SeedReusedIdsAsync(seeded, ct);
+
+        var wrong = new List<string>();
+        foreach (var (form, rows) in await ReadEveryFormAsync(s, ct))
+        {
+            foreach (var id in new[] { Reused, ReusedInsideBaseline, ReusedAndFailing })
+            {
+                if (rows.SingleOrDefault(r => r.QueryId == id) is { } row)
+                {
+                    wrong.Add($"{form}: reused id {id} is listed for '{row.RegressionReason}', baseline runs {row.BaselineExecCount}");
+                }
+            }
+
+            foreach (var id in new[] { LivingStatement, UnknownFirstCompile })
+            {
+                var row = rows.SingleOrDefault(r => r.QueryId == id);
+                if (row is not { RegressionReason: "cost", BaselineExecCount: > 0, BaselineCpuMs: 100, RecentCpuMs: 400 })
+                {
+                    wrong.Add($"{form}: id {id} should be a cost regression from 100 to 400 ms, got {row?.ToString() ?? "no row"}");
+                }
+            }
+
+            if (rows.Any(r => r.TotalCount != rows.Count))
+            {
+                wrong.Add($"{form}: {rows.Count} rows listed, total {rows[0].TotalCount}");
+            }
+        }
+
+        Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
+    }
+}
