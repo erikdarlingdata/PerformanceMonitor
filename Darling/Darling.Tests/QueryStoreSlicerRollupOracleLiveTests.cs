@@ -61,7 +61,7 @@ public sealed class QueryStoreSlicerRollupOracleLiveTests
             WHERE server_id = $1
             AND   COALESCE(interval_start_time_utc, collection_time) >= $2
             AND   COALESCE(interval_start_time_utc, collection_time) < $6::timestamp
-            AND   first_execution_time >= $2 - interval '1630 minutes'
+            AND   first_execution_time >= $2 - interval '1635 minutes'
             AND   first_execution_time <= $6::timestamp + interval '1500 minutes'
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
             UNION ALL
@@ -78,7 +78,7 @@ public sealed class QueryStoreSlicerRollupOracleLiveTests
             WHERE server_id = $1
             AND   COALESCE(interval_start_time_utc, collection_time) >= $7::timestamp
             AND   COALESCE(interval_start_time_utc, collection_time) < $3
-            AND   first_execution_time >= $7::timestamp - interval '1630 minutes'
+            AND   first_execution_time >= $7::timestamp - interval '1635 minutes'
             AND   first_execution_time <= $3 + interval '1500 minutes'
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
             UNION ALL
@@ -333,8 +333,8 @@ FROM (VALUES ('rollA', 900005), ('rollB', 900006)) AS r(database_name, interval_
             Assert.Contains("first_execution_time <= $6::timestamp + " + upperSlack, sql, StringComparison.Ordinal);
             Assert.Contains("first_execution_time <= $3 + " + upperSlack, sql, StringComparison.Ordinal);
             /* The arms without one keep the 26 hour floor and the 25 hour upper slack. */
-            Assert.Contains("first_execution_time >= $2 - interval '1630 minutes'", sql, StringComparison.Ordinal);
-            Assert.Contains("first_execution_time >= $7::timestamp - interval '1630 minutes'", sql, StringComparison.Ordinal);
+            Assert.Contains("first_execution_time >= $2 - interval '1635 minutes'", sql, StringComparison.Ordinal);
+            Assert.Contains("first_execution_time >= $7::timestamp - interval '1635 minutes'", sql, StringComparison.Ordinal);
             Assert.Contains("first_execution_time <= $6::timestamp + interval '1500 minutes'", sql, StringComparison.Ordinal);
             Assert.Contains("first_execution_time <= $3 + interval '1500 minutes'", sql, StringComparison.Ordinal);
             /* The rollup arm and the tail are the one-floor statement's. */

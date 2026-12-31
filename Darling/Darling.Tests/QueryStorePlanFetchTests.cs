@@ -260,14 +260,12 @@ public class QueryStorePlanFetchTests
     /* ---------- the upserts never replace knowledge with absence ---------- */
 
     [Fact]
-    public void PlanMapUpsert_CoalescesDigestAndHash_TowardKnowledge()
+    public void PlanMapUpsert_CoalescesHash_TowardKnowledge()
     {
         var sql = QueryStorePlanMap.UpsertSql;
 
-        /* A NULL-XML refetch of a plan whose content the store already holds keeps the content; a fetch
-           that carried no hash keeps the stored baseline. Real values still advance both — that is how an
-           in-place rewrite's corrected content gets pointed at. */
-        Assert.Contains("digest = COALESCE(EXCLUDED.digest, query_store_plan_map.digest)", sql, StringComparison.Ordinal);
+        /* A fetch that carried no hash keeps the stored baseline. The digest rule is behaviour, checked in
+           QueryStorePlanMapRestartLiveTests. */
         Assert.Contains("plan_hash = COALESCE(EXCLUDED.plan_hash, query_store_plan_map.plan_hash)", sql, StringComparison.Ordinal);
         Assert.Contains("WHERE EXCLUDED.last_seen >= query_store_plan_map.last_seen", sql, StringComparison.Ordinal);
         Assert.Contains("ORDER BY server_id, database_name, plan_id", sql, StringComparison.Ordinal);

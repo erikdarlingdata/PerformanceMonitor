@@ -335,6 +335,13 @@ SELECT
 FROM collect.query_store_interval_latest AS t
 WHERE t.server_id = $1;";
 
+    /// <summary>The table's floor over every server and the store's UTC clock, for <see cref="QueryStoreIntervalWide.PurgeCutoffBound"/>.</summary>
+    public const string PlainTableFloorAllServersSql = @"
+SELECT
+    MIN(t.first_execution_time) AS table_floor,
+    now() AT TIME ZONE 'UTC' AS store_now
+FROM collect.query_store_interval_latest AS t;";
+
     /// <summary>
     /// Read the table only if all four hold, else run the raw SQL unchanged.
     /// <list type="number">

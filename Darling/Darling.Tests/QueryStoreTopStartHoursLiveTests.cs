@@ -336,10 +336,10 @@ VALUES
 
     /// <summary>
     /// #11207: on the narrowed path (the store's captures give the longest interval, so the route's margin is that span plus the catch-up cap, the
-    /// replica look-back and the slack), the margin carries the look-back, so the hourly route keeps a row the margin's old form dropped. With a
+    /// replica look-back and the slack), the margin carries the look-back, so the hourly route keeps a row that a margin without it drops. With a
     /// one-hour flush and a capturing secondary the look-back is 70 minutes, and an interval of 60 minutes that started just before the window's last
-    /// whole hour <c>e</c> is collected up to 190 minutes after its start, which is past <c>e</c> plus the old 180-minute margin and inside the new one.
-    /// The route's collection hours stopped at the old margin, so it lost the row, and the split statement (a 27-hour ceiling) kept it. A second row
+    /// whole hour <c>e</c> is collected up to 190 minutes after its start, which can be past <c>e</c> plus the 185 minutes of a margin without the look-back and is inside the margin.
+    /// A route whose collection hours stop at that shorter margin loses the row, and the split statement (a 27-hour ceiling) keeps it. A second row
     /// starts in the trailing partial edge and is stamped one minute short of the same bound: the edge arm's ceiling is the margin alone and keeps it.
     /// </summary>
     [Fact]
@@ -360,17 +360,17 @@ CROSS JOIN (VALUES (TIMESTAMP '2026-01-11 12:00:00'), (TIMESTAMP '2026-01-13 12:
             var (margin, span) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(connection, ServerId, start, end, 60, ct);
             Assert.Equal(TimeSpan.FromMinutes(60), span);
             Assert.Equal(span + PerformanceMonitor.Collectors.WatermarkPolicy.MaxCatchup + PerformanceMonitor.Collectors.QueryStoreReplicaRouting.MaxLookBack
-                + QueryStoreIntervalWide.MaxBelowFloorCadence, margin);
-            var oldMargin = span + PerformanceMonitor.Collectors.WatermarkPolicy.MaxCatchup + QueryStoreIntervalWide.MaxBelowFloorCadence;
-            Assert.True(margin > oldMargin, "the narrowed margin is wider than the one that left out the look-back");
+                + QueryStoreIntervalWide.MaxBelowFloorGap, margin);
+            var marginWithoutLookBack = span + PerformanceMonitor.Collectors.WatermarkPolicy.MaxCatchup + QueryStoreIntervalWide.MaxBelowFloorGap;
+            Assert.True(margin > marginWithoutLookBack, "the narrowed margin holds the look-back");
 
             /* The collector's bound on a row's collection_time is its interval's start plus the span, the catch-up cap and the look-back. */
             var collectedWithin = span + PerformanceMonitor.Collectors.WatermarkPolicy.MaxCatchup + PerformanceMonitor.Collectors.QueryStoreReplicaRouting.MaxLookBack;
 
-            /* Row 1: the interval starts at 09:58 on the 14th, two minutes before e (10:00), and is stamped five minutes past e plus the old margin,
-               which the bound allows (13:05 against 13:08). Row 2: starts at 10:05 in the trailing partial edge, stamped a minute short of its bound. */
+            /* Row 1: the interval starts at 09:58 on the 14th, two minutes before e (10:00), and is stamped two minutes past e plus the margin without the look-back,
+               which the bound allows (13:07 against 13:08). Row 2: starts at 10:05 in the trailing partial edge, stamped a minute short of its bound. */
             var e = H(14, 10);
-            var late = e + oldMargin + TimeSpan.FromMinutes(5);
+            var late = e + marginWithoutLookBack + TimeSpan.FromMinutes(2);
             var intervalStart = H(14, 9).AddMinutes(58);
             Assert.True(late - intervalStart < collectedWithin, "row 1 is a row the collector can write");
             var edgeStart = H(14, 10).AddMinutes(5);
