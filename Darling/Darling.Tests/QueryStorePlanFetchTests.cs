@@ -154,7 +154,7 @@ public class QueryStorePlanFetchTests
     /* ---------- the by-ids text fetch ---------- */
 
     [Fact]
-    public void TextFetchByIds_SelectsExactlyTheNamedIds_WithTheResetDetectorHash()
+    public void TextFetchByIds_SelectsExactlyTheNamedIds_WithTheQueryHash()
     {
         var context = Context(capturePlanXml: true, fetchTextSeparately: true);
 
@@ -175,8 +175,7 @@ public class QueryStorePlanFetchTests
         Assert.Equal(1, CountOf(sql, "query_sql_text = qst.query_sql_text"));
         Assert.Contains("SET NOCOUNT ON;", sql, StringComparison.Ordinal);
 
-        /* query_id is only unique until a Query Store reset renumbers it; the stored hash is how the probe
-           sees that id 5 now names a DIFFERENT statement. Same rendering as the runtime payload. */
+        /* The probe compares the stored hash with the runtime payload's, so both render it the same way. */
         Assert.Contains("query_hash = CONVERT(varchar(64), PerformanceMonitorLite.query_hash, 1)", sql, StringComparison.Ordinal);
 
         Assert.Contains("ORDER BY b.query_id", sql, StringComparison.Ordinal);
@@ -283,7 +282,7 @@ public class QueryStorePlanFetchTests
            land); the HASH coalesces toward knowledge like the plan side. */
         Assert.Contains("query_sql_text = EXCLUDED.query_sql_text", sql, StringComparison.Ordinal);
         Assert.Contains("query_hash = COALESCE(EXCLUDED.query_hash, query_store_text.query_hash)", sql, StringComparison.Ordinal);
-        Assert.Contains("unnest($1::integer[], $2::text[], $3::bigint[], $4::text[], $5::text[], $6::timestamp[])", sql, StringComparison.Ordinal);
+        Assert.Contains("unnest($1::integer[], $2::text[], $3::bigint[], $4::text[], $5::text[], $6::timestamp[], $7::timestamp[])", sql, StringComparison.Ordinal);
     }
 
     /* ---------- sizing: unchanged arithmetic, still load-bearing (it caps decompression) ---------- */

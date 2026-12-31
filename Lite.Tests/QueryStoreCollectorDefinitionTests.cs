@@ -612,7 +612,7 @@ public sealed class QueryStoreCollectorDefinitionTests
         Assert.DoesNotContain("SELECT TOP", sql, StringComparison.Ordinal);
         Assert.Contains("ORDER BY b.query_id", sql, StringComparison.Ordinal);
         Assert.Contains("b.running_bytes - b.text_bytes < 12582912", sql, StringComparison.Ordinal);
-        /* query_id is only unique until a Query Store reset renumbers it; the hash is the reset detector. */
+        /* A changed hash is a reason to read the text again. */
         Assert.Contains("query_hash = CONVERT(varchar(64), PerformanceMonitorLite.query_hash, 1)", sql, StringComparison.Ordinal);
         /* ROWS, not the RANGE default: RANGE tie-groups peers and forces a spool, and the frame has to be
            per-row because the cut falls BETWEEN two statements. */
