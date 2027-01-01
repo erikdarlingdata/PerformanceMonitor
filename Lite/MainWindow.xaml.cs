@@ -193,7 +193,7 @@ public partial class MainWindow : Window
     /// engine. The decisions themselves are the shared PerformanceMonitor.Common.AgAlertPolicy, so both apps
     /// fire on identical rules under identical metric names.</summary>
     private readonly Services.AgAlertEvaluator _agAlertEvaluator;
-    private readonly Services.DagAlertEvaluator _dagAlertEvaluator = new();
+    private readonly Services.DagAlertEvaluator _dagAlertEvaluator;
     private Services.AgentIdentityAlertEvaluator? _agentIdentityAlerts;
 
     /// <summary>#5642: when the current connection to each server began collecting, the alert snapshot's
@@ -259,6 +259,7 @@ public partial class MainWindow : Window
         _alertHistoryStore = new DuckDbAlertHistoryStore(_databaseInitializer);
         /* #7068: the AG Sync Fell Behind seed reads the same history, so a standing lag is not announced again after a restart. */
         _agAlertEvaluator = new Services.AgAlertEvaluator(history: _alertHistoryStore);
+        _dagAlertEvaluator = new Services.DagAlertEvaluator(history: _alertHistoryStore);
         _connectionAlerts = new ConnectionAlertEvaluator(
             _alertHistoryStore, () => TimeSpan.FromMinutes(App.AlertCooldownMinutes));
         _webhookAlertService = new WebhookAlertService(

@@ -1007,6 +1007,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, bool> _activeDagNotHealthy = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _activeDagLag = new(StringComparer.Ordinal);
 
+    /// <summary>The links whose open history row was looked for, by metric, server and <see cref="AgAlertContexts.LinkSubject"/>.</summary>
+    private readonly ConcurrentDictionary<(string Metric, int ServerId, string Subject), bool> _dagHistoryRead = new();
+
     /// <summary>Which monitored server judges each distributed availability group link (#12342), by link key, as <c>_agAuthority</c> does for an AG.</summary>
     private readonly ConcurrentDictionary<string, (int ServerId, AgVantage Vantage, DateTime SeenUtc)> _dagAuthority =
         new(StringComparer.Ordinal);

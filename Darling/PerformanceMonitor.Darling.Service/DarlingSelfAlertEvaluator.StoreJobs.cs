@@ -1031,7 +1031,6 @@ internal sealed partial class DarlingSelfAlertEvaluator
             reading = reading with { HarmInsideSync = suffered.Count };
         }
 
-        var now = _utcNow();
         var syncMs = reading.SyncMs ?? 0;
         var writeMs = reading.WriteMs ?? 0;
         var requested = reading.Requested ?? 0;
@@ -1048,12 +1047,20 @@ internal sealed partial class DarlingSelfAlertEvaluator
         if (reading.IsPressure)
         {
             _activeCheckpointerPressure[CheckpointerKey] = true;
+            if (await SeedStandingStateAsync(
+                    _lastCheckpointerPressureAlert, CheckpointerKey, CheckpointerKey, StoreKey(CheckpointerKey), CheckpointerPressureMetric,
+                    cancellationToken) is not null)
+            {
+                _checkpointerPressureTakenOver = true;
+            }
+
+            var now = _utcNow();
 
             /* #7086 part 4: the check rides the hourly tick, so the hold is 3 evaluations in a row, not 30 minutes. The first
                breach of an episode writes one held row (no page, no cooldown stamp); the later held evaluations write nothing;
                the third pages, and after that the shared cooldown re-fires as it always did. */
             var hold = JudgeSelfHold(
-                CheckpointerPressureMetric, CheckpointerKey, now, alreadyPaged: false, byEvaluations: true, out var firstOfEpisode);
+                CheckpointerPressureMetric, CheckpointerKey, now, alreadyPaged: _checkpointerPressureTakenOver, byEvaluations: true, out var firstOfEpisode);
             if (hold is null ? CooldownElapsed(_lastCheckpointerPressureAlert, CheckpointerKey, now) : firstOfEpisode)
             {
                 if (hold is null)
@@ -1150,8 +1157,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
         /* An interval whose harm was all left out above (collector store writes a standing collection alert announces)
            is not a clean one: it neither fires nor recovers. The standing flag and the hold count stay as found, and
            the next interval that reads clean writes the one Recovered row. */
-        else if (!harmLeftOut && _activeCheckpointerPressure.TryRemove(CheckpointerKey, out var was) && was)
+        else if (!harmLeftOut
+            && (HarmFullyJudged(reading) || (!_checkpointerPressureTakenOver && _activeCheckpointerPressure.ContainsKey(CheckpointerKey)))
+            && SawStateClear(CheckpointerPressureMetric, CheckpointerKey)
+            && await EpisodeEndedAsync(
+                _activeCheckpointerPressure, CheckpointerKey, CheckpointerPressureMetric, StoreKey(CheckpointerKey), cancellationToken))
         {
+            _checkpointerPressureTakenOver = false;
             EndSelfHoldEpisode(CheckpointerPressureMetric, CheckpointerKey);
             var recoveredAverageText = averageSyncMs is double recoveredAvg
                 ? (recoveredAvg / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + "s average sync per checkpoint"
@@ -1167,6 +1179,17 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 ". Clean again"), cancellationToken);
         }
     }
+
+    /// <summary>True while the standing Store Checkpointer Pressure alert was sent by an earlier process.</summary>
+    private bool _checkpointerPressureTakenOver;
+
+    /// <summary>
+    /// True when the harm verdict covers the whole interval. The harm record is in memory, so an interval that began before this
+    /// process did cannot prove that an alert left open by an earlier one has ended (#14379).
+    /// </summary>
+    private bool HarmFullyJudged(Mcp.DarlingStoreMetricsReader.CheckpointerReading reading) =>
+        reading is { HarmInsideSync: not null, ObservedAt: DateTime observedAt, IntervalSeconds: double seconds }
+        && observedAt.AddSeconds(-seconds) >= _serviceStartUtc;
 
     /// <summary>(#9549) How many suffering operations the Store Checkpointer Pressure text names before it counts the rest.</summary>
     internal const int MaxNamedHarm = 3;
@@ -2150,13 +2173,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// finds collection running), seeds its announced stamp (and band, when
     /// <paramref name="ranked"/>) from the open fire row (<see cref="IAlertHistoryStore.GetOpenFireAsync"/>), so a restart
     /// does not re-announce. Skips a grain <paramref name="ownsRow"/> rejects, one this process saw clear
-    /// (<see cref="SawStateClear"/>), and a failed read.
+    /// (<see cref="SawStateClear"/>), and a failed read. A stale <paramref name="sweep"/> seeds nothing and leaves the grain undecided.
     /// </summary>
     /// <returns>The open fire row the stamp was seeded from, or null when nothing was seeded.</returns>
     private async Task<AlertHistoryFire?> SeedStandingStateAsync(
         ConcurrentDictionary<string, DateTime> stamps, string stampKey, string grainKey, string historyKey, string metric,
         CancellationToken cancellationToken, bool ranked = false, Func<string?, bool>? ownsRow = null,
-        Func<AlertHistoryClear, bool>? ownsClear = null)
+        Func<AlertHistoryClear, bool>? ownsClear = null, (int ServerId, int? Generation)? sweep = null)
     {
         var doneKey = StateRetryKey(metric, stampKey);
         if (!_standingSeedDone.TryAdd(doneKey, true) || !StateAlertResolutionTitles.TryGetValue(metric, out var titles))
@@ -2178,6 +2201,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     ? _historyStore.GetKeyedStandingAsync(historyKey, metric, titles, null, _serviceStartUtc)
                     : _historyStore.GetStandingAsync(historyKey, metric, titles, null, _serviceStartUtc);
                 standingRows = await standingRead;
+                if (IsStaleSweep(sweep))
+                {
+                    _standingSeedDone.TryRemove(doneKey, out _);
+                    return null;
+                }
+
                 _standingReads[readKey] = standingRows;
             }
 
@@ -2202,6 +2231,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
         catch (Exception ex)
         {
+            if (IsStaleSweep(sweep))
+            {
+                _standingSeedDone.TryRemove(doneKey, out _);
+                return null;
+            }
+
             /* Kept as empty so the other grains do not read a store that is down again: they announce, as before this seed. */
             _standingReads.TryAdd(readKey, AlertHistoryStanding.Empty);
             _logger?.LogWarning("Could not read the open {Metric} incident for {Key} from alert history after {ElapsedMs} ms; a standing condition may be announced again after this restart: {Message}", metric, historyKey, seedClock.ElapsedMilliseconds, ex.Message);
