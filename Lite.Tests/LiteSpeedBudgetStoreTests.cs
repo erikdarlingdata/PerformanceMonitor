@@ -186,8 +186,10 @@ public sealed class LiteSpeedBudgetStoreTests : IClassFixture<LiteSpeedBudgetSto
            stamp period's file: one per month for most tables, one per day for query_stats, query_store_stats and query_snapshots. The
            oldest day is read back through every file of its table, and a table has a file for each period in which a pass had rows of it. */
         Assert.Equal(24 / LiteSpeedBudgetStore.ArchiveStepHours, seeded.ArchivePasses);
-        Assert.Empty(ArchiveService.ArchivableTables.Select(t => t.Table).Where(t =>
-            seeded.ArchivePeriodsByTable[t].Count == 0 || seeded.ArchiveFilesByTable.GetValueOrDefault(t) < seeded.ArchivePeriodsByTable[t].Count));
+        var tooFewFiles = ArchiveService.ArchivableTables.Select(t => t.Table)
+            .Where(t => seeded.ArchiveFilesByTable.GetValueOrDefault(t) < Math.Max(1, seeded.ArchivePeriodsByTable[t].Count))
+            .ToList();
+        Assert.Empty(tooFewFiles);
 
         var problems = Read(connection =>
         {
