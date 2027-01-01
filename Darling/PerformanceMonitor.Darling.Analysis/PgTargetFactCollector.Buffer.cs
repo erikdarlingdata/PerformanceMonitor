@@ -36,7 +36,7 @@ WITH db_differenced AS (
         collection_time,
         blks_read - LAG(blks_read) OVER series AS raw_blks_read,
         blks_hit  - LAG(blks_hit)  OVER series AS raw_blks_hit,
-        CASE WHEN NOT " + PostmasterRestart.OtherNodeByStatsResetSql + @"
+        CASE WHEN NOT " + PostmasterRestart.OtherNodeDatabaseSql + @"
              THEN extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) END AS interval_sec,
         (ROW_NUMBER() OVER series > 1
          AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series) AS reset_here

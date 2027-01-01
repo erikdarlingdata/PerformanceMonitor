@@ -549,6 +549,7 @@
       "file": ".github/workflows/darling-ui-smoke.yml",
       "name": "Darling UI smoke",
       "triggers": [
+        "pull_request",
         "workflow_call",
         "workflow_dispatch"
       ]
@@ -669,7 +670,7 @@
       ]
     }
   ],
-  "generated_from": "06022b12a1",
+  "generated_from": "eb06d0b05c",
   "mcp_tools": [
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertSourceTools.cs",
@@ -3223,9 +3224,9 @@
     }
   ],
   "migrations": {
-    "count": 422,
+    "count": 423,
     "file": "Darling/PerformanceMonitor.Darling.Storage/PgMigrations.Ladder.cs",
-    "newest_version": 423
+    "newest_version": 424
   },
   "overview": [
     "This repository holds two products you can build and run. Darling is a headless collector service that keeps its data in PostgreSQL with TimescaleDB, and it comes with a WPF viewer and a web dashboard. Lite is a portable WPF app that keeps its data in DuckDB.",
@@ -3479,7 +3480,7 @@
     {
       "name": "Darling.Tests",
       "project": "Darling/Darling.Tests/Darling.Tests.csproj",
-      "test_classes": 4523
+      "test_classes": 4564
     },
     {
       "name": "PerformanceMonitor.Exporter.TestChild",
@@ -3494,7 +3495,7 @@
     {
       "name": "Lite.Tests",
       "project": "Lite.Tests/Lite.Tests.csproj",
-      "test_classes": 1427
+      "test_classes": 1436
     }
   ]
 }

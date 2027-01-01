@@ -71,6 +71,7 @@ public sealed class StoreColumnCoverageTests : IClassFixture<StoreColumnCoverage
                 ["background_worker_count"] = "#12134: same as lock_table_entries",
                 ["prepared_xact_count"] = "#12134: same as lock_table_entries",
                 ["oldest_prepared_xact_seconds"] = "#12134: same as lock_table_entries",
+                ["postmaster_start_time"] = "#14506: a reading of the server, the same on every database's row; pg_write_stats_hourly exports the same start time",
             },
             ["query_stats"] = new Dictionary<string, string>
             {

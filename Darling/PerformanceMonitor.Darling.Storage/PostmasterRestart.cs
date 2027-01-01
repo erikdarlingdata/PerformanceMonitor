@@ -97,6 +97,15 @@ public static class PostmasterRestart
         "(s.previous_time IS NULL OR NOT coalesce(tsrange(s.previous_time, s.collection_time) && (SELECT spans FROM node_changes), false))";
 
     /// <summary>
+    /// The step to the current row touches a span of <see cref="NodeChangesCte"/>, for a read under <c>WINDOW series</c> whose rows are minutes
+    /// apart: a node that restarted after the row before and then took over looks like a restart there. Never NULL. The first row is tested
+    /// by itself because <c>tsrange(NULL, x)</c> is unbounded.
+    /// </summary>
+    public const string AcrossNodesSql =
+        "coalesce(LAG(collection_time) OVER series IS NOT NULL "
+        + "AND tsrange(LAG(collection_time) OVER series, collection_time) && (SELECT spans FROM node_changes), false)";
+
+    /// <summary>
     /// The same from a <c>stats_reset</c> column: the stamp moved to a time before the previous sample. A reset on one server always
     /// stamps a later time, so the counters belong to another node and their step counts nothing (#13421).
     /// </summary>
@@ -106,6 +115,12 @@ public static class PostmasterRestart
     /// <summary><see cref="OtherNodeByStampSql"/> over <c>stats_reset</c>, as a constant for the statements that are constants.</summary>
     public const string OtherNodeByStatsResetSql =
         "coalesce(stats_reset <> LAG(stats_reset) OVER series AND stats_reset < LAG(collection_time) OVER series, false)";
+
+    /// <summary>
+    /// A step to another node in <c>pg_database_stats</c>. <c>pg_stat_database.stats_reset</c> is NULL until the first reset, so the start time
+    /// decides there. Two rows without a start time (stored before V424) keep the stats_reset rule.
+    /// </summary>
+    public const string OtherNodeDatabaseSql = "(" + OtherNodeByStatsResetSql + " OR " + OtherNodeSql + ")";
 
     /// <summary>A step to another node in the checkpointer counters of <c>pg_write_stats</c>, by their stamp or by the start time.</summary>
     public const string OtherNodeCheckpointerSql =
