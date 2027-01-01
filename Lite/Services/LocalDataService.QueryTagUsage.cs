@@ -235,19 +235,21 @@ GROUP BY server_id, database_name, schema_name, object_name", 3, ObjectTag);
         var callerKeys = new HashSet<string>(StringComparer.Ordinal);
         /* collapse (#7163): the blocked-process reports of one wait (SQL Server writes one per threshold interval, each carrying the
            wait so far) become one row, the longest report, through BlockingWaits.WaitsCteSql, the definition every other blocking
-           surface reads; the counts are waits and a parallel query's self-wait is no wait. The snapshots stay one row per sample
-           (a still-open wait repeats once per sample) but drop the self-wait rows. */
+           surface reads; the counts are waits and a parallel query's self-wait is no wait. In the snapshots the
+           blocked side counts a session once per sample, at its longest wait, and the blocking side counts every blocker's row
+           (a still-open wait repeats in each sample). The self-wait rows are dropped. */
         async Task<List<(int Server, string Key, bool Blocked, double Ms, double Count)>> BlockingRows(QueryTagRollupSection section, Func<string, string> source, string timeColumn, bool collapse)
         {
             var rows = new List<(int, string, bool, double, double)>();
             var where = $"server_id IN ({ids}) AND {timeColumn} > $1 AND {timeColumn} <= $2";
             foreach (var side in new[] { "blocked", "blocking" })
             {
+                var sampleRow = side == "blocked" ? BlockingWaits.SnapshotSessionRowSql($"server_id, {timeColumn}", "/*SCOPE:*/") : "1";
                 var sql = collapse
                     ? $@"
 WITH {BlockingWaits.WaitsCteSql(BlockingWaits.SqlDialect.DuckDb, "rw", $@"SELECT server_id, /*SCOPE:ev.*/ AS session_scope, blocked_spid, blocking_spid, event_time, wait_time_ms, database_name,
        blocked_client_app, blocked_login_name, blocked_host_name, blocking_client_app, blocking_login_name, blocking_host_name
-FROM {source(where)}", new[] { "server_id", "session_scope" })}
+FROM {source(where)}", new[] { "server_id", "session_scope" }, grouping: BlockingWaits.WaitGrouping.PerBlocker)}
 SELECT server_id, {side}_client_app, {side}_login_name, {side}_host_name, database_name,
        CAST(COALESCE(SUM(COALESCE(wait_time_ms, 0)), 0) AS DOUBLE), COUNT(*)
 FROM rw
@@ -255,7 +257,8 @@ GROUP BY server_id, {side}_client_app, {side}_login_name, {side}_host_name, data
                     : $@"
 SELECT server_id, {side}_client_app, {side}_login_name, {side}_host_name, database_name,
        CAST(COALESCE(SUM(COALESCE(wait_time_ms, 0)), 0) AS DOUBLE), COUNT(*)
-FROM {source($"{where} AND {BlockingWaits.NotSelfWaitSql}")}
+FROM (SELECT *, {sampleRow} AS sample_row FROM {source($"{where} AND {BlockingWaits.NotSelfWaitSql}")}) AS samples
+WHERE sample_row = 1
 GROUP BY server_id, {side}_client_app, {side}_login_name, {side}_host_name, database_name";
                 await ReadRowsAsync(connection, ApplySessionScope(sql, perDatabaseServers), window, r =>
                 {

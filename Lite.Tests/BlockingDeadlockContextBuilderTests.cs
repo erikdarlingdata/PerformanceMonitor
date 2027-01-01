@@ -103,6 +103,55 @@ public class BlockingDeadlockContextBuilderTests
         Assert.Equal(expected!.DedupKey, incident.DedupKey);
     }
 
+    /// <summary>#14445: one object, so one incident. Its count is the waits in it, not the blockers.</summary>
+    [Fact]
+    public void BuildBlockingContext_OneSessionBehindThreeBlockersOfOneObject_IsOneOccurrence()
+    {
+        var rows = Enumerable.Range(1, 3).Select(blocker =>
+        {
+            var row = Blocked(obj: "db.dbo.T", spid: 90);
+            row.BlockingSpid = blocker;
+            return row;
+        }).ToList();
+
+        var context = AlertContextBuilders.BuildBlockingContext(Server, rows, NoExclusions)!;
+
+        Assert.Equal(1, Assert.Single(context.Incidents!).OccurrenceCount);
+        Assert.DoesNotContain("x3", context.Details[0].Heading, StringComparison.Ordinal);
+    }
+
+    /// <summary>#14445: the store's lock mode column holds the wait type when the wait is no lock.</summary>
+    [Theory]
+    [InlineData("RESOURCE_SEMAPHORE", "query memory")]
+    [InlineData("RESOURCE_SEMAPHORE_QUERY_COMPILE", "compile")]
+    [InlineData("RESOURCE_SEMAPHORE_SMALL_QUERY", "")]
+    [InlineData("X", null)]
+    [InlineData("RangeS-U", null)]
+    [InlineData("SCH_M", null)]
+    [InlineData("RIn_NL", null)]
+    [InlineData("LCK_M_IX", null)]
+    [InlineData("SCH_M_LOW_PRIORITY", null)]
+    public void BuildBlockingContext_NamesAWaitThatIsNoLock(string stored, string? meaning)
+    {
+        var context = AlertContextBuilders.BuildBlockingContext(
+            Server, new List<BlockedProcessAlertRow> { Blocked(blockedSql: "SELECT 1", blockingSql: "SELECT 2", lockMode: stored) }, NoExclusions)!;
+
+        var onCard = context.Details[0].Fields.Where(f => f.Label is "Wait Type" or "Lock Mode").ToList();
+        var onIncident = Assert.Single(Assert.Single(context.Incidents!).DetailFields!, f => f.Label is "Wait Type" or "Lock Mode");
+        if (meaning is null)
+        {
+            Assert.Empty(onCard);
+            Assert.Equal(("Lock Mode", stored), (onIncident.Label, onIncident.Value));
+            return;
+        }
+
+        var shown = Assert.Single(onCard);
+        Assert.Equal("Wait Type", shown.Label);
+        Assert.Equal(stored, shown.Value.Split(' ')[0]);
+        Assert.Contains(meaning, shown.Value, StringComparison.Ordinal);
+        Assert.Equal((shown.Label, shown.Value), (onIncident.Label, onIncident.Value));
+    }
+
     [Fact]
     public void BuildBlockingContext_SingleSample_HeadingHasNoCount()
     {

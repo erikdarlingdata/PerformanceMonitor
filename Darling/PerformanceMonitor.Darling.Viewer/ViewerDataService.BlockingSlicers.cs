@@ -30,7 +30,8 @@ public sealed partial class ViewerDataService
     /// <c>collection_time</c>.
     /// <para>A parallel query waiting on itself is not blocking (#6645, #6705): both arms carry
     /// <see cref="PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql"/>, so the bars agree with <see cref="BlockingTrendSql"/>.
-    /// A scope's DMV rows count when the FILTERED XE arm has none for it, so a window of only self-waits falls back to DMV snapshots.</para>
+    /// A scope's DMV rows count when the FILTERED XE arm has none for it, so a window of only self-waits falls back to DMV snapshots.
+    /// A session counts once in each snapshot, with its wait once (<see cref="BlockingWaits.SnapshotSessionRowSql"/>), and every blocker counts.</para>
     /// </summary>
     public static readonly string BlockingSlicerSql = $"""
         WITH bpr AS (
@@ -52,17 +53,21 @@ public sealed partial class ViewerDataService
         dmv AS (
             SELECT
                 date_bin(CAST($6 AS integer) * INTERVAL '1 minute', collection_time, {TrendBucketSql.OriginSql}) AS bucket,
-                {SnapshotSessionScope.OfRowUnqualified} AS session_scope,
-                COUNT(*) AS event_count,
-                COALESCE(SUM(wait_time_ms), 0) / 1000.0 AS total_wait_sec,
+                session_scope,
+                COUNT(*) FILTER (WHERE session_row = 1) AS event_count,
+                COALESCE(SUM(wait_time_ms) FILTER (WHERE session_row = 1), 0) / 1000.0 AS total_wait_sec,
                 COUNT(DISTINCT blocking_spid) AS distinct_blockers,
                 COUNT(DISTINCT blocked_spid) AS distinct_blocked,
                 COUNT(DISTINCT database_name) AS distinct_databases
-            FROM v_dmv_blocking_snapshots
-            WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3
-            AND   ($4::text[] IS NULL OR database_name = ANY($4))
-            AND   {PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql}
-            AND   (NOT EXISTS (SELECT 1 FROM bpr) OR {SnapshotSessionScope.IsPerDatabaseServer})
+            FROM (
+                SELECT collection_time, wait_time_ms, blocking_spid, blocked_spid, database_name, {SnapshotSessionScope.OfRowUnqualified} AS session_scope,
+                    {BlockingWaits.SnapshotSessionRowSql("collection_time", SnapshotSessionScope.OfRowUnqualified)} AS session_row
+                FROM v_dmv_blocking_snapshots
+                WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3
+                AND   ($4::text[] IS NULL OR database_name = ANY($4))
+                AND   {PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql}
+                AND   (NOT EXISTS (SELECT 1 FROM bpr) OR {SnapshotSessionScope.IsPerDatabaseServer})
+            ) AS session_rows
             GROUP BY 1, 2
         )
         SELECT

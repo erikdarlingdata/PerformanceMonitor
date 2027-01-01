@@ -223,12 +223,12 @@ public sealed class WebBlockingSourceBehaviourTests
         Assert.Contains("const BLOCKING_REPORT_SERIES = [{ key: \"count\", label: \"Reports\" }];", tabs);
         Assert.DoesNotContain("No blocking events in this window — an empty trend", tabs);
         /* The starter dashboard panel has no collector tag to follow, so it words itself for both sources. */
-        Assert.Contains("title: \"Blocking trend (reports or snapshot rows)\"", templates);
-        Assert.Contains("label: \"Reports or snapshot rows\"", templates);
+        Assert.Contains("title: \"Blocking trend (reports or blocked sessions)\"", templates);
+        Assert.Contains("label: \"Reports or blocked sessions\"", templates);
         Assert.DoesNotContain("title: \"Blocked Process Report Trend\"", templates);
         /* The axis caption says it too: the Blocking tab chart and the starter dashboard panel carry unit "reports". */
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(tabs, "unit: \"reports\","));
-        Assert.Contains("unit: \"reports or snapshot rows\",", templates);
+        Assert.Contains("unit: \"reports or blocked sessions\",", templates);
     }
 
     /// <summary>#5644 W16 review: only a true negative (status "empty") takes the page's one sentence. A not_collected or unavailable
@@ -245,11 +245,11 @@ public sealed class WebBlockingSourceBehaviourTests
         Assert.Equal("Deadlock data is unavailable right now: the collector has not run.", table[0]);
     }
 
-    /// <summary>#5644 W16 review: when get_blocking_trend falls back to the DMV snapshot its points are snapshot rows, not blocked process
+    /// <summary>#5644 W16 review: when get_blocking_trend falls back to the DMV snapshot its points are blocked sessions, not blocked process
     /// reports, so the title, legend and axis caption follow the answer's collector tag.</summary>
     [Theory]
     [InlineData("xe", "Blocked Process Report Trend", "Reports", "reports")]
-    [InlineData("dmv", "Blocking Snapshot Trend", "Snapshot rows", "snapshot rows")]
+    [InlineData("dmv", "Blocking Snapshot Trend", "Blocked sessions", "blocked sessions")]
     public void TheBlockingTrendChart_WordsItselfByTheCollectorThatAnswered(string scenario, string title, string label, string unit)
     {
         var r = Run(scenario);

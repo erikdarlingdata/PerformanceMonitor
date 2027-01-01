@@ -336,18 +336,23 @@ public static class QueryTagRollupSql
     /// <summary>
     /// The two arms over one relation <c>r</c>: a row lands on the blocked side's tag (blocked) and on the blocking side's tag
     /// (caused). <paramref name="with"/> is empty or a WITH list ending in a comma-free CTE. <paramref name="armWhere"/> is the extra
-    /// predicate on <c>r</c>, empty when the CTE already applied the window.
+    /// predicate on <c>r</c>, empty when the CTE already applied the window. The blocked side keeps the rows where
+    /// <paramref name="blockedRow"/> is 1, the caused side keeps every row.
     /// </summary>
-    private static string BlockingSql(string with, string source, string armWhere, string blockedCount, string causedCount) => $"""
+    private static string BlockingSql(string with, string source, string armWhere, string blockedRow, string blockedCount, string causedCount) => $"""
         {with}SELECT s.server_id, s.tag_id,
                CAST(SUM(s.blocked_ms) AS double precision) AS blocked_ms, CAST(SUM(s.caused_ms) AS double precision) AS caused_ms,
                CAST(SUM(s.blocked_n) AS double precision) AS {blockedCount}, CAST(SUM(s.caused_n) AS double precision) AS {causedCount}
         FROM (
-            SELECT r.server_id, m.tag_id, COALESCE(r.wait_time_ms, 0) AS blocked_ms, 0 AS caused_ms, 1 AS blocked_n, 0 AS caused_n
-            FROM {source} AS r
-            LEFT JOIN config.query_tag_map AS m
-                   ON m.server_id = r.server_id AND m.key_kind = 'caller' AND m.key = {BlockedKey}
-            WHERE r.server_id = ANY($1){armWhere}
+            SELECT b.server_id, b.tag_id, b.wait_ms AS blocked_ms, 0 AS caused_ms, 1 AS blocked_n, 0 AS caused_n
+            FROM (
+                SELECT r.server_id, m.tag_id, COALESCE(r.wait_time_ms, 0) AS wait_ms, {blockedRow} AS blocked_row
+                FROM {source} AS r
+                LEFT JOIN config.query_tag_map AS m
+                       ON m.server_id = r.server_id AND m.key_kind = 'caller' AND m.key = {BlockedKey}
+                WHERE r.server_id = ANY($1){armWhere}
+            ) AS b
+            WHERE b.blocked_row = 1
             UNION ALL
             SELECT r.server_id, m.tag_id, 0, COALESCE(r.wait_time_ms, 0), 0, 1
             FROM {source} AS r
@@ -373,13 +378,15 @@ public static class QueryTagRollupSql
             FROM collect.blocked_process_reports AS r
             WHERE server_id = ANY($1) AND event_time > $2 AND event_time <= $3
             """ + EventFloorPlaceholder,
-            ["server_id", "session_scope"]) + "\n",
-        "rw", string.Empty, "blocked_reports", "caused_reports");
+            ["server_id", "session_scope"], grouping: BlockingWaits.WaitGrouping.PerBlocker) + "\n",
+        "rw", string.Empty, "1", "blocked_reports", "caused_reports");
 
-    /// <summary>Blocking, DMV snapshots: the same two sides over the always-on DMV sample, one row per sample (a still-open wait repeats once per sample); a parallel query's self-wait rows are left out.</summary>
+    /// <summary>Blocking, DMV snapshots: the same two sides over the always-on DMV sample. The blocked side counts a session once per sample, at its
+    /// longest wait, and the caused side counts every blocker's row (a still-open wait repeats in each sample). A parallel query's self-wait rows are left out.</summary>
     public static readonly string BlockingSnapshotsSql = BlockingSql(
         string.Empty, "collect.dmv_blocking_snapshots",
-        " AND r.collection_time > $2 AND r.collection_time <= $3 AND " + BlockingWaits.NotSelfWaitSql, "blocked_snapshots", "caused_snapshots");
+        " AND r.collection_time > $2 AND r.collection_time <= $3 AND " + BlockingWaits.NotSelfWaitSql,
+        BlockingWaits.SnapshotSessionRowSql("r.server_id, r.collection_time", SnapshotSessionScope.OfRow("r.")), "blocked_snapshots", "caused_snapshots");
 
     /// <summary>The deadlock graphs of the window, newest first, up to $4; the processes are parsed in C# (a graph is XML). $5 is the <c>collection_time</c> floor (<see cref="EventWindowFloor"/>, #7204): without it the fleet read opens and sorts every retained chunk.</summary>
     public const string DeadlockGraphsSql = """

@@ -1188,7 +1188,8 @@ LIMIT 5000");
         /* $4 is the bucket width in minutes, on the grid every width of SlicerBuckets divides. */
         static string BucketOf(string column) => $"time_bucket(to_minutes(CAST($4 AS INTEGER)), {column}, {TrendBuckets.OriginSql})";
 
-        /* DMV snapshot rows count only for a scope with no report in the window (#13667), so nothing double-counts. */
+        /* DMV snapshot rows count only for a scope with no report in the window (#13667), so nothing double-counts.
+           A session counts once in each snapshot, however many blockers it has. */
         command.CommandText = ApplySessionScope(@"
 WITH bpr AS (
     SELECT
@@ -1205,14 +1206,18 @@ WITH bpr AS (
 dmv AS (
     SELECT
         " + BucketOf("collection_time") + @" AS bucket,
-        /*SCOPE:*/ AS session_scope,
-        COUNT(*) AS event_count,
-        COALESCE(SUM(wait_time_ms), 0) / 1000.0 AS total_wait_sec,
+        session_scope,
+        COUNT(*) FILTER (WHERE session_row = 1) AS event_count,
+        COALESCE(SUM(wait_time_ms) FILTER (WHERE session_row = 1), 0) / 1000.0 AS total_wait_sec,
         COUNT(DISTINCT blocking_spid) AS distinct_blockers,
         COUNT(DISTINCT blocked_spid) AS distinct_blocked,
         COUNT(DISTINCT database_name) AS distinct_databases
-    FROM v_dmv_blocking_snapshots
-    WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3 AND " + BlockingWaits.NotSelfWaitSql + dbClause + @"
+    FROM (
+        SELECT collection_time, wait_time_ms, blocking_spid, blocked_spid, database_name, /*SCOPE:*/ AS session_scope,
+            " + BlockingWaits.SnapshotSessionRowSql("collection_time", "/*SCOPE:*/") + @" AS session_row
+        FROM v_dmv_blocking_snapshots
+        WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3 AND " + BlockingWaits.NotSelfWaitSql + dbClause + @"
+    ) AS session_rows
     GROUP BY 1, 2
 )
 SELECT
@@ -1406,7 +1411,7 @@ SELECT
 
     /// <summary>
     /// Gets the blocking trend: blocked-process reports per minute (report rows, not blocked sessions, since one wait can
-    /// write several reports, #7219). A scope with no report in the window counts its DMV snapshot rows instead (#13667).
+    /// write several reports, #7219). A scope with no report in the window counts the blocked sessions of each DMV snapshot instead (#13667).
     /// </summary>
     public async Task<List<TrendPoint>> GetBlockingTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
     {
@@ -1419,7 +1424,8 @@ SELECT
 
         /* Use blocked_process_reports from XE session - more reliable than point-in-time snapshots
            Group by event_time (when blocking actually occurred) rather than collection_time */
-        /* DMV snapshot rows count only for a scope with no report in the window (#13667), so nothing double-counts. */
+        /* DMV snapshot rows count only for a scope with no report in the window (#13667), so nothing double-counts.
+           A session counts once in each snapshot, however many blockers it has. */
         command.CommandText = ApplySessionScope(@"
 WITH bpr AS (
     SELECT DATE_TRUNC('minute', event_time) AS bucket, /*SCOPE:*/ AS session_scope, COUNT(*) AS incident_count, '" + BlockingWaits.ReportSource + @"' AS source
@@ -1427,9 +1433,14 @@ WITH bpr AS (
     GROUP BY 1, 2
 ),
 dmv AS (
-    SELECT DATE_TRUNC('minute', event_time) AS bucket, /*SCOPE:*/ AS session_scope, COUNT(*) AS incident_count, '" + BlockingWaits.SnapshotSource + @"' AS source
-    FROM v_dmv_blocking_snapshots
-    WHERE server_id = $1 AND event_time > $2 AND event_time <= $3 AND " + BlockingWaits.NotSelfWaitSql + dbClause + @"
+    SELECT DATE_TRUNC('minute', event_time) AS bucket, session_scope, COUNT(*) AS incident_count, '" + BlockingWaits.SnapshotSource + @"' AS source
+    FROM (
+        SELECT event_time, /*SCOPE:*/ AS session_scope,
+            " + BlockingWaits.SnapshotSessionRowSql("event_time", "/*SCOPE:*/") + @" AS session_row
+        FROM v_dmv_blocking_snapshots
+        WHERE server_id = $1 AND event_time > $2 AND event_time <= $3 AND " + BlockingWaits.NotSelfWaitSql + dbClause + @"
+    ) AS session_rows
+    WHERE session_row = 1
     GROUP BY 1, 2
 )
 SELECT

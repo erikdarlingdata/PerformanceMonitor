@@ -137,10 +137,10 @@ public sealed class QueryTagRollupLiveTests
             "INSERT INTO blocked_process_reports (blocked_report_id, collection_time, server_id, server_name, event_time, wait_time_ms, blocking_spid, blocked_spid, blocking_status, database_name, blocked_client_app, blocked_login_name, blocked_host_name, blocking_client_app, blocking_login_name, blocking_host_name) VALUES ($1, $2, $3, 'x', $2, $4, $7, $8, 'suspended', 'db1', $5, 'lg', 'h', $6, 'lg', 'h')",
             c.Ct, CollectionIdGenerator.Next(), eventTime, server, waitMs, blockedApp, blockingApp, blockingSpid, blockedSpid);
 
-    private static Task SnapshotAsync(Ctx c, int server, string blockedApp, string blockingApp, long waitMs, int blockedSpid, int blockingSpid) =>
+    private static Task SnapshotAsync(Ctx c, int server, string blockedApp, string blockingApp, long waitMs, int blockedSpid, int blockingSpid, DateTime? at = null) =>
         ExecAsync(c.Store,
             "INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, wait_time_ms, blocking_spid, blocked_spid, blocking_status, database_name, blocked_client_app, blocked_login_name, blocked_host_name, blocking_client_app, blocking_login_name, blocking_host_name) VALUES ($1, $2, $3, 'x', $2, $4, $7, $8, 'suspended', 'db1', $5, 'lg', 'h', $6, 'lg', 'h')",
-            c.Ct, CollectionIdGenerator.Next(), DateTime.UtcNow.AddMinutes(-20), server, waitMs, blockedApp, blockingApp, blockingSpid, blockedSpid);
+            c.Ct, CollectionIdGenerator.Next(), at ?? DateTime.UtcNow.AddMinutes(-20), server, waitMs, blockedApp, blockingApp, blockingSpid, blockedSpid);
 
     private static Task DeadlockAsync(Ctx c, int server, params string[] apps) =>
         ExecAsync(c.Store,
@@ -452,6 +452,52 @@ public sealed class QueryTagRollupLiveTests
             Assert.Equal(1, Figure(Row(snapshots, "Etl").GetProperty("own"), "caused_snapshots"));
             Assert.Equal(3_000, Figure(snapshots.GetProperty("total"), "blocked_ms"));
             Assert.Equal(1, Figure(snapshots.GetProperty("total"), "blocked_snapshots"));
+        });
+    }
+
+    /// <summary>A session that waits for three holders has three rows in a DMV snapshot. Its own tag gets the wait once per snapshot,
+    /// each holder's tag gets it in full, and a second snapshot of the same wait counts again.</summary>
+    [Fact]
+    public async Task ASessionBehindThreeHolders_CountsOncePerSnapshotOnTheBlockedSide_AndOncePerHolderOnTheCausedSide()
+    {
+        await WithStoreAsync(async c =>
+        {
+            await MapAsync(c, ServerOne, "caller", Caller("reportApp", "lg", "h", "db1"), await TagAsync(c, "Reports"));
+            string[] holders = ["HolderA", "HolderB", "HolderC"];
+            foreach (var holder in holders)
+            {
+                await MapAsync(c, ServerOne, "caller", Caller(holder, "lg", "h", "db1"), await TagAsync(c, holder));
+            }
+
+            var first = DateTime.UtcNow.AddMinutes(-20);
+            async Task SampleAsync(DateTime at, long waitMs)
+            {
+                for (var i = 0; i < holders.Length; i++)
+                {
+                    await SnapshotAsync(c, ServerOne, "reportApp", holders[i], waitMs, 70, 60 + i, at);
+                }
+            }
+
+            async Task AssertSectionAsync(double waitMs, double snapshots)
+            {
+                using var doc = await ReadAsync(c, "srv-one");
+                var section = Section(doc, "blocking_snapshots");
+                var blocked = Row(section, "Reports").GetProperty("own");
+                Assert.Equal(waitMs, Figure(blocked, "blocked_ms"));
+                Assert.Equal(snapshots, Figure(blocked, "blocked_snapshots"));
+                Assert.Equal(waitMs, Figure(section.GetProperty("total"), "blocked_ms"));
+                foreach (var holder in holders)
+                {
+                    var caused = Row(section, holder).GetProperty("own");
+                    Assert.Equal(waitMs, Figure(caused, "caused_ms"));
+                    Assert.Equal(snapshots, Figure(caused, "caused_snapshots"));
+                }
+            }
+
+            await SampleAsync(first, 7_000);
+            await AssertSectionAsync(7_000, 1);
+            await SampleAsync(first.AddMinutes(1), 67_000);
+            await AssertSectionAsync(74_000, 2);
         });
     }
 

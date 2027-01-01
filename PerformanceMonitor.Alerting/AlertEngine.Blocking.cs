@@ -230,22 +230,11 @@ public sealed partial class AlertEngine
                    and the fired alert's context (:172) — see class remarks adaptation (1). */
                 blockingRows = await _readAdapter.GetRecentBlockedProcessReportsAsync(key, hoursBack: RollingCountWindowHours, ct);
 
-                /* #5644 W1/W2: the value is the number of blocking WAITS, not blocked-process reports.
-                   SQL Server reports a still-blocked session every threshold seconds, so a one-minute wait
-                   is about eleven report rows; counting rows alerted on one wait eleven times over. One
-                   event is one blocked session, blocker and wait start, with its longest wait time.
-                   BlockingWaitRows is the one place that set is built, and the card's "Blocking chain (xN)"
-                   groups are drawn from the SAME list, so the value is the sum of the chain counts. It also
-                   carries Lite's overview semantics (LocalDataService.Overview.cs:74-77): the XE
-                   blocked-process-report waits when there are any, else the DMV-snapshot waits (AWS RDS /
-                   unset blocked-process threshold), and the excluded-database filter (:118-127), whose rows
-                   with no database always pass. The XE-or-DMV choice is made on the rows BEFORE the excluded
-                   filter, as before: XE reports that sit only in excluded databases count zero and
-                   do not fall back to DMV waits. The old shape counted every row, then recounted outside
-                   the excluded set only once the raw count reached the threshold; filtering before counting
-                   keeps that fire decision and gives a watermark that tracks the filtered count throughout. */
+                /* The value is the number of waits (#5644, #14445), not of reports or blockers. The card's incidents come from
+                   the same rows, and a wait whose blockers are in two incidents counts in both and once in the value.
+                   BlockingWaitRows holds the XE-or-DMV choice and the excluded-database filter. */
                 var blockingWaits = AlertContextBuilders.BlockingWaitRows(blockingRows, excludedDatabases);
-                effectiveBlockingCount = blockingWaits.Count;
+                effectiveBlockingCount = AlertContextBuilders.BlockingWaitCount(blockingWaits);
                 blockingEvents = blockingWaits;
                 /* #7083: the page rule needs the longest wait among these events (BlockingPageRule). */
                 worstBlockingWaitMs = blockingWaits.Count == 0 ? 0 : blockingWaits.Max(w => w.WaitTimeMs);
@@ -302,7 +291,8 @@ public sealed partial class AlertEngine
             EventAlertStands(key, BlockingWatermarkMetric, blockingEvents
                 .GroupBy(e => (Database: e.DatabaseName, FromSnapshot: e.Source == BlockedProcessAlertRow.DmvSnapshotSource))
                 .Select(g => new AlertEventSource(
-                    string.IsNullOrEmpty(g.Key.Database) ? [] : [g.Key.Database], g.Count(), g.Max(e => e.EventTime ?? DateTime.MinValue), blockingCountedAt,
+                    string.IsNullOrEmpty(g.Key.Database) ? [] : [g.Key.Database], AlertContextBuilders.BlockingWaitCount(g.ToList()),
+                    g.Max(e => e.EventTime ?? DateTime.MinValue), blockingCountedAt,
                     WorstWaitMs: g.Max(e => e.WaitTimeMs), FromSnapshot: g.Key.FromSnapshot)), now);
         }
         else

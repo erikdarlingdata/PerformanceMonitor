@@ -12,6 +12,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Notifications;
 
@@ -184,6 +185,8 @@ public static class BlockingIncidentGrouper
     /// window. Null on a DMV-snapshot row, which has no report, so the group takes the first sample with one.
     /// </param>
     /// <param name="Blocker">#13880: the blocking session at this sample. Null from a producer whose rows do not carry it. Not part of the identity.</param>
+    /// <param name="Wait">#14445: what tells this row's wait from another. Null from a producer whose rows do not carry it, and each such row
+    /// counts as one wait.</param>
     public readonly record struct BlockedEvent(
         string? Database,
         string? ContentiousObject,
@@ -192,7 +195,20 @@ public static class BlockingIncidentGrouper
         long WaitTimeMs,
         string? LockMode = null,
         AlertIncidentAttachment? Attachment = null,
-        BlockerFacts? Blocker = null);
+        BlockerFacts? Blocker = null,
+        WaitKey? Wait = null);
+
+    /// <summary>The blocked session, its blocker and the time of the report. <paramref name="Partition"/> is the source and the session
+    /// scope: rows that differ in it are never one wait.</summary>
+    public sealed record WaitKey(string Partition, int BlockedSpid, int BlockingSpid, DateTime? EventTime);
+
+    /// <summary>The number of waits in these rows: a session that waits for several blockers has a row for each and is one wait.</summary>
+    public static int CountWaits(IReadOnlyCollection<BlockedEvent> rows)
+    {
+        var keyed = rows.Where(r => r.Wait is not null).ToList();
+        return rows.Count - keyed.Count + BlockingWaits.Collapse(
+            keyed, r => r.Wait!.Partition, r => r.Wait!.BlockedSpid, r => r.Wait!.BlockingSpid, r => r.Wait!.EventTime, r => r.WaitTimeMs).Count;
+    }
 
     /// <summary>The blocking session as one sample saw it. Both times are UTC. <c>BlockingQuery</c> is that sample's own text, which can
     /// differ from the event's.</summary>
@@ -218,7 +234,8 @@ public static class BlockingIncidentGrouper
         long MinWaitMs,
         long MaxWaitMs,
         AlertIncident Incident,
-        string? BlockerState = null);
+        string? BlockerState = null,
+        string? WaitType = null);
 
     private static readonly Regex s_stringLiteral = new("'(?:[^']|'')*'", RegexOptions.Compiled);
     private static readonly Regex s_numericLiteral = new(@"\b\d+(\.\d+)?\b", RegexOptions.Compiled);
@@ -271,16 +288,17 @@ public static class BlockingIncidentGrouper
             var minWait = rows.Min(r => r.WaitTimeMs);
             var maxWait = rows.Max(r => r.WaitTimeMs);
             var waitRange = FormatWaitRange(minWait, maxWait);
+            var waitCount = CountWaits(rows);
 
             var hasObject = !string.IsNullOrWhiteSpace(representative.ContentiousObject);
             var incident = hasObject
                 ? AlertFingerprint.ForObjects(
                     serverName, AlertFingerprint.Blocking,
-                    new[] { representative.ContentiousObject! }, rows.Count, waitRange)
+                    new[] { representative.ContentiousObject! }, waitCount, waitRange)
                 : AlertFingerprint.ForKey(
                     serverName, AlertFingerprint.Blocking,
                     FingerprintKey(identity, representative),
-                    DatabaseDisplay(representative.Database), rows.Count, waitRange);
+                    DatabaseDisplay(representative.Database), waitCount, waitRange);
 
             // ForObjects/ForKey only return null on empty identity, which IdentityKey already excludes,
             // so incident is non-null here; guard defensively rather than assert.
@@ -309,7 +327,7 @@ public static class BlockingIncidentGrouper
             groups.Add(new BlockingGroup(
                 representative.Database, representative.ContentiousObject,
                 representative.BlockedQuery, representative.BlockingQuery,
-                rows.Count, minWait, maxWait, enriched, blockerState));
+                waitCount, minWait, maxWait, enriched, blockerState, WaitTypeText(representative.LockMode)));
         }
 
         groups.Sort((a, b) => b.OccurrenceCount.CompareTo(a.OccurrenceCount));
@@ -423,7 +441,7 @@ public static class BlockingIncidentGrouper
             && (other - time).Duration() < TimeSpan.FromMinutes(1));
 
     // Forensic detail for a blocking incident's per-event card (#1141): the representative chain's
-    // database, contentious object, the blocked/blocking query pair (truncated), and lock mode.
+    // database, contentious object, the blocked/blocking query pair (truncated), and lock mode or wait type.
     private static List<AlertIncidentField> BlockingDetail(BlockedEvent e, string? blockerState, Func<string, string> cut)
     {
         var f = new List<AlertIncidentField>();
@@ -432,8 +450,32 @@ public static class BlockingIncidentGrouper
         if (!string.IsNullOrWhiteSpace(e.BlockedQuery)) f.Add(new AlertIncidentField("Blocked Query", cut(e.BlockedQuery!)));
         if (!string.IsNullOrWhiteSpace(e.BlockingQuery)) f.Add(new AlertIncidentField("Blocking Query", cut(e.BlockingQuery!)));
         if (blockerState is not null) f.Add(new AlertIncidentField(BlockerStateLabel, blockerState));
-        if (!string.IsNullOrWhiteSpace(e.LockMode)) f.Add(new AlertIncidentField("Lock Mode", e.LockMode!));
+        if (WaitTypeText(e.LockMode) is { } waitType) f.Add(new AlertIncidentField(WaitTypeLabel, waitType));
+        else if (!string.IsNullOrWhiteSpace(e.LockMode)) f.Add(new AlertIncidentField("Lock Mode", e.LockMode!));
         return f;
+    }
+
+    /// <summary>The card field that names a wait that is no lock (#14445).</summary>
+    public const string WaitTypeLabel = "Wait Type";
+
+    /// <summary>Lock modes that hold an underscore, as <c>LCK_M_*</c> wait types spell them, with their low-priority variants.</summary>
+    private static readonly Regex s_underscoredLockMode = new(
+        "^(LCK_|SCH_|RIn_|RS_|RX_)|_(LOW_PRIORITY|ABORT_BLOCKERS)$", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>The wait type for the card, or null for a lock. The DMV collector stores the wait type in the lock mode column when the wait
+    /// is no lock.</summary>
+    private static string? WaitTypeText(string? lockMode)
+    {
+        var value = lockMode?.Trim();
+        if (string.IsNullOrEmpty(value) || !value.Contains('_') || s_underscoredLockMode.IsMatch(value))
+            return null;
+
+        return value.ToUpperInvariant() switch
+        {
+            "RESOURCE_SEMAPHORE" => value + " (waits for query memory)",
+            "RESOURCE_SEMAPHORE_QUERY_COMPILE" => value + " (waits for memory to compile)",
+            _ => value,
+        };
     }
 
     /* A cut that would end on the high half of a surrogate pair ends one character earlier (#11625). */

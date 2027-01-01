@@ -15,8 +15,9 @@ namespace PerformanceMonitor.Common;
 /// <summary>
 /// #5644: what ONE blocking event is, for the alert engine, the fleet "Blocking N" tile and the BLOCKING_EVENTS analysis
 /// fact, in Darling and in Lite. SQL Server re-reports a still-blocked session every <c>blocked process threshold</c>
-/// seconds, so one event is one blocked session, blocker and wait start, reporting the longest wait time.
-/// <para>The wait start is derived (report time minus <c>wait_time_ms</c>). Reports of one (blocked, blocker) pair are
+/// seconds, and a session that waits for several blockers has one row per blocker. One event is one blocked session and
+/// wait start, whatever its number of blockers, reporting the longest wait time. <see cref="WaitGrouping"/> is the exception.
+/// <para>The wait start is derived (report time minus <c>wait_time_ms</c>). Reports of one blocked session are
 /// one wait when derived starts are within <see cref="WaitStartToleranceMs"/> of the previous one.</para>
 /// <para>DMV snapshots (#5743) can catch two short waits under 2 s apart, so a row also starts a new wait when its
 /// derived start is more than <see cref="WaitStartJitterMs"/> after the LATEST event time of the preceding rows.</para>
@@ -71,7 +72,7 @@ public static class BlockingWaits
     public const long WaitStartToleranceMs = 2000;
 
     /// <summary>
-    /// #5743: how far (ms) a derived wait start may sit after the latest event time of the pair and still be the same wait.
+    /// #5743: how far (ms) a derived wait start may sit after the latest event time of its key and still be the same wait.
     /// A DMV snapshot's <c>event_time</c> is stamped before the connections open and the query reads <c>wait_duration_ms</c>,
     /// so derived starts vary by each run's lead time. 150 ms stays under the 200 ms re-block gap #5743 reports.
     /// </summary>
@@ -81,10 +82,37 @@ public static class BlockingWaits
     public static double WaitStartEpochMs(DateTime eventTime, long waitTimeMs) =>
         (eventTime - DateTime.UnixEpoch).TotalMilliseconds - waitTimeMs;
 
+    /// <summary>What one wait is grouped by, next to its derived start.</summary>
+    public enum WaitGrouping
+    {
+        /// <summary>The blocked session: a wait counts once, whatever its number of blockers. A row that names no blocked
+        /// session (spid 0 or NULL) also keeps its blocker in the key, or unrelated reports would merge.</summary>
+        PerSession,
+
+        /// <summary>The blocked session and its blocker: for reads that list or charge each blocker.</summary>
+        PerBlocker,
+    }
+
     /// <summary>
-    /// Collapses reports to one row per wait, keeping the longest wait time (latest on a tie). Self-waits (#6645) are
-    /// dropped. <paramref name="partition"/> keeps rows apart that must never merge. A row with no event or wait time stays
-    /// its own wait, as in SQL. Newest first.
+    /// The number of waits with a sleeping blocker, over the CTE <c>{name}_ranked</c> of <see cref="WaitsCteSql"/> with
+    /// <c>session_scope</c> and <c>blocking_status</c>. Only each wait's longest sample counts, with all its blockers: a blocker
+    /// that slept in an earlier sample and then ran has abandoned no transaction.
+    /// </summary>
+    public static string SleepingBlockerWaitsSql(string name) => $@"(
+        SELECT COUNT(*) FROM (
+            SELECT DISTINCT k.session_scope, k.blocked_spid, k.wait_blocker, k.wait_no
+            FROM (
+                SELECT r.*, RANK() OVER (PARTITION BY r.session_scope, r.blocked_spid, r.wait_blocker, r.wait_no ORDER BY r.wait_time_ms DESC NULLS LAST, r.event_time DESC NULLS LAST) AS sample_rank
+                FROM {name}_ranked AS r
+            ) AS k
+            WHERE k.sample_rank = 1 AND k.blocking_status = 'sleeping'
+        ) AS sleeping_waits
+    )";
+
+    /// <summary>
+    /// Collapses reports to one row per wait, keeping the longest wait time (on a tie the latest, then the highest blocker).
+    /// Self-waits (#6645) are dropped. <paramref name="partition"/> keeps rows apart that must never merge. A row with no
+    /// event or wait time stays its own wait, as in SQL. Newest first.
     /// </summary>
     public static List<T> Collapse<T>(
         IEnumerable<T> reports,
@@ -92,7 +120,8 @@ public static class BlockingWaits
         Func<T, int> blockedSpid,
         Func<T, int> blockingSpid,
         Func<T, DateTime?> eventTime,
-        Func<T, long?> waitTimeMs)
+        Func<T, long?> waitTimeMs,
+        WaitGrouping grouping = WaitGrouping.PerSession)
     {
         var result = new List<T>();
         var placeable = new List<(T Row, double Start, DateTime Time, long Wait)>();
@@ -118,9 +147,10 @@ public static class BlockingWaits
             placeable.Add((row, WaitStartEpochMs(time.Value, wait.Value), time.Value, wait.Value));
         }
 
-        foreach (var pair in placeable.GroupBy(p => (partition(p.Row), blockedSpid(p.Row), blockingSpid(p.Row))))
+        int BlockerKey(T row) => grouping == WaitGrouping.PerBlocker || blockedSpid(row) == 0 ? blockingSpid(row) : 0;
+        foreach (var group in placeable.GroupBy(p => (partition(p.Row), blockedSpid(p.Row), BlockerKey(p.Row))))
         {
-            var ordered = pair.OrderBy(p => p.Start).ThenBy(p => p.Time).ToList();
+            var ordered = group.OrderBy(p => p.Start).ThenBy(p => p.Time).ToList();
             var best = ordered[0];
             var previousStart = ordered[0].Start;
             var latestTime = ordered[0].Time;
@@ -128,7 +158,7 @@ public static class BlockingWaits
             {
                 var current = ordered[i];
                 /* #5743: a new wait cannot start before the previous one was last seen alive. latestTime is the
-                   latest event time over ALL preceding rows of the pair (not only the current group), in the
+                   latest event time over ALL preceding rows of the key (not only the current wait), in the
                    same start order the SQL form's window uses. */
                 var latestEpochMs = (latestTime - DateTime.UnixEpoch).TotalMilliseconds;
                 if (current.Start - previousStart > WaitStartToleranceMs
@@ -137,7 +167,7 @@ public static class BlockingWaits
                     result.Add(best.Row);
                     best = current;
                 }
-                else if (current.Wait > best.Wait || (current.Wait == best.Wait && current.Time >= best.Time))
+                else if ((current.Wait, current.Time, blockingSpid(current.Row)).CompareTo((best.Wait, best.Time, blockingSpid(best.Row))) >= 0)
                 {
                     best = current;
                 }
@@ -169,6 +199,15 @@ public static class BlockingWaits
         BOOL_OR({NotSelfWaitSql}) AS is_blocked
     FROM ({snapshots}) AS snapshot_rows
     GROUP BY {snapshotKey}, session_scope, blocked_spid";
+
+    /// <summary>
+    /// A column of DMV snapshot rows (PostgreSQL and DuckDB): 1 on one row per session and snapshot, the one with the longest wait.
+    /// Count and sum the rows that hold 1, and count blockers over all rows. A row with no blocked session (0 or NULL) stands for
+    /// its blocker. Filter the rows, self-waits too (<see cref="NotSelfWaitSql"/>), in the same SELECT.
+    /// </summary>
+    public static string SnapshotSessionRowSql(string snapshotKey, string sessionScope) => $@"ROW_NUMBER() OVER (
+                    PARTITION BY {snapshotKey}, {sessionScope}, blocked_spid, CASE WHEN COALESCE(blocked_spid, 0) = 0 THEN blocking_spid END
+                    ORDER BY wait_time_ms DESC NULLS LAST)";
 
     /// <summary>
     /// One DMV snapshot's total blocked wait in ms over the rows of <see cref="SnapshotSessionWaitsSql"/>, 0 when none. The
@@ -358,17 +397,34 @@ public static class BlockingWaits
     /// <c>blocked_spid</c>, <c>blocking_spid</c>, <c>event_time</c>, <c>wait_time_ms</c> and any
     /// <paramref name="partitionColumns"/>. Other columns come from the representative report. Ends in CTE
     /// <paramref name="name"/> with the longest <c>wait_time_ms</c> per wait, no trailing comma.
-    /// <para><paramref name="reportCount"/> adds <c>wait_reports</c>, the source rows each wait collapsed, for the health
-    /// band tiers measured in reports (#5644).</para>
+    /// <para><paramref name="reportCount"/> adds <c>wait_reports</c>, for the health band tiers measured in reports (#5644):
+    /// the samples (distinct event times) of each wait, or per blocker the source rows it collapsed.</para>
+    /// <para>CTE <c>{name}_marked</c> holds every source row that is no self-wait, and <c>{name}_ranked</c> those rows with
+    /// their wait: one wait is one (partition columns, <c>blocked_spid</c>, <c>wait_blocker</c>, <c>wait_no</c>).</para>
     /// </summary>
     public static string WaitsCteSql(
         SqlDialect dialect, string name, string source, IReadOnlyList<string>? partitionColumns = null,
-        bool reportCount = false)
+        bool reportCount = false, WaitGrouping grouping = WaitGrouping.PerSession)
     {
         var partition = string.Join(
-            ", ", (partitionColumns ?? Array.Empty<string>()).Concat(new[] { "blocked_spid", "blocking_spid" }));
-        var reportColumn = reportCount
-            ? $", COUNT(*) OVER (PARTITION BY {partition}, n.wait_no) AS wait_reports"
+            ", ", (partitionColumns ?? Array.Empty<string>()).Concat(new[] { "blocked_spid", "wait_blocker" }));
+        var waitBlocker = grouping == WaitGrouping.PerBlocker
+            ? "s.blocking_spid"
+            : "CASE WHEN COALESCE(s.blocked_spid, 0) = 0 THEN s.blocking_spid END";
+        /* The blockers of one wait tie on start and event time. The last key gives every window the same row order. */
+        var order = "wait_start_ms NULLS LAST, event_time NULLS LAST, blocking_spid NULLS LAST";
+        var countSamples = reportCount && grouping == WaitGrouping.PerSession;
+        var reportColumn = !reportCount
+            ? string.Empty
+            : $", COUNT({(countSamples ? "CASE WHEN n.sample_row = 1 THEN 1 END" : "*")}) OVER (PARTITION BY {partition}, n.wait_no) AS wait_reports";
+        /* PostgreSQL takes no COUNT(DISTINCT event_time) as a window, so the first row of each sample is marked. */
+        var rankedFrom = name + (countSamples ? "_sampled" : "_numbered");
+        var sampled = countSamples
+            ? $@"
+{name}_sampled AS (
+    SELECT c.*, ROW_NUMBER() OVER (PARTITION BY {partition}, c.wait_no, c.event_time ORDER BY c.blocking_spid) AS sample_row
+    FROM {name}_numbered AS c
+),"
             : string.Empty;
         var epochMs = EpochMsSql(dialect, "s.event_time");
         var epochMsM = EpochMsSql(dialect, "m.event_time");
@@ -376,7 +432,7 @@ public static class BlockingWaits
         var jitter = WaitStartJitterMs.ToString(System.Globalization.CultureInfo.InvariantCulture);
         return $@"
 {name}_marked AS (
-    SELECT s.*, {epochMs} - s.wait_time_ms AS wait_start_ms
+    SELECT s.*, {epochMs} - s.wait_time_ms AS wait_start_ms, {waitBlocker} AS wait_blocker
     FROM ({source}) AS s
     /* #6645: a parallel query's threads write reports with blocked_spid = blocking_spid (different ecid). That is
        the query waiting on itself, not blocking: it is no wait, no head blocker and no report. NotSelfWaitSql
@@ -387,24 +443,24 @@ public static class BlockingWaits
     SELECT m.*,
         CASE
             WHEN m.wait_start_ms IS NULL THEN 1
-            WHEN LAG(m.wait_start_ms) OVER (PARTITION BY {partition} ORDER BY m.wait_start_ms NULLS LAST, m.event_time NULLS LAST) IS NULL
-              OR m.wait_start_ms - LAG(m.wait_start_ms) OVER (PARTITION BY {partition} ORDER BY m.wait_start_ms NULLS LAST, m.event_time NULLS LAST) > {tolerance}
+            WHEN LAG(m.wait_start_ms) OVER (PARTITION BY {partition} ORDER BY {order}) IS NULL
+              OR m.wait_start_ms - LAG(m.wait_start_ms) OVER (PARTITION BY {partition} ORDER BY {order}) > {tolerance}
               /* #5743: a new wait cannot start before the previous one was last seen alive. The latest event
-                 time over ALL preceding rows of the pair; NULL (no preceding row) puts no constraint. */
-              OR m.wait_start_ms - MAX({epochMsM}) OVER (PARTITION BY {partition} ORDER BY m.wait_start_ms NULLS LAST, m.event_time NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) > {jitter}
+                 time over ALL preceding rows of the key; NULL (no preceding row) puts no constraint. */
+              OR m.wait_start_ms - MAX({epochMsM}) OVER (PARTITION BY {partition} ORDER BY {order} ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) > {jitter}
             THEN 1 ELSE 0
         END AS starts_wait
     FROM {name}_marked AS m
 ),
 {name}_numbered AS (
     SELECT g.*,
-        SUM(g.starts_wait) OVER (PARTITION BY {partition} ORDER BY g.wait_start_ms NULLS LAST, g.event_time NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS wait_no
+        SUM(g.starts_wait) OVER (PARTITION BY {partition} ORDER BY {order} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS wait_no
     FROM {name}_gapped AS g
-),
+),{sampled}
 {name}_ranked AS (
     SELECT n.*,
-        ROW_NUMBER() OVER (PARTITION BY {partition}, n.wait_no ORDER BY n.wait_time_ms DESC NULLS LAST, n.event_time DESC NULLS LAST) AS wait_rank{reportColumn}
-    FROM {name}_numbered AS n
+        ROW_NUMBER() OVER (PARTITION BY {partition}, n.wait_no ORDER BY n.wait_time_ms DESC NULLS LAST, n.event_time DESC NULLS LAST, n.blocking_spid DESC NULLS LAST) AS wait_rank{reportColumn}
+    FROM {rankedFrom} AS n
 ),
 {name} AS (
     SELECT r.*

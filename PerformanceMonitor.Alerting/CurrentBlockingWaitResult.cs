@@ -12,8 +12,8 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The CURRENT total blocked wait time for a server (#1839): the sum of <c>wait_time_ms</c> over the LATEST
-/// <c>dmv_blocking_snapshots</c> snapshot.
+/// The CURRENT total blocked wait time for a server (#1839): the sum of each blocked session's longest real wait in the
+/// LATEST <c>dmv_blocking_snapshots</c> snapshot.
 /// <para>A snapshot sum, not a window sum, which would count ended blocking and never clear a level-triggered alert.</para>
 /// <para><paramref name="SnapshotIsFresh"/> is FALSE past <see cref="MaxSnapshotAge"/> (#1812): frozen rows would otherwise re-fire
 /// forever. Unlike <see cref="AnomalousJobsResult"/>, a stale snapshot RESOLVES an active alert. The numbers stay so a host can log
@@ -24,7 +24,7 @@ namespace PerformanceMonitor.Alerting;
 /// freshness window.</para>
 /// </summary>
 /// <param name="SnapshotTime">The latest snapshot's collection time (naive UTC, as stored).</param>
-/// <param name="TotalWaitMs">Sum of <c>wait_time_ms</c> over that snapshot's rows.</param>
+/// <param name="TotalWaitMs">Sum of each blocked session's longest real wait in that snapshot.</param>
 /// <param name="BlockedSessionCount">Distinct blocked sessions in that snapshot (per database on Azure SQL Database), the alert text's "across N blocked sessions".</param>
 /// <param name="SnapshotIsFresh">False when the snapshot is older than <see cref="MaxSnapshotAge"/>.</param>
 /// <param name="CadenceMinutes">The effective <c>dmv_blocking_snapshot</c> cadence behind the freshness verdict, or null (#3653).</param>

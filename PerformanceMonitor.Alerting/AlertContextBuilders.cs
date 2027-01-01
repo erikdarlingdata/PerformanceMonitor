@@ -76,6 +76,8 @@ public static class AlertContextBuilders
                 item.Fields.Add(("Blocking Query", TruncateStatement(g.BlockingQuery)));
             if (g.BlockerState is not null)
                 item.Fields.Add((BlockingIncidentGrouper.BlockerStateLabel, g.BlockerState));
+            if (g.WaitType is not null)
+                item.Fields.Add((BlockingIncidentGrouper.WaitTypeLabel, g.WaitType));
             item.Fields.Add(("Wait Range", g.Incident.WaitRange ?? g.MaxWaitMs.ToString()));
             context.Details.Add(item);
         }
@@ -106,7 +108,7 @@ public static class AlertContextBuilders
         return context.Details.Count == 0 ? null : context;
     }
 
-    /// <summary>One mute-check event per blocked process the blocking alerts count (#12626), with the statements unjudged and whole.</summary>
+    /// <summary>One mute-check event per row of <see cref="BlockingWaitRows"/> (#12626), with the statements unjudged and whole.</summary>
     public static IReadOnlyList<AlertMuteEvent> BlockingMuteEvents(
         IReadOnlyList<BlockedProcessAlertRow>? events, IReadOnlyList<string> excludedDatabases) =>
         events == null
@@ -459,7 +461,7 @@ public static class AlertContextBuilders
 
     /// <summary>
     /// #5644: the blocking events an alert is made of, so its value and detail agree. One row per wait
-    /// (<see cref="BlockingWaits"/>), XE reports preferred over DMV snapshots in each session scope. XE presence is judged before the
+    /// and blocker (<see cref="BlockingWaits"/>): <see cref="BlockingWaitCount"/> counts the waits. XE reports preferred over DMV snapshots in each session scope. XE presence is judged before the
     /// excluded-database filter, so XE reports only in excluded databases give an empty set, not a DMV fallback.
     /// </summary>
     public static IReadOnlyList<BlockedProcessAlertRow> BlockingWaitRows(
@@ -478,11 +480,12 @@ public static class AlertContextBuilders
 
         var waits = BlockingWaits.Collapse(
             FilterBlocking(events, excludedDatabases),
-            r => (r.Source ?? "") + '\u001f' + r.SessionScope,
+            WaitPartition,
             r => r.BlockedSpid,
             r => r.BlockingSpid,
             r => r.EventTime,
-            r => r.WaitTimeMs);
+            r => r.WaitTimeMs,
+            BlockingWaits.WaitGrouping.PerBlocker);
 
         /* XE-or-DMV is decided on the UNFILTERED rows, as Lite's overview and the fleet tile do: if blocked-process
            reports exist at all, they are the source, and when every one sits in an excluded database the answer
@@ -492,6 +495,13 @@ public static class AlertContextBuilders
             .Where(r => r.Source == BlockedProcessAlertRow.XeReportSource || !scopesWithXeReports.Contains(r.SessionScope))
             .ToList();
     }
+
+    /// <summary>#14445: the alert's value for the rows of <see cref="BlockingWaitRows"/>. A session counts once per wait, whatever its number
+    /// of blockers. The incident counts use the same <see cref="BlockingIncidentGrouper.CountWaits"/>.</summary>
+    public static int BlockingWaitCount(IReadOnlyList<BlockedProcessAlertRow> waitRows) =>
+        BlockingIncidentGrouper.CountWaits(waitRows.Select(ToBlockedEvent).ToList());
+
+    private static string WaitPartition(BlockedProcessAlertRow row) => (row.Source ?? "") + '\u001f' + row.SessionScope;
 
     /* Excluded databases drop their rows; rows with no database always pass. Shared by the render path and
        #2216's observation path so the two can never disagree about which rows exist. */
@@ -529,19 +539,20 @@ public static class AlertContextBuilders
         string serverName, IReadOnlyList<BlockedProcessAlertRow> filtered) =>
         BlockingIncidentGrouper.Group(
             serverName,
-            filtered.Select(e => new BlockingIncidentGrouper.BlockedEvent(
-                e.DatabaseName, e.ContentiousObject, e.BlockedSqlText, e.BlockingSqlText, e.WaitTimeMs, e.LockMode,
-                /* #3330: the row's own report travels with it, so the group can attach the one belonging to
-                   its own fingerprint. HasReportXml is false for every DMV-snapshot row, which has no
-                   report — null here, and an incident grouped only from those gets no attachment. */
-                e.HasReportXml
-                    ? new AlertIncidentAttachment(
-                        e.BlockedProcessReportXml, AlertIncidentAttachment.BlockedProcessReportFileName)
-                    : null,
-                e.BlockerForCard())),
+            filtered.Select(ToBlockedEvent),
             /* #5320: the card's statement cut judges the whole statement first. Identity reads the raw text,
                so a withheld statement does not change which incident a sample belongs to. */
             statement => TruncateStatement(statement));
+
+    private static BlockingIncidentGrouper.BlockedEvent ToBlockedEvent(BlockedProcessAlertRow e) => new(
+        e.DatabaseName, e.ContentiousObject, e.BlockedSqlText, e.BlockingSqlText, e.WaitTimeMs, e.LockMode,
+        /* #3330: the row's own report travels with it, so the group can attach the one belonging to
+           its own fingerprint. A DMV-snapshot row has no report. */
+        e.HasReportXml
+            ? new AlertIncidentAttachment(e.BlockedProcessReportXml, AlertIncidentAttachment.BlockedProcessReportFileName)
+            : null,
+        e.BlockerForCard(),
+        new BlockingIncidentGrouper.WaitKey(WaitPartition(e), e.BlockedSpid, e.BlockingSpid, e.EventTime));
 
     /* The graph parse, shared by the render path and #2216's observation path. The fingerprint's object
        set, the #2109 Database fact and #3442's per-party facts all come off the same pass, so parsing once

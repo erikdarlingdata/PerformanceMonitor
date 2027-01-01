@@ -30,7 +30,7 @@ public interface IAlertReadAdapter
         string serverKey, int hoursBack, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Current total blocked wait (#1839): the sum of <c>wait_time_ms</c> and distinct blocked SPIDs in the latest
+    /// Current total blocked wait (#1839): the sum of each blocked session's longest real wait, and the distinct blocked SPIDs, in the latest
     /// <c>dmv_blocking_snapshots</c> snapshot, or null with none. A snapshot, not a rolling window.
     /// <para>Set <see cref="CurrentBlockingWaitResult.SnapshotIsFresh"/> false past
     /// <see cref="CurrentBlockingWaitResult.MaxSnapshotAge"/>, so an outage cannot hold the alert active (#1812).</para>

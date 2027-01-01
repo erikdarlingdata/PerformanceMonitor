@@ -103,7 +103,7 @@ WITH " + BlockingWaits.WaitsCteSql(
            blocked_sql_text AS blocked_sql,
            blocking_sql_text AS blocking_sql,
            contentious_object
-    FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time >= $2 AND event_time <= $3 AND " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate + "{SCOPE}") + @" AS ev", new[] { "session_scope" }, reportCount: true) + "," + BlockingWaits.WaitsCteSql(
+    FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time >= $2 AND event_time <= $3 AND " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate + "{SCOPE}") + @" AS ev", new[] { "session_scope" }, reportCount: true, grouping: BlockingWaits.WaitGrouping.PerBlocker) + "," + BlockingWaits.WaitsCteSql(
             BlockingWaits.SqlDialect.DuckDb, "dmv_waits",
             @"SELECT /*SCOPE:*/ AS session_scope, collection_time, database_name, blocked_spid, blocking_spid, event_time,
            wait_time_ms, lock_mode,
@@ -111,7 +111,7 @@ WITH " + BlockingWaits.WaitsCteSql(
            blocking_sql_text AS blocking_sql,
            contentious_object
     FROM v_dmv_blocking_snapshots
-    WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3 AND " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate + "{SCOPE}", new[] { "session_scope" }, reportCount: true) + @"
+    WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3 AND " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate + "{SCOPE}", new[] { "session_scope" }, reportCount: true, grouping: BlockingWaits.WaitGrouping.PerBlocker) + @"
 SELECT collection_time, database_name, blocked_spid, blocking_spid,
        wait_time_ms, lock_mode, blocked_sql, blocking_sql, contentious_object, wait_reports
 FROM

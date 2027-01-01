@@ -147,7 +147,7 @@ public static class BlockedProcessReportMerge
     /// carry that XML, which is what the card attaches.
     /// </summary>
     public static string AlertWaitsSql(PerformanceMonitor.Common.BlockingWaits.SqlDialect dialect, string source) => @"
-WITH " + PerformanceMonitor.Common.BlockingWaits.WaitsCteSql(dialect, "w", source, ["session_scope"]) + @"
+WITH " + PerformanceMonitor.Common.BlockingWaits.WaitsCteSql(dialect, "w", source, ["session_scope"], grouping: PerformanceMonitor.Common.BlockingWaits.WaitGrouping.PerBlocker) + @"
 SELECT
     event_time,
     database_name,
