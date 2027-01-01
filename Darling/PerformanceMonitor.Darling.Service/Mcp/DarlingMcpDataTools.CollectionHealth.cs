@@ -12,7 +12,6 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -725,7 +724,7 @@ ORDER BY server_name";
             /* #6180, #12204, #12214: full_detail serves ~30 fields for every collector (52 KB measured), past the shared response target.
                Past the budget whole rows are left off by need: the appended rows first, then the healthy rows, the explained zeros, the
                HEALTHY rows that need a look, the rows with a band other than HEALTHY, and last the rows with an error or a denial. The
-               logged rows come first in collectorRows and rank by their own state, the rows appended after them rank last, and the reply
+               logged rows come first and rank by their own state, the rows appended after them rank last, and the reply
                says how many rows it kept and names every row it leaves off.
                The reply is built per count so the caveats attached below count against the budget too. */
             var cutEntries = result
@@ -737,7 +736,7 @@ ORDER BY server_name";
             /* #14511: by default the collectors this server does not run are grouped by reason. */
             cutEntries.AddRange(full_detail
                 ? notCollected.Select(row => (row, (IReadOnlyList<string>)[McpResponseBudget.CollectorNameOf(row, McpHelpers.JsonOptions)], McpResponseBudget.CutAppended))
-                : CollectorEngineCapability.GroupNotCollected(notCollected.Select(NotCollectedFactsOf))
+                : CollectorEngineCapability.GroupNotCollected(notCollected.Select(McpHelpers.NotCollectedFactsOf))
                     .Select(g => ((object)new { reason = g.Reason, collectors = g.Collectors }, g.Collectors, McpResponseBudget.CutAppended)));
             var collectorsTotal = shownRows.Count + noRunRows.Count + notCollected.Count;
             /* #6254: the Query Store collector's newest read source, when it has one. Empty with the replica setting off, and then the
@@ -745,7 +744,7 @@ ORDER BY server_name";
             var readSources = await DarlingDataReader.ReadCollectionHealthReadSourcesAsync(postgres, resolved.ServerId, windowStartUtc, cancellationToken);
             /* #7590: the server-level answer. Null (and so absent from the reply) while the last connect succeeded. */
             var serverConnection = await ReadServerConnectionAsync(postgres, resolved.ServerId, nowUtc, logger, cancellationToken);
-            Func<IReadOnlyList<(object Row, IReadOnlyList<string> Names, int Rank)>, IReadOnlyList<(object Row, IReadOnlyList<string> Names, int Rank)>, string> healthReply = (keptEntries, leftOffEntries) => WithUnread(DarlingDataReader.WithPlanFetchPending(McpHelpers.WithCollectorReadSource(DarlingCollectionCaveatReader.AttachToJson(JsonSerializer.Serialize(CollectionCaveatLedger.Shared.Attach(McpResponseBudget.WithNamesAfter(WithoutNullKeys(new
+            Func<IReadOnlyList<(object Row, IReadOnlyList<string> Names, int Rank)>, IReadOnlyList<(object Row, IReadOnlyList<string> Names, int Rank)>, string> healthReply = (keptEntries, leftOffEntries) => WithUnread(DarlingDataReader.WithPlanFetchPending(McpHelpers.WithCollectorReadSource(DarlingCollectionCaveatReader.AttachToJson(JsonSerializer.Serialize(CollectionCaveatLedger.Shared.Attach(McpResponseBudget.WithNamesAfter(McpHelpers.WithoutNullKeys(new
             {
                 server = resolved.DisplayName,
                 /* #7590: set only while the service cannot connect to this server. The collector rows below are the last runs from before the
@@ -877,7 +876,7 @@ ORDER BY server_name";
     }
 
     /// <summary>#12805: the <c>alert_read_health</c> block, shared by <c>get_collection_health</c> and the <c>fetch_alert_read_health</c> command.</summary>
-    internal static object AlertReadHealthBlock(AlertReadFailureCounter.Reading alertReads, string note = AlertReadFailureCounter.WindowNote) =>
+    internal static object AlertReadHealthBlock(AlertReadFailureCounter.Reading alertReads, string windowNote = AlertReadFailureCounter.WindowNote) =>
         new
         {
             /* Both scopes, because the two answer different questions and neither substitutes. The
@@ -959,7 +958,7 @@ ORDER BY server_name";
             retried_reads = alertReads.ServerRetriedReads,
             instance_retried_reads = alertReads.InstanceRetriedReads,
             finding = AlertReadFailureCounter.FormatFinding(alertReads),
-            note
+            note = windowNote
         };
 
     /// <summary>
@@ -1073,24 +1072,6 @@ ORDER BY server_name";
     internal static int CollectionHealthCutRank(CollectorHealth r) =>
         McpResponseBudget.CollectionHealthCutRank(
             IsCollectionHealthCompactEligible(r), IsCollectionHealthExplainedZero(r), r.HealthStatus, r.ErrorCount, r.PermissionDeniedCount);
-
-    /// <summary><paramref name="payload"/> without the named keys that are null, so a key only one answer form has is absent from the other.</summary>
-    private static JsonObject WithoutNullKeys(object payload, params string[] keys)
-    {
-        var node = JsonSerializer.SerializeToNode(payload, McpHelpers.JsonOptions)!.AsObject();
-        foreach (var key in keys.Where(k => node[k] is null))
-        {
-            node.Remove(key);
-        }
-
-        return node;
-    }
-
-    private static (string Collector, string Message) NotCollectedFactsOf(object row)
-    {
-        var element = JsonSerializer.SerializeToElement(row, McpHelpers.JsonOptions);
-        return (element.GetProperty("collector").GetString()!, element.GetProperty("message").GetString() ?? string.Empty);
-    }
 
     /// <summary>#4198: the default shape of a row that fails <see cref="IsCollectionHealthCompactEligible"/>, cut to what says a collector is wrong
     /// and since when, because previewing the free-text fields alone could not clear the response budget. <c>partial_detail: true</c> marks it.

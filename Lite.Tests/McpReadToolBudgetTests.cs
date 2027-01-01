@@ -437,8 +437,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
     /// <summary>
     /// #12204: a reply over the budget keeps the rows that need a look and names the rows it leaves off. Every collector but one holds failing
     /// runs with a long error text, so the reply is over 32,768 B and is cut. The collector that sorts first is healthy and the one that sorts
-    /// last is failing. The reply stays inside the budget, says it was cut, counts and names every row once, and leaves a healthy row off before
-    /// any row that needs a look.
+    /// last is failing. The reply stays inside the budget, says it was cut, and counts and names every row once.
     /// </summary>
     [Fact]
     public async Task CollectionHealthOverTheBudget_KeepsTheRowsThatNeedALook_AndNamesTheRowsLeftOff()
@@ -459,21 +458,17 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
         TestContext.Current.TestOutputHelper?.WriteLine($"kept {kept.Length}, left off {omitted.Length}, total {root.GetProperty("collectors_total").GetInt32()}.");
 
         Assert.NotEmpty(omitted);
-        Assert.Equal(kept.Length, root.GetProperty("collectors_returned").GetInt32());
+        Assert.Equal(kept.Length + healthy.Count, root.GetProperty("collectors_returned").GetInt32());
         Assert.Equal(root.GetProperty("collectors_total").GetInt32(), root.GetProperty("collectors_returned").GetInt32() + omitted.Length);
-        Assert.Equal(failing.Count + needsLook.Count + healthy.Count, kept.Length + omitted.Length);
+        Assert.Equal(failing.Count + needsLook.Count, kept.Length + omitted.Length);
         Assert.Empty(kept.Intersect(omitted, StringComparer.Ordinal));
         Assert.Equal(omitted.Length, omitted.Distinct(StringComparer.Ordinal).Count());
         Assert.Equal(JsonValueKind.String, root.GetProperty("size_note").ValueKind);
 
-        /* The healthy row that sorts first goes before every row that needs a look. A row with a failing run is left off only once every row
-           that does not fail is gone, and a row that needs a look only once every healthy row is gone. */
-        Assert.Contains(healthy.Single(), omitted);
-        Assert.DoesNotContain(kept, n => healthy.Contains(n));
+        /* The healthy collector is a name and is never cut. A row with a failing run is left off only once every row that does not fail is gone. */
+        Assert.Equal(healthy, Names(root, "healthy_collectors"));
         Assert.True(!omitted.Any(failing.Contains) || kept.All(failing.Contains),
             "a row with a failing run is left off while a row that does not fail is kept.");
-        Assert.True(!omitted.Any(needsLook.Contains) || !kept.Any(healthy.Contains),
-            "a row that needs a look is left off while a healthy row is kept.");
     }
 
     /// <summary>
@@ -555,7 +550,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
 
     /// <summary>
     /// #12204: a reply that fits carries no <c>collectors_omitted</c>, says it was not cut, and lists its rows in collector-name order, the
-    /// order the store reads them in, with the healthy row that sorts first in its place at the head.
+    /// order the store reads them in.
     /// </summary>
     [Fact]
     public async Task CollectionHealthThatFits_HasNoOmittedNames_AndKeepsNameOrder()
@@ -586,10 +581,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
         Assert.Equal(failing.Count + needsLook.Count + healthy.Count, root.GetProperty("collectors_total").GetInt32());
 
         var rows = root.GetProperty("collectors").EnumerateArray().ToArray();
-        Assert.Equal(storeOrder.ToArray(), rows.Select(r => r.GetProperty("collector").GetString()!).ToArray());
-        Assert.Equal(healthy.Single(), rows[0].GetProperty("collector").GetString());
-        Assert.True(rows.Single(r => healthy.Contains(r.GetProperty("collector").GetString()!)).TryGetProperty("compact", out _),
-            "the seeded healthy collector compacts, so it is a row of the healthy group.");
+        Assert.Equal(storeOrder.Except(healthy).ToArray(), rows.Select(r => r.GetProperty("collector").GetString()!).ToArray());
+        Assert.Equal(healthy, Names(root, "healthy_collectors"));
     }
 
     /// <summary>#12214: how many collectors fail with a long error text in the cut-order fixtures: few enough that those rows fit the budget on their own, with room left for some of the rows after them.</summary>
@@ -613,6 +606,9 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
         /// <summary>Succeeded days ago and has not run since: a band other than HEALTHY with no error and no denial.</summary>
         Stopped,
     }
+
+    private static string[] Names(JsonElement root, string key) =>
+        root.GetProperty(key).EnumerateArray().Select(n => n.GetString()!).ToArray();
 
     private static string[] SqlServerCollectorNames() =>
         CollectorCatalog.All
@@ -695,19 +691,15 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
         Assert.True(root.GetProperty("truncated").GetBoolean(), "the seeded store is over the budget, so the reply must say it was cut.");
         var kept = root.GetProperty("collectors").EnumerateArray().Select(r => r.GetProperty("collector").GetString()!).ToArray();
         var omitted = root.GetProperty("collectors_omitted").EnumerateArray().Select(n => n.GetString()!).ToArray();
-        Assert.Equal(roles.Count(), kept.Length + omitted.Length);
+        Assert.Equal(roles.Count(r => r.Role is not (CutRole.Healthy or CutRole.ExplainedZero)), kept.Length + omitted.Length);
         return (kept, omitted);
     }
 
     /// <summary>
-    /// #12214: over the budget, a zero the finding explains (#9086) is left off before a did-not-look row, whatever their names. The explained
-    /// zeros are the catalog's collectors whose zero is their normal answer, and the first of them sorts before most of the did-not-look rows,
-    /// which take the latest names, so a cut by name alone would keep it and leave a later did-not-look row off. The first row is healthy and the
-    /// next rows fail with a long error text and fit the budget on their own. The cut reaches the did-not-look rows, and by then every explained
-    /// zero is gone.
+    /// #12214, #14511: over the budget, explained zeros (#9086) are names and are never cut, and the did-not-look rows go before the rows with an error.
     /// </summary>
     [Fact]
-    public async Task CollectionHealthOverTheBudget_LeavesOffExplainedZerosBeforeDidNotLookRows_WhateverTheirNames()
+    public async Task CollectionHealthOverTheBudget_NeverLeavesOffAnExplainedZero_AndCutsDidNotLookRowsBeforeFailures()
     {
         var ordered = SqlServerCollectorNames();
         var healthy = ordered[0];
@@ -726,10 +718,10 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
                 .Concat(failing.Select(n => (n, CutRole.Failing)))
                 .Concat(didNotLook.Select(n => (n, CutRole.DidNotLook))));
 
-        Assert.Contains(healthy, omitted);
+        Assert.DoesNotContain(healthy, omitted);
         Assert.All(failing, name => Assert.Contains(name, kept));
         Assert.Contains(omitted, n => didNotLook.Contains(n));
-        Assert.All(explainedZero, name => Assert.Contains(name, omitted));
+        Assert.All(explainedZero, name => Assert.DoesNotContain(name, omitted));
     }
 
     /// <summary>
