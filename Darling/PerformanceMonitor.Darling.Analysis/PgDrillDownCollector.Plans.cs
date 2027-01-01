@@ -226,13 +226,22 @@ LIMIT 1";
             if (pathKeys.Contains("MISSING_INDEX") && details.MissingIndexes.Count > 0)
             {
                 finding.DrillDown!["missing_indexes"] = details.MissingIndexes
-                    .OrderByDescending(i => i.Impact)
+                    .Select(i => (i.Index, Query: CostliestQuery(i, context.MissingIndexQueryCosts)))
+                    .OrderByDescending(i => i.Query.Cost?.CpuMs ?? -1)
+                    .ThenByDescending(i => i.Index.Impact)
                     .Take(5)
                     .Select(i => new
                     {
-                        table = $"{i.Schema}.{i.Table}",
-                        impact = Math.Round(i.Impact, 1),
-                        create_statement = i.CreateStatement
+                        database = i.Index.Database,
+                        table = $"{i.Index.Schema}.{i.Index.Table}",
+                        impact = Math.Round(i.Index.Impact, 1),
+                        create_statement = i.Index.CreateStatement,
+                        query_hash = i.Query.Statement.QueryHash,
+                        query_text = StatementPreview(i.Query.Statement.StatementText),
+                        runs = i.Query.Cost?.Runs,
+                        avg_cpu_ms = Rounded(i.Query.Cost?.AvgCpuMs),
+                        avg_reads = Rounded(i.Query.Cost?.AvgReads),
+                        cpu_share_percent = Rounded(i.Query.Cost?.CpuShare * 100)
                     })
                     .ToList();
             }
@@ -257,6 +266,19 @@ LIMIT 1";
             // An abandonment is NOT swallowed here (#2443).
         }
     }
+
+    /// <summary>
+    /// The statement of a suggestion whose query used the most CPU, with that cost. Without any cost it is the statement with the
+    /// highest impact.
+    /// </summary>
+    private static (PlanAdvisoryAggregator.RequestingStatement Statement, MissingIndexQueryCost? Cost) CostliestQuery(
+        PlanAdvisoryAggregator.MissingIndexRequest request, IReadOnlyDictionary<string, MissingIndexQueryCost>? costs) =>
+        request.Statements
+            .Select(s => (Statement: s, Cost: s.QueryHash is { } hash ? costs?.GetValueOrDefault(hash) : null))
+            .OrderByDescending(s => s.Cost?.CpuMs ?? -1)
+            .First();
+
+    private static double? Rounded(double? value) => value is { } v ? Math.Round(v, 1) : null;
 
     /// <summary>
     /// The plan-advisory drill-down's own read of the top plans, each statement withheld as the filter rules (#4348).

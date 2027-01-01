@@ -2541,11 +2541,13 @@ ORDER BY r.delta_worker_time DESC";
             if (planXmls.Count == 0)
                 return;
 
-            var summary = PlanAdvisoryAggregator.SummarizeCancellable(planXmls, _analyzerConfig, context.CancellationToken);
+            var details = PlanAdvisoryAggregator.ExtractCancellable(planXmls, _analyzerConfig, context.CancellationToken);
+            var summary = PlanAdvisoryAggregator.Summarize(details);
+            Fact? missingIndex = null;
 
             if (summary.MissingIndexCount > 0)
             {
-                facts.Add(new Fact
+                missingIndex = new Fact
                 {
                     Source = "queries",
                     Key = "MISSING_INDEX",
@@ -2556,7 +2558,8 @@ ORDER BY r.delta_worker_time DESC";
                         ["index_count"] = summary.MissingIndexCount,
                         ["max_impact"] = summary.MaxImpact
                     }
-                });
+                };
+                facts.Add(missingIndex);
             }
 
             if (summary.WarningCount > 0)
@@ -2574,6 +2577,9 @@ ORDER BY r.delta_worker_time DESC";
                     }
                 });
             }
+
+            if (missingIndex is not null)
+                await AddMissingIndexQueryCostAsync(context, missingIndex, details);
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
@@ -2583,4 +2589,122 @@ ORDER BY r.delta_worker_time DESC";
         }
     }
 
+    private const int MissingIndexQueryCostTimeoutSeconds = 1;
+
+    /// <summary>The server-side limit of every statement of the cost read's transaction, its rollup checks included.</summary>
+    private const string MissingIndexQueryCostTimeoutSql = "SELECT set_config('statement_timeout', '1000', true)";
+
+    /// <summary>
+    /// #14567: what each query of a hash list cost in the window per database, the most CPU first, beside the CPU of all queries.
+    /// Every other query falls into one NULL group, so the window is grouped on few keys. A group whose CPU is all NULL is no cost.
+    /// The hashes are the last parameter: $4 on raw, $6 with the whole hours <c>[$4, $5)</c> read from the host hourly rollup.
+    /// </summary>
+    internal static string MissingIndexQueryCostSql(bool hostHourly)
+    {
+        var wanted = $"u.query_hash = ANY({(hostHourly ? "$6" : "$4")}::text[])";
+        return $@"
+WITH cost AS
+(
+    SELECT
+        CASE WHEN {wanted} THEN u.database_name END AS database_name,
+        CASE WHEN {wanted} THEN u.query_hash END AS query_hash,
+        SUM(u.executions) AS executions,
+        SUM(u.cpu_time_us) AS cpu_time_us,
+        SUM(u.elapsed_time_us) AS elapsed_time_us,
+        SUM(u.logical_reads) AS logical_reads
+    FROM
+    (
+{BadActorUnits(hostHourly)}
+    ) AS u
+    GROUP BY 1, 2
+)
+SELECT
+    c.query_hash,
+    c.executions::BIGINT AS runs,
+    c.cpu_time_us::DOUBLE PRECISION / 1000.0 AS cpu_ms,
+    c.elapsed_time_us::DOUBLE PRECISION / 1000.0 AS elapsed_ms,
+    c.logical_reads::DOUBLE PRECISION AS logical_reads,
+    (SELECT SUM(a.cpu_time_us) FROM cost AS a)::DOUBLE PRECISION / 1000.0 AS all_cpu_ms
+FROM cost AS c
+WHERE c.query_hash IS NOT NULL
+AND   c.cpu_time_us IS NOT NULL
+ORDER BY c.cpu_time_us DESC, c.database_name";
+    }
+
+    /// <summary>
+    /// #14567: reads what the queries that want the suggested indexes cost, for the drill-down
+    /// (<see cref="AnalysisContext.MissingIndexQueryCosts"/>) and, for the costliest one, onto the fact. A failed read leaves the
+    /// fact as it is and does not mark the family unread.
+    /// </summary>
+    private async Task AddMissingIndexQueryCostAsync(AnalysisContext context, Fact missingIndex, PlanAdvisoryAggregator.Details details)
+    {
+        var hashes = details.MissingIndexes.SelectMany(i => i.Statements).Select(s => s.QueryHash).OfType<string>().Distinct().ToArray();
+        if (hashes.Length == 0)
+            return;
+
+        try
+        {
+            var costs = await ReadMissingIndexQueryCostsAsync(context, hashes);
+            context.MissingIndexQueryCosts = costs;
+
+            if (costs.Values.MaxBy(c => c.CpuMs) is not { CpuMs: > 0 } costliest)
+                return;
+
+            missingIndex.Metadata["query_cpu_ms"] = costliest.CpuMs;
+            missingIndex.Metadata["query_cpu_share"] = costliest.CpuShare;
+            if (costliest.Runs is { } runs)
+                missingIndex.Metadata["query_runs"] = runs;
+            if (costliest.AvgCpuMs is { } avgCpuMs)
+                missingIndex.Metadata["query_avg_cpu_ms"] = avgCpuMs;
+            if (costliest.AvgReads is { } avgReads)
+                missingIndex.Metadata["query_avg_reads"] = avgReads;
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        {
+            ReportCollectionFailure(ex, context, record: false);
+        }
+    }
+
+    private async Task<Dictionary<string, MissingIndexQueryCost>> ReadMissingIndexQueryCostsAsync(AnalysisContext context, string[] hashes)
+    {
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, context.CancellationToken);
+        foreach (var sql in new[] { MissingIndexQueryCostTimeoutSql, FactReadParallelSettingsSql })
+        {
+            await using var settings = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = MissingIndexQueryCostTimeoutSeconds };
+            await settings.ExecuteNonQueryAsync(context.CancellationToken);
+        }
+
+        var mid = await UsableHostHourlyMidAsync(
+            connection, transaction, context, CollectionFailure.FamilyOf(nameof(CollectPlanAdvisoryFactsAsync)), "missing_index_query_cost");
+
+        await using var command = new NpgsqlCommand(MissingIndexQueryCostSql(mid is not null), connection, transaction) { CommandTimeout = MissingIndexQueryCostTimeoutSeconds };
+        command.Parameters.AddWithValue(context.ServerId);
+        command.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
+        command.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+        if (mid is { } span)
+            AddMidParameters(command, span);
+        command.Parameters.AddWithValue(hashes);
+
+        var costs = new Dictionary<string, MissingIndexQueryCost>(StringComparer.Ordinal);
+        await using (var reader = await command.ExecuteReaderAsync(context.CancellationToken))
+        {
+            while (await reader.ReadAsync(context.CancellationToken))
+            {
+                var cpuMs = reader.GetDouble(2);
+                var allCpuMs = reader.GetDouble(5);
+
+                // The rows come most CPU first, so the first row of a hash is its costliest database.
+                costs.TryAdd(reader.GetString(0), new MissingIndexQueryCost(
+                    reader.IsDBNull(1) ? null : reader.GetInt64(1),
+                    cpuMs,
+                    reader.IsDBNull(3) ? null : reader.GetDouble(3),
+                    reader.IsDBNull(4) ? null : reader.GetDouble(4),
+                    allCpuMs > 0 ? cpuMs / allCpuMs : 0));
+            }
+        }
+
+        await transaction.CommitAsync(context.CancellationToken);
+        return costs;
+    }
 }

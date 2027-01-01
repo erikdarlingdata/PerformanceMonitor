@@ -2953,6 +2953,17 @@ public static class FactAdvice
            REPLACES the static Investigation, so a caveat on the static block alone would vanish the moment the
            fact carried metadata, which it always does. */
         var inv = new StringBuilder(MissingIndexCaveat);
+        var cost = MissingIndexQueryCostText(facts, count.Value);
+        if (cost is not null)
+        {
+            var avgCpu = FactMeta(facts, "MISSING_INDEX", "query_avg_cpu_ms");
+            var avgReads = FactMeta(facts, "MISSING_INDEX", "query_avg_reads");
+            inv.Append($" Measured in this window: {cost}");
+            if (avgCpu is not null)
+                inv.Append($", on average {avgCpu.Value:N1} ms of CPU{(avgReads is null ? string.Empty : $" and {avgReads.Value:N0} logical reads")} per run");
+            inv.Append('.');
+        }
+
         inv.Append($" {Plural(count.Value, "missing-index suggestion")} from the plans of this window's top queries");
         if (impact is > 0)
             inv.Append($", the strongest with an estimated {impact.Value:0.#}% improvement");
@@ -2963,14 +2974,36 @@ public static class FactAdvice
             "ignores write cost and overlap with existing indexes. Review them together (several suggestions often " +
             "collapse into one sensible index), and weigh the estimated improvement against the added write and " +
             "maintenance cost before creating any. The attached detail has the suggested key and included columns.";
+        if (cost is not null)
+        {
+            rem = $"Test the index on {MissingIndexQueryName(count.Value)} first, and compare its CPU and logical reads per run " +
+                "with and without the index. The attached detail names the query. " + rem;
+        }
 
         return fallback with
         {
-            Headline = $"{Plural(count.Value, "missing-index suggestion")} from the top queries{(impact is > 0 ? $": strongest ~{impact.Value:0.#}% estimated improvement" : string.Empty)}",
+            Headline = cost is not null
+                ? $"{Plural(count.Value, "missing-index suggestion")}: {cost}"
+                : $"{Plural(count.Value, "missing-index suggestion")} from the top queries{(impact is > 0 ? $": strongest ~{impact.Value:0.#}% estimated improvement" : string.Empty)}",
             Investigation = inv.ToString(),
             Remediation = rem
         };
     }
+
+    /// <summary>The measured CPU share and runs of the costliest query that wants a suggested index, null when it was not read.</summary>
+    private static string? MissingIndexQueryCostText(IReadOnlyDictionary<string, Fact> facts, double indexCount)
+    {
+        if (FactMeta(facts, "MISSING_INDEX", "query_cpu_ms") is null ||
+            FactMeta(facts, "MISSING_INDEX", "query_cpu_share") is not { } share)
+            return null;
+
+        var percent = share < 0.0005 ? "under 0.1%" : $"{share * 100:0.#}%";
+        var runs = FactMeta(facts, "MISSING_INDEX", "query_runs");
+        return $"{MissingIndexQueryName(indexCount)} used {percent} of the CPU of all queries{(runs is > 0 ? $" ({Plural(runs.Value, "run")})" : string.Empty)}";
+    }
+
+    private static string MissingIndexQueryName(double indexCount) =>
+        indexCount > 1 ? "the costliest query that wants one" : "the query that wants it";
 
     /// <summary>PLAN_WARNING composed: states the warning count and how many are critical.</summary>
     private static AdviceBlock ComposePlanWarning(IReadOnlyDictionary<string, Fact> facts)

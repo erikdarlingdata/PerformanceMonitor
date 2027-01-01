@@ -489,13 +489,16 @@ LIMIT 1";
             if (pathKeys.Contains("MISSING_INDEX") && details.MissingIndexes.Count > 0)
             {
                 finding.DrillDown!["missing_indexes"] = details.MissingIndexes
-                    .OrderByDescending(i => i.Impact)
+                    .OrderByDescending(i => i.Index.Impact)
                     .Take(5)
                     .Select(i => new
                     {
-                        table = $"{i.Schema}.{i.Table}",
-                        impact = Math.Round(i.Impact, 1),
-                        create_statement = i.CreateStatement
+                        database = i.Index.Database,
+                        table = $"{i.Index.Schema}.{i.Index.Table}",
+                        impact = Math.Round(i.Index.Impact, 1),
+                        create_statement = i.Index.CreateStatement,
+                        query_hash = i.Statements[0].QueryHash,
+                        query_text = McpHelpers.StatementPreview(i.Statements[0].StatementText, StatementPreviewLength)
                     })
                     .ToList();
             }
