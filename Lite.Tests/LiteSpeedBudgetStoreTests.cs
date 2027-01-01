@@ -184,11 +184,10 @@ public sealed class LiteSpeedBudgetStoreTests : IClassFixture<LiteSpeedBudgetSto
 
         /* A Lite archives every hour (one pass per hour of the archived span) and its compaction folds each pass's files into the
            stamp period's file: one per month for most tables, one per day for query_stats, query_store_stats and query_snapshots. The
-           oldest day is read back through every file of its table, and a table has a file for each period the passes' stamps fall in. */
+           oldest day is read back through every file of its table, and a table has a file for each period in which a pass had rows of it. */
         Assert.Equal(24 / LiteSpeedBudgetStore.ArchiveStepHours, seeded.ArchivePasses);
-        var stampMonths = seeded.ArchiveStampDays.Select(d => d[..6]).Distinct().Count();
-        var filesPerTable = ArchiveService.ArchivableTables.ToDictionary(t => t.Table, t => seeded.ArchiveFilesByTable.GetValueOrDefault(t.Table));
-        Assert.Empty(filesPerTable.Where(p => p.Value < (ParquetCompaction.IsDailyTable(p.Key) ? seeded.ArchiveStampDays.Count : stampMonths)).Select(p => p.Key));
+        Assert.Empty(ArchiveService.ArchivableTables.Select(t => t.Table).Where(t =>
+            seeded.ArchivePeriodsByTable[t].Count == 0 || seeded.ArchiveFilesByTable.GetValueOrDefault(t) < seeded.ArchivePeriodsByTable[t].Count));
 
         var problems = Read(connection =>
         {
