@@ -975,7 +975,7 @@ public partial class ServerTab : UserControl
         }
 
         var plot = PerformanceMonitor.Ui.EventSeries.Add(BlockingTrendChart.Plot, data.Select(d => (d.Time, (double)d.Count)), rangeStart, rangeEnd, unwatched, ChartPalette.SeriesColor("Blocking"), dots: false);
-        /* #7219: the read counts blocked-process reports, or DMV snapshot rows when the window holds no reports, so the legend, hover
+        /* #7219: the read counts blocked-process reports, or the blocked sessions of each DMV snapshot when the window holds no reports, so the legend, hover
            and axis name the arm that answered. The axis title stays short (the legend has the width): three star-height charts stack here. */
         var sources = data.Select(d => d.Source).ToList();
         plot.LegendText = PerformanceMonitor.Ui.BlockingTrendLabels.LegendFor(sources);

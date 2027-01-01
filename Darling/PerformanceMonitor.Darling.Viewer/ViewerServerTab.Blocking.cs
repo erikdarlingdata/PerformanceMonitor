@@ -950,7 +950,7 @@ public partial class ViewerServerTab
         }
 
         var plot = PerformanceMonitor.Ui.EventSeries.Add(BlockingTrendChart.Plot, data.Select(d => (d.Time, (double)d.Count)), rangeStart, rangeEnd, unwatched, ChartPalette.SeriesColor("Blocking"), dots: false);
-        /* #7219: the read counts blocked-process reports, or DMV snapshot rows when the window holds no reports; name the arm that answered. */
+        /* #7219: the read counts blocked-process reports, or the blocked sessions of each DMV snapshot when the window holds no reports; name the arm that answered. */
         var sources = data.Select(d => d.Source).ToList();
         plot.LegendText = PerformanceMonitor.Ui.BlockingTrendLabels.LegendFor(sources);
         if (_blockingTrendHover != null) _blockingTrendHover.Unit = PerformanceMonitor.Ui.BlockingTrendLabels.UnitFor(sources);

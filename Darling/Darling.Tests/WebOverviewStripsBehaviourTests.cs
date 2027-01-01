@@ -111,17 +111,17 @@ public sealed class WebOverviewStripsBehaviourTests
     }
 
     /// <summary>
-    /// #7219: when the trend read answers from DMV snapshot rows (<c>source</c> = "DMV snapshot", no blocked-process reports in the window),
-    /// the strip names its series and its readout for snapshot rows, and the reports arm keeps "Blocked-process reports".
+    /// #7219: when the trend read answers from the DMV snapshot (<c>source</c> = "DMV snapshot", no blocked-process reports in the window),
+    /// the strip names its series and its readout for blocked sessions, and the reports arm keeps "Blocked-process reports".
     /// </summary>
     [Fact]
     public void TheBlockingStrip_NamesTheSourceTheReadCounted()
     {
         var r = Run("snapshot");
 
-        Assert.Equal(new[] { "Blocking snapshot rows", "Deadlocks" }, r.GetProperty("series").EnumerateArray().Select(e => e.GetString()).ToArray());
+        Assert.Equal(new[] { "Blocked sessions", "Deadlocks" }, r.GetProperty("series").EnumerateArray().Select(e => e.GetString()).ToArray());
         var readout = r.GetProperty("at12Text").GetProperty("blocking").GetString();
-        Assert.Contains("Blocking snapshot rows 3 per min", readout, StringComparison.Ordinal);
+        Assert.Contains("Blocked sessions 3 per min", readout, StringComparison.Ordinal);
         Assert.DoesNotContain("reports", readout, StringComparison.Ordinal);
         Assert.Equal(new[] { "Blocked-process reports", "Deadlocks" }, r.GetProperty("reportsSeries").EnumerateArray().Select(e => e.GetString()).ToArray());
         Assert.Equal(new[] { "Blocking rows", "Deadlocks" }, r.GetProperty("bothSeries").EnumerateArray().Select(e => e.GetString()).ToArray());

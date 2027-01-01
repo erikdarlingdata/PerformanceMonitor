@@ -48,8 +48,8 @@ internal static class BlockingSourceLabel
 
 /// <summary>
 /// Labels for the blocking trend chart, which counts blocked-process REPORT rows per minute, not blocked sessions (#7219).
-/// With no reports for the chosen databases it counts DMV blocking SNAPSHOT rows (AWS RDS, database filters), so every
-/// screen names the arm. Each <c>...For</c> member takes the points' <c>Source</c>. No rows or no recognized tag read as reports.
+/// With no reports for the chosen databases it counts the blocked sessions of each DMV snapshot (AWS RDS, database filters), so
+/// every screen names the arm. Each <c>...For</c> member takes the points' <c>Source</c>. No rows or no recognized tag read as reports.
 /// </summary>
 internal static class BlockingTrendLabels
 {
@@ -66,18 +66,18 @@ internal static class BlockingTrendLabels
     internal const string ReportsUnit = "reports";
 
     /// <summary>The full label when the DMV snapshot answered.</summary>
-    internal const string SnapshotPerMinute = "Blocking snapshot rows per minute";
+    internal const string SnapshotPerMinute = "Blocked sessions per minute";
 
     /// <summary>The hover name when the DMV snapshot answered.</summary>
-    internal const string SnapshotRows = "Blocking snapshot rows";
+    internal const string SnapshotSessions = "Blocked sessions";
 
-    /// <summary>The short axis title when the DMV snapshot answered (13 characters, inside the 16 <see cref="AxisShort"/> is held to).</summary>
-    internal const string SnapshotAxisShort = "Snapshots/min";
+    /// <summary>The short axis title when the DMV snapshot answered (inside the 16 characters <see cref="AxisShort"/> is held to).</summary>
+    internal const string SnapshotAxisShort = "Blocked/min";
 
     /// <summary>The unit after a value when the DMV snapshot answered.</summary>
-    internal const string SnapshotUnit = "snapshot rows";
+    internal const string SnapshotUnit = "blocked sessions";
 
-    /// <summary>The full label when some points count reports and others snapshot rows (#13667).</summary>
+    /// <summary>The full label when some points count reports and others blocked sessions (#13667).</summary>
     internal const string MixedPerMinute = "Blocking rows per minute";
 
     /// <summary>The hover name when both were counted.</summary>
@@ -97,7 +97,7 @@ internal static class BlockingTrendLabels
     };
 
     /// <summary>The unit a Blocking tab chart draws as its axis title, short enough for the shortest chart row.</summary>
-    internal static string AxisUnitFor(IEnumerable<string?> sources) => Pick(sources, "reports/min", "snapshots/min", "rows/min");
+    internal static string AxisUnitFor(IEnumerable<string?> sources) => Pick(sources, "reports/min", "blocked/min", "rows/min");
 
     /// <summary>The legend entry: the full per-minute label for the arm that answered, with the arm's tag appended.</summary>
     internal static string LegendFor(IEnumerable<string?> sources) =>
@@ -107,7 +107,7 @@ internal static class BlockingTrendLabels
     internal static string AxisTitleFor(IEnumerable<string?> sources) => Pick(sources, AxisShort, SnapshotAxisShort, MixedAxisShort);
 
     /// <summary>The series name on a hover for the arm that answered.</summary>
-    internal static string HoverNameFor(IEnumerable<string?> sources) => Pick(sources, Reports, SnapshotRows, MixedRows);
+    internal static string HoverNameFor(IEnumerable<string?> sources) => Pick(sources, Reports, SnapshotSessions, MixedRows);
 
     /// <summary>The unit after a value on a hover or a crosshair lane for the arm that answered.</summary>
     internal static string UnitFor(IEnumerable<string?> sources) => Pick(sources, ReportsUnit, SnapshotUnit, MixedUnit);

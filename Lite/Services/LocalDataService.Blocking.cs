@@ -1411,7 +1411,7 @@ SELECT
 
     /// <summary>
     /// Gets the blocking trend: blocked-process reports per minute (report rows, not blocked sessions, since one wait can
-    /// write several reports, #7219). A scope with no report in the window counts its DMV snapshot rows instead (#13667).
+    /// write several reports, #7219). A scope with no report in the window counts the blocked sessions of each DMV snapshot instead (#13667).
     /// </summary>
     public async Task<List<TrendPoint>> GetBlockingTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
     {

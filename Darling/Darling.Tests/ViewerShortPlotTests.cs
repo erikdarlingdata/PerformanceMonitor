@@ -94,11 +94,11 @@ public sealed class ViewerShortPlotTests
         Assert.DoesNotContain("blocking event counts", description, System.StringComparison.Ordinal);
     }
 
-    /// <summary>#7219: when the window holds no blocked-process reports the trend counts DMV snapshot rows (the AWS RDS case), so the legend,
-    /// the short axis title, the hover name and the hover unit all say snapshot rows and none says reports, and the short axis title
+    /// <summary>#7219: when the window holds no blocked-process reports the trend counts blocked sessions (the AWS RDS case), so the legend,
+    /// the short axis title, the hover name and the hover unit all say what was counted and none says reports, and the short axis title
     /// still fits the shortest row whole.</summary>
     [Fact]
-    public void BlockingTrendLabels_WhenTheDmvSnapshotAnswered_NameSnapshotRowsNotReports()
+    public void BlockingTrendLabels_WhenTheDmvSnapshotAnswered_NameBlockedSessionsNotReports()
     {
         var sources = new string?[] { "DMV snapshot", "DMV snapshot" };
         var labels = new[]
@@ -107,10 +107,11 @@ public sealed class ViewerShortPlotTests
             BlockingTrendLabels.HoverNameFor(sources), BlockingTrendLabels.UnitFor(sources),
         };
 
-        Assert.Equal("Blocking snapshot rows per minute (DMV snapshot)", labels[0]);
+        Assert.Equal("Blocked sessions per minute (DMV snapshot)", labels[0]);
         Assert.Equal(BlockingTrendLabels.SnapshotAxisShort, labels[1]);
-        Assert.Equal("Blocking snapshot rows", labels[2]);
-        Assert.Equal("snapshot rows", labels[3]);
+        Assert.InRange(labels[1].Length, 1, 16);
+        Assert.Equal("Blocked sessions", labels[2]);
+        Assert.Equal("blocked sessions", labels[3]);
         Assert.All(labels, l => Assert.DoesNotContain("report", l, System.StringComparison.OrdinalIgnoreCase));
         var (text, size) = ChartAxisTitle.Fit(labels[1], MinRowTitleSpace);
         Assert.Equal(labels[1], text);
