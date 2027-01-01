@@ -840,6 +840,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// The history says nothing newer about them. Null once that read succeeded.</summary>
     private HashSet<string>? _notificationChannelsJudgedBeforeSeed = new(StringComparer.Ordinal);
 
+    /// <summary>How long a failed read of those alerts waits for the next one. The sweep runs far more often.</summary>
+    private static readonly TimeSpan NotificationChannelSeedRetryDelay = TimeSpan.FromMinutes(1);
+
+    private DateTime _nextNotificationChannelSeedUtc = DateTime.MinValue;
+
     /// <summary>The #4750 alert metric name — a WEBHOOK AUTOMATION KEY like its siblings, so it must stay
     /// stable across releases. Its value is the channel's failure count, a whole number.</summary>
     internal const string NotificationChannelFailingMetric = "Notification Channel Failing";

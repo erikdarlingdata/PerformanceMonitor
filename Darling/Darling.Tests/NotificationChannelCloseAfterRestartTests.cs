@@ -46,6 +46,7 @@ public sealed class NotificationChannelCloseAfterRestartTests
         public DarlingSelfAlertTests.RecordingDeliverer Deliverer { get; } = new();
         public DarlingSelfAlertTests.FakeHistoryStore History { get; } = new();
         public NotificationChannelFailingTests.FakeSlackSettings Slack { get; } = new();
+        public DateTime Now { get; set; } = new(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc);
         private WebhookAlertService Webhooks { get; set; } = null!;
         private DarlingSelfAlertEvaluator Evaluator { get; set; } = null!;
 
@@ -53,7 +54,7 @@ public sealed class NotificationChannelCloseAfterRestartTests
         {
             Webhooks = new WebhookAlertService(Slack, DarlingAlertDeliverer.Branding, NullLogger<WebhookAlertService>.Instance);
             Evaluator = new DarlingSelfAlertEvaluator(
-                Settings, Deliverer, History, _ => false, webhookChannelFailures: Webhooks.GetChannelFailureCounts);
+                Settings, Deliverer, History, _ => false, utcNow: () => Now, webhookChannelFailures: Webhooks.GetChannelFailureCounts);
         }
 
         /// <summary>Sends the alert, stores its row the way the history does (found again only by its key), and starts again.</summary>
@@ -172,7 +173,7 @@ public sealed class NotificationChannelCloseAfterRestartTests
     }
 
     [Fact]
-    public async Task AFailedHistoryRead_IsReadAgainOnTheNextPass()
+    public async Task AFailedHistoryRead_IsReadAgainAfterAMinute()
     {
         using var service = new Restarts(viaRoute: false);
         await service.AnnounceAndRestartAsync();
@@ -183,6 +184,11 @@ public sealed class NotificationChannelCloseAfterRestartTests
         Assert.Empty(service.History.Records);
 
         service.History.OpenFireThrows = false;
+        service.Now = service.Now.AddSeconds(59);
+        await service.LookAsync();
+        Assert.Empty(service.History.Records);
+
+        service.Now = service.Now.AddSeconds(1);
         await service.LookAsync();
         await service.LookAsync();
         AssertClosedOnce(service);
@@ -202,6 +208,7 @@ public sealed class NotificationChannelCloseAfterRestartTests
         Assert.Single(service.History.Records);
 
         service.History.OpenFireThrows = false;
+        service.Now = service.Now.AddMinutes(1);
         await service.LookAsync();
         Assert.Single(service.History.Records);
     }

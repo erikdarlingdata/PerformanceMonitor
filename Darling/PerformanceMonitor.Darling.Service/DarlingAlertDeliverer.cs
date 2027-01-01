@@ -108,7 +108,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
     /// <summary>
     /// The delivery, reporting its disposition (#3580). Every send goes through here.
     /// <para>A combined send returns the <see cref="AlertDelivery"/> the history row was written with. A Per-event split
-    /// returns <see cref="FailedSendBackoff.ReportForSplit"/>'s pick (#4822), <c>null</c> when nothing was sent.</para>
+    /// returns <see cref="FailedSendBackoff.ReportForSplit"/>'s pick (#4822), a held one when the cooldown held all.</para>
     /// <para>The daily documents carry no <see cref="AlertContext.Incidents"/> on purpose, so per-event splitting and the
     /// incident filter never touch them (#3834).</para>
     /// <para>A throw outside the channels answers <see cref="AlertDelivery.DelivererFailed"/> (#8246), so the engine

@@ -489,19 +489,23 @@ public sealed class StateAlertCloseAfterRestartTests
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
     }
 
+    /// <param name="firstKey">The setting the first failure names, or null when it names none.</param>
+    /// <param name="secondKey">The setting the failure after the restart names.</param>
+    /// <param name="sentAgain">How many more alerts are sent.</param>
     /// <param name="oldRow">The alert was sent by a version whose row does not say which setting failed.</param>
     [Theory]
-    [InlineData("shared_buffers", false, 0)]
-    [InlineData("work_mem", false, 1)]
-    [InlineData("work_mem", true, 0)]
-    public async Task AFailedSettingsVerification_IsSentAgainAfterARestart_OnlyForAnotherSetting(string secondKey, bool oldRow, int sentAgain)
+    [InlineData("shared_buffers", "shared_buffers", false, 0)]
+    [InlineData("shared_buffers", "work_mem", false, 1)]
+    [InlineData("shared_buffers", "work_mem", true, 0)]
+    [InlineData(null, "work_mem", false, 1)]
+    public async Task AFailedSettingsVerification_IsSentAgainAfterARestart_OnlyForAnotherSetting(string? firstKey, string secondKey, bool oldRow, int sentAgain)
     {
         var h = NewHarness();
-        static DarlingSelfAlertEvaluator.StoreSettingsReport Failed(string key) => new(
+        static DarlingSelfAlertEvaluator.StoreSettingsReport Failed(string? key) => new(
             true, false, false, Array.Empty<string>(),
-            new ManagedConfMigrationOutcome(ManagedConfVerificationStatus.Failed, new[] { key }, null, ManagedConfMigrationStep.A));
+            new ManagedConfMigrationOutcome(ManagedConfVerificationStatus.Failed, key is null ? Array.Empty<string>() : new[] { key }, null, ManagedConfMigrationStep.A));
 
-        await h.Build().ApplyStoreSettingsAsync(Failed("shared_buffers"), Ct);
+        await h.Build().ApplyStoreSettingsAsync(Failed(firstKey), Ct);
         Assert.Single(h.Deliverer.Outcomes);
         if (oldRow)
         {
@@ -684,6 +688,92 @@ public sealed class StateAlertCloseAfterRestartTests
         await restarted.ApplyIdentityCapacityAsync(ServerId, Name, last, Ct);
         Assert.Equal("Identity Capacity Cleared", Assert.Single(h.History.Records).MetricName);
         Assert.Single(h.Deliverer.Outcomes);
+    }
+
+    [Fact]
+    public async Task AnIdentityAlertSeenAgainAfterARestart_WaitsForADatabaseItNamedThatNoLookScanned()
+    {
+        var h = NewHarness();
+        await h.Build().ApplyIdentityCapacityAsync(ServerId, Name, Identities(h.Now, null, ("Sales", 99), ("Hr", 99)), Ct);
+
+        h.Now = h.Now.AddMinutes(1);
+        var restarted = h.Build();
+        await restarted.ApplyIdentityCapacityAsync(ServerId, Name, Identities(h.Now, null, ("Sales", 99)), Ct);
+        await restarted.ApplyIdentityCapacityAsync(ServerId, Name, Identities(h.Now, null, ("Sales", 10)), Ct);
+        Assert.Empty(h.History.Records);
+
+        await restarted.ApplyIdentityCapacityAsync(ServerId, Name, Identities(h.Now, null, ("Sales", 10), ("Hr", 10)), Ct);
+        Assert.Equal("Identity Capacity Cleared", Assert.Single(h.History.Records).MetricName);
+    }
+
+    [Theory]
+    [InlineData(DarlingSelfAlertEvaluator.IdentityCapacityMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.CheckDbOverdueMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.CaptureDownMetric)]
+    public async Task AnAlertHeldAfterARestart_IsClosedOnce_WhenItsServerWasDisabledAndEnabledMeanwhile(string metric)
+    {
+        var h = NewHarness();
+        /* A look at Sales, which the alert is about: broken, not judged, or clean. Hr is always clean. */
+        Task SalesAsync(DarlingSelfAlertEvaluator e, string state)
+        {
+            switch (metric)
+            {
+                case DarlingSelfAlertEvaluator.IdentityCapacityMetric:
+                    return e.ApplyIdentityCapacityAsync(ServerId, Name, state == "unread"
+                        ? Identities(h.Now, null, ("Hr", 10))
+                        : Identities(h.Now, null, ("Sales", state == "overdue" ? 99 : 10), ("Hr", 10)), Ct);
+                case DarlingSelfAlertEvaluator.CheckDbOverdueMetric:
+                    return e.ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", state), ("Hr", "good")), Ct);
+                default:
+                    var statuses = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["blocked_process_report"] = "SUCCESS", ["attention"] = "SUCCESS",
+                    };
+                    if (state != "unread")
+                    {
+                        statuses["deadlocks"] = state == "overdue" ? "SESSION_MISSING" : "SUCCESS";
+                    }
+
+                    return e.ApplyCaptureDownAsync(
+                        ServerId, Name, state == "overdue" ? new[] { "Deadlock" } : Array.Empty<string>(), Array.Empty<string>(), Ct,
+                        ensure: CaptureSessionEnsureReport.Empty with { LastRowStatuses = statuses });
+            }
+        }
+
+        await SalesAsync(h.Build(), "overdue");
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = h.Now.AddHours(1);
+        var restarted = h.Build();
+        await SalesAsync(restarted, "unread");
+        restarted.Forget(ServerId);
+        await SalesAsync(restarted, "unread");
+        Assert.Empty(h.History.Records);
+
+        await SalesAsync(restarted, "good");
+        await SalesAsync(restarted, "good");
+        Assert.Single(h.History.Records);
+        Assert.Single(h.Deliverer.Outcomes);
+    }
+
+    [Fact]
+    public async Task AnOverdueAlertHeldAfterARestart_KeepsItsDatabase_WhenAnotherOneIsOverdueRightAfterADisableAndEnable()
+    {
+        var h = NewHarness();
+        Task LookAsync(DarlingSelfAlertEvaluator e, string sales, string hr) =>
+            e.ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", sales), ("Hr", hr)), Ct);
+
+        await LookAsync(h.Build(), "overdue", "good");
+        h.Now = h.Now.AddHours(1);
+        var restarted = h.Build();
+        await LookAsync(restarted, "unread", "good");
+        restarted.Forget(ServerId);
+        await LookAsync(restarted, "unread", "overdue");
+        await LookAsync(restarted, "unread", "good");
+        Assert.Empty(h.History.Records);
+
+        await LookAsync(restarted, "good", "good");
+        Assert.Single(h.History.Records);
     }
 
     /// <summary>The held alert is not sent again at the same severity, and a warning that became critical is.</summary>

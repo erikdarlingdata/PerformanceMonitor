@@ -720,10 +720,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private const string NoDestinationText = "no destination is configured for it";
 
     /// <summary>Marks every channel whose alert an earlier process left open as failing. Done once. A failed read marks nothing,
-    /// and the next pass reads again.</summary>
+    /// and the first pass after <see cref="NotificationChannelSeedRetryDelay"/> reads again.</summary>
     private async Task SeedFailingNotificationChannelsAsync(CancellationToken cancellationToken)
     {
-        if (_notificationChannelsJudgedBeforeSeed is not { } judged)
+        if (_notificationChannelsJudgedBeforeSeed is not { } judged || _utcNow() < _nextNotificationChannelSeedUtc)
         {
             return;
         }
@@ -733,7 +733,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         try
         {
             var keys = await _historyStore.GetOpenAlertKeysAsync(
-                prefix, NotificationChannelFailingMetric, new[] { NotificationChannelRecoveredMetric }, _serviceStartUtc);
+                prefix, NotificationChannelFailingMetric, StateAlertResolutionTitles[NotificationChannelFailingMetric], _serviceStartUtc);
             foreach (var key in keys.Select(key => key[prefix.Length..]).Where(key => !judged.Contains(key)))
             {
                 _activeNotificationChannelFailing[key] = true;
@@ -747,7 +747,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
         catch (Exception ex)
         {
-            _logger?.LogWarning("Could not read the open {Metric} incidents for {Key} from alert history after {ElapsedMs} ms; an alert from before this start may stay open or be sent again until the next pass: {Message}", NotificationChannelFailingMetric, prefix, readClock.ElapsedMilliseconds, ex.Message);
+            _nextNotificationChannelSeedUtc = _utcNow() + NotificationChannelSeedRetryDelay;
+            _logger?.LogWarning("Could not read the open {Metric} incidents for {Key} from alert history after {ElapsedMs} ms; an alert from before this start may stay open or be sent again until the next read, in about a minute: {Message}", NotificationChannelFailingMetric, prefix, readClock.ElapsedMilliseconds, ex.Message);
             _readFailures?.RecordReadFailure(null, "notification channel open-alert list self-alert", readClock.ElapsedMilliseconds);
         }
     }
@@ -2152,7 +2153,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// The fire row an earlier process left open, or null. Answers from the history once per start, then always null. A failed
+    /// The fire row an earlier process left open, or null. Answers from the history once per start, then always null, unless the
+    /// caller holds the alert and takes its mark in <see cref="_endedEpisodeChecked"/> back. A failed
     /// read is null too, and so is one whose server was removed or disabled meanwhile: the next call reads again.
     /// </summary>
     private async Task<AlertHistoryFire?> ReadFireLeftOpenAsync(

@@ -78,7 +78,7 @@ internal static class LiteSpeedBudgetStore
         internal IReadOnlyDictionary<string, int> ArchiveFilesByTable { get; init; } = new Dictionary<string, int>();
     }
 
-    /// <summary>Hours of data each archive pass moves. A Lite archives every hour, so each pass takes the next hour of the archived span.</summary>
+    /// <summary>Hours of data each archive pass moves. A Lite archives every hour. Fewer, larger passes cover the same span here.</summary>
     internal const int ArchiveStepHours = 6;
 
     /// <summary>Days kept in the hot tables. The rest of the 7 days is the archived span (the oldest day).</summary>
@@ -284,7 +284,7 @@ internal static class LiteSpeedBudgetStore
         var passSeconds = new List<double>();
         var stampDays = new List<string>();
         var periodsByTable = ArchiveService.ArchivableTables.ToDictionary(t => t.Table, _ => new HashSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
-        /* A Lite archives every hour: each pass takes the hours older than its cutoff, so the archived span arrives one hour at a time
+        /* Each pass takes the hours older than its cutoff, so the archived span arrives ArchiveStepHours hours at a time
            (#11715). The pass stamps its files with the minute it ran, so each pass's stamp is the simulated time of the pass, the newest
            pass at the end of the window. Lite's own compaction runs at the end of every pass, as it does in a running Lite. */
         for (var step = (Days - HotDays) * 24 - ArchiveStepHours; step >= 0; step -= ArchiveStepHours)

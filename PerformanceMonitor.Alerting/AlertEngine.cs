@@ -308,8 +308,8 @@ public sealed partial class AlertEngine
     /* #8882: the collection time the tempdb growth fit alert last fired on, per server. The collection is hourly and the sweep runs far
        more often, so the gate keeps the incident open on every sweep and the cooldown alone would page the same rows again each time it
        expires. A collection that is not newer than this one is not news; a newer one that still breaches is. Stamped on fire, muted or
-       not, put back when no channel received it, dropped when the incident resolves, and seeded on the first sweep after a restart from
-       the open fire in the history, the way _lastAlertedFileGrowthObservation is. */
+       not, put back when no channel received it, dropped when the incident resolves, and seeded after a restart from the open fire, by
+       the first history read that answers, the way _lastAlertedFileGrowthObservation is. */
     private readonly ConcurrentDictionary<string, DateTime> _lastAlertedTempDbGrowthFitCollection = new();
 
     private readonly ConcurrentDictionary<string, DateTime> _lastLowDiskAlert = new();
