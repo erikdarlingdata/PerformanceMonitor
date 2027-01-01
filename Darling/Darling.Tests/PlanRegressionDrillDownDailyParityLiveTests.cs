@@ -49,10 +49,10 @@ public sealed class PlanRegressionDrillDownDailyParityLiveTests
     private const string Db = "db";
     private const string OtherDb = "db_two";
 
-    /* The analysis window is the hour before the kit's fixed Now, so M (the comparison window's day-aligned start) is 14 days
+    /* The analysis window is the three hours before the kit's fixed Now, so M (the comparison window's day-aligned start) is 14 days
        before that, and the open day is Now's. */
     private static readonly DateTime TimeRangeEnd = DateTime.SpecifyKind(Now, DateTimeKind.Unspecified);
-    private static readonly DateTime TimeRangeStart = TimeRangeEnd.AddHours(-1);
+    private static readonly DateTime TimeRangeStart = TimeRangeEnd.AddHours(-3);
     private static readonly DateTime WindowStart = PgFactCollector.PlanRegressionWindowFloor(TimeRangeStart.AddDays(-14));
     private static readonly DateTime OpenDay = TimeRangeEnd.Date;
 

@@ -148,7 +148,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         if (costFactor is { } factor)
         {
             await W("Regular", b1, 20, 100, planId: 201, avgCpuUs: 100_000);
-            await W("Regular", r2, 20, 100, planId: 202, avgCpuUs: (long)(100_000 * factor));
+            await W("Regular", end.AddMinutes(-50), 20, 100, planId: 202, avgCpuUs: (long)(100_000 * factor));
         }
 
         await QueryStoreIntervalWideBelowFloorLiveTests.SeedQueryStoreLogAsync(connection, ServerId, end.AddDays(-20), end, null, null, ct);

@@ -177,6 +177,33 @@ public sealed class PlanRegressionCandidateReuseLiveTests
     }
 
     [Fact]
+    public async Task AWindowThatStartsAfterTheNewestPlansLastRun_ReportsNothing_FromKeptCandidatesAndFromALiveRead()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #14489 window test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var (start, end) = await SeedAndBuildAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var cache = new PgFactCollector.PlanRegressionCandidateCache();
+
+        var whole = NewContext(start, end, reuse: true);
+        Assert.Contains(await Collector(postgres, cache).CollectFactsAsync(whole), f => f.Key == "PLAN_REGRESSION");
+        Assert.NotNull(whole.PlanRegressionWindowStart);
+
+        /* The costly plan's last run is before the last ten minutes, on the day both windows start except just after midnight. */
+        foreach (var reuse in new[] { true, false })
+        {
+            var late = NewContext(end.AddMinutes(-10), end, reuse);
+            Assert.DoesNotContain(await Collector(postgres, cache).CollectFactsAsync(late), f => f.Key == "PLAN_REGRESSION");
+        }
+    }
+
+    [Fact]
     public async Task GetAnalysisFactsAtOneHour_AfterTheScheduledPass_ReusesItsCandidates_AndReadsFreshOncePastRefreshAfter()
     {
         /* #5812: the scheduled pass (AnalyzeAsync with persistCollectionCaveats, as DarlingWorker calls it, hours back 4)

@@ -152,7 +152,7 @@ public sealed class PlanRegressionFailureRunsTests : IClassFixture<SharedDuckDbF
         if (costFactor is { } factor)
         {
             await SeedAsync("Regular", b1, 20, 100, planId: 201, avgCpuUs: 100_000);
-            await SeedAsync("Regular", r2, 20, 100, planId: 202, avgCpuUs: (long)(100_000 * factor));
+            await SeedAsync("Regular", PeriodEnd.AddMinutes(-50), 20, 100, planId: 202, avgCpuUs: (long)(100_000 * factor));
         }
     }
 

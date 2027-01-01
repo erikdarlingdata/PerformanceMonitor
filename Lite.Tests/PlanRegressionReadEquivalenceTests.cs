@@ -163,8 +163,8 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
         Query(7, "EXEC sp_flush_commit_table_on_demand 1000", "EXEC sp_flush_commit_table_on_demand 1000", 260_000);
         /* 8: the newest plan sits in the archive too, so its text comes from Parquet alone, and the same query_id exists in a second
            database whose text differs. */
-        Query(8, "SELECT 8 FROM dbo.archiveonly", "SELECT 8 FROM dbo.archiveonly", 270_000, hotDigest: false, latest: Now.AddHours(-26));
-        Query(8, "SELECT 'other database' FROM dbo.archiveonly", "SELECT 'other database' FROM dbo.archiveonly", 130_000, database: "Db2", hotDigest: false, latest: Now.AddHours(-26));
+        Query(8, "SELECT 8 FROM dbo.archiveonly", "SELECT 8 FROM dbo.archiveonly", 270_000, hotDigest: false, latest: Now.AddHours(-3));
+        Query(8, "SELECT 'other database' FROM dbo.archiveonly", "SELECT 'other database' FROM dbo.archiveonly", 130_000, database: "Db2", hotDigest: false, latest: Now.AddHours(-3));
         /* 10: the newest plan's rows carry no text while the cheap plan's rows do: the candidate has none, as before. */
         Query(10, "SELECT 10 FROM dbo.coldonly", null, 280_000, hotDigest: false);
         /* 9: no regression: the newest plan costs what the cheap one does. */
@@ -192,9 +192,9 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
     private async Task FlushAsync()
     {
         Execute(_statements.ToArray());
-        /* Everything older than a day moves to a Parquet file, which keeps the inline text. The hot store keeps the digests. */
+        /* Everything older than two hours moves to a Parquet file, which keeps the inline text. The hot store keeps the digests. */
         var path = Path.Combine(_tempDir, "archive", "20260101_000000_query_store_stats.parquet").Replace("\\", "/");
-        var before = Ts(Now.AddDays(-1));
+        var before = Ts(Now.AddHours(-2));
         Execute(
             $"COPY (SELECT * FROM query_store_stats WHERE collection_time < {before}) TO '{DuckDbInitializer.EscapeSqlPath(path)}' (FORMAT PARQUET)",
             $"DELETE FROM query_store_stats WHERE collection_time < {before}");
@@ -937,7 +937,7 @@ FROM compared
 WHERE regression_factor >= 2
 AND   latest_total_cpu_us >= 10000000
 AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LostCpuFloorSql + @"
-AND   latest_last_exec >= $2::TIMESTAMP + INTERVAL '13 days'
+AND   latest_last_exec >= $2::TIMESTAMP + INTERVAL '14 days'
 AND   NOT regexp_matches(lower(COALESCE(query_text, '')), '" + PerformanceMonitor.Common.InternalStatements.LowerTextPattern + @"')
 ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @"
 LIMIT 100";

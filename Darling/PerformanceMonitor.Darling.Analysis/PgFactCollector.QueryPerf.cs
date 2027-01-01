@@ -1440,7 +1440,9 @@ SELECT
     -- #10262: appended for the same reason. The row's statement, which keys the input check's exclusion and the offender.
     c.query_hash,
     -- #14426: appended for the same reason. The replica the row's figures come from.
-    c.replica_role
+    c.replica_role,
+    -- #14489: appended for the same reason. When the latest plan last ran, which the caller compares with the exact window start.
+    c.latest_last_exec
 FROM candidates AS c
 LEFT JOIN latest_plan AS lp
   ON  lp.database_name = c.database_name
@@ -1807,7 +1809,8 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                             LatestHash: reader.IsDBNull(15) ? null : reader.GetString(15),
                             BestHash: reader.IsDBNull(16) ? null : reader.GetString(16),
                             QueryHash: reader.IsDBNull(17) ? null : reader.GetString(17),
-                            ReplicaRole: reader.IsDBNull(18) ? null : reader.GetString(18)));
+                            ReplicaRole: reader.IsDBNull(18) ? null : reader.GetString(18),
+                            LatestLastExec: reader.IsDBNull(19) ? null : Convert.ToDateTime(reader.GetValue(19))));
                     }
                 }
 
@@ -1816,6 +1819,11 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                     PlanRegressionCache.Store(StoreIdentity, context.ServerId, shape, readStartedUtc, candidates);
                 }
             }
+
+            /* #14489: the per-day read starts at a day, and windows that start on one day share its kept candidates, so the exact
+               start of this pass's window is applied here, after the keep. */
+            var analysedStart = AsNaive(context.TimeRangeStart);
+            candidates.RemoveAll(c => c.LatestLastExec is not { } ran || ran < analysedStart);
 
             /* The snapshot has done its job: the plan reads below are ordinary statements, so one that fails cannot abort it. */
             if (snapshot is not null)
@@ -2060,7 +2068,8 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
         string? LatestHash = null,
         string? BestHash = null,
         string? QueryHash = null,
-        string? ReplicaRole = null);
+        string? ReplicaRole = null,
+        DateTime? LatestLastExec = null);
 
     /// <summary>The plan reads of one PLAN_REGRESSION pass that failed: how many, and the first exception (#5630).</summary>
     private sealed class PlanReadFailures

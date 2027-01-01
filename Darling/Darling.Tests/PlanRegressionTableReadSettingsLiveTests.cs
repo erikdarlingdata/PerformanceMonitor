@@ -216,9 +216,10 @@ public sealed class PlanRegressionTableReadSettingsLiveTests
     {
         var command = new NpgsqlCommand(sql, connection, tx) { CommandTimeout = 600 };
         command.Parameters.AddWithValue(ServerA);
-        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, today.AddDays(-14));
+        /* The analysed window starts yesterday, the day of the seed's runs. */
         command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, today.AddDays(-15));
-        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, today.AddDays(-15));
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, today.AddDays(-16));
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, today.AddDays(-16));
         return command;
     }
 

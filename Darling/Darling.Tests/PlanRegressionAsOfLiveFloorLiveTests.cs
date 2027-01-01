@@ -259,10 +259,12 @@ public sealed class PlanRegressionAsOfLiveFloorLiveTests
             }
 
             /* One query on the first server: a cheap plan ten days back (a built day), and a costly one whose interval crosses T-2's
-               midnight. Its first execution sits between the resolved floor (23:00) and midnight, and its last one is on T-2. */
+               midnight. Its first execution sits between the resolved floor (23:00) and midnight, and its last one is on T-2. The costly plan also
+               runs ten times in the pass's window, too few to count without the interval that crosses midnight. */
             var firstUnbuilt = end.Date.AddDays(-1);
-            await InsertAsync(connection, 900001, 9000011, "0xCHEAP", 10_000, end.Date.AddDays(-10).AddHours(10), ct);
-            await InsertAsync(connection, 900001, 9000012, "0xCOSTLY", 500_000, firstUnbuilt.AddMinutes(-20), ct);
+            await InsertAsync(connection, 900001, 9000011, "0xCHEAP", 10_000, end.Date.AddDays(-10).AddHours(10), 100, ct);
+            await InsertAsync(connection, 900001, 9000012, "0xCOSTLY", 500_000, firstUnbuilt.AddMinutes(-20), 100, ct);
+            await InsertAsync(connection, 900001, 9000012, "0xCOSTLY", 500_000, end.AddHours(-3), 10, ct);
             await Exec(connection, "ALTER TABLE collect.query_store_interval_latest ENABLE TRIGGER trg_plan_regression_daily_late", ct);
 
             foreach (var length in intervalMinutes)
@@ -306,7 +308,7 @@ public sealed class PlanRegressionAsOfLiveFloorLiveTests
         }
     }
 
-    private static async Task InsertAsync(NpgsqlConnection connection, long queryId, long planId, string hash, long cpuUs, DateTime firstExec, CancellationToken ct)
+    private static async Task InsertAsync(NpgsqlConnection connection, long queryId, long planId, string hash, long cpuUs, DateTime firstExec, long executions, CancellationToken ct)
     {
         await using var cmd = new NpgsqlCommand(@"
 INSERT INTO collect.query_store_interval_latest
@@ -315,7 +317,7 @@ INSERT INTO collect.query_store_interval_latest
     collection_time, query_plan_hash, query_hash, execution_count, avg_cpu_time_us, avg_duration_us,
     last_execution_time, is_forced_plan, force_failure_count
 )
-VALUES (@s, 'asofdb', @q, @p, NULL, @p, @first, @col, @h, @qh, 100, @cpu, @dur, @last, false, 0)", connection);
+VALUES (@s, 'asofdb', @q, @p, NULL, @p, @first, @col, @h, @qh, @execs, @cpu, @dur, @last, false, 0)", connection);
         cmd.Parameters.AddWithValue("s", ServerA);
         cmd.Parameters.AddWithValue("q", queryId);
         cmd.Parameters.AddWithValue("p", planId);
@@ -323,6 +325,7 @@ VALUES (@s, 'asofdb', @q, @p, NULL, @p, @first, @col, @h, @qh, 100, @cpu, @dur, 
         cmd.Parameters.AddWithValue("col", NpgsqlDbType.Timestamp, firstExec.AddMinutes(55));
         cmd.Parameters.AddWithValue("h", hash);
         cmd.Parameters.AddWithValue("qh", "qh" + queryId);
+        cmd.Parameters.AddWithValue("execs", executions);
         cmd.Parameters.AddWithValue("cpu", cpuUs);
         cmd.Parameters.AddWithValue("dur", cpuUs * 3);
         cmd.Parameters.AddWithValue("last", NpgsqlDbType.Timestamp, firstExec.AddMinutes(30));
