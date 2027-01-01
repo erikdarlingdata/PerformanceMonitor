@@ -409,7 +409,8 @@ LIMIT $5";
 
     /// <summary>
     /// <c>PG_PLAN_REGRESSION</c>, <c>PG_PARAMETER_SENSITIVITY</c> and <c>PG_SEQ_SCAN_ADVISORY</c> from captured plans, and
-    /// <c>PG_TABLE_SCANS</c> from the table counters: one fact per key, the worst of the window. 64-bit query ids travel in <c>ObjectName</c> because <c>Fact.Metadata</c> is doubles-only.
+    /// <c>PG_TABLE_SCANS</c> from the table counters: one fact per key, the worst of the window.
+    /// 64-bit query ids travel in <c>ObjectName</c> because <c>Fact.Metadata</c> is doubles-only.
     /// Plans are walked in C#: a <c>::jsonb</c> cast would fail the whole read on one malformed row.
     /// <para>A missing capture means "not slow enough to log", never "no plan". Only <c>auto_explain</c> KNOWN off is
     /// <c>unavailable</c>, and unknown is silence. No observed window, no fact (#3538).</para>
