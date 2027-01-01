@@ -49,7 +49,7 @@ namespace Darling.Tests;
 ///
 /// <para><b><c>PG_IDLE_IN_TRANSACTION</c> (#3691 lane 14, design §3.10).</b> Pinned: the duration bars (59.999 s is
 /// ZERO, 60 s is 0.5, 10 min is 1.0) with <c>threshold_lineage = 1</c> (measured — the 2026-09-19 empty interval);
-/// the horizon escalation one band up on <c>horizon_age &gt; 0</c> only — the V86 <c>-1</c> sentinel, 0, and an
+/// the horizon escalation one band up at the PG_XMIN_HOLD age bar only — a lower age, the V86 <c>-1</c> sentinel, and an
 /// absent key never escalate; recurrence as the one amplifier (×1.2 at 3 captures) that lifts a fired fact and
 /// never grades one; the saturation ↔ idle edges active ONLY at or over <see cref="PgTargetScorer.IdleInTransactionShareBar"/>,
 /// both directions, with a saturation finding that has NO idle fact byte-identical to lane 5's mesh; the
@@ -821,19 +821,20 @@ public sealed class PgTargetSessionsTests
     [InlineData(330_000, -1, 0.75)]    // halfway: 0.5 + 0.5 × (330 − 60) / (600 − 60)
     [InlineData(600_000, -1, 1.0)]     // critical
     [InlineData(900_000, -1, 1.0)]     // past it: pinned
-    [InlineData(60_000, 5_000_000, 1.0)]   // 60 s AND pinning the horizon: one band up, WARNING → CRITICAL
-    [InlineData(330_000, 12, 1.0)]         // 0.75 + 0.5 clamps at 1.0
-    [InlineData(900_000, 5_000_000, 1.0)]  // already critical: the escalation cannot exceed the cap
-    [InlineData(60_000, 0, 0.5)]           // horizon_age 0 is not "> 0": no escalation
+    [InlineData(60_000, 50_000_000, 1.0)]  // 60 s AND at the horizon bar: one band up, WARNING → CRITICAL
+    [InlineData(330_000, 60_000_000, 1.0)] // 0.75 + 0.5 clamps at 1.0
+    [InlineData(900_000, 60_000_000, 1.0)] // already critical: the escalation cannot exceed the cap
+    [InlineData(60_000, 0, 0.5)]           // horizon_age 0: no escalation
+    [InlineData(60_000, 11, 0.5)]          // an open transaction that wrote: an age under the bar does not change the grade
     [InlineData(168_000, -1, 0.6)]         // -1 (pins nothing, V86) never escalates — and never lowers: 0.5 + 0.5 × (168 − 60) / 540
-    public void ScoreSessionsFact_IdleInTransaction_GradesDurationBetweenTheMeasuredBars_AndEscalatesOneBandOnlyOnAPositiveHorizonAge(double heldMs, double horizonAge, double expected)
+    public void ScoreSessionsFact_IdleInTransaction_GradesDurationBetweenTheMeasuredBars_AndEscalatesOneBandOnlyAtTheHorizonBar(double heldMs, double horizonAge, double expected)
     {
         var fact = Parked(heldMs, horizonAge);
         Assert.Equal(expected, PgTargetScorer.ScoreBase(fact), precision: 9);
         /* Measured bars (the empty interval, 2026-09-19): the stamp lands on every graded fact, the 59.999 s too. */
         Assert.Equal(1, fact.Metadata["threshold_lineage"]);
         if (heldMs >= PgTargetScorer.IdleInTransactionWarningMs)
-            Assert.Equal(horizonAge > 0 ? 1 : 0, fact.Metadata[PgTargetScorer.IdleInTransactionHorizonEscalatedKey]);
+            Assert.Equal(horizonAge >= PostgresOutagePredictorThresholds.XminAgeWarningThreshold ? 1 : 0, fact.Metadata[PgTargetScorer.IdleInTransactionHorizonEscalatedKey]);
         else
             Assert.False(fact.Metadata.ContainsKey(PgTargetScorer.IdleInTransactionHorizonEscalatedKey));
 
@@ -875,7 +876,7 @@ public sealed class PgTargetSessionsTests
 
         /* Through the real scorer: 15 min, pinning, seen in 6 captures — base 1.0 (already critical; the escalation
            is stamped and clamps), ×1.2 = 1.2; the recurrence is the one AmplifierResult and it matched. */
-        var chronic = new List<Fact> { Parked(900_000, horizonAge: 5_000_000, holderCaptures: 6, recurring: 6) };
+        var chronic = new List<Fact> { Parked(900_000, horizonAge: 60_000_000, holderCaptures: 6, recurring: 6) };
         new FactScorer().ScoreAll(chronic);
         Assert.Equal(1.0, chronic[0].BaseSeverity, precision: 9);
         Assert.Equal(1.2, chronic[0].Severity, precision: 9);
@@ -1176,13 +1177,13 @@ public sealed class PgTargetSessionsTests
     public void ComposeSessions_IdleInTransaction_NamesTheHolder_TheDuration_TheHorizonClaim_TheRecurrence_AndOnlyTheChainsInTheSet()
     {
         /* The exit shape: 15 min, pinning, 6 of 48 captures, one holder. */
-        var chronic = Parked(900_000, horizonAge: 5_000_000, holderCaptures: 6, recurring: 6);
+        var chronic = Parked(900_000, horizonAge: 60_000_000, holderCaptures: 6, recurring: 6);
         new FactScorer().ScoreAll([chronic]);
         var block = PgTargetAdvice.Compose(PgTargetFactKeys.IdleInTransaction, Lookup(chronic))!;
         Assert.Equal("billing-worker as billing idle in transaction for 15 min: the application never committed or rolled back, and it is holding the xmin horizon back", block.Headline);
         Assert.Contains("billing-worker as billing in appdb, had held its transaction open for 15 min, last seen 5 min before the window's end, and was over the 1 min floor in 6 of the 48 captures", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("1 session was parked past the floor at once; 6 of the captures had at least one, from 1 distinct holder", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("PINS THE XMIN HORIZON: PostgreSQL reports the xid / xmin it holds at an age of 5,000,000 transactions", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("PINS THE XMIN HORIZON: PostgreSQL reports the xid / xmin it holds at an age of 60,000,000 transactions", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("graded one band higher", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("recurred in 6 captures", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("1 min and 10 min of transaction duration", block.Investigation, StringComparison.Ordinal);
@@ -1386,14 +1387,14 @@ public sealed class PgTargetSessionsTests
 
             /* Parked (lane 14's exit shape): the same rhythm, one stored row per capture, a quiet pool of 30 (30 / 97 is
                context, never a saturation finding). In captures 10–15 the stored row is ONE holder — billing-worker
-               as billing in appdb — idle in transaction for 15 minutes with horizon_age 5,000,000 (it pins the
+               as billing in appdb — idle in transaction for 15 minutes with horizon_age 60,000,000 (it pins the
                horizon); every other capture stores the busy server's 45 s row, under the 60 s floor. */
             for (var capture = 1; capture <= 48; capture++)
             {
                 var isHolder = capture is >= 10 and <= 15;
                 await PlantSessionCaptureAsync(connection, ParkedServerId, ParkedServerName, windowStart.AddMinutes(capture * 5),
                     total: 30, active: 10, idleInTransaction: isHolder ? 2 : 1, rows: 1, redactedRows: 0, ct,
-                    xactDurationMs: isHolder ? 900_000L : 45_000L, horizonAge: isHolder ? 5_000_000L : -1L,
+                    xactDurationMs: isHolder ? 900_000L : 45_000L, horizonAge: isHolder ? 60_000_000L : -1L,
                     applicationName: isHolder ? "billing-worker" : "pool-worker", username: isHolder ? "billing" : "app");
             }
 
@@ -1495,7 +1496,7 @@ public sealed class PgTargetSessionsTests
             Assert.Equal("billing-worker as billing", parked.ObjectName);
             Assert.Equal("appdb", parked.DatabaseName);
             Assert.Equal(900_000, parked.Metadata[PgTargetScorer.IdleInTransactionDurationMsKey]);
-            Assert.Equal(5_000_000, parked.Metadata[PgTargetScorer.IdleInTransactionHolderHorizonAgeKey]);
+            Assert.Equal(60_000_000, parked.Metadata[PgTargetScorer.IdleInTransactionHolderHorizonAgeKey]);
             Assert.Equal(1, parked.Metadata["holder_is_horizon_holder"]);
             Assert.Equal(6, parked.Metadata["holder_captures_seen"]);
             Assert.Equal(6, parked.Metadata[PgTargetScorer.IdleInTransactionRecurringCapturesKey]);
@@ -1666,7 +1667,7 @@ public sealed class PgTargetSessionsTests
                 Assert.Equal("billing-worker as billing idle in transaction for 15 min: the application never committed or rolled back, and it is holding the xmin horizon back", advice.GetProperty("headline").GetString());
                 var investigation = advice.GetProperty("investigation").GetString()!;
                 Assert.Contains("was over the 1 min floor in 6 of the 48 captures", investigation, StringComparison.Ordinal);
-                Assert.Contains("PINS THE XMIN HORIZON: PostgreSQL reports the xid / xmin it holds at an age of 5,000,000 transactions", investigation, StringComparison.Ordinal);
+                Assert.Contains("PINS THE XMIN HORIZON: PostgreSQL reports the xid / xmin it holds at an age of 60,000,000 transactions", investigation, StringComparison.Ordinal);
                 Assert.Contains("graded one band higher", investigation, StringComparison.Ordinal);
                 Assert.Contains("recurred in 6 captures", investigation, StringComparison.Ordinal);
                 /* The pool is context here (30 / 97): no saturation chain is claimed, and no saturation card exists. */

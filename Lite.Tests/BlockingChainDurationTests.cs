@@ -268,6 +268,15 @@ public class BlockingChainDurationTests : IClassFixture<SharedDuckDbFixture>
     }
 
     [Fact]
+    public void Advice_ActiveHead_NamesAWaitInsideTheTransactionBesideTheIndex()
+    {
+        var advice = Advice(open: false);
+
+        Assert.Contains("index", advice.Remediation);
+        Assert.Contains("WAITFOR", advice.Remediation);
+    }
+
+    [Fact]
     public void Advice_OpenChainWithoutATransactionStart_OmitsIt()
     {
         var advice = Advice(open: true);
