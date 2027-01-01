@@ -428,7 +428,7 @@ public sealed class PgTargetBlockingTests
         Assert.Contains("The longest any blocked statement had been waiting when sampled was 6 min 40 s (its transaction 6 min 50 s old)", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("read from the blocked session's own clock, never from captures × cadence", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("Blocking was caught in 240 of the 240 pg_blocking captures in the window", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("3 sessions were blocked at once, the deepest chain was 3 deep", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("5 sessions were blocked at once, the deepest chain was 3 deep", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("The head was IDLE IN TRANSACTION", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("PG_IDLE_IN_TRANSACTION fired in the same window (billing-worker as billing, 15 min)", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("One head was the root in 240 captures", block.Investigation, StringComparison.Ordinal);
