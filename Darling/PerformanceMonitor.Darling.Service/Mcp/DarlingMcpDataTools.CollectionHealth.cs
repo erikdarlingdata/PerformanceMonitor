@@ -413,11 +413,6 @@ ORDER BY server_name";
             var healthyNames = shownRows.Where(r => IsNameOnly(r) && r.RowsStored > 0).Select(r => r.CollectorName).ToList();
             var healthyZeroNames = shownRows.Where(r => IsNameOnly(r) && r.RowsStored == 0).Select(r => r.CollectorName).ToList();
             var listedRows = full_detail ? shownRows : shownRows.Where(r => !IsNameOnly(r)).ToList();
-            /* #4198's second cut: a row that fails the predicate above used to keep the full ~30-field shape
-               below regardless of full_detail. Measured on both SKUs' #4198 fixtures that alone could not clear
-               the response budget -- the weight is 30+ small fields times every row that needs a look, which
-               previewing free text cannot touch -- so that row now gets PartialCollectionHealthRow instead,
-               unless full_detail=true asks for everything. */
             var result = listedRows.Select(r =>
             {
                 runTimes.TryGetValue(r.CollectorName, out var runTime);
@@ -735,7 +730,7 @@ ORDER BY server_name";
                The reply is built per count so the caveats attached below count against the budget too. */
             var cutEntries = result
                 .Select((row, index) => index < listedRows.Count
-                    ? (Row: row, Names: (IReadOnlyList<string>)[listedRows[index].CollectorName], Rank: CollectionHealthCutRank(listedRows[index]))
+                    ? (Row: row, Names: (IReadOnlyList<string>)[listedRows[index].CollectorName], Rank: full_detail ? CollectionHealthCutRank(listedRows[index]) : Math.Min(CollectionHealthCutRank(listedRows[index]), McpResponseBudget.CutNeedsLook))
                     /* #13585: a collector with no run follows the logged rows and is cut like a row with a band other than HEALTHY. */
                     : (Row: row, Names: [noRunRows[index - listedRows.Count].CollectorName], Rank: McpResponseBudget.CollectionHealthCutRank(false, false, CollectorDetailNote.NoRecentRunStatus, 0, 0)))
                 .ToList();
@@ -812,9 +807,7 @@ ORDER BY server_name";
                    to avoid. It also says outright that rows are what a run STORED and never what the
                    monitored engine counted, because nothing on this surface measures the second. */
                 output_note = full_detail ? CollectorHealthClassifier.OutputWindowNote : null,
-                /* #4198: what the default cut left out and how to get it back, read fresh every call rather
-                   than a static sentence — full_detail=true changes compactCount to 0, so the note always
-                   describes what THIS response actually did instead of what the argument nominally requested. */
+                /* What the default answer left out and how to get it back, from this answer's own counts. */
                 collector_detail_note = full_detail
                     ? CollectorDetailNote.FullDetail
                     : CollectorDetailNote.BuildDefault(healthyNames.Count, healthyZeroNames.Count, shownRows.Count, notCollected.Count, noRunRows.Count),
@@ -901,7 +894,7 @@ ORDER BY server_name";
                one still in progress read identically. Exactly last_error's #3010 lesson.
 
                Round-trip "o", matching last_success / last_error_at / last_denied_at on the full
-               collector rows and last_success on the compact rows of this same response, which keep
+               collector rows of this same response, which keep
                full precision. A raw DateTime would serialize to an ISO string too, but with
                trailing zeros trimmed, so two timestamps on one payload would carry different
                precision guarantees for no reason. The partial rows (collectors that need a look)
@@ -1100,9 +1093,8 @@ ORDER BY server_name";
     }
 
     /// <summary>#4198: the default shape of a row that fails <see cref="IsCollectionHealthCompactEligible"/>, cut to what says a collector is wrong
-    /// and since when, because previewing the free-text fields alone could not clear the response budget. <c>partial_detail: true</c> marks it and
-    /// is deliberately NOT <c>compact</c>: CollectionHealthPayloadBudgetLiveTests and its Lite twin assert a row needing a look never carries
-    /// <c>compact</c>. #5748: null, false and 0 keys are omitted except collector, status, partial_detail, total_runs and errors.
+    /// and since when, because previewing the free-text fields alone could not clear the response budget. <c>partial_detail: true</c> marks it.
+    /// #5748: null, false and 0 keys are omitted except collector, status, partial_detail, total_runs and errors.
     /// full_detail=true restores every field.</summary>
     internal static Dictionary<string, object?> PartialCollectionHealthRow(CollectorHealth r, CollectorRunTimeReading? runTime, int errorPreview, int findingPreview)
     {
@@ -1164,11 +1156,10 @@ ORDER BY server_name";
         AddUnlessDefault(row, "output_finding", McpHelpers.TruncateAtWord(outputFinding, findingPreview));
         if (outputFinding is not null && outputFinding.Length > findingPreview)
             row["output_finding_truncated"] = true;
-        /* #4938: a partial row carries the run time only when the collector has one, like a compact row. A collector
+        /* #4938: a partial row carries the run time only when the collector has one. A collector
            with none has nothing to add, and the keys are omitted by the rule above anyway. run_time_note rides with
            them: only a collector with a run time can skip a day, and the note is null unless a day was skipped. A
-           skipped day reads STALE or worse, so its row is never a compact one: the note has no compact twin. The full
-           row always carries it. */
+           skipped day reads STALE or worse, so it always has a row. The full row always carries it. */
         if (runTime is not null)
         {
             AddUnlessDefault(row, "run_at", runTime.RunAt);
