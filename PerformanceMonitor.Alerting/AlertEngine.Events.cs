@@ -361,6 +361,11 @@ public sealed partial class AlertEngine
                     }
                 }
             }
+            else if (hasWatermark && lastReported.PastReportedDates(fetchedJobs, now) is var moved && moved != lastReported)
+            {
+                _lastAlertedFailedJob[key] = moved;
+                await _stateStore.SaveFailedJobWatermarkAsync(key, moved);
+            }
             _checkFailures.Succeeded((key, "failed jobs"));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
