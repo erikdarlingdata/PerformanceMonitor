@@ -26,12 +26,13 @@ public readonly record struct FailedJobWatermark(DateTime FailureEnd, int Instan
 
     /// <summary>
     /// Whether <paramref name="job"/> has not been reported. msdb keeps only local times, so a failure in the repeated hour can end
-    /// "before" a reported one, and only its higher row id shows that it is newer (#14340).
+    /// "before" a reported one, and only its higher row id shows that it is newer (#14340). The row with the saved id is the reported one,
+    /// also when its date was ahead at the time and lies after <see cref="FailureEnd"/>.
     /// </summary>
     public bool IsNew(FailedJobInfo job, DateTime nowUtc)
         => IsAhead(job.FailureInstant, job.UtcOffsetMinutes, nowUtc)
             ? job.InstanceId > InstanceId
-            : job.FailureInstant > FailureEnd
+            : (job.FailureInstant > FailureEnd && (InstanceId == 0 || job.InstanceId != InstanceId))
               || (InstanceId > 0 && job.InstanceId > InstanceId && job.FailureInstant >= FailureEnd.AddMinutes(-RepeatedHourMinutes));
 
     /// <summary>

@@ -6508,6 +6508,7 @@ public sealed class AlertEngineTests
     [Theory]
     [InlineData(10, 11, -40, true)]    /* the repeated hour */
     [InlineData(10, 10, 0, false)]     /* the reported row */
+    [InlineData(10, 10, 30, false)]    /* the reported row, dated ahead when it was reported */
     [InlineData(10, 9, -5, false)]     /* an older row */
     [InlineData(10, 11, -60, true)]
     [InlineData(10, 11, -61, false)]   /* another server's old failure after a failover */
