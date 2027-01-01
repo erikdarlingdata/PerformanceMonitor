@@ -170,6 +170,34 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
         Assert.Equal(1, await life.ClearsAsync());
     });
 
+    [Fact]
+    public Task ARiseThatWaitsForTheLog_KeepsAnAlertOfAReportOpen() => RunAsync(async life =>
+    {
+        await life.SampleAsync(55, ("appdb", 7));
+        await life.ReportAsync(50, "FIRSTREPORT", "update a set x = 1");
+        await life.SampleAsync(49, ("appdb", 8));
+        await life.LogRunAsync("pg_deadlocks", 1, "SUCCESS", null);
+        await life.PassAsync();
+        Assert.Equal(1, await life.FiresAsync());
+
+        /* The report has left the hour. A new deadlock is in the counter, and no run of the log collector followed it. */
+        await life.AgeAsync(15);
+        await life.SampleAsync(10, ("appdb", 8));
+        await life.SampleAsync(5, ("appdb", 8));
+        await life.LogRunAsync("pg_deadlocks", 4, "SUCCESS", null);
+        await life.SampleAsync(1, ("appdb", 9));
+        await life.PassAsync();
+        await life.PassAsync();
+        Assert.Equal(0, await life.ClearsAsync());
+
+        await life.AgeAsync(3);
+        await life.LogRunAsync("pg_deadlocks", 1, "SUCCESS", null);
+        await life.PassAsync();
+        await life.PassAsync();
+        Assert.Equal(0, await life.ClearsAsync());
+        Assert.Equal(1, await life.FiresAsync());
+    });
+
     /// <summary>The report left the hour a few minutes before the sample that counted it.</summary>
     [Fact]
     public Task ARiseWhoseReportLeftTheHour_IsNotSentFromTheCounter() => RunAsync(async life =>
@@ -279,6 +307,11 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
                 await DarlingMcpTestData.MoveRowsAsync(
                     _connection, _ct, $"collect.{table}", $"collection_time = collection_time - INTERVAL '{minutes} minutes'", $"server_id = {ServerId}");
             }
+
+            await DarlingMcpTestData.MoveRowsAsync(
+                _connection, _ct, "collect.pg_deadlocks",
+                $"collection_time = collection_time - INTERVAL '{minutes} minutes', occurred_at = occurred_at - INTERVAL '{minutes} minutes'",
+                $"server_id = {ServerId}");
 
             var readings = (ConcurrentDictionary<string, DateTime>)typeof(PgDeadlockAlert)
                 .GetField("_newestPgDeadlockReading", Flags)!.GetValue(_worker.PgDeadlockAlertForTests)!;
