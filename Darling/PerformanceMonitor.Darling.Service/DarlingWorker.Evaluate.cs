@@ -1218,6 +1218,7 @@ public sealed partial class DarlingWorker
                     if (counter is not null)
                     {
                         await _pgDeadlockAlert.KeepOpenAsync(stateStore, key, counter, readClock.Restart);
+                        readClock.Restart();
                     }
 
                     return;
