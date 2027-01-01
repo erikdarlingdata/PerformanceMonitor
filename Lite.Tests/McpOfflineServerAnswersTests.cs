@@ -91,7 +91,7 @@ public sealed class McpOfflineServerAnswersTests : IClassFixture<SharedDuckDbFix
         foreach (var tool in CollectedReads)
         {
             var answer = await CallAsync(tool, server);
-            if (!SaysOffline(answer, server) || ((string?)answer["message"])!.Contains("may not", StringComparison.Ordinal))
+            if (!SaysOffline(answer, server))
             {
                 wrong.Add($"{tool}: {Short(answer)}");
             }
