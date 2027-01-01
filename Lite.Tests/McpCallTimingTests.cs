@@ -213,7 +213,7 @@ public sealed class McpCallTimingTests : IClassFixture<SharedDuckDbFixture>, IAs
         void Call(string reply, bool isError)
         {
             using var call = recorder.Begin("get_wait_stats", null);
-            var result = new CallToolResult { IsError = isError, Content = new List<ContentBlock> { new TextContentBlock { Text = reply } } };
+            var result = new CallToolResult { IsError = isError, Content = [new TextContentBlock { Text = reply }] };
             call.Finish(McpCallTimingRecorder.OutcomeOf(result), result);
         }
 
