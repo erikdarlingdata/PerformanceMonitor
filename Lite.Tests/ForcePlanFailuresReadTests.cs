@@ -134,6 +134,32 @@ public sealed class ForcePlanFailuresReadTests : IClassFixture<SharedDuckDbFixtu
         Assert.Empty(await ReadAsync());
     }
 
+    /// <summary>A plan that was unforced and forced again does not bring back the rise of the force that ended.</summary>
+    [Fact]
+    public async Task APlanForcedAgain_DoesNotReportItsOldRise()
+    {
+        Capture(Base, Marker(), Plan(2));
+        Capture(Base.AddMinutes(5), Marker(), Plan(5));
+        Capture(Base.AddMinutes(10), Marker());
+        Capture(Base.AddMinutes(15), Marker(), Plan(0));
+        Assert.Empty(await ReadAsync());
+
+        Capture(Base.AddMinutes(20), Marker(), Plan(1));
+        var row = Assert.Single(await ReadAsync());
+        Assert.Equal((1L, 1L), (row.FailureDelta, row.TotalFailures));
+    }
+
+    /// <summary>The count before a rise can be older than the 2 hours in which the rise is reported.</summary>
+    [Fact]
+    public async Task ARise_IsMeasuredFromTheCaptureBeforeIt_AlsoOutsideTheWindow()
+    {
+        Capture(Base.AddMinutes(-90), Marker(), Plan(2));
+        Capture(Base, Marker(), Plan(5));
+
+        var row = Assert.Single(await ReadAsync());
+        Assert.Equal((3L, (DateTime?)Base), (row.FailureDelta, row.ObservedAtUtc));
+    }
+
     [Fact]
     public async Task TheCollectorsRows_RoundTripThroughTheStore()
     {

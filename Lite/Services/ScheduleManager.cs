@@ -1304,7 +1304,7 @@ public class ScheduleManager
     }
 
     /// <summary>
-    /// Merges new defaults into a collector list. Removes obsolete, adds missing.
+    /// Merges new defaults into a collector list. Removes obsolete, adds missing. A list with every collector off stays Off (#9569).
     /// Returns true if any changes were made.
     /// </summary>
     private bool MergeIntoList(List<CollectorSchedule> list, List<CollectorSchedule> defaults, HashSet<string> defaultNames)
@@ -1321,11 +1321,14 @@ public class ScheduleManager
         }
 
         /* Add missing collectors */
+        var allOff = AllCollectorsOff(list);
         foreach (var defaultSchedule in defaults)
         {
             if (!loadedNames.Contains(defaultSchedule.Name))
             {
-                list.Add(CloneSchedule(defaultSchedule));
+                var added = CloneSchedule(defaultSchedule);
+                added.Enabled &= !allOff;
+                list.Add(added);
                 _logger?.LogInformation("Added missing collector '{Name}' from defaults", defaultSchedule.Name);
                 changed = true;
             }

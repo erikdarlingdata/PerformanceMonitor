@@ -37,16 +37,20 @@ public sealed class ForcedPlanAlertReadLiveTests
         /* The adapter takes its window from the real clock. Whole minutes survive the store's microseconds. */
         var now = DateTime.UtcNow;
         var third = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, DateTimeKind.Unspecified).AddMinutes(-2);
-        var captures = new[] { third.AddMinutes(-10), third.AddMinutes(-5), third };
+        /* The first two captures are older than the window of rises: they only give the count before the third. */
+        var captures = new[] { third.AddMinutes(-130), third.AddMinutes(-125), third.AddMinutes(-10), third.AddMinutes(-5), third };
 
         /* The force count of each plan at each capture. Null: the capture does not list the plan. */
         var plans = new Dictionary<long, long?[]>
         {
-            [1] = [110, 259, 408],
-            [2] = [5, 9, 9],
-            [3] = [5, 9, null],
-            [4] = [50, 50, 3],
-            [5] = [null, null, 700],
+            [1] = [110, 110, 110, 259, 408],
+            [2] = [5, 5, 9, 9, 9],
+            [3] = [5, 5, 9, 9, null],
+            [4] = [50, 50, 50, 50, 3],
+            [5] = [null, null, null, null, 700],
+            /* Unforced and forced again: the rise belongs to the force that ended. */
+            [6] = [0, 0, 1, null, 0],
+            [7] = [5, 9, 9, 9, 9],
         };
         for (var i = 0; i < captures.Length; i++)
         {
@@ -61,19 +65,19 @@ public sealed class ForcedPlanAlertReadLiveTests
         }
 
         /* Another database's older newest capture is judged on its own. */
-        await InsertAsync(connection, captures[0], "Stock", null, null, ct);
-        await InsertAsync(connection, captures[0], "Stock", 1, 1, ct);
-        await InsertAsync(connection, captures[1], "Stock", null, null, ct);
-        await InsertAsync(connection, captures[1], "Stock", 1, 4, ct);
+        await InsertAsync(connection, captures[2], "Stock", null, null, ct);
+        await InsertAsync(connection, captures[2], "Stock", 1, 1, ct);
+        await InsertAsync(connection, captures[3], "Stock", null, null, ct);
+        await InsertAsync(connection, captures[3], "Stock", 1, 4, ct);
 
         var failures = await new DarlingAlertReadAdapter(postgres)
             .GetForcePlanFailuresAsync(ServerId.ToString(CultureInfo.InvariantCulture), ct);
 
         Assert.Equal(
             [
-                ("Sales", 1L, 149L, 408L, Utc(captures[2])),
-                ("Sales", 2L, 4L, 9L, Utc(captures[1])),
-                ("Stock", 1L, 3L, 4L, Utc(captures[1])),
+                ("Sales", 1L, 149L, 408L, Utc(captures[4])),
+                ("Sales", 2L, 4L, 9L, Utc(captures[2])),
+                ("Stock", 1L, 3L, 4L, Utc(captures[3])),
             ],
             failures.Select(f => (f.DatabaseName, f.PlanId, f.FailureDelta, f.TotalFailures, f.ObservedAtUtc)));
         Assert.All(failures, f => Assert.Equal("NO_INDEX", f.FailureReason));
@@ -119,6 +123,7 @@ FROM generate_series(0, 1439) AS c CROSS JOIN generate_series(0, 11) AS s CROSS 
         using (var explain = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS) " + DarlingAlertReadAdapter.ForcePlanFailuresSql, connection))
         {
             explain.Parameters.AddWithValue(ServerId);
+            explain.Parameters.AddWithValue(now - DarlingAlertReadAdapter.ForcePlanFailureReadBack);
             explain.Parameters.AddWithValue(now - DarlingAlertReadAdapter.ForcePlanFailureWindow);
             await using var reader = await explain.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))

@@ -1450,8 +1450,7 @@ public sealed partial class DarlingWorker : BackgroundService
        flip mid-run is picked up by each of them on its next pass with no further wiring. */
     private volatile bool _timescaleAvailable;
 
-    /* #4659: the one fence the collector runner's Query Store COPY and the alert read adapter's saved
-       forced-plan failure answer share. */
+    /* #4659: the one fence that the collector runner's Query Store COPY and the backfill's candidate cache share. */
     private readonly QueryStoreWriteFence _queryStoreWriteFence = new();
 
     /* #3915, #3944: the re-mask pass over store-log rows captured before this build, which normalizes their

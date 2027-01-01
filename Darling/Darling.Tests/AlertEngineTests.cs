@@ -708,6 +708,8 @@ public sealed class AlertEngineTests
         /* #3539: an optional mute PROBE for pins that need to see which AlertMuteContext the engine asked
            about (the poison-wait mute keys on the worst wait type); null keeps the flat Muted answer. */
         public Func<AlertMuteContext, bool>? IsMuted { get; set; }
+        /// <summary>The reason of an open digest window, or null.</summary>
+        public string? DigestWindow { get; set; }
         public DateTime Now { get; set; } = new(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc);
 
         /* #3013: the swallowed-read counter is an OPTIONAL harness input, defaulting to null, so every
@@ -766,7 +768,8 @@ public sealed class AlertEngineTests
             readFailures: ReadFailures,
             escalationSeedReader: EscalationSeedReader,
             overrides: Overrides,
-            openFireReader: OpenFireReader);
+            openFireReader: OpenFireReader,
+            digestWindowReason: _ => DigestWindow);
 
         /* #3282: every snapshot gets a DISTINCT, increasing CPU sample instant unless the test says
            otherwise, because that is the realistic case — the sweep sees a new ring-buffer sample each
@@ -8099,6 +8102,43 @@ public sealed class AlertEngineTests
         h.Now = h.Now.AddMinutes(6);
         await engine.EvaluateServerAsync(Harness.Snapshot());
         Assert.Single(h.Deliverer.Outcomes);
+    }
+
+    /// <summary>#14436: a page that a mute or a digest window held back tells nobody, so the first rise after the silence pages.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ForcePlanFailure_ThatWasSilenced_PagesAtTheFirstRiseAfterTheSilence(bool byDigestWindow)
+    {
+        var h = new Harness();
+        h.Settings.ForcePlanFailureEnabled = true;
+        h.Settings.CooldownMinutes = 30;
+        h.Now = Collection0402;
+        var engine = h.Build();
+        await ForcePlanCollectionAsync(h, engine, Collection0402, 1);
+
+        (h.DigestWindow, h.Muted) = (byDigestWindow ? "night" : null, !byDigestWindow);
+        for (var i = 1; i < 4; i++)
+        {
+            await ForcePlanCollectionAsync(h, engine, Collection0402.AddMinutes(i * 5), i + 1);
+        }
+
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Equal((!byDigestWindow, byDigestWindow), (h.Deliverer.Outcomes[1].Muted, h.Deliverer.Outcomes[1].Hold is not null));
+
+        (h.DigestWindow, h.Muted) = (null, false);
+        h.Now = h.Now.AddMinutes(1);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+
+        for (var i = 4; i < 8; i++)
+        {
+            await ForcePlanCollectionAsync(h, engine, Collection0402.AddMinutes(i * 5), i + 1);
+        }
+
+        Assert.Equal(3, h.Deliverer.Outcomes.Count);
+        Assert.Equal((false, null), (h.Deliverer.Outcomes[2].Muted, h.Deliverer.Outcomes[2].Hold));
+        Assert.Equal(Collection0402.AddMinutes(20), h.Deliverer.Outcomes[2].Context!.NewestSample!.InstantUtc);
     }
 
     [Fact]

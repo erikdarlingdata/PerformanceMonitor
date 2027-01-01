@@ -2176,16 +2176,20 @@ AND   (e.expected_state = '(ignore)'
     /// <summary>How long a plan stays in the answer of <see cref="ForcePlanFailuresSql"/> after its last rise.</summary>
     internal static readonly TimeSpan ForcePlanFailureWindow = TimeSpan.FromHours(2);
 
+    /// <summary>How far back <see cref="ForcePlanFailuresSql"/> reads: a rise at the start of the window needs the capture before it.</summary>
+    internal static readonly TimeSpan ForcePlanFailureReadBack = ForcePlanFailureWindow + TimeSpan.FromHours(2);
+
     /// <summary>
     /// Each forced plan's newest rise of its failure counter in the window (#2157, #14436), while the newest capture of its
-    /// database still lists the plan. $1 server_id, $2 window start from <see cref="NaiveUtcNow"/>, as <c>collection_time</c> is
-    /// naive UTC and <c>now()</c> shifts with the session TimeZone.
+    /// database still lists the plan. $1 server_id, $2 start of the read, $3 start of the window, both from <see cref="NaiveUtcNow"/>,
+    /// as <c>collection_time</c> is naive UTC and <c>now()</c> shifts with the session TimeZone.
     /// <para>It reads <c>query_store_forced_plans</c>, which has every forced plan at every capture. <c>query_store_stats</c> has
     /// a row only for a plan that ran, and a force that always fails never runs. <c>observed_at</c> is the capture that showed the
-    /// rise (#3579). A row with no plan marks a capture of its database.</para>
+    /// rise (#3579). A row with no plan marks a capture of its database. <c>missed</c> counts the captures without the plan, so it
+    /// changes when a plan is unforced and forced again, and only the plan's present force is judged.</para>
     /// </summary>
     public const string ForcePlanFailuresSql = @"
-WITH plans AS (
+WITH captured AS (
     SELECT
         fp.database_name,
         fp.query_id,
@@ -2194,38 +2198,40 @@ WITH plans AS (
         fp.last_force_failure_reason,
         fp.force_failure_count,
         fp.collection_time,
-        fp.force_failure_count - LAG(fp.force_failure_count) OVER (PARTITION BY fp.database_name, fp.query_id, fp.plan_id ORDER BY fp.collection_time) AS failure_delta,
-        MAX(fp.collection_time) OVER (PARTITION BY fp.database_name, fp.query_id, fp.plan_id) AS last_listed
+        DENSE_RANK() OVER (PARTITION BY fp.database_name ORDER BY fp.collection_time) AS capture,
+        MAX(fp.collection_time) OVER (PARTITION BY fp.database_name) AS newest_capture
     FROM collect.query_store_forced_plans AS fp
     WHERE fp.server_id = $1
     AND   fp.collection_time > $2
-    AND   fp.plan_id IS NOT NULL
 ),
-newest AS (
+listed AS (
     SELECT
-        m.database_name,
-        MAX(m.collection_time) AS newest_capture
-    FROM collect.query_store_forced_plans AS m
-    WHERE m.server_id = $1
-    AND   m.collection_time > $2
-    AND   m.plan_id IS NULL
-    GROUP BY m.database_name
+        c.*,
+        c.capture - ROW_NUMBER() OVER (PARTITION BY c.database_name, c.query_id, c.plan_id ORDER BY c.collection_time) AS missed
+    FROM captured AS c
+    WHERE c.plan_id IS NOT NULL
+),
+steps AS (
+    SELECT
+        l.*,
+        l.force_failure_count - LAG(l.force_failure_count) OVER (PARTITION BY l.database_name, l.query_id, l.plan_id, l.missed ORDER BY l.collection_time) AS failure_delta,
+        MAX(l.collection_time) OVER (PARTITION BY l.database_name, l.query_id, l.plan_id, l.missed) AS last_listed
+    FROM listed AS l
 )
-SELECT DISTINCT ON (p.database_name, p.query_id, p.plan_id)
-    p.database_name,
-    p.query_id,
-    p.plan_id,
-    p.plan_forcing_type AS forcing_type,
-    p.last_force_failure_reason AS reason,
-    p.failure_delta,
-    p.force_failure_count AS total_failures,
-    p.collection_time AS observed_at
-FROM plans AS p
-JOIN newest AS n
-  ON  n.database_name = p.database_name
-  AND n.newest_capture = p.last_listed
-WHERE p.failure_delta > 0
-ORDER BY p.database_name, p.query_id, p.plan_id, p.collection_time DESC";
+SELECT DISTINCT ON (s.database_name, s.query_id, s.plan_id)
+    s.database_name,
+    s.query_id,
+    s.plan_id,
+    s.plan_forcing_type AS forcing_type,
+    s.last_force_failure_reason AS reason,
+    s.failure_delta,
+    s.force_failure_count AS total_failures,
+    s.collection_time AS observed_at
+FROM steps AS s
+WHERE s.failure_delta > 0
+AND   s.collection_time > $3
+AND   s.last_listed = s.newest_capture
+ORDER BY s.database_name, s.query_id, s.plan_id, s.collection_time DESC";
 
     /// <summary>The restart and memory dump rise the store holds (#8884): the shared <see cref="InstanceEvents.StateSql"/> over this server's
     /// <c>collector_state</c> rows, judged by the shared <see cref="InstanceEvents"/> functions. Lite's twin is
@@ -2453,7 +2459,9 @@ ORDER BY collection_time";
         var rows = new List<ForcePlanFailureInfo>();
         using var command = new NpgsqlCommand(ForcePlanFailuresSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds };
         command.Parameters.AddWithValue(serverId);
-        command.Parameters.AddWithValue(NaiveUtcNow() - ForcePlanFailureWindow);
+        var now = NaiveUtcNow();
+        command.Parameters.AddWithValue(now - ForcePlanFailureReadBack);
+        command.Parameters.AddWithValue(now - ForcePlanFailureWindow);
         using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {

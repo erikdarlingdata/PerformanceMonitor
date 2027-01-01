@@ -11,7 +11,7 @@ using System;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// A forced plan whose <c>force_failure_count</c> rose between the two latest collections (#2157). The delta, not the level: the
+/// A forced plan whose <c>force_failure_count</c> rose between two collections, with its newest rise (#2157). The delta, not the level: the
 /// count is cumulative and travels with a restored database. A rise means the query silently uses the optimizer's plan, a drop
 /// (unforce and re-force) silently re-arms. <see cref="ObservedAtUtc"/> tells one rise from the next.
 /// </summary>

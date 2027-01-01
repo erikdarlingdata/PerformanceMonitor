@@ -43,9 +43,13 @@ public sealed partial class AlertEngine
         /// <summary>The first check in a row that did not return this plan (#13785), or null while it is returned.</summary>
         public DateTime? AbsentSince { get; set; }
 
-        /// <summary>Whether this plan's page is open (#14436). A muted page counts. A page that nobody received does not. A recovery is
-        /// announced only for a plan that was paged (#7086).</summary>
+        /// <summary>Whether this plan's page is open (#14436). A page that a mute or a digest window held back does not open it, nor
+        /// does one that nobody received. A recovery is announced only for a plan that was paged (#7086).</summary>
         public bool Paged { get; set; }
+
+        /// <summary>The newest rise that a mute or a digest window held back (#14436). Its row is the only one until the silence ends,
+        /// and a re-read of the same rise after that is not news.</summary>
+        public DateTime? SilencedRiseAt { get; set; }
 
         /// <summary>#7086: the observation this plan was last held on, so one held row is written per collection.</summary>
         public DateTime? LastHeldObservedAtUtc { get; set; }
@@ -1237,7 +1241,7 @@ public sealed partial class AlertEngine
     private async Task SeedOpenForcePlansAsync(
         string key, DateTime now, Dictionary<string, ForcePlanActivePlan> active, Dictionary<string, ForcePlanFailureInfo> current, CancellationToken ct)
     {
-        if (await ReadFirstAnsweredStandingAsync(key, ForcePlanTokens.MetricName, "Forced Plan Failing Resolved", ct) is not { } standing)
+        if (await ReadFirstAnsweredStandingAsync(key, ForcePlanTokens.MetricName, "Forced Plan Failing Resolved", ct, countMuted: false) is not { } standing)
         {
             return;
         }
@@ -1313,8 +1317,8 @@ public sealed partial class AlertEngine
     }
 
     /// <summary>
-    /// Forced Query Store plans the engine is failing to reproduce (#2157): only plans whose <c>force_failure_count</c> rose since
-    /// the previous collection. The query runs on another plan, and nothing else in the product witnesses it.
+    /// Forced Query Store plans the engine is failing to reproduce (#2157): only plans whose <c>force_failure_count</c> rose between
+    /// two collections in the last 2 hours. The query runs on another plan, and nothing else in the product witnesses it.
     /// <para>A plan pages once per episode (#14436): a further rise sends nothing while its page is open.
     /// A plan that stops appearing announces a recovery and ends the episode.</para>
     /// </summary>
@@ -1416,7 +1420,8 @@ public sealed partial class AlertEngine
             }
 
             /* While a page is open, a rise is neither held nor paged. */
-            if (suppressed || plan.Paged)
+            var riseAt = failure.ObservedAtUtc ?? now;
+            if (suppressed || plan.Paged || riseAt <= plan.SilencedRiseAt)
             {
                 continue;
             }
@@ -1476,8 +1481,20 @@ public sealed partial class AlertEngine
                     DatabaseName = failure.DatabaseName
                 };
                 var mute = JudgeMute(muteCtx);
-                plan.Paged = true;
-                _lastForcePlanAlert[cooldownKey] = now; /* stamped even when muted, like the others */
+                if (mute.Silenced)
+                {
+                    var rowWritten = plan.SilencedRiseAt is not null;
+                    plan.SilencedRiseAt = riseAt;
+                    if (rowWritten)
+                    {
+                        continue;
+                    }
+                }
+                else
+                {
+                    plan.Paged = true;
+                    _lastForcePlanAlert[cooldownKey] = now;
+                }
 
                 /* #2109 discipline: the same facts the prose carries, as discrete fields, so a consumer
                    never has to parse the title to learn which plan this is about.
@@ -1537,7 +1554,8 @@ public sealed partial class AlertEngine
             {
                 var lastSeen = recoveredPlan.LastSeen;
                 string? unreadReason = null;
-                if (recoveredPlan.Paged && !DatabaseNamePattern.MatchesAny(excluded, lastSeen.DatabaseName))
+                var hasOpenRow = recoveredPlan.Paged || recoveredPlan.SilencedRiseAt is not null;
+                if (hasOpenRow && !DatabaseNamePattern.MatchesAny(excluded, lastSeen.DatabaseName))
                 {
                     recoveredPlan.AbsentSince ??= now;
                     var seenAt = DateTime.SpecifyKind(lastSeen.ObservedAtUtc ?? recoveredPlan.LastSeenAt, DateTimeKind.Unspecified);
@@ -1556,7 +1574,7 @@ public sealed partial class AlertEngine
                 active.Remove(planKey);
                 _lastForcePlanAlert.TryRemove(key + "|" + planKey, out _);
                 /* #7086: the first-failure memory stays (see its field); a plan only ever held has no page to resolve. */
-                if (recoveredPlan.Paged)
+                if (hasOpenRow)
                 {
                     /* Named from the identity we stored when it fired, never from the internal key: an
                        operator reads this in a toast, an email and a history row. */

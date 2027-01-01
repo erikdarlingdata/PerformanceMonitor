@@ -16,7 +16,7 @@ namespace PerformanceMonitorLite.Services;
 
 /// <summary>
 /// Process-wide limit on concurrent expensive archive reads (#5377): cache-miss reads of the <c>v_{table}</c> views and the
-/// forced-plan alert's <c>v_query_store_stats</c> read, which share one DuckDB engine's threads.
+/// forced-plan alert's <c>v_query_store_forced_plans</c> read, which share one DuckDB engine's threads.
 /// <para>Lock order: this limiter FIRST, then the database read lock, released in reverse. A read holding the read lock while
 /// waiting here deadlocks a pending CHECKPOINT or archive writer (<c>ReaderWriterLockSlim</c> parks new readers behind a
 /// waiting writer). Waiters await, holding no lock or thread, and a cancelled one releases nothing.</para>
