@@ -37,8 +37,8 @@ public sealed class LongRunningQuerySequenceTests
 
     private sealed class Model(TimeSpan cooldown)
     {
-        private bool _open, _told, _openInHistory, _openAtStart, _historyRead = true, _endedBeforeStart;
-        private DateTime _openedAt, _lastFire, _nextSend, _lastFailure;
+        private bool _open, _told, _handled, _openInHistory, _openAtStart, _historyRead = true, _endedBeforeStart;
+        private DateTime _openedAt, _lastFire, _nextSend, _lastFailure, _endedSnapshot;
         private int _failures;
 
         /// <summary>What must be recorded or sent for this check, or null. A clear is due whether the server is silenced or not.</summary>
@@ -51,7 +51,7 @@ public sealed class LongRunningQuerySequenceTests
 
             /* The docs do not say it: a snapshot older than 10 minutes does not fire. */
             var found = LastFound(w);
-            var over = found.Exists(f => f.Minutes > w.Limit && f.At >= w.Now.AddMinutes(-10));
+            var over = found.Exists(f => f.Minutes > w.Limit && f.At >= w.Now.AddMinutes(-10) && f.At > _endedSnapshot);
             if (!_historyRead)
             {
                 /* When the history cannot be read, a query over the limit is announced again, but not on a silenced server. */
@@ -63,7 +63,7 @@ public sealed class LongRunningQuerySequenceTests
                 _historyRead = true;
                 if (_openAtStart && !_endedBeforeStart && !w.HistoryFails)
                 {
-                    (_open, _openedAt, _nextSend) = (true, _lastFire, _lastFire + cooldown);
+                    (_open, _handled, _openedAt, _nextSend) = (true, true, _lastFire, _lastFire + cooldown);
                 }
             }
 
@@ -74,7 +74,24 @@ public sealed class LongRunningQuerySequenceTests
                     (_open, _openedAt) = (true, w.Now);
                 }
 
-                return w.Suppressed || w.Now < _nextSend ? null : Send(w);
+                if (w.Suppressed || w.Now < _nextSend)
+                {
+                    return null;
+                }
+
+                /* An open alert does not repeat once a later collection found the query gone. The first alert never asks. */
+                if (_handled && w.LastCapturesFail)
+                {
+                    return null;
+                }
+
+                if (_handled && found.TrueForAll(f => f.Minutes <= w.Limit || f.ReadPast))
+                {
+                    _endedSnapshot = found.Max(f => f.At);
+                    return Close("clear");
+                }
+
+                return Send(w);
             }
 
             if (!_open || w.LastCapturesFail)
@@ -96,7 +113,7 @@ public sealed class LongRunningQuerySequenceTests
         public void Restart(bool clearOwed)
         {
             (_open, _historyRead, _openAtStart, _endedBeforeStart) = (false, false, _openInHistory, clearOwed);
-            (_failures, _nextSend) = (0, default);
+            (_failures, _nextSend, _handled, _endedSnapshot) = (0, default, false, default);
         }
 
         /// <summary>The store holds a clear row for the newest alert.</summary>
@@ -132,13 +149,14 @@ public sealed class LongRunningQuerySequenceTests
 
             (_failures, _lastFire, _nextSend, _openInHistory) = (0, RowTime(w.Now), w.Now + cooldown, true);
             _told |= w.SendResult == "told";
+            _handled = true;
             return w.SendResult;
         }
 
         private string? Close(string how)
         {
             var told = _told;
-            (_open, _told) = (false, false);
+            (_open, _told, _handled) = (false, false, false);
             return told ? how : null;
         }
     }
@@ -176,8 +194,7 @@ public sealed class LongRunningQuerySequenceTests
         return steps;
     }
 
-    /// <summary>Runs both and returns the first difference, or null.</summary>
-    private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, int cooldownMinutes, bool perDatabase)
+    private static (Harness H, World W) Start(int cooldownMinutes, bool perDatabase)
     {
         var h = new Harness();
         var w = new World(perDatabase) { Now = h.Now };
@@ -186,6 +203,13 @@ public sealed class LongRunningQuerySequenceTests
         h.Settings.BlockingEnabled = false;
         h.Settings.LongRunningQueryEnabled = true;
         h.Settings.LongRunningQueryThresholdMinutes = w.Limit;
+        return (h, w);
+    }
+
+    /// <summary>Runs both and returns the first difference, or null.</summary>
+    private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, int cooldownMinutes, bool perDatabase)
+    {
+        var (h, w) = Start(cooldownMinutes, perDatabase);
         h.IsMuted = _ => w.Muted;
         h.Deliverer.Report = o => w.Failing && !o.Muted ? Failed : null;
 
@@ -362,6 +386,54 @@ public sealed class LongRunningQuerySequenceTests
         }
 
         Assert.True(differences.Count == 0, string.Join("\n", differences));
+    }
+
+    /// <summary>Checks the server this many minutes later and returns the alerts and the clears sent so far.</summary>
+    private static async Task<(int Alerts, int Clears)> CheckAsync(Harness h, World w, AlertEngine engine, int minutes)
+    {
+        h.Now = w.Now = w.Now.AddMinutes(minutes);
+        StoreAnswers(h, w);
+        await engine.EvaluateServerAsync(new AlertServerSnapshot("seq", "seq", true, null, null, false, false, w.Now));
+        return (h.Deliverer.Outcomes.Count, h.Resolutions.Count);
+    }
+
+    /// <summary>A snapshot that ends in the next minute. One that found no request stores no row.</summary>
+    private static Snap NextSnap(World w, int minutes) => new(w.Now.AddSeconds(10), w.Now.AddSeconds(25), minutes, 0, minutes > 0);
+
+    [Fact]
+    public async Task ARepeat_BecomesTheClear_OnceALaterRunFoundTheQueryGone()
+    {
+        var (h, w) = Start(cooldownMinutes: 3, perDatabase: false);
+        var engine = h.Build();
+        w.Snaps.Add(NextSnap(w, 45));
+        Assert.Equal((1, 0), await CheckAsync(h, w, engine, 1));
+
+        /* No later run: the repeat goes out. */
+        Assert.Equal((2, 0), await CheckAsync(h, w, engine, 3));
+
+        w.Snaps.Add(NextSnap(w, 0));
+        Assert.Equal((2, 0), await CheckAsync(h, w, engine, 1));
+        /* No repeat is due there, so nothing extra is read. */
+        Assert.Equal(1, h.Adapter.LongRunningLastCaptureReads);
+
+        /* The repeat is due and the alert read still returns the query. */
+        Assert.Equal((2, 1), await CheckAsync(h, w, engine, 2));
+        Assert.NotEmpty(h.Adapter.LongRunning);
+        Assert.Equal((2, 1), await CheckAsync(h, w, engine, 1));
+
+        w.Snaps.Add(NextSnap(w, 50));
+        Assert.Equal((3, 1), await CheckAsync(h, w, engine, 1));
+    }
+
+    [Fact]
+    public async Task AFirstAlert_IsSent_WhenALaterRunAlreadyFoundTheQueryGone()
+    {
+        var (h, w) = Start(cooldownMinutes: 5, perDatabase: false);
+        w.Snaps.Add(NextSnap(w, 45));
+        w.Now = w.Now.AddMinutes(1);
+        w.Snaps.Add(NextSnap(w, 0));
+        Assert.Equal((1, 0), await CheckAsync(h, w, h.Build(), 1));
+        Assert.Equal(0, h.Adapter.LongRunningLastCaptureReads);
     }
 
     private static List<Step> Parse(string steps) =>
