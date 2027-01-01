@@ -508,7 +508,7 @@ GROUP BY 1";
                     /* The statement's own two steps, the keyed read's (ReadCandidatesThenTextsAsync): the candidates from e2p, then the texts by id. The
                        statement the plan rewrites with no start reads the whole archive view for the texts of at most a few hundred ids. */
                     inKind = "ranking and texts";
-                    var (head, tail) = SplitAtTexts(s_mergedSql);
+                    var (head, tail) = SplitAtTexts(MergedSql(scans[0].ScanStart, scans[1].ScanStart));
                     using var headCmd = connection.CreateCommand();
                     result.AddRange(await ReadCandidatesThenTextsAsync(connection, context, headCmd, head, tail, textFiles, textLookup));
                 }
@@ -516,7 +516,7 @@ GROUP BY 1";
                 {
                     using var finalCmd = connection.CreateCommand();
                     finalCmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
-                    finalCmd.CommandText = plan.Apply(s_mergedSql);
+                    finalCmd.CommandText = plan.Apply(MergedSql(scans[0].ScanStart, scans[1].ScanStart));
                     using var finalReader = await finalCmd.ExecuteReaderAsync(token);
                     var windowColumn = finalReader.FieldCount - 1;
                     while (await finalReader.ReadAsync(token))

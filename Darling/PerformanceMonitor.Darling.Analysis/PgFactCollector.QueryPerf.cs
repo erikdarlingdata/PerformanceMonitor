@@ -1338,6 +1338,8 @@ candidates AS
     -- #7417: and a CPU-path regression must have LOST that much of it (PlanRegressionRanking). A duration-path row keeps the
     -- bar above: it got slower through waits more than CPU, so its CPU loss is small by construction.
     AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LostCpuFloorSql + @"
+    -- #14459: a query whose latest plan stopped running is not a regression to act on.
+    AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LatestStillRunsSql("$2::timestamp", PlanRegressionWindowDays) + @"
     -- #6548: SQL Server own housekeeping statements (change tracking cleanup and the like) are not application code and
     -- cannot be fixed by anyone monitoring. Left out BEFORE the LIMIT below, so they cannot use up its rows or lead the fact.
     AND   NOT EXISTS (SELECT 1 FROM query_store_text AS x
