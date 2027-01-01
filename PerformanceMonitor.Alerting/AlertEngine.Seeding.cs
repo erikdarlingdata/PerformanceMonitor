@@ -32,7 +32,7 @@ public sealed partial class AlertEngine
     private readonly Func<OpenFireQuery, CancellationToken, Task<AlertHistoryStanding>>? _openFireReader;
 
     /// <summary>
-    /// #7068: the fire row of an incident open when this engine started, for the first sweep that finds the condition. Without
+    /// #7068: the fire row of an incident open when this engine started, read on the first sweep, with or without the condition. Without
     /// it a restart mid-condition would write a fresh history row and send again. <c>Fire</c> is null when no open fire is known, and
     /// <c>Read</c> is false when the read failed. The caller applies it only when it names the volume or database being judged.
     /// </summary>
@@ -70,13 +70,12 @@ public sealed partial class AlertEngine
         }
     }
 
-    /// <summary>#7068: the metrics (with their server key) whose observation guard has been seeded, or has seen the condition clear, this process.</summary>
+    /// <summary>#7068: the metrics (with their server key) whose history has been read at the start, or has seen the condition clear, this process.</summary>
     private readonly ConcurrentDictionary<string, bool> _observationGuardSeeded = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// #7068: the open fire of a per-observation alert (Force Plan Failures, Database File Growth) for the first sweep of this
-    /// process that finds the condition, else null. Without it a restart reads every standing plan or file as news. Each is
-    /// judged by the newest open row that names it (<see cref="AlertHistoryStanding.OpenFor"/>).
+    /// #7068: the history of an alert for the first sweep of this process that finds the condition, else null. Without it a
+    /// restart reads the standing condition as news.
     /// </summary>
     private async Task<AlertHistoryStanding?> ReadFirstStandingAsync(
         string key, string metric, string resolutionTitle, CancellationToken ct, bool countMuted = true) =>
@@ -84,13 +83,29 @@ public sealed partial class AlertEngine
             ? await ReadStandingAsync(key, metric, resolutionTitle, ct, countMuted)
             : null;
 
-    /// <summary>#7068: the condition did not stand on this sweep, so a row left open in the history from before this process
-    /// is not its own (a clear while the service was down writes none). Returns true so it can lead the clear branch's condition.</summary>
-    private bool NoteObservationClear(string key, string metric)
+    /// <summary><see cref="ReadFirstStandingAsync"/> for a check that must see the history even when nothing stands: a failed read
+    /// does not count as the first, so the next check reads again.</summary>
+    private async Task<AlertHistoryStanding?> ReadFirstAnsweredStandingAsync(string key, string metric, string resolutionTitle, CancellationToken ct)
     {
-        _observationGuardSeeded.TryAdd(metric + "|" + key, true);
-        return true;
+        var guard = metric + "|" + key;
+        if (_observationGuardSeeded.ContainsKey(guard))
+        {
+            return null;
+        }
+
+        var standing = await ReadStandingAsync(key, metric, resolutionTitle, ct);
+        if (standing is not null)
+        {
+            _observationGuardSeeded.TryAdd(guard, true);
+        }
+
+        return standing;
     }
+
+    /// <summary>#7068: the condition did not stand on this sweep, so a row left open in the history from before this process
+    /// is not its own (a clear while the service was down writes none).</summary>
+    private void NoteObservationClear(string key, string metric) =>
+        _observationGuardSeeded.TryAdd(metric + "|" + key, true);
 
     /// <summary>#7068: true when the fire row's context carries the dedup key of the volume or database now being judged.</summary>
     private static bool FireNamesIncident(AlertHistoryFire fire, IReadOnlyList<AlertIncident> incidents) =>

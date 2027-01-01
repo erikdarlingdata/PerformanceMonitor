@@ -36,6 +36,7 @@ public sealed partial class AlertEngine
     private const string TempDbSpaceResolvedTitle = "tempdb Space Resolved";
     private const string TempDbLogSpaceResolvedTitle = "tempdb Log Space Resolved";
     private const string TempDbGrowthFitResolvedTitle = "tempdb Growth Fit Resolved";
+    private const string FileGrowthResolvedTitle = "Database File Growth Resolved";
 
     /* The incidents that were open when this process started and whose alert history is not read yet. */
     private readonly ConcurrentDictionary<(string Key, string Metric), bool> _restoredOpen = new();
@@ -52,16 +53,18 @@ public sealed partial class AlertEngine
             return;
         }
 
-        /* A clear that was owed at the start belongs to an earlier incident, and so do the alerts in the history. */
-        var earlierIncident = _clearedSinceStart.ContainsKey((key, metric, null))
-            || (_owedClears.TryGetValue(key, out var owed) && owed.Any(o => o.MetricName == metric));
-        if (earlierIncident
+        if (HistoryIsOfAnEndedIncident(key, metric)
             || await ReadStandingAsync(key, metric, resolutionTitle, ct, countMuted: false, onlyReached: true) is { } standing
                 && standing.NewestOpen() is null)
         {
             stamps.TryRemove(key, out _);
         }
     }
+
+    /// <summary>True when a clear was owed at the start: the alerts in the history belong to that incident, which is over.</summary>
+    private bool HistoryIsOfAnEndedIncident(string key, string metric) =>
+        _clearedSinceStart.ContainsKey((key, metric, null))
+        || (_owedClears.TryGetValue(key, out var owed) && owed.Any(o => o.MetricName == metric));
 
     /// <summary>
     /// The one way a check reports that its incident ended. While the server is silenced the clear of a delivered alert is held,
