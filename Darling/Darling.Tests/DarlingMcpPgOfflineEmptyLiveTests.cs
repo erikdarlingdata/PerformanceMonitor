@@ -10,6 +10,7 @@ using System;
 using System.Globalization;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
@@ -202,6 +203,58 @@ public sealed class DarlingMcpPgOfflineEmptyLiveTests
             Assert.NotNull(reading.LastCollectionUtc);
             Assert.True(Math.Abs((reading.LastCollectionUtc!.Value - lastCollection).TotalMinutes) < 1);
             Assert.True(reading.WasOfflineBeforeRestart(now.AddMinutes(-3)));
+        });
+    }
+
+    /// <summary>#14491: neither "no Availability Groups" nor "too little history" is the answer for a server that stopped arriving a month ago.</summary>
+    [Theory]
+    [InlineData("get_ag_health")]
+    [InlineData("analyze_server")]
+    public async Task AServerLastCollectedAMonthAgo_IsUnavailable_WithTheOfflineHint_AgainstDevPostgres(string tool)
+    {
+        const string Name = "sql14491-offline.example";
+        await WindowFloorLiveHarness.RunAsync(ConnectionString, [], [Name], [.. Tables, "analysis_state"], async (c, ds, now) =>
+        {
+            var lastCollection = now.AddDays(-30);
+            await WindowFloorLiveHarness.SeedServerAsync(
+                c, Name, now.AddDays(-40), "ag_replica_states", lastCollection.AddHours(-3), 30, lastCollection, Tables, TestContext.Current.CancellationToken);
+
+            var root = WindowFloorLiveHarness.Parse(tool == "get_ag_health"
+                ? await DarlingMcpAgTools.GetAgHealth(ds, Name, cancellationToken: TestContext.Current.CancellationToken)
+                : await DarlingMcpTools.AnalyzeServer(new DarlingAnalysisService(ds), ds, Name, cancellationToken: TestContext.Current.CancellationToken));
+
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
+            Assert.True(root.GetProperty("hints").GetProperty("server_offline").GetBoolean());
+            Assert.Contains(
+                lastCollection.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), root.GetProperty("message").GetString()!, StringComparison.Ordinal);
+            if (tool == "analyze_server")
+            {
+                Assert.Equal(Name, root.GetProperty("server").GetString());
+
+                /* The server is offline now, which is no answer about a past window. */
+                var past = WindowFloorLiveHarness.Parse(await DarlingMcpTools.AnalyzeServer(
+                    new DarlingAnalysisService(ds), ds, Name, as_of: now.AddDays(-5).ToString("o", CultureInfo.InvariantCulture),
+                    cancellationToken: TestContext.Current.CancellationToken));
+                Assert.Equal("insufficient_data", past.GetProperty("status").GetString());
+            }
+        });
+    }
+
+    /// <summary>#14491: a server that is being collected and is only young keeps <c>insufficient_data</c>.</summary>
+    [Fact]
+    public async Task AnalyzeServer_OnACollectedServerWithTooLittleHistory_StaysInsufficientData_AgainstDevPostgres()
+    {
+        const string Name = "sql14491-young.example";
+        await WindowFloorLiveHarness.RunAsync(ConnectionString, [], [Name], [.. Tables, "analysis_state"], async (c, ds, now) =>
+        {
+            await WindowFloorLiveHarness.SeedServerAsync(
+                c, Name, now.AddHours(-2), "wait_stats", DateTime.UtcNow.AddMinutes(-10), 1, DateTime.UtcNow.AddMinutes(-1), Tables, TestContext.Current.CancellationToken);
+
+            var root = WindowFloorLiveHarness.Parse(
+                await DarlingMcpTools.AnalyzeServer(new DarlingAnalysisService(ds), ds, Name, cancellationToken: TestContext.Current.CancellationToken));
+
+            Assert.Equal("insufficient_data", root.GetProperty("status").GetString());
+            Assert.False(root.TryGetProperty("hints", out _));
         });
     }
 }
