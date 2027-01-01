@@ -196,6 +196,7 @@ public static partial class PgTargetScorer
         PgTargetFactKeys.ParameterSensitivity => ScoreParameterSensitivity(fact),
         /* lane 30: PG_SEQ_SCAN_ADVISORY — a shape graded on three gates, advisory band. */
         PgTargetFactKeys.SeqScanAdvisory => ScoreSeqScanAdvisory(fact),
+        PgTargetFactKeys.TableScans => ScoreTableScans(fact),
         _ => 0.0,
     };
 

@@ -403,6 +403,7 @@ public sealed class PgTargetSharedSwitchRoutingTests
         Assert.NotNull(PgTargetAdvice.Static(PgTargetFactKeys.PlanRegression));       /* lane 27 */
         Assert.NotNull(PgTargetAdvice.Static(PgTargetFactKeys.ParameterSensitivity)); /* lane 27 */
         Assert.NotNull(PgTargetAdvice.Static(PgTargetFactKeys.SeqScanAdvisory));      /* lane 30 */
+        Assert.NotNull(PgTargetAdvice.Static(PgTargetFactKeys.TableScans));
         var pgPlanAnomaly = FactAdvice.GetForFactKey(PgTargetFactKeys.AnomalyPlanRegression);   /* lane 27: the anomaly too, lane 17's shape */
         Assert.NotNull(pgPlanAnomaly);
         Assert.Equal(PgTargetAdvice.Static(PgTargetFactKeys.AnomalyPlanRegression), pgPlanAnomaly);

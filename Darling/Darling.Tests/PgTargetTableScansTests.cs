@@ -1,0 +1,266 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Analysis;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// <c>PG_TABLE_SCANS</c> (#14430): the hourly scan counters of a large table through the real collector and <c>analyze_server</c>, the
+/// grade at its bars and beside the plan finding, and the facts the card states. The live test is gated on <c>DARLING_TEST_PG</c>.
+/// </summary>
+[Collection("live-postgres")]
+public sealed class PgTargetTableScansTests
+{
+    private const string ServerName = "darling-pg-target-table-scans-e2e";
+    private static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(ServerName);
+    private const long MiB = 1024L * 1024;
+
+    [Fact]
+    public async Task HourlyScanCounters_NameTheLargeTablesReadWhole_AndLeaveOutTheRest()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the table-scan e2e.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.Postgres, 18, ct);
+
+            var now = DateTime.UtcNow;
+            var windowEnd = DateTime.SpecifyKind(new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerMinute)), DateTimeKind.Unspecified).AddMinutes(-1);
+            var windowStart = windowEnd.AddHours(-4);
+            await PgTargetFactCollectorTests.PlantDatabaseStatsAsync(connection, ServerId, ServerName, windowEnd.AddHours(-25), ct);
+            for (var minute = 0; minute <= 4 * 60 + 1; minute++)
+                await PgTargetFactCollectorTests.PlantDatabaseStatsAsync(connection, ServerId, ServerName, windowStart.AddMinutes(minute - 1), ct);
+
+            var first = windowEnd.AddMinutes(-150);
+            var second = windowEnd.AddMinutes(-90);
+            var third = windowEnd.AddMinutes(-30);
+            await PlantRunAsync(connection, second, ct);
+            await PlantRunAsync(connection, third, ct);
+
+            /* hot: 60 full reads across two hours, 30 an hour, and far more index scans. */
+            await PlantAsync(connection, first, "hot", 512 * MiB, 1_000_000, 1_000_000_000, 5_000, 1_000_000, ct);
+            await PlantAsync(connection, second, "hot", 512 * MiB, 1_000_000, 1_030_000_000, 5_030, 2_000_000, ct);
+            await PlantAsync(connection, third, "hot", 512 * MiB, 1_000_000, 1_060_000_000, 5_060, 3_000_000, ct);
+            /* late: samples cover only one hour of the window, so 20 reads are 20 an hour and not 5. */
+            await PlantAsync(connection, second, "late", 300 * MiB, 1_000_000, 0, 0, null, ct);
+            await PlantAsync(connection, third, "late", 300 * MiB, 1_000_000, 20_000_000, 20, null, ct);
+            /* restarted: the counters fell between two samples, which leaves 15 reads in two hours. Large enough to outrank hot by size alone. */
+            await PlantAsync(connection, first, "restarted", 4096 * MiB, 1_000_000, 50_000_000, 50, 0, ct);
+            await PlantAsync(connection, second, "restarted", 4096 * MiB, 1_000_000, 5_000_000, 5, 0, ct);
+            await PlantAsync(connection, third, "restarted", 4096 * MiB, 1_000_000, 20_000_000, 20, 0, ct);
+            /* stale: the row estimate is far too low, and five scans cannot be more than five reads. */
+            await PlantAsync(connection, first, "stale", 300 * MiB, 10, 0, 0, 0, ct);
+            await PlantAsync(connection, third, "stale", 300 * MiB, 10, 5_000_000, 5, 0, ct);
+            /* None of these can be judged: too small, one sample, no counters, never analyzed, or gone at the newest run. */
+            await PlantAsync(connection, second, "small", 100 * MiB, 1_000, 0, 0, 0, ct);
+            await PlantAsync(connection, third, "small", 100 * MiB, 1_000, 1_000_000, 1_000, 0, ct);
+            await PlantAsync(connection, third, "once", 512 * MiB, 1_000_000, 900_000_000, 900, 0, ct);
+            await PlantAsync(connection, second, "uncounted", 512 * MiB, 1_000_000, null, null, null, ct);
+            await PlantAsync(connection, third, "uncounted", 512 * MiB, 1_000_000, null, null, null, ct);
+            await PlantAsync(connection, second, "unanalyzed", 512 * MiB, -1, 0, 0, 0, ct);
+            await PlantAsync(connection, third, "unanalyzed", 512 * MiB, -1, 900_000_000, 900, 0, ct);
+            await PlantAsync(connection, first, "dropped", 512 * MiB, 1_000_000, 0, 0, 0, ct);
+            await PlantAsync(connection, second, "dropped", 512 * MiB, 1_000_000, 900_000_000, 900, 0, ct);
+
+            var context = new AnalysisContext
+            {
+                ServerId = ServerId,
+                ServerName = ServerName,
+                TimeRangeStart = windowStart,
+                TimeRangeEnd = windowEnd,
+                ServerUtcOffset = TimeSpan.Zero,
+            };
+            var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(context);
+
+            var fact = Assert.Single(facts, f => f.Key == PgTargetFactKeys.TableScans);
+            Assert.Equal("public.hot", fact.ObjectName);
+            Assert.Equal("appdb", fact.DatabaseName);
+            Assert.Equal(30.0, fact.Value, precision: 6);
+            Assert.Equal(60.0, fact.Metadata[PgTargetScorer.TableScansReadsKey], precision: 6);
+            Assert.Equal(2.0, fact.Metadata[PgTargetScorer.TableScansObservedHoursKey], precision: 6);
+            Assert.Equal(512 * MiB, fact.Metadata[PgTargetScorer.TableScansHeapBytesKey]);
+            Assert.Equal(2_000_000, fact.Metadata[PgTargetScorer.TableScansIndexScansKey]);
+            Assert.Equal(2, fact.Metadata[PgTargetScorer.TableScansTablesClearingKey]);
+
+            Assert.Equal(["public.hot", "public.late", "public.restarted"], fact.Ranked.Select(r => r.ObjectName));
+            Assert.Equal(20.0, fact.Ranked[1].Value, precision: 6);
+            Assert.DoesNotContain(PgTargetScorer.TableScansIndexScansKey, fact.Ranked[1].Figures!.Keys);
+            Assert.Equal(7.5, fact.Ranked[2].Value, precision: 6);
+
+            var service = new DarlingAnalysisService(postgres).WithNoStageBudgets();
+            using (var doc = JsonDocument.Parse(await DarlingMcpTools.AnalyzeServer(service, postgres, ServerName, 4)))
+            {
+                var finding = Assert.Single(doc.RootElement.GetProperty("findings").EnumerateArray(),
+                    f => f.GetProperty("root_fact").GetProperty("key").GetString() == PgTargetFactKeys.TableScans);
+                Assert.Contains("public.hot", finding.GetProperty("advice").GetProperty("headline").GetString(), StringComparison.Ordinal);
+                Assert.Contains("get_pg_top_queries", finding.GetProperty("next_tools").EnumerateArray().Select(t => t.GetProperty("tool").GetString()));
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    [Theory]
+    [InlineData(11.9, 0.0)]
+    [InlineData(12.0, 0.5)]
+    [InlineData(66.0, 0.575)]
+    [InlineData(120.0, 0.65)]
+    [InlineData(50_000.0, 0.65)]
+    public void TheGrade_StartsAtTheFirstBar_AndStopsAtTheSecond(double perHour, double expected)
+    {
+        var fact = Scans(perHour);
+        new FactScorer().ScoreAll([fact]);
+        Assert.Equal(expected, fact.Severity, precision: 9);
+        Assert.Equal(0, fact.Metadata["threshold_lineage"]);
+    }
+
+    [Theory]
+    [InlineData("public", "orders", "appdb", 0.95, false)]
+    [InlineData(null, "orders", null, 0.95, false)]
+    [InlineData("public", "orders", "appdb", 0.10, true)]
+    [InlineData("sales", "orders", "appdb", 0.95, true)]
+    [InlineData("public", "orders", "otherdb", 0.95, true)]
+    [InlineData("public", "events", "appdb", 0.95, true)]
+    public void ThePlanFinding_TakesOverOnlyWhenItFiresOnTheSameTable(string? schema, string table, string? database, double selectivity, bool graded)
+    {
+        var scans = Scans(60);
+        var advisory = new Fact
+        {
+            Source = PgTargetSources.PlansSource,
+            Key = PgTargetFactKeys.SeqScanAdvisory,
+            ServerId = 1,
+            DatabaseName = database,
+            Relation = new PgRelationName(schema, table, "customer_id"),
+            Metadata =
+            {
+                [PgTargetScorer.SeqScanPairsKey] = 1,
+                [PgTargetScorer.SeqScanPairKey(PgTargetScorer.SeqScanSelectivityKey, 1)] = selectivity,
+                [PgTargetScorer.SeqScanPairKey(PgTargetScorer.SeqScanHeapBytesKey, 1)] = 512 * MiB,
+                [PgTargetScorer.SeqScanPairKey(PgTargetScorer.SeqScanCapturesPerHourKey, 1)] = 6,
+            },
+        };
+        new FactScorer().ScoreAll([scans, advisory]);
+        Assert.Equal(graded, scans.Severity > 0);
+    }
+
+    [Fact]
+    public void TheCard_StatesTheTableItsReadsAndItsSize_AndWritesNoIndex()
+    {
+        var fact = Scans(30);
+        var card = PgTargetAdvice.Compose(PgTargetFactKeys.TableScans, new[] { fact }.ToFactLookup())!;
+
+        Assert.Contains("public.orders", card.Headline, StringComparison.Ordinal);
+        Assert.Contains("appdb", card.Headline, StringComparison.Ordinal);
+        Assert.Contains("60", card.Headline, StringComparison.Ordinal);
+        Assert.Contains("512 MB", card.Headline, StringComparison.Ordinal);
+        Assert.Contains("public.events", card.Investigation, StringComparison.Ordinal);
+        Assert.DoesNotContain("public.quiet", card.Investigation, StringComparison.Ordinal);
+        Assert.Contains("get_pg_top_queries", card.Investigation, StringComparison.Ordinal);
+        Assert.Contains("EXPLAIN", card.Investigation, StringComparison.Ordinal);
+        Assert.Contains("auto_explain", card.Investigation, StringComparison.Ordinal);
+        Assert.DoesNotContain("CREATE INDEX", card.Investigation + card.Remediation, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static Fact Scans(double perHour) => new()
+    {
+        Source = PgTargetSources.PlansSource,
+        Key = PgTargetFactKeys.TableScans,
+        Value = perHour,
+        ServerId = 1,
+        DatabaseName = "appdb",
+        ObjectName = "public.orders",
+        Relation = new PgRelationName("public", "orders"),
+        Metadata =
+        {
+            [PgTargetScorer.TableScansReadsPerHourKey] = perHour,
+            [PgTargetScorer.TableScansReadsKey] = perHour * 2,
+            [PgTargetScorer.TableScansObservedHoursKey] = 2,
+            [PgTargetScorer.TableScansHeapBytesKey] = 512 * MiB,
+            [PgTargetScorer.TableScansLiveRowsKey] = 1_000_000,
+            [PgTargetScorer.TableScansSamplesKey] = 3,
+            [PgTargetScorer.TableScansTablesClearingKey] = 2,
+        },
+        Ranked =
+        [
+            new RankedObject("public.orders", "appdb", perHour),
+            new RankedObject("public.events", "appdb", 20, new Dictionary<string, double> { [PgTargetScorer.TableScansHeapBytesKey] = 300 * MiB }),
+            new RankedObject("public.quiet", "appdb", 2, new Dictionary<string, double> { [PgTargetScorer.TableScansHeapBytesKey] = 300 * MiB }),
+        ],
+    };
+
+    private static async Task PlantAsync(
+        NpgsqlConnection connection, DateTime at, string table, long heapBytes, long liveRows, long? seqTupRead, long? seqScan, long? idxScan, CancellationToken ct)
+    {
+        using var command = new NpgsqlCommand(@"
+INSERT INTO pg_table_bloat_stats
+    (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name,
+     heap_bytes, heap_pages, toast_bytes, index_bytes, live_tuples, dead_tuples, estimate_unavailable, seq_tup_read, seq_scan, idx_scan)
+VALUES ($1, $2, $3, $4, 'appdb', 'public', $5, $6, $6 / 8192, 0, 0, $7, 0, TRUE, $8, $9, $10)", connection);
+        command.Parameters.AddWithValue(CollectionIdGenerator.Next());
+        command.Parameters.AddWithValue(at);
+        command.Parameters.AddWithValue(ServerId);
+        command.Parameters.AddWithValue(ServerName);
+        command.Parameters.AddWithValue(table);
+        command.Parameters.AddWithValue(heapBytes);
+        command.Parameters.AddWithValue(liveRows);
+        foreach (var counter in new[] { seqTupRead, seqScan, idxScan })
+            command.Parameters.Add(new NpgsqlParameter { Value = counter.HasValue ? counter.Value : DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint });
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task PlantRunAsync(NpgsqlConnection connection, DateTime at, CancellationToken ct)
+    {
+        using var command = new NpgsqlCommand(@"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected)
+VALUES ($1, $2, $3, 'pg_table_bloat_stats', $4, 12, 'SUCCESS', NULL, 10)", connection);
+        command.Parameters.AddWithValue(CollectionIdGenerator.Next());
+        command.Parameters.AddWithValue(ServerId);
+        command.Parameters.AddWithValue(ServerName);
+        command.Parameters.AddWithValue(at);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        using var cleanup = new NpgsqlCommand(
+            $"DELETE FROM pg_database_stats WHERE server_id = {ServerId}; " +
+            $"DELETE FROM pg_table_bloat_stats WHERE server_id = {ServerId}; " +
+            $"DELETE FROM collection_log WHERE server_id = {ServerId}; " +
+            $"DELETE FROM analysis_findings WHERE server_id = {ServerId}; " +
+            $"DELETE FROM analysis_muted WHERE server_id = {ServerId}; " +
+            $"DELETE FROM servers WHERE server_id = {ServerId};", connection);
+        await cleanup.ExecuteNonQueryAsync(ct);
+    }
+}

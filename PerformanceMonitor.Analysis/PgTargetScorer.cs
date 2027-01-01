@@ -107,7 +107,7 @@ public static partial class PgTargetScorer
             /* v3 (#3691 plumbing): the three new families' measured keys, one arm each. CONFIG_PG_MEMORY_OVERCOMMIT is
                named here, AHEAD of the config prefix arm, because it is pg_memory-sourced: its co-fire amplifiers are
                the memory family's to declare (the ConfigSharedBuffers-in-BufferAmplifiers precedent). */
-            PgTargetFactKeys.PlanRegression or PgTargetFactKeys.ParameterSensitivity or PgTargetFactKeys.SeqScanAdvisory => PlanAmplifiers(key),
+            PgTargetFactKeys.PlanRegression or PgTargetFactKeys.ParameterSensitivity or PgTargetFactKeys.SeqScanAdvisory or PgTargetFactKeys.TableScans => PlanAmplifiers(key),
             PgTargetFactKeys.CpuBurnCores or PgTargetFactKeys.CpuDecomposition => KernelAmplifiers(key),
             PgTargetFactKeys.ConfigMemoryOvercommit or PgTargetFactKeys.HostMemoryPressure => MemoryAmplifiers(key),
             /* lane 38 (#3691): the object-growth family's one measured key. */

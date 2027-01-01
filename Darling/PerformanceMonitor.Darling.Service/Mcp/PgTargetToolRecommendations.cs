@@ -470,6 +470,12 @@ internal static class PgTargetToolRecommendations
             new("get_pg_table_bloat", "The relation's heap size and dead-tuple share: the size gate and the write side of the index's cost"),
             new("get_pg_column_stats", "The scanned columns' distribution, whether the selective predicate is selective for every value or only the common one"),
         ],
+        [PgTargetFactKeys.TableScans] =
+        [
+            new("get_pg_top_queries", "The statements with many rows or buffers per call: the candidates for the one that reads the table whole"),
+            new("get_pg_table_bloat", "The table's seq_scan, seq_tup_read and idx_scan over the window beside its heap size"),
+            new("get_pg_plans", "Captured plans with a Seq Scan on the table, when auto_explain is loaded"),
+        ],
         [PgTargetFactKeys.AnomalyPlanRegression] = PlanReads(),
         [PgTargetFactKeys.CpuBurnCores] = KernelReads(),
         [PgTargetFactKeys.CpuDecomposition] =

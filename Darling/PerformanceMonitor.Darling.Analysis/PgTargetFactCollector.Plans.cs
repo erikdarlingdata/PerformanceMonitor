@@ -419,6 +419,8 @@ LIMIT $5";
         if (context.ObservedDurationMs <= 0)
             return;
 
+        await ReadTableScansAsync(context, facts);
+
         try
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
