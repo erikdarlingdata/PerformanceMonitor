@@ -110,6 +110,46 @@ public sealed class PgWalDirectoryGrowthFindingTests
         Assert.NotNull(PgTargetAdvice.Static(PgTargetFactKeys.WalDirectoryGrowth));
         Assert.Contains(PgTargetToolRecommendations.GetForKey(PgTargetFactKeys.WalDirectoryGrowth)!, r => r.Tool == "get_pg_replication_slots");
     }
+
+    /// <summary>#14442: the slot is named only when it holds at least half of the growth, beyond the first size, and still holds WAL at all.</summary>
+    [Theory]
+    [InlineData(0.2, 3, 2.8, false, PgTargetScorer.WalStatusExtended, true)]
+    [InlineData(0.2, 3, 0.1, false, PgTargetScorer.WalStatusExtended, false)]
+    [InlineData(0.2, 3, 2.8, true, PgTargetScorer.WalStatusExtended, false)]
+    [InlineData(0.2, 3, 2.8, false, PgTargetScorer.WalStatusLost, false)]
+    [InlineData(8, 14, 13, false, PgTargetScorer.WalStatusExtended, true)]
+    [InlineData(8, 14, 4, false, PgTargetScorer.WalStatusExtended, false)]
+    [InlineData(8, 14, 13, false, PgTargetScorer.WalStatusUnreserved, false)]
+    [InlineData(8, 14, 13, false, PgTargetScorer.WalStatusExtended, true, true)]
+    public void TheSlotThatHoldsTheGrowth_IsNamed_AndASmallGoneOrLostOneIsNot(
+        double firstGib, double latestGib, double retainedGib, bool gone, int walStatus, bool named, bool active = false)
+    {
+        const string SlotName = "abandoned_cdc";
+        var facts = Lookup(PgTargetWalDirectoryGrowthFinding.ToFact(
+            PgTargetWalDirectoryGrowthFinding.Decide([Row(20, (long)(firstGib * Gib)), Row(0, (long)(latestGib * Gib))])!, 7));
+        facts[PgTargetFactKeys.SlotRetention] = new Fact
+        {
+            Key = PgTargetFactKeys.SlotRetention,
+            ObjectName = SlotName,
+            Value = retainedGib * Gib,
+            Metadata = new Dictionary<string, double>
+            {
+                [PgTargetScorer.SlotRetainedBytesKey] = retainedGib * Gib,
+                [PgTargetScorer.SlotActiveKey] = active ? 1 : 0,
+                [PgTargetScorer.SlotGoneKey] = gone ? 1 : 0,
+                [PgTargetScorer.SlotWalStatusKey] = walStatus,
+            },
+        };
+
+        var advice = PgTargetAdvice.Compose(PgTargetFactKeys.WalDirectoryGrowth, facts)!;
+
+        Assert.Equal(named, advice.Headline.Contains(SlotName, StringComparison.Ordinal));
+        Assert.Equal(named, advice.Investigation.Contains(SlotName, StringComparison.Ordinal));
+        var inRemediation = advice.Remediation.IndexOf(SlotName, StringComparison.Ordinal);
+        Assert.Equal(named, inRemediation >= 0);
+        Assert.Equal(named && !active, advice.Remediation.Contains("pg_drop_replication_slot", StringComparison.Ordinal));
+        Assert.True(inRemediation < advice.Remediation.IndexOf("get_pg_disk_usage", StringComparison.Ordinal));
+    }
 }
 
 /// <summary>

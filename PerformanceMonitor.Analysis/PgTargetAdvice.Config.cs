@@ -461,6 +461,9 @@ public static partial class PgTargetAdvice
     /// <summary>#12190: unix seconds of the newest <c>.backup</c> history file seen in pg_wal, a lower bound. Absent when none was seen or pg_wal could not be listed.</summary>
     public const string WalBaseBackupSeenKey = "base_backup_seen_unix";
 
+    /// <summary>The share of the directory's growth that a replication slot must hold beyond the directory's first size to be named as the cause. unmeasured: chosen, half.</summary>
+    public const double WalGrowthSlotMinShare = 0.5;
+
     private static AdviceBlock ComposeWalDirectoryGrowth(IReadOnlyDictionary<string, Fact> facts)
     {
         facts.TryGetValue(PgTargetFactKeys.WalDirectoryGrowth, out var fact);
@@ -498,18 +501,51 @@ public static partial class PgTargetAdvice
             ? string.Empty
             : " The two figures are single snapshots, and the directory also swings with the checkpoint cycle, so read the other signals before acting on one pair.";
 
+        var (slotHeadline, slotCause, slotFix) = fact is null ? (string.Empty, string.Empty, string.Empty) : WalGrowthSlotText(facts, growth, latest);
+
         return new AdviceBlock(
             Headline: fact is null
                 ? $"The WAL directory grew past the line: at least {FmtBytes(WalGrowthMinBytes)} and at least {(WalGrowthMinFraction * 100).ToString("0", CultureInfo.InvariantCulture)}% of its oldest size"
-                : $"The WAL directory grew by {FmtBytes(growth)}{span}, from {FmtBytes(first)} to {FmtBytes(latest)}",
+                : $"The WAL directory grew by {FmtBytes(growth)}{span}, from {FmtBytes(first)} to {FmtBytes(latest)}{slotHeadline}",
             Investigation:
                 "PostgreSQL keeps WAL segments until a checkpoint has passed them and nothing still needs them. A directory that keeps growing means " +
                 "something holds segments back: a failing or slow archive_command, a replication slot whose consumer is behind or gone, a large wal_keep_size, " +
-                "checkpoints that cannot finish, or a burst of writes under a big max_wal_size. " + archiveLine + keepLine + backupLine + figuresNote,
+                "checkpoints that cannot finish, or a burst of writes under a big max_wal_size. " + slotCause + archiveLine + keepLine + backupLine + figuresNote,
             Remediation:
-                "Check get_pg_disk_usage for the archiver's failures and backlog, get_pg_replication_slots for a slot that retains WAL, and get_pg_server_config " +
+                slotFix + "Check get_pg_disk_usage for the archiver's failures and backlog, get_pg_replication_slots for a slot that retains WAL, and get_pg_server_config " +
                 "for max_wal_size and wal_keep_size. Fix the archive_command or drop an abandoned slot. " + PgWalFileText.NeverDelete +
                 " Counter-objective: lowering max_wal_size or wal_keep_size to cap the directory makes checkpoints more frequent and leaves a standby less room to catch up.");
+    }
+
+    /// <summary>The headline, cause and fix text for the slot that holds most of the growth. All empty when no slot does: a dropped, lost or unreserved slot keeps no WAL,
+    /// and WAL that fits in the directory's first size did not make it grow.</summary>
+    private static (string Headline, string Cause, string Fix) WalGrowthSlotText(IReadOnlyDictionary<string, Fact> facts, double growth, double latest)
+    {
+        var none = (string.Empty, string.Empty, string.Empty);
+        if (!facts.TryGetValue(PgTargetFactKeys.SlotRetention, out var slot) || string.IsNullOrEmpty(slot.ObjectName))
+            return none;
+
+        var m = slot.Metadata;
+        var retained = m.GetValueOrDefault(PgTargetScorer.SlotRetainedBytesKey, slot.Value);
+        if (m.GetValueOrDefault(PgTargetScorer.SlotGoneKey) >= 1
+            || PgTargetScorer.WalStatusName(m.GetValueOrDefault(PgTargetScorer.SlotWalStatusKey)) is "lost" or "unreserved"
+            || retained - (latest - growth) < growth * WalGrowthSlotMinShare)
+            return none;
+
+        var name = slot.ObjectName;
+        var kind = m.GetValueOrDefault(PgTargetScorer.SlotLogicalKey) >= 1 ? "logical" : "physical";
+        var active = m.GetValueOrDefault(PgTargetScorer.SlotActiveKey) >= 1;
+        var inactiveFor = !active && m.GetValueOrDefault(PgTargetScorer.SlotInactiveSinceKnownKey) >= 1
+            ? $" (inactive for {FmtHours(m.GetValueOrDefault(PgTargetScorer.SlotInactiveHoursKey))})"
+            : string.Empty;
+
+        /* The two sizes come from different collectors, so the slot can hold more than the newest directory snapshot shows. */
+        var headline = $", and slot [{name}] holds {FmtBytes(retained)} of {(retained > latest ? "WAL" : "it")}";
+        var cause = $"The {kind} replication slot [{name}] holds {FmtBytes(retained)} of WAL and its consumer is {(active ? "connected" : "not connected")}{inactiveFor}: this slot accounts for most of the growth. ";
+        var fix = active
+            ? $"Start with slot [{name}]: its consumer is connected but behind, so find out why it does not keep up. "
+            : $"Start with slot [{name}]: if its consumer is gone for good, drop it with SELECT pg_drop_replication_slot('{name}'), and that consumer then needs a resync. Otherwise reconnect the consumer. ";
+        return (headline, cause, fix);
     }
 
     /// <summary>The metadata and ranked figure keys of the index gap facts (#12137). A figure the store did not have is absent, never zero.</summary>
