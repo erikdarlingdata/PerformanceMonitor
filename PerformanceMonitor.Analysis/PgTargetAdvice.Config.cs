@@ -461,7 +461,7 @@ public static partial class PgTargetAdvice
     /// <summary>#12190: unix seconds of the newest <c>.backup</c> history file seen in pg_wal, a lower bound. Absent when none was seen or pg_wal could not be listed.</summary>
     public const string WalBaseBackupSeenKey = "base_backup_seen_unix";
 
-    /// <summary>Retained WAL as a fraction of the directory's growth from which a replication slot is named as the cause. unmeasured: chosen, half.</summary>
+    /// <summary>The share of the directory's growth that a replication slot must hold beyond the directory's first size to be named as the cause. unmeasured: chosen, half.</summary>
     public const double WalGrowthSlotMinShare = 0.5;
 
     private static AdviceBlock ComposeWalDirectoryGrowth(IReadOnlyDictionary<string, Fact> facts)
@@ -517,7 +517,8 @@ public static partial class PgTargetAdvice
                 " Counter-objective: lowering max_wal_size or wal_keep_size to cap the directory makes checkpoints more frequent and leaves a standby less room to catch up.");
     }
 
-    /// <summary>The headline, cause and fix text for the slot that holds most of the growth. All empty when no slot does: a dropped or lost slot holds no WAL.</summary>
+    /// <summary>The headline, cause and fix text for the slot that holds most of the growth. All empty when no slot does: a dropped or lost slot holds no WAL,
+    /// and WAL that fits in the directory's first size did not make it grow.</summary>
     private static (string Headline, string Cause, string Fix) WalGrowthSlotText(IReadOnlyDictionary<string, Fact> facts, double growth, double latest)
     {
         var none = (string.Empty, string.Empty, string.Empty);
@@ -528,7 +529,7 @@ public static partial class PgTargetAdvice
         var retained = m.GetValueOrDefault(PgTargetScorer.SlotRetainedBytesKey, slot.Value);
         if (m.GetValueOrDefault(PgTargetScorer.SlotGoneKey) >= 1
             || PgTargetScorer.WalStatusName(m.GetValueOrDefault(PgTargetScorer.SlotWalStatusKey)) == "lost"
-            || retained < growth * WalGrowthSlotMinShare)
+            || retained - (latest - growth) < growth * WalGrowthSlotMinShare)
             return none;
 
         var name = slot.ObjectName;

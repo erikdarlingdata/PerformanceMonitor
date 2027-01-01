@@ -111,17 +111,20 @@ public sealed class PgWalDirectoryGrowthFindingTests
         Assert.Contains(PgTargetToolRecommendations.GetForKey(PgTargetFactKeys.WalDirectoryGrowth)!, r => r.Tool == "get_pg_replication_slots");
     }
 
-    /// <summary>#14442: the slot is named only when it holds at least half of the growth and still holds WAL at all.</summary>
+    /// <summary>#14442: the slot is named only when it holds at least half of the growth, beyond the first size, and still holds WAL at all.</summary>
     [Theory]
-    [InlineData(2.8, false, PgTargetScorer.WalStatusExtended, true)]
-    [InlineData(0.1, false, PgTargetScorer.WalStatusExtended, false)]
-    [InlineData(2.8, true, PgTargetScorer.WalStatusExtended, false)]
-    [InlineData(2.8, false, PgTargetScorer.WalStatusLost, false)]
-    public void TheSlotThatHoldsTheGrowth_IsNamed_AndASmallGoneOrLostOneIsNot(double retainedGib, bool gone, int walStatus, bool named)
+    [InlineData(0.2, 3, 2.8, false, PgTargetScorer.WalStatusExtended, true)]
+    [InlineData(0.2, 3, 0.1, false, PgTargetScorer.WalStatusExtended, false)]
+    [InlineData(0.2, 3, 2.8, true, PgTargetScorer.WalStatusExtended, false)]
+    [InlineData(0.2, 3, 2.8, false, PgTargetScorer.WalStatusLost, false)]
+    [InlineData(8, 14, 13, false, PgTargetScorer.WalStatusExtended, true)]
+    [InlineData(8, 14, 4, false, PgTargetScorer.WalStatusExtended, false)]
+    public void TheSlotThatHoldsTheGrowth_IsNamed_AndASmallGoneOrLostOneIsNot(
+        double firstGib, double latestGib, double retainedGib, bool gone, int walStatus, bool named)
     {
         const string SlotName = "abandoned_cdc";
         var facts = Lookup(PgTargetWalDirectoryGrowthFinding.ToFact(
-            PgTargetWalDirectoryGrowthFinding.Decide([Row(20, Gib / 5), Row(0, Gib / 5 + (long)(2.8 * Gib))])!, 7));
+            PgTargetWalDirectoryGrowthFinding.Decide([Row(20, (long)(firstGib * Gib)), Row(0, (long)(latestGib * Gib))])!, 7));
         facts[PgTargetFactKeys.SlotRetention] = new Fact
         {
             Key = PgTargetFactKeys.SlotRetention,
