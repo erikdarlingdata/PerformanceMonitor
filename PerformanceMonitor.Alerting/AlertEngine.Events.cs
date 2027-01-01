@@ -172,7 +172,7 @@ public sealed partial class AlertEngine
                        stamp of a fire nobody received is dropped by the stale-entry pass above once
                        `delay` has gone by, which is when the gate opens for this run again. */
                     AfterFire("Long-Running Job", _lastLongRunningJobAlert, jobKey, now, alertCooldown, delivery);
-                    /* The message counts every job, also those its detail has no room for, so each waits as long as the first one. */
+                    /* The alert has an incident for every job, so each waits as long as the first one. */
                     foreach (var job in fireJobs)
                     {
                         _lastLongRunningJobAlert[RunKey(job)] = _lastLongRunningJobAlert[jobKey];

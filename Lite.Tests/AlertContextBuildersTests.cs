@@ -641,9 +641,11 @@ public class AlertContextBuildersTests
         var context = AlertContextBuilders.BuildAnomalousJobContext(Server, jobs);
 
         Assert.NotNull(context);
-        /* 3 shown jobs (capped) + 3 incident items. */
-        Assert.Equal(6, context!.Details.Count);
+        /* 3 shown jobs (capped) + an incident item for each of the 4. */
+        Assert.Equal(7, context!.Details.Count);
         Assert.Equal(("% of Average", "N/A"), context.Details[0].Fields[3]);
+        Assert.Equal(["Job 0", "Job 1", "Job 2", "Job 3"],
+            PerEventNotification.Split(context, 10).SelectMany(m => m.Context.Incidents).SelectMany(i => i.InvolvedObjects));
         Assert.Null(AlertContextBuilders.BuildAnomalousJobContext(Server, new List<AnomalousJobInfo>()));
     }
 
