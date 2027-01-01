@@ -216,7 +216,7 @@ public partial class DuckDbFactCollector
                     if (judgement.Exclude)
                     {
                         CheaperPlanForOtherValues.Record(cheaperPlans, judgement.Outcome, candidates[j].DatabaseName,
-                            candidates[j].QueryHash, candidates[j].LatestCpu, candidates[j].BestCpu);
+                            candidates[j].QueryHash, candidates[j].ReplicaRole, candidates[j].LatestCpu, candidates[j].BestCpu);
                         excludedKeys.Add(queryKey);
                         break;
                     }

@@ -28,14 +28,15 @@ public sealed record CheaperPlanForOtherValues(string DatabaseName, string Query
 
     /// <summary>
     /// Adds a judged pair of plans to <paramref name="found"/> when the plan check dropped it for its values alone and its CPU at
-    /// least doubled. One entry per database and hash: the one with the larger CPU gap.
+    /// least doubled. One entry per database and hash: the one with the larger CPU gap. A secondary replica's pair is not added: the
+    /// BAD_ACTOR fact comes from the plan cache of the primary, the only replica whose Query Store is collected.
     /// </summary>
     public static void Record(
         List<CheaperPlanForOtherValues> found, PlanInputOutcome outcome, string databaseName, string? queryHash,
-        double currentCpuUs, double cheaperCpuUs)
+        string? replicaRole, double currentCpuUs, double cheaperCpuUs)
     {
         if (outcome != PlanInputOutcome.DropValuesOnly || string.IsNullOrEmpty(queryHash)
-            || cheaperCpuUs <= 0 || currentCpuUs < cheaperCpuUs * MinCpuFactor)
+            || !FactRemediation.IsPrimaryReplicaRow(replicaRole) || cheaperCpuUs <= 0 || currentCpuUs < cheaperCpuUs * MinCpuFactor)
             return;
 
         var entry = new CheaperPlanForOtherValues(databaseName, queryHash, currentCpuUs, cheaperCpuUs);

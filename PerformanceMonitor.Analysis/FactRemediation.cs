@@ -356,7 +356,7 @@ public static class FactRemediation
     /// attribute replicas at all — which is every standalone server, every AG without Query Store for
     /// secondary replicas, and everything below SQL Server 2022. An unattributed row IS the primary's:
     /// the Query Store collector only ever reads from primaries.</summary>
-    private static bool IsPrimaryReplicaRow(string? replicaRole) =>
+    internal static bool IsPrimaryReplicaRow(string? replicaRole) =>
         string.IsNullOrEmpty(replicaRole) ||
         string.Equals(replicaRole, PrimaryReplicaRole, StringComparison.OrdinalIgnoreCase);
 
