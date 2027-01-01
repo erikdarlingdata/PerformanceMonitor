@@ -102,7 +102,7 @@ public static partial class PgTargetAdvice
 
     /// <summary>
     /// Advice for <c>PG_HOST_DISK_LOW</c> (#12100): free space on the mount that holds the data directory, read through system_stats. Names the
-    /// get_pg_* tools that find what fills the volume, states the bar it was graded on and that the bar is chosen, not measured.
+    /// get_pg_* tools that find what fills the volume, states the bar it was graded on.
     /// </summary>
     private static AdviceBlock ComposeHostDiskLow(IReadOnlyDictionary<string, Fact> facts)
     {
