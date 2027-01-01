@@ -48,10 +48,16 @@ public sealed class AlertSequenceModelTests
 
     private sealed class World
     {
-        public DateTime Now, SampleAt;
+        /// <summary>The email and webhook cooldown of an incident, apart from the alert's own.</summary>
+        public static readonly TimeSpan ChannelCooldown = TimeSpan.FromMinutes(15);
+
+        public DateTime Now, SampleAt, ChannelFreeAt;
         public bool Failing, Muted, Suppressed, CollectorStopped, ReadFails;
         public int Limit;
-        public string SendResult => Muted ? "muted" : Failing ? "failed" : "told";
+        /// <summary>What the channels answer in this check, set before the engine runs.</summary>
+        public string Answer = "told";
+        public string SendResult => Muted ? "muted" : Answer;
+        public void Ask() => Answer = Now < ChannelFreeAt ? "held" : Failing ? "failed" : "told";
     }
 
     private interface IModel
@@ -177,7 +183,8 @@ public sealed class AlertSequenceModelTests
             }
 
             _clock.Sent(w.Now, w.SendResult);
-            if (w.SendResult != "failed")
+            /* A held page told nobody, so its waits stay new and the alert's cooldown sets the next try. */
+            if (w.SendResult is not ("failed" or "held"))
             {
                 (_covered, _countAtPage) = (_waits.Count, window.Count);
                 _told |= w.SendResult == "told";
@@ -262,7 +269,9 @@ public sealed class AlertSequenceModelTests
         limitProperty(w.Limit);
         h.Settings.BlockingWaitSecondsThreshold = 60;
         h.IsMuted = _ => w.Muted;
-        h.Deliverer.Report = o => w.Failing && !o.Muted && o.Hold is null ? Failed : null;
+        h.Deliverer.Report = o => o.Muted || o.Hold is not null ? null
+            : w.Answer == "held" ? Held
+            : w.Answer == "failed" ? Failed : null;
 
         var fires = new List<(DateTime At, AlertSeverityLevel Tier)>();
         var clears = new List<DateTime>();
@@ -328,6 +337,7 @@ public sealed class AlertSequenceModelTests
             h.Adapter.Blocking.Clear();
             h.Adapter.Blocking.AddRange(rows.Where(r => r.EventTime > w.Now.AddHours(-1)));
 
+            w.Ask();
             var (outcomes, resolutions) = (h.Deliverer.Outcomes.Count, h.Resolutions.Count);
             await engine.EvaluateServerAsync(new AlertServerSnapshot(
                 "seq", "seq", true, reading, reading, false, w.Suppressed, sample) with { CpuSampleUtcOnly = sample });
@@ -344,12 +354,14 @@ public sealed class AlertSequenceModelTests
 
             foreach (var o in h.Deliverer.Outcomes.Skip(outcomes).Where(o => o.Hold is null))
             {
-                var result = o.Muted ? "muted" : w.Failing ? "failed" : "told";
+                var result = o.Muted ? "muted" : w.Answer;
                 got.Add(cpu ? $"{result} {(o.Severity == AlertSeverityLevel.Critical ? 2 : 1)}" : result);
                 if (result == "told")
                 {
                     /* A row after the clear of the same pass, as in the stores. */
                     fires.Add((w.Now.AddMilliseconds(1), o.Severity ?? AlertSeverityLevel.Warning));
+                    /* Every blocking row here is the same incident. A restart keeps this time, as history does. */
+                    w.ChannelFreeAt = cpu ? default : w.Now + World.ChannelCooldown;
                 }
             }
 
@@ -389,6 +401,12 @@ public sealed class AlertSequenceModelTests
     private static readonly AlertDelivery Failed = AlertDelivery.FromFanout(
         new EmailFanoutResult(
             EmailOutcome: AlertChannelOutcome.Failed, SendError: "SMTP: refused",
+            WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
+        muted: false, trayChannelPresent: false);
+
+    private static readonly AlertDelivery Held = AlertDelivery.FromFanout(
+        new EmailFanoutResult(
+            EmailOutcome: AlertChannelOutcome.Throttled, SendError: null,
             WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
         muted: false, trayChannelPresent: false);
 
@@ -439,6 +457,13 @@ public sealed class AlertSequenceModelTests
     [InlineData("wait:60 collector pass:61 suppress collector wait:60 collector suppress pass:61 restart pass:61")]
     [InlineData("wait:60 collector pass:61 sendfails collector wait:60 collector pass:61 restart pass:61")]
     public async Task Blocking_APagedAlert_StillClearsAfterARestart_WhenTheNewWaitsReachedNobody(string steps) =>
+        Assert.Null(await RunAsync(Parse(steps), cpu: false, cooldownMinutes: 5));
+
+    /* The count page goes out, the long wait comes 6 minutes later inside the channel's 15, and the last step is past them. */
+    [Theory]
+    [InlineData("wait:20 wait:20 wait:20 pass:5 wait:60 pass:10")]
+    [InlineData("wait:20 wait:20 wait:20 pass:5 wait:60 restart pass:10")]
+    public async Task Blocking_APageTheChannelCooldownHeld_IsSentWhenTheBlockStillStands(string steps) =>
         Assert.Null(await RunAsync(Parse(steps), cpu: false, cooldownMinutes: 5));
 
     [Theory]
