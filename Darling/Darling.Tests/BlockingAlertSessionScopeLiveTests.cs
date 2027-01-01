@@ -59,10 +59,45 @@ VALUES ($1, $2, $2, TRUE, 16, $3, now()::timestamp, now()::timestamp)", ct, Serv
             if (table == "dmv_blocking_snapshots")
             {
                 Assert.Equal(waits, current!.BlockedSessionCount);
-                Assert.Equal(24_000, current.TotalWaitMs);
+                Assert.Equal(waits * 12_000, current.TotalWaitMs);
                 Assert.Equal(edition == 5 ? Databases : [], current.BlockedDatabases.Order(StringComparer.Ordinal));
             }
 
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// A session that waits for several blockers has one snapshot row per blocker, all with the same wait. It counts once. Its
+    /// own thread wait (82 on 82) is longer and is no blocking.
+    /// </summary>
+    [Fact]
+    public async Task ASessionWithSeveralBlockers_AddsItsWaitToTheTotalOnce()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live test.");
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            var at = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-1), DateTimeKind.Unspecified);
+            foreach (var (blocked, blocking, waitMs) in new[] { (82, 60, 7_000L), (82, 61, 7_000L), (82, 62, 7_000L), (82, 82, 90_000L), (83, 60, 5_000L) })
+                await Exec(connection,
+                    "INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, wait_time_ms, blocking_spid, blocked_spid) VALUES ($1,$2,$3,$4,$2,'shop',$5,$6,$7)",
+                    ct, CollectionIdGenerator.Next(), at, ServerId, ServerName, waitMs, blocking, blocked);
+
+            var current = await new DarlingAlertReadAdapter(postgres).GetCurrentBlockingWaitAsync(ServerId.ToString(), ct);
+            Assert.Equal(12_000, current!.TotalWaitMs);
+            Assert.Equal(2, current.BlockedSessionCount);
             bodySucceeded = true;
         }
         finally
