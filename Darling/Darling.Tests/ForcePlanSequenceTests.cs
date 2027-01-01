@@ -88,8 +88,10 @@ public sealed class ForcePlanSequenceTests
             if (_judged is null || seen > _judged)
             {
                 _judged = seen;
-                _repeat = _first is { } first && seen - first <= TimeSpan.FromHours(24);
-                _first = _repeat ? _first : seen;
+                /* A page that is due stays due while the plan fails, also after the 24 hours. */
+                var again = _first is { } first && seen > first && seen - first <= TimeSpan.FromHours(24);
+                _repeat |= again;
+                _first = again ? _first : seen;
             }
 
             /* One page per episode: an open alert sends nothing for a further rise. */
@@ -149,7 +151,7 @@ public sealed class ForcePlanSequenceTests
                 (_page, _told) = (null, false);
             }
 
-            (_open, _held, _nextPage, _absentSince) = (false, null, default, null);
+            (_open, _repeat, _judged, _held, _nextPage, _absentSince) = (false, false, null, null, default, null);
             return clear ? "clear" : null;
         }
 
