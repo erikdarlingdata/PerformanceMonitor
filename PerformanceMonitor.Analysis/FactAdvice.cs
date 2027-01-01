@@ -3162,7 +3162,17 @@ public static class FactAdvice
             ? "It is a high-frequency, individually-cheap query run so often that the total cost is large: the win is reducing how often it runs (caching, batching at the application) or shaving its per-execution cost."
             : "It is a low-frequency but very expensive query (run rarely, costly each time), so the win is tuning the single execution: the right indexes and a better plan shape.");
 
+        /* #14426: both values come from the plan check, and only for a pair compiled for different parameter values. */
+        var currentPlanCpu = f.Metadata.GetValueOrDefault(CheaperPlanForOtherValues.CurrentPlanKey);
+        var cheaperPlanCpu = f.Metadata.GetValueOrDefault(CheaperPlanForOtherValues.CheaperPlanKey);
+        var hasCheaperPlan = currentPlanCpu < 0 && cheaperPlanCpu < 0;
+        if (hasCheaperPlan)
+            inv.Append($" Query Store also holds a cheaper plan for this query: {PlanCpuText(cheaperPlanCpu)} ms CPU a run against {PlanCpuText(currentPlanCpu)} ms for the newest plan. The two were compiled for different parameter values. The newest plan may suit one value and serve the others badly, or its values may need more work. The collected data cannot tell which.");
+
         var rem =
+            (hasCheaperPlan
+                ? "First compare the two plans in Query Store. If the newest plan is the bad one for most values, a recompile hint or OPTIMIZE FOR keeps it away. Do not force the cheaper plan before testing it with the other values. "
+                : string.Empty) +
             "The attached detail has the query text and a live plan analysis. " +
             (frequent && expensiveEach
                 ? "For a frequent query that is also expensive each time, first ask whether it needs to run this often at all; then tune the single execution: eliminate the scans and spills its plan shows, add a covering index, tighten the predicate, or cache the result."
@@ -3179,6 +3189,9 @@ public static class FactAdvice
             Remediation = rem
         };
     }
+
+    /// <summary>A plan's CPU a run in ms: one decimal, and three below 1 ms so a very cheap plan does not read as 0.</summary>
+    private static string PlanCpuText(double ms) => ms.ToString(ms < 1 ? "0.###" : "#,##0.#");
 
     /// <summary>Server-health advisories (IFI / LPIM / memory dumps) — clean, tool-name-free.</summary>
     private static AdviceBlock ComposeServerHealth(string key, IReadOnlyDictionary<string, Fact> facts) => key switch

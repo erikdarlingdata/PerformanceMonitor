@@ -336,6 +336,12 @@ public class AnalysisContext
     public IReadOnlyList<PlanRegressionOffender>? PlanRegressionOffenders { get; set; }
 
     /// <summary>
+    /// The queries PLAN_REGRESSION left out because their two plans were compiled for different values, while the newest costs at
+    /// least twice the CPU (#14426). Null until then or when the read failed.
+    /// </summary>
+    public IReadOnlyList<CheaperPlanForOtherValues>? CheaperPlansForOtherValues { get; set; }
+
+    /// <summary>
     /// Darling only (#8570): the plan XML the MISSING_INDEX / PLAN_WARNING fact read summarized, before any statement is withheld.
     /// Null until the read finishes, when it failed or without a fact pass. The plan-advisory drill-down then reads its own.
     /// </summary>

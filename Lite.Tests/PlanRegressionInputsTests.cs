@@ -244,6 +244,10 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
         Assert.Equal(0, fact.Metadata["inputs_unverified_count"]);
         Assert.Equal(2, fact.Metadata["worst_input_basis"]);
 
+        /* #14426: of the three left out, only the one that differs by value alone is kept as a cheaper plan. */
+        Assert.Equal(
+            [new CheaperPlanForOtherValues(Database, "0xQH" + ValuesOnlyQuery, 3_000_000, 100_000)], pass.CheaperPlansForOtherValues!);
+
         /* Reader two: the offenders the drill-down follows. */
         Assert.Equal(
             [new PlanRegressionOffender(Database, StatisticsFlipQuery), new PlanRegressionOffender(Database, SameValuesQuery)],
@@ -300,12 +304,39 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
         var source = new FixturePlanSource();
         await SeedValuesOnlyAsync(source, factor: 30);
         await SeedSameValuesAsync(source, factor: 3);
+        await SeedCostlyQueryAsync(ValuesOnlyQuery);
 
-        var (fact, _) = await RunAsync(source);
+        var facts = await new DuckDbFactCollector(_duckDb, queryStorePlanSource: source).CollectFactsAsync(NewContext());
+        var fact = facts.Single(f => f.Key == "PLAN_REGRESSION");
 
         Assert.Equal(1, fact.Metadata["offender_count"]);
         Assert.Equal(SameValuesQuery, (long)fact.Metadata["worst_query_id"]);
         Assert.Equal(1, fact.Metadata["cross_input_excluded_count"]);
+
+        /* #14426: the query is also one of the costliest, and its own fact carries both plans' CPU. */
+        var costly = facts.Single(f => f.Key == "BAD_ACTOR_0xQH" + ValuesOnlyQuery);
+        Assert.Equal(3_000, costly.Metadata[CheaperPlanForOtherValues.CurrentPlanKey], precision: 6);
+        Assert.Equal(100, costly.Metadata[CheaperPlanForOtherValues.CheaperPlanKey], precision: 6);
+    }
+
+    /// <summary>One plan cache row that makes the query one of the server's costliest: 500 runs at 200 ms of CPU each.</summary>
+    private async Task SeedCostlyQueryAsync(long queryId)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        using var cmd = _seedConn!.CreateCommand();
+        cmd.CommandText = @"
+INSERT INTO query_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_plan_hash, plan_handle, creation_time,
+     query_text, delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads, delta_spills, max_dop)
+VALUES ($1, $2, $3, $4, $5, $6, '0xCP', '0xCH', $7, 'SELECT 1', 500, 100000000, 100000000, 5000, 0, 1)";
+        cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
+        cmd.Parameters.Add(new DuckDBParameter { Value = PeriodEnd.AddMinutes(-30) });
+        cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
+        cmd.Parameters.Add(new DuckDBParameter { Value = Database });
+        cmd.Parameters.Add(new DuckDBParameter { Value = "0xQH" + queryId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = PeriodEnd.AddDays(-1) });
+        await cmd.ExecuteNonQueryAsync();
     }
 
     [Fact]

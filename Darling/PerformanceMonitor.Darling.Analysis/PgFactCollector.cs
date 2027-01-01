@@ -217,6 +217,7 @@ public sealed partial class PgFactCollector : IFactCollector
         /* #8570: a read asked for some sources only (get_analysis_facts with source) runs the families those sources need. */
         await RunFamiliesAsync(context, facts, NarrowToRequestedSources(context, Families()));
 
+        CheaperPlanForOtherValues.AttachToBadActors(context.CheaperPlansForOtherValues, facts);
         return facts;
     }
 

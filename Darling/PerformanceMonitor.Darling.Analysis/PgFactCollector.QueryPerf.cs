@@ -1519,6 +1519,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
         /* #3902: cleared first, so a read that fails below leaves "not known" for the drill-down rather
            than a list some earlier pass stamped on a reused context. */
         context.PlanRegressionOffenders = null;
+        context.CheaperPlansForOtherValues = null;
         context.PlanRegressionFailures = null;
         context.PlanRegressionReadsIntervalTable = null;
         context.PlanRegressionWindowStart = null;
@@ -1857,6 +1858,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             var judgedKeys = new HashSet<PlanRegressionOffender>();
             var judgements = new Dictionary<int, PlanInputJudgement>();
             var planReads = new PlanReadFailures();
+            var cheaperPlans = new List<CheaperPlanForOtherValues>();
             /* Two replica rows of one query can be two candidates over the same two plans: one read and one comparison, as Lite's. */
             var planOutcomes = new Dictionary<(string Database, long Latest, long Best, string? LatestHash, string? BestHash), PlanInputOutcome>();
             for (var i = 0; i < candidates.Count; i++)
@@ -1878,6 +1880,8 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                         var verdict = await JudgePlanRegressionInputsAsync(connection, context, candidates[j], planReads, planOutcomes);
                         if (verdict.Exclude)
                         {
+                            CheaperPlanForOtherValues.Record(cheaperPlans, verdict.Outcome, candidates[j].DatabaseName,
+                                candidates[j].QueryHash, candidates[j].LatestCpu, candidates[j].BestCpu);
                             excludedKeys.Add(queryKey);
                             break;
                         }
@@ -1934,6 +1938,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             }
 
             context.PlanRegressionOffenders = offenders;
+            context.CheaperPlansForOtherValues = cheaperPlans;
             context.PlanRegressionFailures = failures;
 
             /* #5448: M is recorded only now, after the read has succeeded. A read that threw leaves "not known" (null), as the
