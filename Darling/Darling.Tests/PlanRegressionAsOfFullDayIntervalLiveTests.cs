@@ -142,7 +142,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
 
         /* The interval table is read only when its oldest interval is at or before the read's collection bound (15 days before the pass's start),
            so one interval of another query, with one plan, sits below it. */
-        var old = end.Date.AddDays(-16).AddHours(10);
+        var old = end.Date.AddDays(-18).AddHours(10);
         await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance,
             [Row(FillerPlanId, old.AddMinutes(-50), old, 100, CheapCpuUs, ++intervalId, old.AddMinutes(-60), FillerQuery)], server,
             DateTime.SpecifyKind(old.AddMinutes(10), DateTimeKind.Unspecified), context, ct);
@@ -161,10 +161,10 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
             [Row(CostlyPlanId, first, rig.Day.AddHours(23).AddMinutes(50), CountAfterEnd, CpuAfterEndUs, fullDay, rig.Day)], server,
             DateTime.SpecifyKind(end.AddMinutes(30), DateTimeKind.Unspecified), context, ct);
 
-        await QueryStoreIntervalWideBelowFloorLiveTests.SeedQueryStoreLogAsync(connection, ServerId, now.AddDays(-20), now.AddMinutes(-30), null, null, ct);
-        await QueryStoreIntervalWideBelowFloorLiveTests.ForceFilledSinceAsync(connection, now.AddDays(-20), ct);
+        await QueryStoreIntervalWideBelowFloorLiveTests.SeedQueryStoreLogAsync(connection, ServerId, now.AddDays(-22), now.AddMinutes(-30), null, null, ct);
+        await QueryStoreIntervalWideBelowFloorLiveTests.ForceFilledSinceAsync(connection, now.AddDays(-22), ct);
         await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(connection,
-            "UPDATE collect.query_store_interval_latest_coverage SET filled_since = @cutoff WHERE server_id = @server_id", now.AddDays(-20), ct);
+            "UPDATE collect.query_store_interval_latest_coverage SET filled_since = @cutoff WHERE server_id = @server_id", now.AddDays(-22), ct);
         await PlanRegressionDaily.RunTickAsync(postgres, now, NullLogger.Instance, ct);
         return rig;
     }
@@ -180,7 +180,8 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
             {
                 ServerId = ServerId,
                 ServerName = ServerName,
-                TimeRangeStart = rig.End.AddHours(-4),
+                /* Starts at 22:30 on rig.Day, so the costly plan's last execution (22:50) is in the window. */
+                TimeRangeStart = rig.End.AddHours(-26),
                 TimeRangeEnd = rig.End,
                 ServerUtcOffset = TimeSpan.Zero,
                 AsOfUtc = rig.End,
