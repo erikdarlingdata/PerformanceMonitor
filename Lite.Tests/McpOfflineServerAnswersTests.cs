@@ -202,7 +202,7 @@ VALUES ($1, $2, $3, $4, 'QuietDb', 5, 1, 'dbo', 'QuietTable', 1, 'PK_QuietTable'
 
     private async Task ExecuteAsync(string sql, params object[] values)
     {
-        using var writeLock = _duckDb.AcquireWriteLock();
+        using var readLock = _duckDb.AcquireReadLock();
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(TestContext.Current.CancellationToken);
         using var command = connection.CreateCommand();
