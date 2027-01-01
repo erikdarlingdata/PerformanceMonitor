@@ -46,7 +46,7 @@ public sealed class PgAlertHistoryStore : IAlertHistoryStore, IDeliveredFireRead
 INSERT INTO config_alert_log (alert_time, server_id, server_name, metric_name, current_value, threshold_value, alert_sent, notification_type, send_error, muted, detail_text, context_json)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)";
 
-    /// <summary>#7076: <see cref="InsertSql"/> plus the V234 <c>alert_key</c>, for a row of a store-wide alert keyed by job or policy.
+    /// <summary>#7076: <see cref="InsertSql"/> plus the V234 <c>alert_key</c>, for a row of an alert keyed by job, policy or collector.
     /// Every other row keeps the statement it always had, so a store below V234 still records them.</summary>
     private const string InsertKeyedSql = @"
 INSERT INTO config_alert_log (alert_time, server_id, server_name, metric_name, current_value, threshold_value, alert_sent, notification_type, send_error, muted, detail_text, context_json, alert_key)
@@ -90,7 +90,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)";
             /* #5825: a resolution that was sent, failed or muted also writes its three V187 columns. Every other row keeps
                the twelve-column insert it always had. */
             var resolution = record.ResolutionOutcome is not null;
-            var keyed = record.AlertKey is not null && serverId == 0;
+            var keyed = record.AlertKey is not null;
             using var command = new NpgsqlCommand(
                 resolution ? (keyed ? InsertResolutionKeyedSql : InsertResolutionSql) : (keyed ? InsertKeyedSql : InsertSql), connection)
                 { CommandTimeout = _commandTimeoutSeconds };
