@@ -26,7 +26,7 @@ namespace Darling.Tests;
 
 /* #1776 own-store: each test mints its own scratch database through ScratchPostgres. */
 /// <summary>#14530: a store the Viewer refuses stays refused until a new connection, and a store whose version is unknown stays usable.</summary>
-[Collection("application-theme")]
+[Collection("viewer-time-statics")]
 public sealed class ViewerStoreRefusalLiveTests
 {
     private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.NonPublic;
