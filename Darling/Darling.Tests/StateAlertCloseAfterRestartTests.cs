@@ -112,6 +112,10 @@ public sealed class StateAlertCloseAfterRestartTests
         DarlingSelfAlertEvaluator.AutovacuumBehindMetric => TwiceWhenBrokenAsync(broken, () => e.ApplyAutovacuumBehindAsync(Autovacuum(broken), true, Ct)),
         DarlingSelfAlertEvaluator.VacuumStalledMetric => TwiceWhenBrokenAsync(broken, () => e.ApplyVacuumStalledAsync(Vacuum(broken), true, Ct)),
         DarlingSelfAlertEvaluator.CheckpointerPressureMetric => CheckpointerLookAsync(e, now, now.AddHours(1), requested: broken ? 2 : 0),
+        DarlingSelfAlertEvaluator.ToastSlackMetric => e.ApplyToastSlackAsync(new[] { Toast(liveGb: broken ? 30 : 95) }, Ct),
+        DarlingSelfAlertEvaluator.PlanContentDefaultRowsMetric => e.ApplyPlanContentDefaultRowsAsync(broken, Ct),
+        DarlingSelfAlertEvaluator.PlanContentExpiryHeldMetric => e.ApplyPlanContentExpiryHeldAsync(broken ? 1 : 0, Ct),
+        DarlingSelfAlertEvaluator.PlanContentDanglingStampsMetric => e.ApplyPlanContentDanglingStampsAsync(broken ? 7 : 0, Ct),
         _ => throw new ArgumentOutOfRangeException(nameof(metric), metric, null),
     };
 
@@ -141,6 +145,12 @@ public sealed class StateAlertCloseAfterRestartTests
             judged ? new CheckpointHarmVerdict(to, Array.Empty<CheckpointSync>(), Array.Empty<CheckpointHarmFinding>()) : null);
 
     private const long Gb = 1024L * 1024 * 1024;
+
+    /// <summary>A plan table whose TOAST file is 100 GB, of which <paramref name="liveGb"/> is live.</summary>
+    private static DarlingStoreMetricsReader.StoreMetricRow Toast(long liveGb) =>
+        new(StoreSelfMetrics.DimensionObjectKind, PayloadDimensions.QueryPlanDimTable, DateTime.SpecifyKind(T0, DateTimeKind.Unspecified),
+            TotalBytes: 1, CompressedBeforeBytes: null, CompressedAfterBytes: null, ChunkCount: null, RowCount: null, EnabledServerCount: null,
+            ToastBytes: 100 * Gb, ToastLiveBytes: liveGb * Gb);
 
     /// <summary>A store on 1 GB a day whose last day grew by <paramref name="lastDayGb"/>, with the days <paramref name="missing"/> names left out.</summary>
     private static StoreGrowthReading Growth(long lastDayGb, Func<int, bool>? missing = null)
@@ -228,6 +238,65 @@ public sealed class StateAlertCloseAfterRestartTests
         await LookAsync(restarted, metric, h.Now, broken: true);
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
         Assert.Empty(h.History.Records);
+    }
+
+    [Theory]
+    [InlineData(DarlingSelfAlertEvaluator.ToastSlackMetric, DarlingSelfAlertEvaluator.ToastSlackClearedMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.PlanContentDefaultRowsMetric, DarlingSelfAlertEvaluator.PlanContentDefaultRowsClearedMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.PlanContentExpiryHeldMetric, DarlingSelfAlertEvaluator.PlanContentExpiryHeldClearedMetric)]
+    public async Task ADailyStoreAlertStillBrokenAfterARestart_IsSentAgainAfterADay_AndClosesOnce(string metric, string closing)
+    {
+        var h = NewHarness();
+        await LookAsync(h.Build(), metric, h.Now, broken: true);
+        Assert.Equal(metric, Assert.Single(h.Deliverer.Outcomes).MetricName);
+
+        h.Now = T0.AddHours(1);
+        var restarted = h.Build();
+        await LookAsync(restarted, metric, h.Now, broken: true);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = T0.AddHours(25);
+        await LookAsync(restarted, metric, h.Now, broken: true);
+        await LookAsync(restarted, metric, h.Now, broken: true);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Empty(h.History.Records);
+
+        await LookAsync(restarted, metric, h.Now, broken: false);
+        await LookAsync(restarted, metric, h.Now, broken: false);
+        Assert.Equal(closing, Assert.Single(h.History.Records).MetricName);
+    }
+
+    [Fact]
+    public async Task DanglingStampsFoundAfterARestart_AreNewOnes_AndAreSentAtOnce()
+    {
+        var h = NewHarness();
+        await h.Build().ApplyPlanContentDanglingStampsAsync(1, Ct);
+        h.Now = T0.AddHours(1);
+        Assert.True(await h.Build().ApplyPlanContentDanglingStampsAsync(500, Ct));
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+    }
+
+    [Theory]
+    [InlineData(DarlingSelfAlertEvaluator.ToastSlackMetric, DarlingSelfAlertEvaluator.ToastSlackClearedMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.PlanContentDefaultRowsMetric, DarlingSelfAlertEvaluator.PlanContentDefaultRowsClearedMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.PlanContentExpiryHeldMetric, DarlingSelfAlertEvaluator.PlanContentExpiryHeldClearedMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.PlanContentDanglingStampsMetric, DarlingSelfAlertEvaluator.PlanContentDanglingStampsClearedMetric)]
+    public async Task ADailyStoreAlertThatEndedDuringARestart_ClosesOnce_AndTheNextProblemIsSentAtOnce(string metric, string closing)
+    {
+        var h = NewHarness();
+        await LookAsync(h.Build(), metric, h.Now, broken: true);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = T0.AddHours(1);
+        var restarted = h.Build();
+        await LookAsync(restarted, metric, h.Now, broken: false);
+        await LookAsync(restarted, metric, h.Now, broken: false);
+        Assert.Equal(closing, Assert.Single(h.History.Records).MetricName);
+
+        h.Now = T0.AddHours(2);
+        await LookAsync(restarted, metric, h.Now, broken: true);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Single(h.History.Records);
     }
 
     [Theory]
@@ -559,6 +628,53 @@ public sealed class StateAlertCloseAfterRestartTests
         await restarted.ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", "overdue")), Ct);
         Assert.Single(h.Deliverer.Outcomes);
         Assert.Empty(h.History.Records);
+    }
+
+    /// <summary>A look that scanned <paramref name="scanned"/> only, one identity column in each.</summary>
+    private static IdentityCapacityRead Identities(DateTime now, string? omitted, params (string Name, double Percent)[] scanned) => new(
+        scanned.Select(d => new IdentityColumnFact(d.Name, "dbo", "Orders", "Id", "int", 10, null, null, null, d.Percent, now, null, null)).ToArray(),
+        scanned.Select(d => new IdentityScannedDatabase(d.Name, now)).ToArray(),
+        OmittedDatabases: omitted is null ? null : new[] { omitted });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnIdentityAlert_WaitsAfterARestart_ForEveryDatabaseItNamed_AndClosesOnce(bool dropped)
+    {
+        var h = NewHarness();
+        await h.Build().ApplyIdentityCapacityAsync(ServerId, Name, Identities(h.Now, null, ("Sales", 99), ("Hr", 80)), Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = h.Now.AddHours(1);
+        var restarted = h.Build();
+        await restarted.ApplyIdentityCapacityAsync(ServerId, Name, Identities(h.Now, null, ("Sales", 10)), Ct);
+        await restarted.ApplyIdentityCapacityAsync(ServerId, Name, Identities(h.Now, null, ("Sales", 10)), Ct);
+        Assert.Empty(h.History.Records);
+
+        var last = dropped ? Identities(h.Now, "Hr", ("Sales", 10)) : Identities(h.Now, null, ("Sales", 10), ("Hr", 10));
+        await restarted.ApplyIdentityCapacityAsync(ServerId, Name, last, Ct);
+        await restarted.ApplyIdentityCapacityAsync(ServerId, Name, last, Ct);
+        Assert.Equal("Identity Capacity Cleared", Assert.Single(h.History.Records).MetricName);
+        Assert.Single(h.Deliverer.Outcomes);
+    }
+
+    /// <summary>The held alert is not sent again at the same severity, and a warning that became critical is.</summary>
+    [Theory]
+    [InlineData(99, 1)]
+    [InlineData(80, 2)]
+    public async Task AnIdentityAlertHeldAfterARestart_IsSentAgain_OnlyWhenItGotWorse(double before, int sent)
+    {
+        var h = NewHarness();
+        await h.Build().ApplyIdentityCapacityAsync(ServerId, Name, Identities(h.Now, null, ("Sales", before)), Ct);
+        var row = await StoredRowAsync(Assert.Single(h.Deliverer.Outcomes), h.Now);
+        h.History.StandingFor = (_, _) => new AlertHistoryStanding(new[] { row }, Array.Empty<AlertHistoryClear>());
+
+        h.Now = h.Now.AddMinutes(1);
+        var restarted = h.Build();
+        await restarted.ApplyIdentityCapacityAsync(ServerId, Name, Identities(h.Now, null, ("Hr", 10)), Ct);
+        await restarted.ApplyIdentityCapacityAsync(ServerId, Name, Identities(h.Now, null, ("Sales", 99), ("Hr", 10)), Ct);
+        Assert.Empty(h.History.Records);
+        Assert.Equal(sent, h.Deliverer.Outcomes.Count);
     }
 
     [Fact]

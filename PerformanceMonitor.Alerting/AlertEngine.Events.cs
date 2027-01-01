@@ -698,10 +698,11 @@ public sealed partial class AlertEngine
     /// with the name unchanged is a restart, and <c>cpu_utilization</c> keeps the dump stamp. Fires only for a record no older than
     /// <see cref="InstanceEventFreshMinutes"/> (a late switch-on fires no old event), once per new start or dump time (mark saved
     /// through <see cref="IAlertStateStore"/>), never on a failover, rename or first observation.
+    /// A send that reaches no channel leaves the mark alone and is retried while the record is fresh (<see cref="AfterFire"/>).
     /// Azure SQL Database is skipped. A failed read logs and skips the pass.
     /// </summary>
     private async Task CheckInstanceEventsAsync(
-        AlertServerSnapshot snapshot, string key, string serverName, int? serverId, bool suppressed, CancellationToken ct)
+        AlertServerSnapshot snapshot, string key, string serverName, int? serverId, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
     {
         bool restartOn = _settings.InstanceRestartedEnabled;
         bool dumpsOn = _settings.MemoryDumpsEnabled;
@@ -765,11 +766,15 @@ public sealed partial class AlertEngine
             && info.Restart is { } restart)
         {
             var mark = InstanceEventMark(restart.NewStartTime);
-            if (fired.RestartMark is not { } lastMark || mark > lastMark)
+            if ((fired.RestartMark is not { } lastMark || mark > lastMark)
+                && InstanceEventRetryDue((key, InstanceRestartedMetric, mark), now, alertCooldown))
             {
-                await FireInstanceRestartedAsync(key, serverName, serverId, restart, now, ct);
-                fired.RestartMark = mark;
-                await SaveInstanceEventMarkAsync(key, InstanceRestartedFiredMetric, mark, ct);
+                var delivery = await FireInstanceRestartedAsync(key, serverName, serverId, restart, now, ct);
+                if (!AfterFire(InstanceRestartedMetric, _instanceEventRetries, (key, InstanceRestartedMetric, mark), now, alertCooldown, delivery, retryHeld: true))
+                {
+                    fired.RestartMark = mark;
+                    await SaveInstanceEventMarkAsync(key, InstanceRestartedFiredMetric, mark, ct);
+                }
             }
         }
 
@@ -777,13 +782,28 @@ public sealed partial class AlertEngine
             && info.MemoryDumps is { } dumps)
         {
             var mark = InstanceEventMark(dumps.NewestDumpUtc);
-            if (fired.DumpMark is not { } lastMark || mark > lastMark)
+            if ((fired.DumpMark is not { } lastMark || mark > lastMark)
+                && InstanceEventRetryDue((key, MemoryDumpsMetric, mark), now, alertCooldown))
             {
-                await FireMemoryDumpsAsync(key, serverName, serverId, dumps, now, ct);
-                fired.DumpMark = mark;
-                await SaveInstanceEventMarkAsync(key, MemoryDumpsFiredMetric, mark, ct);
+                var delivery = await FireMemoryDumpsAsync(key, serverName, serverId, dumps, now, ct);
+                if (!AfterFire(MemoryDumpsMetric, _instanceEventRetries, (key, MemoryDumpsMetric, mark), now, alertCooldown, delivery, retryHeld: true))
+                {
+                    fired.DumpMark = mark;
+                    await SaveInstanceEventMarkAsync(key, MemoryDumpsFiredMetric, mark, ct);
+                }
             }
         }
+    }
+
+    /// <summary>Whether this event's retry clock is open. The clock belongs to one event, so a newer one is tried at once.</summary>
+    private bool InstanceEventRetryDue((string ServerKey, string Metric, int Mark) id, DateTime now, TimeSpan alertCooldown)
+    {
+        foreach (var other in _instanceEventRetries.Keys.Where(k => k.ServerKey == id.ServerKey && k.Metric == id.Metric && k.Mark != id.Mark))
+        {
+            _instanceEventRetries.TryRemove(other, out _);
+        }
+
+        return CooldownElapsed(_instanceEventRetries, id, now, alertCooldown);
     }
 
     /// <summary>Saves what an instance-event alert fired for. A failed save is logged and does not undo the alert: the in-memory mark still stops a repeat in this process,
@@ -806,7 +826,7 @@ public sealed partial class AlertEngine
         }
     }
 
-    private async Task FireInstanceRestartedAsync(
+    private async Task<AlertDelivery?> FireInstanceRestartedAsync(
         string key, string serverName, int? serverId, InstanceRestartInfo restart, DateTime now, CancellationToken ct)
     {
         const string format = "yyyy-MM-dd HH:mm:ss";
@@ -825,7 +845,7 @@ public sealed partial class AlertEngine
         });
         AlertSampleAge.Stamp(context, "instance identity", restart.ObservedAtUtc, now);
         var mute = JudgeMute(new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = InstanceRestartedMetric });
-        await FireAsync(new AlertOutcome(
+        return await FireAsync(new AlertOutcome(
             key, serverName, InstanceRestartedMetric,
             oldStart is null ? $"Restarted at {newStart}, server clock" : $"Restarted at {newStart} (was up since {oldStart}), server clock",
             "Start time later than the last collection",
@@ -839,7 +859,7 @@ public sealed partial class AlertEngine
             Hold: mute.Hold), ct);
     }
 
-    private async Task FireMemoryDumpsAsync(
+    private async Task<AlertDelivery?> FireMemoryDumpsAsync(
         string key, string serverName, int? serverId, MemoryDumpInfo dumps, DateTime now, CancellationToken ct)
     {
         const string format = "yyyy-MM-dd HH:mm:ss";
@@ -860,7 +880,7 @@ public sealed partial class AlertEngine
         });
         AlertSampleAge.Stamp(context, "memory dump record", dumps.ObservedAtUtc, now);
         var mute = JudgeMute(new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = MemoryDumpsMetric });
-        await FireAsync(new AlertOutcome(
+        return await FireAsync(new AlertOutcome(
             key, serverName, MemoryDumpsMetric,
             $"{total} dumps, newest {newest}, {recent} in the last {MemoryDumpBurstMinutes} minutes",
             $"{MemoryDumpBurstCount} dumps in {MemoryDumpBurstMinutes} minutes is Critical",
@@ -909,7 +929,15 @@ public sealed partial class AlertEngine
 
         /// <summary>The value last written to (or read from) the state store, so a pass saves only when the value to save changed.</summary>
         public int? Saved;
+
+        /// <summary>Per error number, the newest collection time already sent, kept while the saved mark is below it because another number is held.
+        /// It has its own watermark row, so a host restart does not send that number again.</summary>
+        public readonly Dictionary<int, (int Mark, bool Saved)> Sent = new();
     }
+
+    /// <summary>The watermark row of <see cref="SevereErrorFired.Sent"/> for one error number.</summary>
+    private static string SevereErrorNumberMetric(string firedMetric, int number) =>
+        firedMetric + " " + number.ToString(CultureInfo.InvariantCulture);
 
     /// <summary>#10179: per source, saves <c>min(Mark, floors)</c> when it differs from what the store holds. Called at the end of every pass, so a floor that appears or
     /// clears with no new error is saved too, and a quiet pass writes nothing. A failed save leaves <see cref="SevereErrorFired.Saved"/> alone, so the next pass retries.</summary>
@@ -926,6 +954,18 @@ public sealed partial class AlertEngine
             if (fired.Saved != save && await SaveInstanceEventMarkAsync(key, firedMetric, save, ct))
             {
                 fired.Saved = save;
+            }
+
+            foreach (var (number, sent) in fired.Sent.ToList())
+            {
+                if (fired.Saved >= sent.Mark)
+                {
+                    fired.Sent.Remove(number);
+                }
+                else if (!sent.Saved && await SaveInstanceEventMarkAsync(key, SevereErrorNumberMetric(firedMetric, number), sent.Mark, ct))
+                {
+                    fired.Sent[number] = (sent.Mark, true);
+                }
             }
         }
     }
@@ -1009,8 +1049,20 @@ public sealed partial class AlertEngine
                 var seedClock = Stopwatch.StartNew();
                 try
                 {
-                    fired.Mark = await _stateStore.LoadEdgeTriggerWatermarkAsync(key, firedMetric);
-                    fired.Saved = fired.Mark;
+                    var saved = await _stateStore.LoadEdgeTriggerWatermarkAsync(key, firedMetric);
+                    seedClock.Restart();
+                    foreach (var number in ofSource.Where(e => !(InstanceEventMark(e.CollectedAtUtc) <= saved)).Select(e => e.ErrorNumber).Distinct())
+                    {
+                        if (await _stateStore.LoadEdgeTriggerWatermarkAsync(key, SevereErrorNumberMetric(firedMetric, number)) is { } sent)
+                        {
+                            fired.Sent[number] = (sent, true);
+                        }
+
+                        seedClock.Restart();
+                    }
+
+                    fired.Mark = saved;
+                    fired.Saved = saved;
                     fired.Seeded = true;
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -1038,7 +1090,8 @@ public sealed partial class AlertEngine
             if (freshOfSource.Count > 0)
             {
                 fired.Mark = freshOfSource.Max(e => InstanceEventMark(e.CollectedAtUtc));
-                fresh.AddRange(freshOfSource);
+                fresh.AddRange(freshOfSource.Where(e =>
+                    !fired.Sent.TryGetValue(e.ErrorNumber, out var sent) || InstanceEventMark(e.CollectedAtUtc) > sent.Mark));
             }
         }
 
@@ -1071,16 +1124,20 @@ public sealed partial class AlertEngine
 
             var delivery = await FireSevereErrorAsync(key, serverName, serverId, fingerprintServer, number, group, now, ct);
             _lastSevereErrorAlert[cooldownKey] = now;
-            AfterFire(SevereErrorMetric, _lastSevereErrorAlert, cooldownKey, now, alertCooldown, delivery);
-            if (EveryChannelFailed(delivery))
+            if (AfterFire(SevereErrorMetric, _lastSevereErrorAlert, cooldownKey, now, alertCooldown, delivery, retryHeld: true))
             {
-                /* #10179: nothing reached an operator, so the errors stay held for the retry and the saved mark stays below them. */
+                /* #10179: nothing reached an operator, so the errors stay held for the retry and the saved mark stays below them. After a
+                   restart the notification cooldown can hold a send that this engine's empty cooldown let through. */
                 HoldSevereErrors(key, number, group);
                 continue;
             }
 
             _heldSevereErrors.TryRemove(cooldownKey, out _);
             ClearSevereErrorFloors(key, number);
+            foreach (var ofSource in group.GroupBy(e => e.Source))
+            {
+                _severeErrorFired[(key, ofSource.Key)].Sent[number] = (ofSource.Max(e => InstanceEventMark(e.CollectedAtUtc)), false);
+            }
         }
 
         await SaveSevereErrorMarksIfChangedAsync(key, ct);

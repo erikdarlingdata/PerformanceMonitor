@@ -243,6 +243,14 @@ public sealed partial class AlertEngine
             var blockingWaitPersistence = await _stateStore.LoadAlertPersistenceAsync(key, BlockingWaitPersistenceMetric);
             if (blockingWaitPersistence.HasValue)
             {
+                if (blockingWaitPersistence.Value is { State: { Firing: false, ConsecutiveBreaches: > 0 }, LastObservedSampleUtc: { } counted }
+                    && await _stateStore.LoadIncidentOccurrencesAsync(key, BlockingWaitDatabasesMetric) is { Count: > 0 } databases
+                    /* The count and the list are two writes: a list of an earlier snapshot says nothing about this one. */
+                    && databases.Values.All(d => d.LastObservedUtc == counted))
+                {
+                    _lastBlockingWaitBreach[key] = new BlockingWaitBreach(counted, databases.Keys.ToList(), Saved: true, Restored: true);
+                }
+
                 _blockingWaitPersistence[key] = blockingWaitPersistence.Value;
                 if (blockingWaitPersistence.Value.State.Firing)
                 {
