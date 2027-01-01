@@ -73,7 +73,7 @@ public sealed class StandingStateAlertRestartSeedTests
 
     private static string[] ResolutionsOf(Case c) => c switch
     {
-        Case.CollectionStopped => new[] { "Collection Resumed", "Server Restored" },
+        Case.CollectionStopped => new[] { "Collection Resumed" },
         Case.CaptureDown => new[] { "Capture Restored", "Capture Cleared" },
         _ => new[] { "Agent Restarted" },
     };
