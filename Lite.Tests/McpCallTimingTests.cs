@@ -204,6 +204,29 @@ public sealed class McpCallTimingTests : IClassFixture<SharedDuckDbFixture>, IAs
         Assert.Null(two.RowsReturned);
     }
 
+    // ── a refused call ──
+
+    [Fact]
+    public void ARefusedCall_IsCountedAsRefused_AndLeavesTheToolsFiguresAlone()
+    {
+        var recorder = new McpCallTimingRecorder(_ => Task.CompletedTask, () => null) { SlowThreshold = TimeSpan.FromHours(1) };
+        void Call(string reply, bool isError)
+        {
+            using var call = recorder.Begin("get_wait_stats", null);
+            var result = new CallToolResult { IsError = isError, Content = new List<ContentBlock> { new TextContentBlock { Text = reply } } };
+            call.Finish(McpCallTimingRecorder.OutcomeOf(result), result);
+        }
+
+        var refusal = PerformanceMonitor.Common.McpHelpers.Refusal("hours_back", "hours_back is out of range.");
+        Call("{\"rows\":[1]}", false);
+        Call(refusal, false);
+        Call(refusal, true);
+        Call(PerformanceMonitor.Common.McpHelpers.FormatError("get_wait_stats", new InvalidOperationException("no")), false);
+
+        var figures = Assert.Single(recorder.Snapshot());
+        Assert.Equal((2L, 1L, 2L), (figures.Count, figures.Errors, figures.Refused));
+    }
+
     // ── a call that throws ──
 
     [Fact]

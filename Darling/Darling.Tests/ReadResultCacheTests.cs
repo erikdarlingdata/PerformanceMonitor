@@ -432,6 +432,7 @@ public sealed class ReadCacheInvalidationTests
     [InlineData(ReadOutcome.GateFailed, ReadOutcome.CacheHit)]
     [InlineData(ReadOutcome.Ok, ReadOutcome.CacheHit)]
     [InlineData(ReadOutcome.Busy, ReadOutcome.Busy)]
+    [InlineData(ReadOutcome.Refused, ReadOutcome.Refused)]
     [InlineData(ReadOutcome.Cancelled, ReadOutcome.Cancelled)]
     public void AJoinedCaller_RecordsItsOwnOutcome_NeverTheSharedRun(ReadOutcome received, ReadOutcome recorded)
     {

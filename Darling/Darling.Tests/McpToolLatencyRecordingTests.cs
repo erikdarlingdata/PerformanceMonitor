@@ -55,6 +55,10 @@ public sealed class McpToolLatencyRecordingTests
         [McpServerTool(Name = "latency_probe_ok"), Description("Test-only: always answers Ok.")]
         public static string ProbeOk() => "probe-ok";
 
+        [McpServerTool(Name = "latency_probe_window"), Description("Test-only: refuses an hours_back out of range, else answers the given text.")]
+        public static string ProbeWindow(int hours_back, string answer = "{}") =>
+            DarlingReadWindow.ValidateHoursBack(hours_back) ?? answer;
+
         [McpServerTool(Name = "latency_probe_left_out_for_time"), Description("Test-only: answers Ok after noting that it left something out for time.")]
         public static string ProbeLeftOutForTime()
         {
@@ -145,7 +149,7 @@ public sealed class McpToolLatencyRecordingTests
     /// same construction <see cref="DarlingMcpHostGateLiveTests.BuildServer"/> uses, plus the test-only probe
     /// tool registered directly on <c>builder.Services</c> (never through production's tool registrations).</summary>
     private static async Task<TestServer> BuildServer(ReadLatencyAccumulator readLatency, SlowReadLog? slowReads = null, ReadAdmission? admission = null,
-        bool gcf = false)
+        bool gcf = false, Microsoft.Extensions.Logging.ILogger? logger = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -166,7 +170,7 @@ public sealed class McpToolLatencyRecordingTests
 
         DarlingMcpHostService.ConfigureMcpServices(
             builder.Services, DarlingPeerDirectory.Snapshot.Empty, readLatency,
-            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, slowReads, readAdmission: admission);
+            logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, slowReads, readAdmission: admission);
 
         /* The probe tool is added AFTER ConfigureMcpServices's own AddMcpServer() call, chaining onto the
            SAME builder — WithGeminiCompatibleTools appends to the already-registered tool set rather than
@@ -484,6 +488,51 @@ public sealed class McpToolLatencyRecordingTests
         var drained = readLatency.Drain();
         Assert.Equal(ReadOutcome.GateFailed, Assert.Single(drained, d => d.Route == "latency_probe_gate_failed").Outcome);
         Assert.Equal(ReadOutcome.Error, Assert.Single(drained, d => d.Route == "latency_probe_gate_failed_then_error").Outcome);
+    }
+
+    /// <summary>#14550: a refused call is its own outcome, with GCF on or off, and adds nothing to the samples the percentiles read.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARefusedCall_IsRecordedAsRefused_AndOtherAnswersKeepTheirOutcomes(bool gcf)
+    {
+        const string tool = "latency_probe_window";
+        var readLatency = new ReadLatencyAccumulator();
+        using var server = await BuildServer(readLatency, gcf: gcf);
+        static string Arguments(int hours, string answer) => System.Text.Json.JsonSerializer.Serialize(new { hours_back = hours, answer });
+
+        await ToolsCallAsync(server, "/", tool, Arguments(24, "{\"rows\":[1]}"));
+        await ToolsCallAsync(server, "/", tool, Arguments(24, PerformanceMonitor.Common.McpHelpers.Status("empty", "Nothing in the window.")));
+        await ToolsCallAsync(server, "/", tool, Arguments(24, PerformanceMonitor.Common.McpHelpers.FormatError(tool, new InvalidOperationException("probe failed"))));
+        await ToolsCallAsync(server, "/", tool, Arguments(987_654, "{}"));
+
+        var counts = readLatency.Drain().Where(d => d.Route == tool).GroupBy(d => d.Outcome).ToDictionary(g => g.Key, g => g.Sum(d => d.Count));
+        Assert.Equal(3, counts.Count);
+        Assert.Equal((2L, 1L, 1L), (counts[ReadOutcome.Ok], counts[ReadOutcome.Error], counts[ReadOutcome.Refused]));
+    }
+
+    /// <summary>#14550: the refusal's log line names the tool's own parameter, and never the value that was sent.</summary>
+    [Fact]
+    public async Task ARefusedCall_LogsTheParameterName_NeverTheValue()
+    {
+        var lines = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var server = await BuildServer(new ReadLatencyAccumulator(), logger: new LineLogger(lines));
+
+        await ToolsCallAsync(server, "/", "get_slow_reads", "{\"limit\":987654}");
+
+        var line = Assert.Single(lines, l => l.Contains("get_slow_reads", StringComparison.Ordinal) && l.Contains("refused", StringComparison.Ordinal));
+        Assert.Contains("limit", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("987654", line, StringComparison.Ordinal);
+    }
+
+    private sealed class LineLogger(System.Collections.Concurrent.ConcurrentQueue<string> lines) : Microsoft.Extensions.Logging.ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state,
+            Exception? exception, Func<TState, Exception?, string> formatter) => lines.Enqueue(formatter(state, exception));
     }
 
     [Fact]

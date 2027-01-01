@@ -95,7 +95,7 @@ public sealed class McpSlowCallsBudgetTests : IDisposable
         var recorder = new McpCallTimingRecorder(_data);
         await AddSlowRowsAsync(20, phaseChars: 700);
         /* The highest max_ms goes to the last names, so name order and slowest-first order disagree. */
-        for (var i = 0; i < 105; i++) recorder.Add($"get_budget_tool_{i:000}", 10_000 + i * 10, slow: false, failed: false);
+        for (var i = 0; i < 105; i++) recorder.Add($"get_budget_tool_{i:000}", 10_000 + i * 10, slow: false, outcome: McpCallTimingRecorder.OutcomeOk);
 
         var json = await McpSlowCallTools.GetSlowReads(_data, recorder, 168, null, 20);
 

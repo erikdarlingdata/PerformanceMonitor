@@ -24,7 +24,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// <para>Timeouts (<c>outcome = 'timeout'</c>) are counted separately. The histogram sums every outcome of a read that ran
 /// (ok, timeout, error, limit).</para>
 /// <para>#5506: rows that are not a read running (<see cref="NonRunOutcomes"/>: <c>queue_wait</c> for a long-read slot,
-/// refused <c>busy</c>, <c>cache_hit</c>, <c>cancelled</c>) stay out of the run counts, histogram, times and in-flight figures.
+/// refused <c>busy</c>, <c>cache_hit</c>, <c>cancelled</c>, a <c>refused</c> call) stay out of the run counts, histogram, times and in-flight figures.
 /// queue_wait, busy and cache_hit rows count in the queued, rejected and cache_hits figures, queue waits with their own histogram. A cache miss is
 /// a read that ran, with no row of its own. A (surface, route, band) with only such rows still returns, with a run count of zero.</para>
 /// </summary>
@@ -53,7 +53,8 @@ internal static class DarlingReadLatencyReader
         long Cancelled = 0,
         long? ReplyBytesTotal = null,
         long ReplyBytesCount = 0,
-        ReadLatencySplit? Split = null)
+        ReadLatencySplit? Split = null,
+        long Refused = 0)
     {
         /// <summary>Zero when nothing ran, matching how <c>get_collector_cost</c> reports its average.</summary>
         public long MeanMs => RunCount > 0 ? TotalMs / RunCount : 0;
@@ -76,7 +77,7 @@ internal static class DarlingReadLatencyReader
     /// <summary>#5506 part 3: the stored outcomes that are not a read running, kept out of the run count, the
     /// percentiles and the wait total. <c>cancelled</c> covers both a caller that left while waiting in the queue and one
     /// that left mid-read: neither finished, so neither measures what the route costs.</summary>
-    internal static readonly string[] NonRunOutcomes = ["queue_wait", "busy", "cache_hit", "cancelled"];
+    internal static readonly string[] NonRunOutcomes = ["queue_wait", "busy", "cache_hit", "cancelled", "refused"];
 
     /// <summary>How many process starts <see cref="GetProcessStartsAsync"/> returns at most.</summary>
     public const int MaxProcessStarts = 20;
@@ -174,6 +175,7 @@ totals AS
         coalesce(sum(run_count) FILTER (WHERE outcome = 'busy'), 0) AS rejected,
         coalesce(sum(run_count) FILTER (WHERE outcome = 'cache_hit'), 0) AS cache_hits,
         coalesce(sum(run_count) FILTER (WHERE outcome = 'cancelled'), 0) AS cancelled,
+        coalesce(sum(run_count) FILTER (WHERE outcome = 'refused'), 0) AS refused,
         sum(reply_bytes_total) FILTER (WHERE NOT is_admission)::bigint AS reply_bytes_total,
         coalesce(sum(reply_bytes_count) FILTER (WHERE NOT is_admission), 0)::bigint AS reply_bytes_count,
         coalesce(sum(run_count) FILTER (WHERE NOT is_admission AND is_after IS FALSE), 0) AS before_count,
@@ -209,7 +211,7 @@ SELECT t.surface, t.route, t.run_count, t.total_ms, t.max_ms, ba.bucket_counts, 
        t.window_band, t.max_in_flight, t.wait_total_ms::bigint, t.distinct_callers,
        t.queued, t.queue_wait_ms, t.queue_wait_max_ms, ba.queue_bucket_counts, t.rejected, t.cache_hits, t.cancelled,
        t.reply_bytes_total, t.reply_bytes_count,
-       t.before_count, t.before_max_ms, ba.before_bucket_counts, t.after_count, t.after_max_ms, ba.after_bucket_counts, t.ambiguous_count
+       t.before_count, t.before_max_ms, ba.before_bucket_counts, t.after_count, t.after_max_ms, ba.after_bucket_counts, t.ambiguous_count, t.refused
 FROM totals AS t
 JOIN bucket_arrays AS ba ON ba.surface = t.surface AND ba.route = t.route AND ba.window_band = t.window_band
 ORDER BY t.surface, t.route, t.window_band";
@@ -259,7 +261,8 @@ ORDER BY t.surface, t.route, t.window_band";
                         new ReadLatencySide(reader.GetInt64(22), reader.GetInt64(23), (long[])reader.GetValue(24)),
                         new ReadLatencySide(reader.GetInt64(25), reader.GetInt64(26), (long[])reader.GetValue(27)),
                         reader.GetInt64(28))
-                    : null));
+                    : null,
+                reader.GetInt64(29)));
         }
 
         return rows;

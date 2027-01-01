@@ -615,7 +615,7 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
                     }
 
                     /* Round 2, L3: a joined caller runs no read while it waits for the shared one. Round 2, M1: it records only its
-                       own outcome (busy, cancelled, or cache_hit for the shared answer), never the read's, which the lead records
+                       own outcome (busy, refused, cancelled, or cache_hit for the shared answer), never the read's, which the lead records
                        once: N joiners of one timed-out read are not N + 1 timeouts, and their shorter waits never reach the
                        percentiles or the hourly p90 table. */
                     readScope.Scope.Uncount();
@@ -815,11 +815,11 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
 
                     /* #4442 scope 2: recorded on BOTH arms of this loop -- here for a tool result that made it
                        back as a string (success, or a tool's own caught-and-formatted failure), above for a
-                       binding-layer throw the try/catch above answers directly. WebReadVerdict reads the two shapes
+                       binding-layer throw the try/catch above answers directly. WebReadVerdict reads the three shapes
                        that are not Ok: ClassifyToolResponse's ServerError arm (a tool that caught its own failure,
                        a 57014 statement_timeout among them, and formatted it), and #11776's timed_out status answer
                        (a read the service's own deadline stopped, answered as a payload), which is a timeout with the
-                       client timeout class as it is over MCP. */
+                       client timeout class as it is over MCP, and a refusal. */
                     /* #11848: the read itself, from the end of admission to the tool's answer (the stopwatch restarted there). */
                     timings.NoteStore(stopwatch.Elapsed.TotalMilliseconds);
                     var (resolvedOutcome, slowErrorClass) = WebReadVerdict(result, readScope.Fallback, context.RequestAborted);
@@ -829,6 +829,10 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
                     RecordWebReadLatency(readLatencyRecorder, name, resolvedOutcome, stopwatch.ElapsedMilliseconds, context, readScope.Scope, webReplyBytes);
                     OfferWebSlowRead(readLatencyRecorder, readScope.Scope, name, resolvedOutcome, stopwatch.ElapsedMilliseconds, context,
                         slowErrorClass, webReplyBytes);
+                    if (resolvedOutcome == ReadOutcome.Refused)
+                    {
+                        LogWebRefusal(logger, name, result);
+                    }
 
                     /* #5678: a tool-caught sentence for a browser that has left is not a failure either (see ThrowIfCallerGone). */
                     ThrowIfCallerGone(result, context.RequestAborted);

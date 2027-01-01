@@ -144,7 +144,7 @@ public sealed class McpToolLatencyFilter
 
             if (DarlingMcpWritePolicy.IsWrite(toolName))
             {
-                LogWriteCall(toolName, WriteOutcomeOf(answer));
+                LogWriteCall(toolName, WriteOutcomeOf(answer) + (RefusedParameter(request, toolName, answer) is { } parameter ? $" (parameter {parameter})" : ""));
             }
 
             /* A successful write, or a successful unanchored analyze_server (it stores findings, D5), makes every cached
@@ -179,7 +179,7 @@ public sealed class McpToolLatencyFilter
                 return "failed";
             }
 
-            if (McpHelpers.IsRefusalEnvelope(text) || StatusWordOf(text) == "refused")
+            if (McpRefusal.IsRefused(text))
             {
                 return "refused";
             }
@@ -188,25 +188,14 @@ public sealed class McpToolLatencyFilter
         return result.IsError == true ? "failed" : "completed";
     }
 
-    /// <summary>The <c>status</c> word of a JSON object answer, or null when the text is not one.</summary>
-    private static string? StatusWordOf(string text)
-    {
-        if (!text.AsSpan().TrimStart().StartsWith("{".AsSpan(), StringComparison.Ordinal))
-        {
-            return null;
-        }
-
-        try
-        {
-            return JsonNode.Parse(text) is JsonObject body && body["status"] is JsonValue status && status.TryGetValue<string>(out var word)
-                ? word
-                : null;
-        }
-        catch (System.Text.Json.JsonException)
-        {
-            return null;
-        }
-    }
+    /// <summary>The refused parameter's name when it is one of the tool's own, else null: the envelope's name can be text the caller
+    /// sent (<see cref="McpRefusal.ParameterOf"/>), which is never logged.</summary>
+    private static string? RefusedParameter(RequestContext<CallToolRequestParams> request, string toolName, CallToolResult result) =>
+        McpRefusal.ParameterOf(LoneEnvelopeText(result)) is { } parameter
+        && request.Services?.GetService(typeof(McpToolParameterTypes)) is McpToolParameterTypes types
+        && types.TryGet(toolName, out var parameters) && parameters.ContainsKey(parameter)
+            ? parameter
+            : null;
 
     /// <summary>The read itself: admission, then the tool, recording the outcome. A cached read runs it once for every
     /// caller waiting on it, under the flight's token.</summary>
@@ -245,6 +234,12 @@ public sealed class McpToolLatencyFilter
             var replyBytes = ReplyBytesOf(result);
             Record(toolName, outcome, stopwatch.ElapsedMilliseconds, windowBand, scope, caller, replyBytes);
             OfferSlow(scope, toolName, outcome, stopwatch.ElapsedMilliseconds, request, SlowErrorClassOf(result, outcome), caller, replyBytes);
+            /* A write tool's own line carries its refusal (LogWriteCall). */
+            if (outcome == ReadOutcome.Refused && !DarlingMcpWritePolicy.IsWrite(toolName))
+            {
+                _logger?.LogInformation("MCP tool {Tool} refused a call: parameter {Parameter}", toolName, RefusedParameter(request, toolName, result) ?? "not named");
+            }
+
             return result;
         }
         catch (Exception ex)
@@ -349,7 +344,8 @@ public sealed class McpToolLatencyFilter
         try
         {
             var shared = await flight.WaitAsync(cancellationToken);
-            var outcome = ReadResultCache.JoinedOutcome(IsBusyEnvelope(shared) ? ReadOutcome.Busy : null, cancellationToken);
+            var outcome = ReadResultCache.JoinedOutcome(
+                IsBusyEnvelope(shared) ? ReadOutcome.Busy : McpRefusal.IsRefused(LoneEnvelopeText(shared)) ? ReadOutcome.Refused : null, cancellationToken);
             if (outcome == ReadOutcome.CacheHit)
             {
                 admission.NoteCacheHit(ReadSurface.Mcp, toolName);
@@ -415,7 +411,8 @@ public sealed class McpToolLatencyFilter
             || (string.Equals(toolName, ReadResultCache.AnalyzeServer, StringComparison.Ordinal)
                 && (arguments is null || !arguments.TryGetValue("as_of", out var asOf)
                     || asOf.ValueKind != System.Text.Json.JsonValueKind.String || string.IsNullOrEmpty(asOf.GetString())));
-        return writes && ClassifyResult(result, CancellationToken.None) == ReadOutcome.Ok;
+        /* A refused write counts: an agent action's refusal stores a row that reads can show. */
+        return writes && ClassifyResult(result, CancellationToken.None) is (ReadOutcome.Ok or ReadOutcome.Refused);
     }
 
     /// <summary>#5506 part 3: the MCP answer to a refused read, <c>busy</c> with the error flag set.</summary>
@@ -439,8 +436,8 @@ public sealed class McpToolLatencyFilter
         }
     }
 
-    /// <summary>The JSON form of a status envelope that GCF re-encoded (round 1, L6): <c>{"status", "message"}</c> from the
-    /// wire's top level, so the envelope checks below read the same words with GCF on or off. Text that is already JSON,
+    /// <summary>The JSON form of a status envelope that GCF re-encoded (round 1, L6): <c>{"status", "message"}</c> and <c>hints.parameter</c> from the
+    /// wire, so the envelope checks below read the same words with GCF on or off. Text that is already JSON,
     /// or that does not decode to an object with a <c>status</c> word, is returned as it was.</summary>
     internal static string EnvelopeText(string text)
     {
@@ -459,6 +456,12 @@ public sealed class McpToolLatencyFilter
                 if (map.TryGetValue("message", out var message) && message is string sentence)
                 {
                     envelope["message"] = sentence;
+                }
+
+                if (map.TryGetValue("hints", out var hints) && hints is BlackwellSystems.Gcf.OrderedMap named
+                    && named.TryGetValue("parameter", out var parameter) && parameter is string name)
+                {
+                    envelope["hints"] = new JsonObject { ["parameter"] = name };
                 }
 
                 return envelope.ToJsonString();
@@ -503,10 +506,15 @@ public sealed class McpToolLatencyFilter
     /// holding the caught-error envelope (<c>McpHelpers.FormatError</c>) goes through
     /// <see cref="ReadOutcomeClassifier.ClassifySentence"/>, so a 57014 sentence is <see cref="ReadOutcome.Timeout"/> as on
     /// the web surface. #11776: a lone status answer whose status is <c>timed_out</c> is <see cref="ReadOutcome.Timeout"/>
-    /// too. Everything else is <see cref="ReadOutcome.Ok"/>. Internal so a unit test can pin the mapping.</summary>
+    /// too. A refusal is <see cref="ReadOutcome.Refused"/>, error flag or not. Everything else is <see cref="ReadOutcome.Ok"/>. Internal so a unit test can pin the mapping.</summary>
     internal static ReadOutcome ClassifyResult(CallToolResult result, System.Threading.CancellationToken cancellationToken)
     {
         var text = LoneEnvelopeText(result);
+        if (McpRefusal.IsRefused(text))
+        {
+            return ReadOutcome.Refused;
+        }
+
         if (ErrorSentenceOf(result, text) is { } sentence)
         {
             return ReadOutcomeClassifier.ClassifySentence(sentence, cancellationToken);
