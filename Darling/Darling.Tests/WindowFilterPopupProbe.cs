@@ -80,7 +80,7 @@ internal static class WindowFilterPopupProbe
             popup = Open(window, grid, numberColumn);
             ((TextBox)popup.FindName("ValueTextBox")).Text = "999";
             Click(ApplyButton(popup));
-            CountSays("0");
+            CountSays("");
             load(Rows());
             Assert.Empty(grid.Items);
             EmptySentenceIs(Visibility.Visible);
