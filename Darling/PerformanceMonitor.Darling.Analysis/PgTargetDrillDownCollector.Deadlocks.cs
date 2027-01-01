@@ -75,12 +75,31 @@ public sealed partial class PgTargetDrillDownCollector
     /// <para>Windowed on <c>COALESCE(occurred_at, collection_time)</c>, as the rate fact and grid are. <c>$5</c>
     /// (<see cref="PerformanceMonitor.Darling.Storage.EventWindowFloor"/>) bounds <c>collection_time</c> below only, so a
     /// late report still counts.</para>
-    /// <para>Each shape's exemplar is its latest report (<c>array_agg(… ORDER BY occurred_at DESC NULLS LAST)</c>,
-    /// first element), with the hash or <c>PgDeadlockLogParser.ReportIdentity</c> <c>get_pg_deadlock_detail</c> needs
+    /// <para>The repeated rows of a report become one before the shape key is built, and a graph is read only for the shapes
+    /// that are listed: a long run of one deadlock would else sort and hold every stored graph (#14467).</para>
+    /// <para>Each shape's exemplar is its latest report, with the hash or <c>PgDeadlockLogParser.ReportIdentity</c> <c>get_pg_deadlock_detail</c> needs
     /// (#4005, <c>latest_hash_is_raw</c>). <c>OVER ()</c> puts the window totals on every row of the capped result.</para>
     /// </summary>
     public const string PgTargetDeadlockExemplarsSql = @"
-WITH keyed AS (
+WITH reports AS (
+    SELECT
+        participant_count,
+        lock_modes,
+        resources,
+        victim_statement,
+        deadlock_hash,
+        count(*)               AS rows_captured,
+        MIN(occurred_at)       AS first_seen,
+        MAX(occurred_at)       AS last_seen,
+        MAX(collection_time)   AS last_collected
+    FROM pg_deadlocks
+    WHERE server_id = $1
+    AND   COALESCE(occurred_at, collection_time) >= $2
+    AND   COALESCE(occurred_at, collection_time) <= $3
+    AND   collection_time >= $5
+    GROUP BY participant_count, lock_modes, resources, victim_statement, deadlock_hash
+),
+keyed AS (
     SELECT
         participant_count,
         lock_modes,
@@ -91,33 +110,34 @@ WITH keyed AS (
             '(?<!virtual )transaction(, transaction)+', 'transactions', 'g') AS resources,
         regexp_replace(victim_statement, '\s+', ' ', 'g')                   AS victim_key,
         deadlock_hash,
-        victim_pid,
-        victim_statement,
-        graph_text,
-        occurred_at,
-        collection_time
-    FROM pg_deadlocks
-    WHERE server_id = $1
-    AND   COALESCE(occurred_at, collection_time) >= $2
-    AND   COALESCE(occurred_at, collection_time) <= $3
-    AND   collection_time >= $5
+        rows_captured,
+        first_seen,
+        last_seen,
+        last_collected
+    FROM reports
 ),
 shapes AS (
     SELECT
         participant_count,
         lock_modes,
         resources,
-        CAST(count(*) AS integer)                        AS rows_captured,
+        CAST(SUM(rows_captured) AS integer)              AS rows_captured,
         CAST(count(DISTINCT deadlock_hash) AS integer)   AS reports,
-        MIN(occurred_at)                                 AS first_seen,
-        MAX(occurred_at)                                 AS last_seen,
-        (array_agg(deadlock_hash     ORDER BY occurred_at DESC NULLS LAST, collection_time DESC))[1] AS latest_hash,
-        (array_agg(victim_pid        ORDER BY occurred_at DESC NULLS LAST, collection_time DESC))[1] AS latest_victim_pid,
-        (array_agg(victim_statement  ORDER BY occurred_at DESC NULLS LAST, collection_time DESC))[1] AS latest_victim_statement,
-        (array_agg(graph_text        ORDER BY occurred_at DESC NULLS LAST, collection_time DESC))[1] AS latest_graph_text,
-        (array_agg(occurred_at       ORDER BY occurred_at DESC NULLS LAST, collection_time DESC))[1] AS latest_occurred_at
+        MIN(first_seen)                                  AS first_seen,
+        MAX(last_seen)                                   AS last_seen,
+        (array_agg(deadlock_hash  ORDER BY last_seen DESC NULLS LAST, last_collected DESC))[1] AS latest_hash,
+        (array_agg(last_collected ORDER BY last_seen DESC NULLS LAST, last_collected DESC))[1] AS latest_collected
     FROM keyed
     GROUP BY participant_count, lock_modes, resources, victim_key
+),
+listed AS (
+    SELECT
+        shapes.*,
+        CAST(count(*) OVER () AS integer)                AS distinct_shapes,
+        CAST(SUM(reports) OVER () AS integer)            AS total_reports
+    FROM shapes
+    ORDER BY reports DESC, last_seen DESC NULLS LAST, participant_count DESC
+    LIMIT $4
 )
 SELECT
     participant_count,
@@ -133,16 +153,28 @@ SELECT
     length(latest_victim_statement)                      AS victim_statement_length,
     latest_graph_text                                    AS graph_text,
     length(latest_graph_text)                            AS graph_text_length,
-    CAST(count(*) OVER () AS integer)                    AS distinct_shapes,
-    CAST(SUM(reports) OVER () AS integer)                AS total_reports,
+    distinct_shapes,
+    total_reports,
     latest_occurred_at,
     /* Whether the latest report's hash is over its raw graph (#4005), tested on the whole graph before the
        cut: PgDeadlockLogParser.RawGraphHashSql, spelled out because this is a constant; a test holds the two
        equal. */
     (upper(left(encode(sha256(convert_to(latest_graph_text, 'UTF8')), 'hex'), 32)) = latest_hash) AS latest_hash_is_raw
-FROM shapes
-ORDER BY reports DESC, last_seen DESC NULLS LAST, participant_count DESC
-LIMIT $4";
+FROM listed
+LEFT JOIN LATERAL (
+    SELECT
+        d.victim_pid         AS latest_victim_pid,
+        d.victim_statement   AS latest_victim_statement,
+        d.graph_text         AS latest_graph_text,
+        d.occurred_at        AS latest_occurred_at
+    FROM pg_deadlocks AS d
+    WHERE d.server_id = $1
+    AND   d.deadlock_hash = listed.latest_hash
+    AND   d.collection_time = listed.latest_collected
+    AND   d.occurred_at IS NOT DISTINCT FROM listed.last_seen
+    LIMIT 1
+) AS latest ON true
+ORDER BY reports DESC, last_seen DESC NULLS LAST, participant_count DESC";
 
     /// <summary>
     /// The deadlock exemplar drill-down (#3691) for a finding rooted on <see cref="PgTargetFactKeys.DeadlockRate"/> or
