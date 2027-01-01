@@ -36,8 +36,9 @@ public sealed partial class ViewerDataService
     /// <see cref="EventWindowFloor"/> for $2 (the hypertables partition on <c>collection_time</c>, so an event-time window alone
     /// excludes no chunk, #4229), $5 the database filter on BOTH arms (#5244). The last column names the arms counted. Both
     /// arms leave out a parallel query waiting on itself (<see cref="BlockingWaits.NotSelfWaitSql"/>, #6645, #6705).
+    /// A session counts once in each snapshot, with its wait once (<see cref="BlockingWaits.SnapshotSessionRowSql"/>).
     /// </summary>
-    public const string BlockingDurationStatsSql = $"""
+    public static readonly string BlockingDurationStatsSql = $"""
         WITH bpr AS (
             SELECT
                 DATE_TRUNC('minute', event_time) AS bucket,
@@ -57,18 +58,23 @@ public sealed partial class ViewerDataService
         dmv AS (
             SELECT
                 DATE_TRUNC('minute', event_time) AS bucket,
-                {SnapshotSessionScope.OfRowUnqualified} AS session_scope,
+                session_scope,
                 COUNT(*) AS event_count,
                 CAST(SUM(wait_time_ms) AS bigint) AS total_duration_ms,
                 MAX(wait_time_ms) AS max_duration_ms,
                 COUNT(wait_time_ms) AS timed_count,
                 '{BlockingWaits.SnapshotSource}' AS source
-            FROM v_dmv_blocking_snapshots
-            WHERE server_id = $1 AND event_time > $2 AND event_time <= $3
-            AND   collection_time >= $4
-            AND   ($5::text[] IS NULL OR database_name = ANY($5))
-            AND   {PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql}
-            AND   (NOT EXISTS (SELECT 1 FROM bpr) OR {SnapshotSessionScope.IsPerDatabaseServer})
+            FROM (
+                SELECT event_time, wait_time_ms, {SnapshotSessionScope.OfRowUnqualified} AS session_scope,
+                    {BlockingWaits.SnapshotSessionRowSql("event_time", SnapshotSessionScope.OfRowUnqualified)} AS session_row
+                FROM v_dmv_blocking_snapshots
+                WHERE server_id = $1 AND event_time > $2 AND event_time <= $3
+                AND   collection_time >= $4
+                AND   ($5::text[] IS NULL OR database_name = ANY($5))
+                AND   {PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql}
+                AND   (NOT EXISTS (SELECT 1 FROM bpr) OR {SnapshotSessionScope.IsPerDatabaseServer})
+            ) AS session_rows
+            WHERE session_row = 1
             GROUP BY 1, 2
         )
         SELECT

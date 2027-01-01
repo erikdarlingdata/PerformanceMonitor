@@ -52,9 +52,10 @@ public sealed partial class ViewerDataService
     /// Blocking incidents per minute. XE blocked-process reports are primary. DMV snapshot rows count only for a scope
     /// (<see cref="SnapshotSessionScope"/>) with no row in the filtered XE arm (#13667), so nothing double-counts. Both arms and <see cref="BlockedProcessReportsInWindowSql"/> carry
     /// <see cref="BlockingWaits.NotSelfWaitSql"/> (#6645, #6705, #6690): a parallel query waiting on itself is not blocking.
+    /// A session counts once in each snapshot, with its wait once (<see cref="BlockingWaits.SnapshotSessionRowSql"/>).
     /// $1 server_id, $2/$3 window (naive UTC), $4 database filter, $5 <see cref="EventWindowFloor"/> of $2 to skip chunks (#4229).
     /// </summary>
-    public const string BlockingTrendSql = $"""
+    public static readonly string BlockingTrendSql = $"""
         WITH bpr AS (
             SELECT DATE_TRUNC('minute', event_time) AS bucket, {SnapshotSessionScope.OfRowUnqualified} AS session_scope, COUNT(*) AS incident_count, '{BlockingWaits.ReportSource}' AS source
             FROM v_blocked_process_reports
@@ -65,13 +66,18 @@ public sealed partial class ViewerDataService
             GROUP BY 1, 2
         ),
         dmv AS (
-            SELECT DATE_TRUNC('minute', event_time) AS bucket, {SnapshotSessionScope.OfRowUnqualified} AS session_scope, COUNT(*) AS incident_count, '{BlockingWaits.SnapshotSource}' AS source
-            FROM v_dmv_blocking_snapshots
-            WHERE server_id = $1 AND event_time > $2 AND event_time <= $3
-            AND   collection_time >= $5
-            AND   ($4::text[] IS NULL OR database_name = ANY($4))
-            AND   {PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql}
-            AND   (NOT EXISTS (SELECT 1 FROM bpr) OR {SnapshotSessionScope.IsPerDatabaseServer})
+            SELECT DATE_TRUNC('minute', event_time) AS bucket, session_scope, COUNT(*) AS incident_count, '{BlockingWaits.SnapshotSource}' AS source
+            FROM (
+                SELECT event_time, {SnapshotSessionScope.OfRowUnqualified} AS session_scope,
+                    {BlockingWaits.SnapshotSessionRowSql("event_time", SnapshotSessionScope.OfRowUnqualified)} AS session_row
+                FROM v_dmv_blocking_snapshots
+                WHERE server_id = $1 AND event_time > $2 AND event_time <= $3
+                AND   collection_time >= $5
+                AND   ($4::text[] IS NULL OR database_name = ANY($4))
+                AND   {PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql}
+                AND   (NOT EXISTS (SELECT 1 FROM bpr) OR {SnapshotSessionScope.IsPerDatabaseServer})
+            ) AS session_rows
+            WHERE session_row = 1
             GROUP BY 1, 2
         )
         SELECT

@@ -171,6 +171,15 @@ public static class BlockingWaits
     GROUP BY {snapshotKey}, session_scope, blocked_spid";
 
     /// <summary>
+    /// A column of DMV snapshot rows (PostgreSQL and DuckDB): 1 on one row per session and snapshot, the one with the longest wait.
+    /// Count and sum the rows that hold 1, and count blockers over all rows. A row with no blocked session (0 or NULL) stands for
+    /// its blocker. Filter the rows, self-waits too (<see cref="NotSelfWaitSql"/>), in the same SELECT.
+    /// </summary>
+    public static string SnapshotSessionRowSql(string snapshotKey, string sessionScope) => $@"ROW_NUMBER() OVER (
+                    PARTITION BY {snapshotKey}, {sessionScope}, blocked_spid, CASE WHEN COALESCE(blocked_spid, 0) = 0 THEN blocking_spid END
+                    ORDER BY wait_time_ms DESC NULLS LAST)";
+
+    /// <summary>
     /// One DMV snapshot's total blocked wait in ms over the rows of <see cref="SnapshotSessionWaitsSql"/>, 0 when none. The
     /// cast is needed in both stores: PostgreSQL sums to numeric, DuckDB to HUGEINT.
     /// </summary>
