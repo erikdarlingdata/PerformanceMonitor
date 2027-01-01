@@ -118,11 +118,11 @@ public sealed class StatementFilterPlanReadsLiveTests
                 await DarlingStoredPlanReader.GetProcedurePlanXmlBySqlHandleAsync(postgres, ServerId, "0xA0A0A002", cancellationToken: ct));
 
             AssertFiltered("query store map text (text read)", qsMapText,
-                await DarlingStoredPlanReader.GetQueryStorePlanTextAsync(postgres, ServerId, Db, 1, null, cancellationToken: ct));
+                (await DarlingStoredPlanReader.ResolveQueryStorePlanAsync(postgres, ServerId, Db, 1, null, cancellationToken: ct))?.PlanXml);
             AssertFiltered("query store map gz (text read, pinned)", qsMapGz,
-                await DarlingStoredPlanReader.GetQueryStorePlanTextAsync(postgres, ServerId, Db, 2, 21, cancellationToken: ct));
+                (await DarlingStoredPlanReader.ResolveQueryStorePlanAsync(postgres, ServerId, Db, 2, 21, cancellationToken: ct))?.PlanXml);
             AssertFiltered("query store inline fallback (text read)", qsInline,
-                await DarlingStoredPlanReader.GetQueryStorePlanTextAsync(postgres, ServerId, Db, 3, null, cancellationToken: ct));
+                (await DarlingStoredPlanReader.ResolveQueryStorePlanAsync(postgres, ServerId, Db, 3, null, cancellationToken: ct))?.PlanXml);
             var resolved = await DarlingStoredPlanReader.ResolveQueryStorePlanAsync(postgres, ServerId, Db, 1, null, cancellationToken: ct);
             AssertFiltered("query store map text (resolve)", qsMapText, resolved?.PlanXml);
             Assert.Equal(11, resolved!.PlanId);

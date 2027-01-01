@@ -68,7 +68,7 @@ public sealed class QueryStoreRecentPlansContentLiveTests
         await ExecAsync(connection, "INSERT INTO query_plan_dim (digest, query_plan_xml, last_seen) VALUES ($1, $2, $3)", ct,
             (NpgsqlDbType.Bytea, digest), (NpgsqlDbType.Text, MappedXml), (NpgsqlDbType.Timestamp, U(end)));
         await ExecAsync(connection,
-            "INSERT INTO collect.query_store_plan_map (server_id, database_name, plan_id, digest, plan_hash, last_seen) VALUES ($1, 'dbA', 401, $2, '0x401', $3)", ct,
+            "INSERT INTO collect.query_store_plan_map (server_id, database_name, plan_id, digest, plan_hash, last_seen) VALUES ($1, 'dbA', 401, $2, '0xP', $3)", ct,
             (NpgsqlDbType.Integer, ServerId), (NpgsqlDbType.Bytea, digest), (NpgsqlDbType.Timestamp, U(end)));
 
         if (stamped)

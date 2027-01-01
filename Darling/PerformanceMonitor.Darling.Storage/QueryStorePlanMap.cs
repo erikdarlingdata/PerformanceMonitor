@@ -7,6 +7,10 @@
  */
 
 using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using NpgsqlTypes;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -26,6 +30,90 @@ public static class QueryStorePlanMap
 
     /// <summary>The liveness column, swept by the prune and stamped by <see cref="TouchAndProbeSql"/>.</summary>
     public const string LastSeenColumn = "last_seen";
+
+    /// <summary>
+    /// SQL that is true when a map row holds the plan a collected row ran: false only when both plan hashes are known and differ
+    /// without case. Query Store restarts its ids when a database is created again, so a plan_id alone does not name a plan (#14494).
+    /// </summary>
+    public static string IsPlanOfSql(string mapHashSql, string collectedHashSql) =>
+        $"((lower({mapHashSql}) = lower({collectedHashSql})) IS NOT FALSE)";
+
+    /// <summary><see cref="IsPlanOfSql"/> for hashes already read.</summary>
+    public static bool IsPlanOf(string? mapHash, string? collectedHash) =>
+        mapHash is null || collectedHash is null || string.Equals(mapHash, collectedHash, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>How far back a collected hash is looked for. There is no unbounded pass: compressed chunks have no useful index.</summary>
+    public const int CollectedHashLookbackDays = 7;
+
+    /// <summary>The newest stretch of <see cref="CollectedHashLookbackDays"/>, read first: its chunks are not compressed.</summary>
+    public static readonly TimeSpan CollectedHashNewestSlice = TimeSpan.FromHours(24);
+
+    /// <summary>
+    /// The newest known plan hash collected for one Query Store plan. $1 server_id, $2 database_name, $3 query_id, $4 plan_id,
+    /// $5 lower bound on collection_time.
+    /// </summary>
+    public const string CollectedPlanHashSql = """
+        SELECT query_plan_hash
+        FROM query_store_stats
+        WHERE server_id = $1
+        AND   database_name = $2
+        AND   query_id = $3
+        AND   plan_id = $4
+        AND   collection_time >= $5
+        AND   query_plan_hash IS NOT NULL
+        ORDER BY collection_time DESC
+        LIMIT 1
+        """;
+
+    /// <summary>
+    /// Runs a hash read shaped like <see cref="CollectedPlanHashSql"/> over the newest slice and then over the whole lookback, both
+    /// counted back from <paramref name="asOf"/>. Null when no row in reach carries a hash.
+    /// </summary>
+    public static async Task<string?> ReadCollectedHashAsync(
+        NpgsqlDataSource postgres, string sql, int serverId, string? databaseName, long queryId, long planId,
+        DateTime asOf, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        foreach (var floor in new[] { asOf - CollectedHashNewestSlice, asOf.AddDays(-CollectedHashLookbackDays) })
+        {
+            await using var command = postgres.CreateCommand(sql);
+            command.CommandTimeout = commandTimeoutSeconds;
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+            command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = databaseName ?? "" });
+            command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = queryId });
+            command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = planId });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(floor, DateTimeKind.Unspecified) });
+            if (await command.ExecuteScalarAsync(cancellationToken) is string hash && !string.IsNullOrWhiteSpace(hash))
+            {
+                return hash;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Whether the map row with <paramref name="mapHash"/> holds the plan of (query_id, plan_id), by <see cref="IsPlanOf"/>. A hash
+    /// read that fails leaves the collected hash unknown, so the stored plan still answers.
+    /// </summary>
+    public static async Task<bool> HoldsPlanOfAsync(
+        NpgsqlDataSource postgres, string? mapHash, int serverId, string? databaseName, long queryId, long planId,
+        DateTime asOf, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        if (mapHash is null)
+        {
+            return true;
+        }
+
+        try
+        {
+            return IsPlanOf(mapHash, await ReadCollectedHashAsync(
+                postgres, CollectedPlanHashSql, serverId, databaseName, queryId, planId, asOf, commandTimeoutSeconds, cancellationToken));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return true;
+        }
+    }
 
     /* This const mirrors the IMMUTABLE migration rung that created the table and stays byte-frozen with it.
        The LIVE shape differs in two places: V77 relaxed digest to nullable for the #2312 content-less marker

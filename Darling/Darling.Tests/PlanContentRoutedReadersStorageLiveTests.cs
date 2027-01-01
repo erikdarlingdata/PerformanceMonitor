@@ -180,7 +180,8 @@ public sealed class PlanContentRoutedReadersStorageLiveTests
             var recent = await RowsAsync(
                 connection, DarlingStoredPlanReader.QueryStoreRecentPlansSql, r => $"{r.GetInt64(1)}:{Cell(r, 3)}", ct,
                 Int(ServerId), Texts(Db, Db, Db, Db), P(NpgsqlDbType.Array | NpgsqlDbType.Bigint, new long[] { 1, 2, 3, 4 }),
-                P(NpgsqlDbType.Array | NpgsqlDbType.Bigint, new long[] { 1, 2, 3, 4 }), Ts(At.AddDays(-2)), Ts(At), P(NpgsqlDbType.Timestamp, null));
+                P(NpgsqlDbType.Array | NpgsqlDbType.Bigint, new long[] { 1, 2, 3, 4 }), Ts(At.AddDays(-2)), Ts(At), P(NpgsqlDbType.Timestamp, null),
+                P(NpgsqlDbType.Array | NpgsqlDbType.Text, null));
             recent.Sort(StringComparer.Ordinal);
             Assert.Equal(new[] { "1:legacy-1", "2:new-2", "3:-", "4:-" }, recent);
         });
