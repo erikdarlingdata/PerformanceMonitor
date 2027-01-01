@@ -653,6 +653,68 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         await cmd.ExecuteNonQueryAsync();
     }
 
+    /// <summary>One forced-plan capture: its marker row (NULL plan), then the one plan it lists.</summary>
+    private async Task SeedForcedPlanCaptureAsync(DateTime at, long queryId, long forcedPlanId)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        var connection = await SeedConnectionAsync();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = @"
+INSERT INTO query_store_forced_plans
+    (collection_id, collection_time, server_id, server_name, database_name,
+     plan_id, query_id, query_plan_hash, plan_forcing_type, force_failure_count, last_force_failure_reason)
+VALUES ($1, $2, $3, 'Srv', $4, NULL, NULL, NULL, NULL, NULL, NULL),
+       ($5, $2, $3, 'Srv', $4, $6, $7, '0xP', 'MANUAL', 334, 'NO_INDEX')";
+        cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
+        cmd.Parameters.Add(new DuckDBParameter { Value = Naive(at) });
+        cmd.Parameters.Add(new DuckDBParameter { Value = _seedServerId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = Db });
+        cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
+        cmd.Parameters.Add(new DuckDBParameter { Value = forcedPlanId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = queryId });
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>#14469: the newest forced-plan capture answers over an older stats row, and a stats row newer than the capture wins.
+    /// Plan 99 has a stats row from 40 minutes ago that says not forced, plan 7 has none.</summary>
+    [Theory]
+    [InlineData(99L, 20, true, 334L, null, 99L)]  // a newer capture lists the target plan
+    [InlineData(7L, 20, false, 3L, 7L, null)]     // a newer capture lists the query's other plan
+    [InlineData(99L, 60, false, 3L, null, null)]  // the stats row is newer than the capture
+    public async Task Reader_TheNewerOfCaptureAndStatsRowSaysWhichPlanIsForced(
+        long capturedPlan, int captureMinutesAgo, bool forced, long failures, long? otherOf99, long? otherOf7)
+    {
+        var now = DateTime.UtcNow;
+        await SeedQueryStoreAsync(now.AddMinutes(-40), 123, 99, forced: false, "NONE", 3, "GENERAL_FAILURE");
+        await SeedForcedPlanCaptureAsync(now.AddMinutes(-90), 123, 50);
+        await SeedForcedPlanCaptureAsync(now.AddMinutes(-captureMinutesAgo), 123, capturedPlan);
+
+        var states = await ReadStatesAsync([new(Db, 123, 99), new(Db, 123, 7)]);
+
+        var target = states[new ForcePlanTargetKey(Db, 123, 99)];
+        Assert.Equal(forced, target.PlanIsForced);
+        Assert.Equal(failures, target.ForceFailureCount);
+        Assert.Equal(otherOf99, target.OtherForcedPlanId);
+        Assert.Equal(otherOf7, states[new ForcePlanTargetKey(Db, 123, 7)].OtherForcedPlanId);
+    }
+
+    [Fact]
+    public async Task Reader_AFailedCaptureRead_KeepsTheStatsStateAndSaysSo()
+    {
+        var now = DateTime.UtcNow;
+        await SeedQueryStoreAsync(now.AddMinutes(-40), 123, 99, forced: true, "MANUAL", 3, "GENERAL_FAILURE");
+
+        using var readLock = _duckDb.AcquireReadLock();
+        using var command = (await SeedConnectionAsync()).CreateCommand();
+        var states = await ForcePlanTargetStateReader.ReadAsync(command, ServerId, [new(Db, 123, 99)], now,
+            table => table == "query_store_forced_plans" ? "no_such_table" : "v_" + table, TestContext.Current.CancellationToken);
+
+        var state = Assert.Single(states).Value;
+        Assert.True(state.PlanIsForced);
+        Assert.Equal(3, state.ForceFailureCount);
+        Assert.NotNull(state.ForcedPlansCaptureFailure);
+    }
+
     [Fact]
     public async Task Reader_ReturnsEveryRequestedTarget_FoldedFromBothCollectors_NewestRowWins()
     {

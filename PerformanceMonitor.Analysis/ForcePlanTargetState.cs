@@ -23,7 +23,7 @@ namespace PerformanceMonitor.Analysis;
 /// <c>query_store_stats</c> row in the lookback (ordinary for a best plan that is not executing) and no forced-plan capture
 /// covers it. Blockers fire only on observed values, and an absence is reported as a note.</para>
 /// <para>#13012: where <see cref="ForcedPlansCapturedAtUtc"/> is set, "forced" comes from the database's newest
-/// <c>query_store_forced_plans</c> capture, or from a <c>query_store_stats</c> row newer than it. Lite's read does not use its captures.</para>
+/// <c>query_store_forced_plans</c> capture, or from a <c>query_store_stats</c> row newer than it.</para>
 /// <para>Serialized as <c>forcing_state</c>. snake_case by attribute, like <see cref="StructuredRemediation"/>, derived members
 /// too (<c>is_empty</c>, <c>apc_is_on</c>, #7417): the MCP serializer has no naming policy.</para>
 /// </summary>

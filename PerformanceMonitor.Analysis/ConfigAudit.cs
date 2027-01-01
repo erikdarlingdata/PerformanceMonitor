@@ -99,7 +99,9 @@ public static class ConfigAudit
             /* #7400: one shared reserve (never more than half of RAM), so a server under 4 GB no longer gets a negative
                suggestion, and the text states the reserve it used. */
             var memAudit = ConfigAuditGuidance.AuditMaxMemory(maxMemory, totalMemoryMb);
-            recommendations.Add(new("max server memory (MB)", maxMemory, memAudit.Suggested, memAudit.Status, memAudit.Message));
+            var lowerMin = memAudit.Suggested == maxMemory ? null : ConfigAuditGuidance.LowerMinMemoryFirst(factsByKey, memAudit.Suggested);
+            recommendations.Add(new("max server memory (MB)", maxMemory, memAudit.Suggested, memAudit.Status,
+                lowerMin is null ? memAudit.Message : $"{memAudit.Message} {lowerMin}"));
         }
 
         // Max worker threads audit
