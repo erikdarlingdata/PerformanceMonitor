@@ -41,6 +41,9 @@ namespace PerformanceMonitorLite.Investigations;
 /// </summary>
 public sealed class LiteInvestigationEvidenceCapture
 {
+    public const string HighCpuMetric = AlertEngine.CpuPersistenceMetric;
+    public const string DeadlockMetric = AlertEngine.DeadlockWatermarkMetric;
+
     /// <summary>The Client Timeouts alert's metric (#6553): a request opened on it gets the <c>client_timeouts</c> section.</summary>
     public const string ClientTimeoutsMetric = AttentionEvaluator.MetricName;
 
