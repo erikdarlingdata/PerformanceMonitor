@@ -76,14 +76,28 @@ public sealed class CostAlertCloseAfterRestartTests
         Assert.Empty(h.History.Records);
     }
 
-    [Fact]
-    public async Task ACostStillRisingAfterTheCooldown_IsSentAgain()
+    /// <summary>The alert read the hour at <see cref="T0"/> and was sent a minute later. A row without that hour counts up to its send.</summary>
+    [Theory]
+    [InlineData(true, 0.5)]
+    [InlineData(false, 2)]
+    public async Task ACostStillRisingAfterTheCooldown_IsSentAgain_OnlyOnANewerReading(bool rowHoldsTheReading, double newerReadingMinutes)
     {
-        var (h, restarted) = Restart(0);
-        h.Now = T0.AddMinutes(h.Settings.CooldownMinutes + 1);
+        var before = new DarlingSelfAlertTests.Harness { Now = T0.AddMinutes(1) };
+        await before.Build().ApplyCostRegressionsAsync(Rising(), Ct, Fine(0));
+        var sent = AlertContextSerializer.Serialize(Assert.Single(before.Deliverer.Outcomes).Context!);
+
+        var (h, _) = Restart(0);
+        h.History.OpenFireFor = (key, metric) => key == Key && metric == DarlingSelfAlertEvaluator.CostRegressionMetric
+            ? new AlertHistoryFire(T0.AddMinutes(1), 80, rowHoldsTheReading ? sent : null)
+            : null;
+        var restarted = h.Build();
+        h.Now = T0.AddMinutes(h.Settings.CooldownMinutes + 2);
 
         await restarted.ApplyCostRegressionsAsync(Rising(), Ct, Fine(0));
+        Assert.Empty(h.Deliverer.Outcomes);
 
+        await restarted.ApplyCostRegressionsAsync(
+            [Rising()[0] with { LatestMetricTime = T0.AddMinutes(newerReadingMinutes) }], Ct, Fine(0));
         Assert.Equal(DarlingSelfAlertEvaluator.CostRegressionMetric, Assert.Single(h.Deliverer.Outcomes).MetricName);
         Assert.Empty(h.History.Records);
     }

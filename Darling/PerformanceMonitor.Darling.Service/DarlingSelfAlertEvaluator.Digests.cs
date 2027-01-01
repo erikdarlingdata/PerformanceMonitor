@@ -176,6 +176,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 if (_activeCostRegression.TryAdd(key, ($"server {key.Split(':', 3)[1]}", addedMsPerRun)))
                 {
                     _lastCostRegressionAlert.TryAdd(key, fire.FireAtUtc);
+                    _lastCostRegressionDataPoint.TryAdd(
+                        key, AlertContextSerializer.TryReadNewestSample(fire.ContextJson)?.InstantUtc ?? fire.FireAtUtc);
                 }
             }
 
@@ -281,11 +283,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     /* #4223 self-monitor notebook: the collector this firing is about, as structured data,
                        so the notebook template can scope its collection-log/cost/stall-probe reads to it
                        instead of showing every collector's log. */
-                    context: new AlertContext
-                    {
-                        CollectorName = regression.CollectorName,
-                        CollectorAddedMsPerRun = regression.LatestMsPerRun - regression.BaselineMsPerRun
-                    });
+                    context: AlertSampleAge.Stamp(
+                        new AlertContext
+                        {
+                            CollectorName = regression.CollectorName,
+                            CollectorAddedMsPerRun = regression.LatestMsPerRun - regression.BaselineMsPerRun
+                        },
+                        "collector cost", regression.LatestMetricTime, now));
                 if (AfterSelfFire(CostRegressionMetric, _lastCostRegressionAlert, key, now, SharedCooldown, delivery))
                 {
                     /* #4795: the data point was marked reported before the send. Put it back to what it was (or to
