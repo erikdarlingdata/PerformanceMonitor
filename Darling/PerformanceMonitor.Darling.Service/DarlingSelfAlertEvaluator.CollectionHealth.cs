@@ -1392,23 +1392,6 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 && await EpisodeEndedAsync(false, key, ServerUnreachableMetric, key, cancellationToken, (serverId, generation));
             if (decision == ConnectionAlertDecision.Restored || endedWhileDown)
             {
-                /* "Server Restored" also closes "Collection Stopped" in the history. One left open by an earlier process is taken over
-                   before the row is written, so it keeps standing until collection runs. */
-                var (stoppedSeeded, forgotten) = await SeedServerStateAsync(
-                    _lastCollectionStoppedAlert, key, serverId, "Collection Stopped", generation, cancellationToken);
-                if (forgotten)
-                {
-                    /* Nothing was sent: the server's next registration looks for both ends again. */
-                    _endedEpisodeChecked.TryRemove(StateRetryKey(ServerUnreachableMetric, key), out _);
-                    _standingSeedDone.TryRemove(StateRetryKey("Collection Stopped", key), out _);
-                    return;
-                }
-
-                if (stoppedSeeded is not null)
-                {
-                    _activeCollectionStopped[key] = true;
-                }
-
                 /* Severity null → the shared AlertSeverity map renders "Server Restored" green/RESOLVED. */
                 await FireAsync(
                     key, serverName, "Server Restored", "Online", "Online",

@@ -433,7 +433,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private static readonly Dictionary<string, string[]> StateAlertResolutionTitles =
         new Dictionary<string, string[]>(StringComparer.Ordinal)
         {
-            ["Collection Stopped"] = new[] { "Collection Resumed", "Server Restored" },
+            ["Collection Stopped"] = new[] { "Collection Resumed" },
             [ServerUnreachableMetric] = new[] { "Server Restored" },
             [CaptureDownMetric] = PerformanceMonitor.Darling.Storage.AlertClosingTitles.CaptureDown,
             [AgentDownMetric] = new[] { "Agent Restarted" },
