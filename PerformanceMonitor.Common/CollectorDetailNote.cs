@@ -30,6 +30,32 @@ public static class CollectorDetailNote
     public const string FullDetail = "full_detail=true: every field is served for every collector below.";
 
     /// <summary>
+    /// #14511: the default answer's note. Of <paramref name="shownCount"/> collectors that run on the server,
+    /// <paramref name="healthyCount"/> and <paramref name="healthyZeroCount"/> are names only and the rest have a row.
+    /// </summary>
+    public static string BuildDefault(int healthyCount, int healthyZeroCount, int shownCount, int notCollectedCount, int noRunCount)
+    {
+        var rowCount = shownCount - healthyCount - healthyZeroCount;
+        var note = $"Of {CountText.Plural(shownCount, "collector")}, {healthyCount} healthy and {healthyZeroCount} healthy with zero rows, where zero is normal, are listed by name. {rowCount} {(rowCount == 1 ? "needs" : "need")} a look.";
+        if (notCollectedCount > 0)
+        {
+            note += $" {notCollectedCount} more {(notCollectedCount == 1 ? "is" : "are")} not collected on this server.";
+        }
+
+        if (noRunCount > 0)
+        {
+            note += $" {noRunCount} more had no run in the window.";
+        }
+
+        if (rowCount > 0)
+        {
+            note += " In a row a missing key means null, false or 0.";
+        }
+
+        return note + " collector_name gives one collector in full, full_detail=true all of them.";
+    }
+
+    /// <summary>
     /// The default cut's note. <paramref name="compactCount"/> healthy rows of the <paramref name="shownCount"/> collectors
     /// that run on the server are compacted, <paramref name="partialCount"/> need a look, and
     /// <paramref name="notCollectedCount"/> more rows below are collectors the server does not run, counted in

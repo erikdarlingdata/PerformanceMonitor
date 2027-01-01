@@ -213,8 +213,40 @@ ORDER BY a.server_id";
         }
 
         return CollectorCatalog.Find(collectorName.Trim()) is null
-            ? Refusal("collector_name", $"'{collectorName.Trim()}' is not a collector this build knows. Collector names are the ones get_collection_health lists for a server (for example query_store, wait_stats, deadlocks).")
+            ? Refusal("collector_name", $"'{collectorName.Trim()}' is not a collector this build knows. The closest names are {string.Join(", ", ClosestCollectors(collectorName.Trim()))}. get_collection_health lists the names for a server.")
             : null;
+    }
+
+    /// <summary>The three catalog names nearest <paramref name="name"/>: one that holds it or is held by it first, then by edit distance.</summary>
+    internal static IReadOnlyList<string> ClosestCollectors(string name)
+    {
+        var typed = name.ToLowerInvariant();
+        return CollectorCatalog.All
+            .Select(c => c.Name)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(n => typed.Length >= 3 && (n.Contains(typed, StringComparison.Ordinal) || typed.Contains(n, StringComparison.Ordinal)) ? 0 : 1)
+            .ThenBy(n => EditDistance(typed, n))
+            .ThenBy(n => n, StringComparer.Ordinal)
+            .Take(3)
+            .ToList();
+    }
+
+    private static int EditDistance(string left, string right)
+    {
+        var row = Enumerable.Range(0, right.Length + 1).ToArray();
+        for (var i = 1; i <= left.Length; i++)
+        {
+            var diagonal = row[0];
+            row[0] = i;
+            for (var j = 1; j <= right.Length; j++)
+            {
+                var above = row[j];
+                row[j] = Math.Min(Math.Min(above, row[j - 1]) + 1, diagonal + (left[i - 1] == right[j - 1] ? 0 : 1));
+                diagonal = above;
+            }
+        }
+
+        return row[right.Length];
     }
 
     /// <summary>
