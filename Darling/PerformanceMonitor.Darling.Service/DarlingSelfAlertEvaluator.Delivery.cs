@@ -467,7 +467,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             [AutovacuumBehindMetric] = new[] { AutovacuumBehindResolvedMetric },
             [VacuumStalledMetric] = new[] { VacuumStalledResolvedMetric },
             [CheckpointerPressureMetric] = new[] { CheckpointerPressureRecoveredMetric },
-            [CostRegressionMetric] = new[] { CostRegressionClearedMetric },
+            [CostRegressionMetric] = new[] { CostRegressionClearedTitle },
         };
 
     /// <summary>

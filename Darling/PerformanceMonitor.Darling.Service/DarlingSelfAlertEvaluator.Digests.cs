@@ -131,7 +131,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     internal const string CostRegressionMetric = "Collector Cost Regression";
-    internal const string CostRegressionClearedMetric = "Cost Regression Cleared";
+    internal const string CostRegressionClearedTitle = "Cost Regression Cleared";
     private const string CostKeyPrefix = "cost:";
 
     private static string CostKey(int serverId, string collectorName) => $"{CostKeyPrefix}{serverId}:{collectorName}";
@@ -305,7 +305,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 var serverName = evidence.Pairs.TryGetValue(key, out var pair) ? pair.ServerName : alertedName;
                 await RecordResolutionAsync(new AlertResolution(
                     key, serverName, CostRegressionMetric,
-                    CostRegressionClearedMetric,
+                    CostRegressionClearedTitle,
                     $"{serverName}: {collector} collection cost is no longer rising on a majority of the servers it runs on"),
                     cancellationToken);
             }

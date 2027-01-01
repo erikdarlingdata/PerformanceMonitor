@@ -132,7 +132,6 @@ internal static class DarlingTriageEndpoint
         (DarlingSelfAlertEvaluator.StoreSettingsResolvedMetric, DarlingSelfAlertEvaluator.StoreSettingsMetric),
         (DarlingSelfAlertEvaluator.RawPurgeOverHorizonClearedMetric, DarlingSelfAlertEvaluator.RawPurgeOverHorizonMetric),
         (DarlingSelfAlertEvaluator.ComposeHoursStuckClearedMetric, DarlingSelfAlertEvaluator.ComposeHoursStuckMetric),
-        (DarlingSelfAlertEvaluator.CostRegressionClearedMetric, DarlingSelfAlertEvaluator.CostRegressionMetric),
         (DarlingSelfAlertEvaluator.NotificationChannelRecoveredMetric, DarlingSelfAlertEvaluator.NotificationChannelFailingMetric),
     };
 

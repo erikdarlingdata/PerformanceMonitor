@@ -58,7 +58,7 @@ public sealed class CostAlertCloseAfterRestartTests
         await restarted.ApplyCostRegressionsAsync(None, Ct, Fine(1_000));
 
         var cleared = Assert.Single(h.History.Records);
-        Assert.Equal(DarlingSelfAlertEvaluator.CostRegressionClearedMetric, cleared.MetricName);
+        Assert.Equal(DarlingSelfAlertEvaluator.CostRegressionClearedTitle, cleared.MetricName);
         Assert.Equal("COST-SRV", cleared.ServerName);
         Assert.Equal(Key, cleared.AlertKey);
         Assert.Empty(h.Deliverer.Outcomes);
