@@ -1174,11 +1174,10 @@ public class FactScorer
         },
         new()
         {
-            Description = "Worst regression is on a forced plan that is failing to apply",
+            Description = "The lead query has a forced plan that is failing to apply",
             Boost = 0.4,
             Predicate = facts => facts.TryGetValue("PLAN_REGRESSION", out var f)
-                              && f.Metadata.GetValueOrDefault("latest_is_forced") > 0
-                              && f.Metadata.GetValueOrDefault("force_failure_count") > 0
+                              && f.Metadata.GetValueOrDefault("lead_force_failing") > 0
         },
         new()
         {

@@ -1794,8 +1794,6 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                             DatabaseName: reader.GetString(8),
                             QueryId: ToInt64(reader.GetValue(0)),
                             LatestCpu: reader.IsDBNull(1) ? 0.0 : Convert.ToDouble(reader.GetValue(1)),
-                            LatestIsForced: !reader.IsDBNull(3) && Convert.ToBoolean(reader.GetValue(3)),
-                            ForceFailures: reader.IsDBNull(4) ? 0L : ToInt64(reader.GetValue(4)),
                             BestCpu: reader.IsDBNull(5) ? 0.0 : Convert.ToDouble(reader.GetValue(5)),
                             Factor: reader.IsDBNull(7) ? 0.0 : Convert.ToDouble(reader.GetValue(7)),
                             BestLastExec: reader.IsDBNull(9) ? null : Convert.ToDateTime(reader.GetValue(9)),
@@ -1906,8 +1904,6 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             var worstLatestCpu = 0.0;
             var worstBestCpu = 0.0;
             var worstDimension = 1;
-            var worstLatestForced = 0;
-            var worstForceFailures = 0L;
             var worstInputBasis = 0;
             DateTime? worstBestLastExec = null;
             var offenders = new List<PlanRegressionOffender>();
@@ -1919,8 +1915,6 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                 if (i == 0)
                 {
                     worstQueryId = row.QueryId;
-                    worstLatestForced = row.LatestIsForced ? 1 : 0;
-                    worstForceFailures = row.ForceFailures;
                     worstFactor = row.Factor;
                     worstLatestCpu = row.LatestCpu;
                     worstBestCpu = row.BestCpu;
@@ -1976,8 +1970,6 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                 Metadata = new Dictionary<string, double>
                 {
                     ["offender_count"] = offenderCount,
-                    ["latest_is_forced"] = worstLatestForced,
-                    ["force_failure_count"] = worstForceFailures,
                     /* #3953: 1 when this pass read the latest-snapshot interval table, 0 for the raw slice. */
                     ["plan_regression_source"] = readsTable ? 1 : 0,
                     /* #5630: queries left out as a change of input (the statement recompiles on every call, the newer
@@ -2004,6 +1996,14 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                 fact.Metadata["best_cpu_per_exec_us"] = worstBestCpu;
                 fact.Metadata["regressed_dimension"] = worstDimension;
                 PlanRegressionRanking.AddLargestOtherFactor(fact, kept.Select(k => (k.DatabaseName, k.QueryId, k.Factor)));
+
+                /* #14460: both keys are absent when the read failed, so the fact claims nothing about the force. */
+                if (await ReadPlanRegressionForceAsync(connection, context, kept[0]) is { } force)
+                {
+                    fact.Metadata["lead_force_failing"] = force.Failures > 0 ? 1 : 0;
+                    fact.Metadata["force_failure_count"] = force.Failures;
+                    fact.ForceFailureReason = force.Reason;
+                }
             }
 
             /* #6267: the failure figures, and the larger of the two values. */
@@ -2045,8 +2045,6 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
         string DatabaseName,
         long QueryId,
         double LatestCpu,
-        bool LatestIsForced,
-        long ForceFailures,
         double BestCpu,
         double Factor,
         DateTime? BestLastExec,

@@ -2136,9 +2136,11 @@ public static class FactAdvice
         var offenders = FactMeta(facts, "PLAN_REGRESSION", "offender_count");
         var latest = FactMeta(facts, "PLAN_REGRESSION", "latest_cpu_per_exec_us");
         var best = FactMeta(facts, "PLAN_REGRESSION", "best_cpu_per_exec_us");
-        var forceFailing = FactMeta(facts, "PLAN_REGRESSION", "latest_is_forced") is > 0
-                           && FactMeta(facts, "PLAN_REGRESSION", "force_failure_count") is > 0;
-        var forceFails = FactMeta(facts, "PLAN_REGRESSION", "force_failure_count");
+        var forceFailing = FactMeta(facts, "PLAN_REGRESSION", "lead_force_failing") is > 0;
+        var forceFails = FactMeta(facts, "PLAN_REGRESSION", "force_failure_count") ?? 0;
+        var forceReason = facts["PLAN_REGRESSION"].ForceFailureReason?.Trim();
+        if (string.IsNullOrEmpty(forceReason) || string.Equals(forceReason, "NONE", StringComparison.OrdinalIgnoreCase))
+            forceReason = null;
 
         var inv = new StringBuilder($"The query that lost the most CPU to a plan change is running {RatioText(factor.Value)}× slower than its own best historical plan");
         if (latest is not null && best is not null)
@@ -2165,9 +2167,20 @@ public static class FactAdvice
            worst_input_basis: 0 not checked, 1 both plans compiled for the same values, 2 the statistics changed between the compiles. */
         var paramSensitive = Fired(facts, "PARAMETER_SENSITIVITY");
         var basis = FactMeta(facts, "PLAN_REGRESSION", "worst_input_basis") switch { 1 => 1, 2 => 2, _ => 0 };
+        if (forceFailing)
+            inv.Append($". A plan is forced for this query, but the force fails ({Plural(forceFails, "failure")}{(forceReason is null ? "" : $", last reason {forceReason}")}), so SQL Server runs the slower plan instead");
         if (paramSensitive)
         {
             inv.Append($". Query Store has a cheaper plan on record{bestAgeText}, but parameter sensitivity fired as well, so the cheaper plan may only have served easy parameter values: this may not be a plan choice that got worse.");
+            if (basis == 1)
+                inv.Append(" Both plans were compiled for the same parameter values.");
+            else if (basis == 2)
+                inv.Append(" The statistics changed between the two compiles.");
+        }
+        else if (forceFailing)
+        {
+            /* #14460: the failing force is why the slower plan runs, so the comparison of the two plans names no other cause. */
+            inv.Append($". Query Store has the faster plan on record{bestAgeText}.");
             if (basis == 1)
                 inv.Append(" Both plans were compiled for the same parameter values.");
             else if (basis == 2)
@@ -2182,14 +2195,12 @@ public static class FactAdvice
         var crossInput = FactMeta(facts, "PLAN_REGRESSION", "cross_input_excluded_count");
         if (crossInput is > 0)
             inv.Append($" {Plural(crossInput.Value, "other query")} {(crossInput.Value == 1 ? "was" : "were")} left out: the statement recompiles on every call, the newer plan returns many times the rows of the cheaper one at no higher cost per row, or the plans were compiled for different parameter values over unchanged statistics.");
-        if (forceFailing && forceFails is not null)
-            inv.Append($" A forced plan is in place but failing to apply ({Plural(forceFails.Value, "failure")}), so SQL Server is silently falling back to the regressed plan: the force is not actually protecting you.");
 
         var unverified = FactMeta(facts, "PLAN_REGRESSION", "inputs_unverified_count");
         var rem = paramSensitive
             ? "Parameter sensitivity fired for this server too, so be cautious about forcing a query that also shows that signature: forcing the cheaper plan can lock in the wrong shape for other parameter values and make the slow calls slower. The statement for such a query carries a caution. Fix the parameter sensitivity first: OPTION (RECOMPILE) on the statement, or branch the procedure by parameter."
             : forceFailing
-            ? "Fix the failing force first: the recorded plan force is not taking effect (the plan was likely evicted or invalidated); re-force the good plan or clear the broken force, then confirm it sticks. Then address WHY the plan regressed, usually stale statistics or a parameter-sensitivity swing."
+            ? FailingForceRemedy(forceReason)
             : basis == 2
             ? "Look at the statistics first: they changed between the compiles (compare the last-update dates in both plans), so the newer plan may simply reflect the new statistics. Forcing the historically faster plan is the usual fix for a plan that flipped after a statistics update; confirm it on one slow call first, because the compiled parameter values also differ."
             : basis == 0
@@ -2207,13 +2218,21 @@ public static class FactAdvice
 
         return fallback with
         {
-            Headline = basis == 1 && !paramSensitive
+            Headline = basis == 1 && !paramSensitive && !forceFailing
                 ? $"A query regressed to {RatioText(factor.Value)}× its best plan's cost: a plan choice got worse"
                 : $"A query regressed to {RatioText(factor.Value)}× its best plan's cost",
             Investigation = inv.ToString(),
             Remediation = rem
         };
     }
+
+    /// <summary>What to do about a force that fails, by Query Store's own reason for it (#14460).</summary>
+    private static string FailingForceRemedy(string? reason) =>
+        reason is null
+            ? "Fix the failing force first: look up its reason (last_force_failure_reason_desc in sys.query_store_plan), then fix that reason or remove the force."
+            : string.Equals(reason, "NO_INDEX", StringComparison.OrdinalIgnoreCase)
+            ? "The force fails with NO_INDEX: the plan needs an index that is gone. Create that index again or remove the force, because forcing the same plan again fails again."
+            : $"The force fails with {reason}: fix that reason or remove the force.";
 
     /// <summary>
     /// MEMORY_PRESSURE_EVENTS composed (#7449): the event count and both peak indicators from the fact's metadata.
