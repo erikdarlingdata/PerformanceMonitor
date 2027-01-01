@@ -297,7 +297,7 @@ public static partial class PgTargetAdvice
         var noun = keyed && !string.IsNullOrEmpty(anomaly.ObjectName)
             ? "Statement queryid " + anomaly.ObjectName + "'s mean execution time per call"
             : "The server-wide mean execution time per statement call";
-        var block = ComposeDeviation(anomaly, fallback, noun, "peak_mean_ms", v => v.ToString("0.#", CultureInfo.InvariantCulture) + " ms");
+        var block = ComposeDeviation(anomaly, fallback, noun, "peak_mean_ms", FormatMs);
         if (ReferenceEquals(block, fallback) || !keyed)
             return block;
 

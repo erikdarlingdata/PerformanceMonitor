@@ -306,10 +306,11 @@ public static partial class PgTargetAdvice
         _ => string.Empty,
     };
 
-    /// <summary>Milliseconds rendered at the scale a reader thinks in: ms under a second, seconds under a
+    /// <summary>Milliseconds rendered at the scale a reader thinks in: two digits under 10 ms, ms under a second, seconds under a
     /// minute, minutes above — the figure is a window total, and "2,160,000 ms" says less than "36.0 min".</summary>
     private static string FormatMs(double ms) => ms switch
     {
+        > 0 and < 10 => string.Format(CultureInfo.InvariantCulture, "{0:G2} ms", ms),
         < 1_000 => string.Format(CultureInfo.InvariantCulture, "{0:0} ms", ms),
         < 60_000 => string.Format(CultureInfo.InvariantCulture, "{0:#,##0.#} s", ms / 1_000),
         _ => string.Format(CultureInfo.InvariantCulture, "{0:#,##0.#} min", ms / 60_000),
