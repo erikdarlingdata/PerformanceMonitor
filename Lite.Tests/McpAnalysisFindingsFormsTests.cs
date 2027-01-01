@@ -70,14 +70,22 @@ public sealed class McpAnalysisFindingsFormsTests : IClassFixture<SharedDuckDbFi
     });
 
     [Fact]
-    public Task RootFact_ThatDidNotFire_AnswersEmpty_WithTheKeysThatDid() => WithFindingsAsync(30, 300, async call =>
+    public Task RootFact_ThatDidNotFire_NamesTheKeysThatDid_AndIsEmptyOnlyWhenTheRangeWasWatched() => WithFindingsAsync(30, 300, async call =>
     {
-        var root = await call("FACT_KEY", false, null, false);
+        foreach (var (key, status) in new[] { ("FACT_KEY", "unavailable"), (new string('k', 50_000), "unavailable"), ("FACT_KEY", "empty") })
+        {
+            if (status == "empty")
+            {
+                await PlantWaitRunAsync();
+            }
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
-        Assert.Equal(
-            Enumerable.Range(0, 30).Select(i => $"FACT_KEY_{i:000}"),
-            root.GetProperty("hints").GetProperty("root_fact_keys").EnumerateArray().Select(k => k.GetString()));
+            var root = await call(key, false, null, false);
+
+            Assert.Equal(status, root.GetProperty("status").GetString());
+            Assert.Equal(
+                Enumerable.Range(0, 30).Select(i => $"FACT_KEY_{i:000}"),
+                root.GetProperty("hints").GetProperty("root_fact_keys").EnumerateArray().Select(k => k.GetString()));
+        }
     });
 
     [Fact]
@@ -117,17 +125,123 @@ public sealed class McpAnalysisFindingsFormsTests : IClassFixture<SharedDuckDbFi
         }
     });
 
+    [Fact]
+    public Task ThreeChainsOnOneRoot_TheNoteLeadsToEachOnesWholeCommand() => WithChainsAsync(
+        [new("HASH_A", "I1", 1, 13), new("HASH_B", "I2", 1, 13), new("HASH_C", "I3", 1, 13)], async call =>
+    {
+        var byRoot = await call("DB_CONFIG", null, false, null, 24);
+        Assert.True(byRoot.Bytes <= McpResponseBudget.DefaultBytes, $"{byRoot.Bytes:N0} bytes is over the budget");
+        var note = byRoot.Root.GetProperty("findings_truncated_note").GetString()!;
+        var whole = byRoot.Root.GetProperty("findings").EnumerateArray()
+            .Where(f => f.GetProperty("remediation_command").ValueKind == JsonValueKind.String).Select(f => f.GetProperty("story_path_hash").GetString()!).ToList();
+        var cut = new[] { "HASH_A", "HASH_B", "HASH_C" }.Except(whole).ToList();
+        Assert.NotEmpty(cut);
+
+        foreach (var hash in cut)
+        {
+            Assert.Contains(hash, note, StringComparison.Ordinal);
+            var one = Assert.Single((await call(null, hash, false, null, 24)).Root.GetProperty("findings").EnumerateArray());
+            Assert.Contains($"{hash}_DB_12", one.GetProperty("remediation_command").GetString(), StringComparison.Ordinal);
+        }
+
+        var rows = (await call("DB_CONFIG", null, true, null, 24)).Root.GetProperty("findings").EnumerateArray();
+        Assert.Equal(new[] { "HASH_A", "HASH_B", "HASH_C" }, rows.Select(r => r.GetProperty("story_path_hash").GetString()));
+    });
+
+    [Fact]
+    public Task TheOnlyMatchingFinding_ComesBackWhole_PastTheBudget() => WithChainsAsync(
+        [new("HASH_A", "I1", 1, 40)], async call =>
+    {
+        var (root, bytes) = await call("DB_CONFIG", null, false, null, 24);
+
+        Assert.True(bytes > McpResponseBudget.DefaultBytes, $"{bytes:N0} bytes does not test a finding over the budget");
+        var finding = Assert.Single(root.GetProperty("findings").EnumerateArray());
+        Assert.Contains("HASH_A_DB_39", finding.GetProperty("remediation_command").GetString(), StringComparison.Ordinal);
+        Assert.False(root.GetProperty("findings_truncated").GetBoolean());
+    });
+
+    /// <summary>I2 fires only in the older run and I1 in both, so the call the note names reads two incidents of one run.</summary>
+    [Fact]
+    public Task TwoIncidentsOnOneHash_TheNoteLeadsToTheOlderOne() => WithChainsAsync(
+        [new("HASH_A", "I1", 1, 20), new("HASH_A", "I1", 5, 20), new("HASH_A", "I2", 5, 20)], async call =>
+    {
+        var newest = (await call(null, "HASH_A", false, null, 24)).Root;
+        var first = Assert.Single(newest.GetProperty("findings").EnumerateArray());
+        Assert.Equal("I1", first.GetProperty("incident_id").GetString());
+        Assert.Contains("HASH_A_DB_19", first.GetProperty("remediation_command").GetString(), StringComparison.Ordinal);
+        var lastSeen = Assert.Single(newest.GetProperty("findings_left_out").EnumerateArray()).GetProperty("last_seen").GetString();
+        Assert.Contains("hours_back=1", newest.GetProperty("findings_truncated_note").GetString(), StringComparison.Ordinal);
+
+        var older = (await call(null, "HASH_A", false, lastSeen, 1)).Root;
+        Assert.Equal(new[] { "I1", "I2" }, older.GetProperty("findings").EnumerateArray().Select(f => f.GetProperty("incident_id").GetString()).Order());
+        Assert.All(older.GetProperty("findings").EnumerateArray(), f =>
+            Assert.Contains("HASH_A_DB_19", f.GetProperty("remediation_command").GetString(), StringComparison.Ordinal));
+        Assert.False(older.GetProperty("findings_truncated").GetBoolean());
+    });
+
+    /// <summary>One DB_CONFIG finding: <paramref name="Databases"/> RCSI targets make its command about 1 KB each.</summary>
+    private sealed record Chain(string Hash, string Incident, int HoursAgo, int Databases);
+
+    private static List<AnalysisFinding> FindingsOf(Chain[] chains, int serverId, DateTime now) => chains.Select((chain, i) => new AnalysisFinding
+    {
+        FindingId = 1_452_000 + i,
+        AnalysisTime = now.AddHours(-chain.HoursAgo),
+        ServerId = serverId,
+        ServerName = ServerName,
+        TimeRangeStart = now.AddHours(-chain.HoursAgo - 4),
+        TimeRangeEnd = now.AddHours(-chain.HoursAgo),
+        Severity = 9.0 - i,
+        Confidence = 0.55,
+        Category = "config",
+        StoryPath = "DB_CONFIG",
+        StoryPathHash = chain.Hash,
+        StoryText = "planted",
+        RootFactKey = "DB_CONFIG",
+        RootFactValue = 1,
+        FactCount = 1,
+        IncidentId = chain.Incident,
+        Remediation = new RemediationAction("DB_CONFIG", "set", [], RcsiTargets: Enumerable.Range(0, chain.Databases)
+            .Select(d => new RcsiTarget($"{chain.Hash}_DB_{d}", new RcsiInactionFigures(50, 3, 70))).ToArray()),
+    }).ToList();
+
+    private async Task WithChainsAsync(
+        Chain[] chains, Func<Func<string?, string?, bool, string?, int, Task<(JsonElement Root, int Bytes)>>, Task> body)
+    {
+        var context = new AnalysisContext { ServerId = ServerId, ServerName = ServerName };
+        await new FindingStore(_duckDb).InsertFindingsAsync(FindingsOf(chains, ServerId, DateTime.UtcNow), context);
+
+        await body(async (rootFact, hash, summary, asOf, hoursBack) =>
+        {
+            var json = await McpAnalysisTools.GetAnalysisFindings(
+                new AnalysisService(_duckDb), _serverManager, ServerName, hoursBack, as_of: asOf, root_fact: rootFact, summary: summary, story_path_hash: hash);
+            return (JsonDocument.Parse(json).RootElement, Encoding.UTF8.GetByteCount(json));
+        });
+    }
+
+    private int ServerId => RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(_serverManager.GetAllServers().Single()));
+
+    private async Task PlantWaitRunAsync()
+    {
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = $"""
+            INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+            VALUES (1, {ServerId}, '{ServerName}', 'wait_stats', TIMESTAMP '{DateTime.UtcNow.AddHours(-1):yyyy-MM-dd HH:mm:ss}', 5, 'SUCCESS', 1)
+            """;
+        await command.ExecuteNonQueryAsync();
+    }
+
     /// <summary>Plants one run of <paramref name="count"/> findings, most severe first by number, and hands the body a call that checks the budget.</summary>
     private async Task WithFindingsAsync(int count, int proseLength, Func<Func<string?, bool, int?, bool, Task<JsonElement>>, Task> body)
     {
         var at = DateTime.UtcNow.AddHours(-1);
-        var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(_serverManager.GetAllServers().Single()));
         var prose = new string('p', proseLength);
         var planted = Enumerable.Range(0, count).Select(i => new AnalysisFinding
         {
             FindingId = 1_451_200 + i,
             AnalysisTime = at,
-            ServerId = serverId,
+            ServerId = ServerId,
             ServerName = ServerName,
             Severity = 9.0 - (i * 0.01),
             Confidence = 0.55,
@@ -140,7 +254,7 @@ public sealed class McpAnalysisFindingsFormsTests : IClassFixture<SharedDuckDbFi
             FactCount = 1,
             IncidentId = $"AF14512_INCIDENT_{i}",
         }).ToList();
-        var context = new AnalysisContext { ServerId = serverId, ServerName = ServerName, TimeRangeStart = at.AddHours(-4), TimeRangeEnd = at };
+        var context = new AnalysisContext { ServerId = ServerId, ServerName = ServerName, TimeRangeStart = at.AddHours(-4), TimeRangeEnd = at };
         await new FindingStore(_duckDb).InsertFindingsAsync(planted, context);
 
         await body(async (rootFact, summary, limit, fullText) =>

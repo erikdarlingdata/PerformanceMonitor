@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
@@ -50,14 +51,22 @@ public sealed class DarlingMcpAnalysisFindingsFormsLiveTests
     });
 
     [Fact]
-    public Task RootFact_ThatDidNotFire_AnswersEmpty_WithTheKeysThatDid() => WithFindingsAsync(30, 300, async call =>
+    public Task RootFact_ThatDidNotFire_NamesTheKeysThatDid_AndIsEmptyOnlyWhenTheRangeWasWatched() => WithFindingsAsync(30, 300, async call =>
     {
-        var root = await call("FACT_KEY", false, null, false);
+        foreach (var (key, status) in new[] { ("FACT_KEY", "unavailable"), (new string('k', 50_000), "unavailable"), ("FACT_KEY", "empty") })
+        {
+            if (status == "empty")
+            {
+                await PlantWaitRunAsync();
+            }
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
-        Assert.Equal(
-            Enumerable.Range(0, 30).Select(i => $"FACT_KEY_{i:000}"),
-            root.GetProperty("hints").GetProperty("root_fact_keys").EnumerateArray().Select(k => k.GetString()));
+            var root = await call(key, false, null, false);
+
+            Assert.Equal(status, root.GetProperty("status").GetString());
+            Assert.Equal(
+                Enumerable.Range(0, 30).Select(i => $"FACT_KEY_{i:000}"),
+                root.GetProperty("hints").GetProperty("root_fact_keys").EnumerateArray().Select(k => k.GetString()));
+        }
     });
 
     [Fact]
@@ -97,8 +106,142 @@ public sealed class DarlingMcpAnalysisFindingsFormsLiveTests
         }
     });
 
+    [Fact]
+    public Task ThreeChainsOnOneRoot_TheNoteLeadsToEachOnesWholeCommand() => WithChainsAsync(
+        [new("HASH_A", "I1", 1, 13), new("HASH_B", "I2", 1, 13), new("HASH_C", "I3", 1, 13)], async call =>
+    {
+        var byRoot = await call("DB_CONFIG", null, false, null, 24);
+        Assert.True(byRoot.Bytes <= McpResponseBudget.DefaultBytes, $"{byRoot.Bytes:N0} bytes is over the budget");
+        var note = byRoot.Root.GetProperty("findings_truncated_note").GetString()!;
+        var whole = byRoot.Root.GetProperty("findings").EnumerateArray()
+            .Where(f => f.GetProperty("remediation_command").ValueKind == JsonValueKind.String).Select(f => f.GetProperty("story_path_hash").GetString()!).ToList();
+        var cut = new[] { "HASH_A", "HASH_B", "HASH_C" }.Except(whole).ToList();
+        Assert.NotEmpty(cut);
+
+        foreach (var hash in cut)
+        {
+            Assert.Contains(hash, note, StringComparison.Ordinal);
+            var one = Assert.Single((await call(null, hash, false, null, 24)).Root.GetProperty("findings").EnumerateArray());
+            Assert.Contains($"{hash}_DB_12", one.GetProperty("remediation_command").GetString(), StringComparison.Ordinal);
+        }
+
+        var rows = (await call("DB_CONFIG", null, true, null, 24)).Root.GetProperty("findings").EnumerateArray();
+        Assert.Equal(new[] { "HASH_A", "HASH_B", "HASH_C" }, rows.Select(r => r.GetProperty("story_path_hash").GetString()));
+    });
+
+    [Fact]
+    public Task TheOnlyMatchingFinding_ComesBackWhole_PastTheBudget() => WithChainsAsync(
+        [new("HASH_A", "I1", 1, 40)], async call =>
+    {
+        var (root, bytes) = await call("DB_CONFIG", null, false, null, 24);
+
+        Assert.True(bytes > McpResponseBudget.DefaultBytes, $"{bytes:N0} bytes does not test a finding over the budget");
+        var finding = Assert.Single(root.GetProperty("findings").EnumerateArray());
+        Assert.Contains("HASH_A_DB_39", finding.GetProperty("remediation_command").GetString(), StringComparison.Ordinal);
+        Assert.False(root.GetProperty("findings_truncated").GetBoolean());
+    });
+
+    /// <summary>I2 fires only in the older run and I1 in both, so the call the note names reads two incidents of one run.</summary>
+    [Fact]
+    public Task TwoIncidentsOnOneHash_TheNoteLeadsToTheOlderOne() => WithChainsAsync(
+        [new("HASH_A", "I1", 1, 20), new("HASH_A", "I1", 5, 20), new("HASH_A", "I2", 5, 20)], async call =>
+    {
+        var newest = (await call(null, "HASH_A", false, null, 24)).Root;
+        var first = Assert.Single(newest.GetProperty("findings").EnumerateArray());
+        Assert.Equal("I1", first.GetProperty("incident_id").GetString());
+        Assert.Contains("HASH_A_DB_19", first.GetProperty("remediation_command").GetString(), StringComparison.Ordinal);
+        var lastSeen = Assert.Single(newest.GetProperty("findings_left_out").EnumerateArray()).GetProperty("last_seen").GetString();
+        Assert.Contains("hours_back=1", newest.GetProperty("findings_truncated_note").GetString(), StringComparison.Ordinal);
+
+        var older = (await call(null, "HASH_A", false, lastSeen, 1)).Root;
+        Assert.Equal(new[] { "I1", "I2" }, older.GetProperty("findings").EnumerateArray().Select(f => f.GetProperty("incident_id").GetString()).Order());
+        Assert.All(older.GetProperty("findings").EnumerateArray(), f =>
+            Assert.Contains("HASH_A_DB_19", f.GetProperty("remediation_command").GetString(), StringComparison.Ordinal));
+        Assert.False(older.GetProperty("findings_truncated").GetBoolean());
+    });
+
+    /// <summary>One DB_CONFIG finding: <paramref name="Databases"/> RCSI targets make its command about 1 KB each.</summary>
+    private sealed record Chain(string Hash, string Incident, int HoursAgo, int Databases);
+
+    private static List<AnalysisFinding> FindingsOf(Chain[] chains, int serverId, DateTime now) => chains.Select((chain, i) => new AnalysisFinding
+    {
+        FindingId = CollectionIdGenerator.Next(),
+        AnalysisTime = now.AddHours(-chain.HoursAgo),
+        ServerId = serverId,
+        ServerName = ServerName,
+        TimeRangeStart = now.AddHours(-chain.HoursAgo - 4),
+        TimeRangeEnd = now.AddHours(-chain.HoursAgo),
+        Severity = 9.0 - i,
+        Confidence = 0.55,
+        Category = "config",
+        StoryPath = "DB_CONFIG",
+        StoryPathHash = chain.Hash,
+        StoryText = "planted",
+        RootFactKey = "DB_CONFIG",
+        RootFactValue = 1,
+        FactCount = 1,
+        IncidentId = chain.Incident,
+        Remediation = new RemediationAction("DB_CONFIG", "set", [], RcsiTargets: Enumerable.Range(0, chain.Databases)
+            .Select(d => new RcsiTarget($"{chain.Hash}_DB_{d}", new RcsiInactionFigures(50, 3, 70))).ToArray()),
+    }).ToList();
+
+    private Task WithChainsAsync(
+        Chain[] chains, Func<Func<string?, string?, bool, string?, int, Task<(JsonElement Root, int Bytes)>>, Task> body) =>
+        WithStoreAsync(async (_, postgres, ct) =>
+        {
+            await new PgFindingStore(postgres).InsertFindingsAsync(
+                FindingsOf(chains, ServerId, DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddTicks(1_234_560)),
+                new AnalysisContext { ServerId = ServerId, ServerName = ServerName });
+            var service = new DarlingAnalysisService(postgres);
+            await body(async (rootFact, hash, summary, asOf, hoursBack) =>
+            {
+                var json = await DarlingMcpTools.GetAnalysisFindings(
+                    service, postgres, ServerName, hoursBack, as_of: asOf, root_fact: rootFact, summary: summary, story_path_hash: hash, cancellationToken: ct);
+                return (JsonDocument.Parse(json).RootElement, Encoding.UTF8.GetByteCount(json));
+            });
+        });
+
+    private static async Task PlantWaitRunAsync()
+    {
+        using var connection = new NpgsqlConnection(Environment.GetEnvironmentVariable("DARLING_TEST_PG"));
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        await DarlingMcpTestData.ExecAsync(connection, TestContext.Current.CancellationToken, @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1, $2, $3, 'wait_stats', $4, 5, 'SUCCESS', 1)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddHours(-1));
+    }
+
     /// <summary>Plants one run of <paramref name="count"/> findings, most severe first by number, and hands the body a call that checks the budget.</summary>
-    private async Task WithFindingsAsync(int count, int proseLength, Func<Func<string?, bool, int?, bool, Task<JsonElement>>, Task> body)
+    private Task WithFindingsAsync(int count, int proseLength, Func<Func<string?, bool, int?, bool, Task<JsonElement>>, Task> body) => WithStoreAsync(async (connection, postgres, ct) =>
+    {
+        var at = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddHours(-1);
+        var prose = new string('p', proseLength);
+        for (var i = 0; i < count; i++)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO analysis_findings
+(finding_id, analysis_time, server_id, server_name, time_range_start, time_range_end, severity, confidence, category,
+ story_path, story_path_hash, story_text, root_fact_key, root_fact_value, fact_count, incident_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, 0.55, 'waits', $8, $9, $10, $11, 1.5, 1, $12)",
+                CollectionIdGenerator.Next(), at, ServerId, ServerName, at.AddHours(-4), at, 9.0 - (i * 0.01),
+                $"FACT_KEY_{i:000}", $"AF14512_HASH_{i}",
+                FactAdvice.SerializeForStoryText(new AdviceBlock($"Headline of finding {i}", prose, prose)),
+                $"FACT_KEY_{i:000}", $"AF14512_INCIDENT_{i}");
+        }
+
+        var service = new DarlingAnalysisService(postgres);
+        await body(async (rootFact, summary, limit, fullText) =>
+        {
+            var json = await DarlingMcpTools.GetAnalysisFindings(
+                service, postgres, ServerName, limit: limit, full_text: fullText, root_fact: rootFact, summary: summary, cancellationToken: ct);
+            var bytes = Encoding.UTF8.GetByteCount(json);
+            _output.WriteLine($"{count} findings, root_fact {rootFact}, summary {summary}, limit {limit}, full_text {fullText}: {bytes:N0} bytes");
+            Assert.True(bytes <= McpResponseBudget.DefaultBytes, $"{bytes:N0} bytes is over the budget");
+            return JsonDocument.Parse(json).RootElement;
+        });
+    });
+
+    private static async Task WithStoreAsync(Func<NpgsqlConnection, NpgsqlDataSource, CancellationToken, Task> body)
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live analysis-findings forms tests.");
@@ -114,31 +257,7 @@ public sealed class DarlingMcpAnalysisFindingsFormsLiveTests
         try
         {
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-            var at = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddHours(-1);
-            var prose = new string('p', proseLength);
-            for (var i = 0; i < count; i++)
-            {
-                await DarlingMcpTestData.ExecAsync(connection, ct, @"
-INSERT INTO analysis_findings
-    (finding_id, analysis_time, server_id, server_name, time_range_start, time_range_end, severity, confidence, category,
-     story_path, story_path_hash, story_text, root_fact_key, root_fact_value, fact_count, incident_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, 0.55, 'waits', $8, $9, $10, $11, 1.5, 1, $12)",
-                    CollectionIdGenerator.Next(), at, ServerId, ServerName, at.AddHours(-4), at, 9.0 - (i * 0.01),
-                    $"FACT_KEY_{i:000}", $"AF14512_HASH_{i}",
-                    FactAdvice.SerializeForStoryText(new AdviceBlock($"Headline of finding {i}", prose, prose)),
-                    $"FACT_KEY_{i:000}", $"AF14512_INCIDENT_{i}");
-            }
-
-            var service = new DarlingAnalysisService(postgres);
-            await body(async (rootFact, summary, limit, fullText) =>
-            {
-                var json = await DarlingMcpTools.GetAnalysisFindings(
-                    service, postgres, ServerName, limit: limit, full_text: fullText, root_fact: rootFact, summary: summary, cancellationToken: ct);
-                var bytes = Encoding.UTF8.GetByteCount(json);
-                _output.WriteLine($"{count} findings, root_fact {rootFact}, summary {summary}, limit {limit}, full_text {fullText}: {bytes:N0} bytes");
-                Assert.True(bytes <= McpResponseBudget.DefaultBytes, $"{bytes:N0} bytes is over the budget");
-                return JsonDocument.Parse(json).RootElement;
-            });
+            await body(connection, postgres, ct);
             bodySucceeded = true;
         }
         finally
@@ -150,7 +269,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 0.55, 'waits', $8, $9, $10, $11, 1.5, 1, $12
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         using var cleanup = new NpgsqlCommand(
-            $"DELETE FROM analysis_findings WHERE server_id = {ServerId}; DELETE FROM servers WHERE server_id = {ServerId};", connection);
+            $"DELETE FROM analysis_findings WHERE server_id = {ServerId}; DELETE FROM collection_log WHERE server_id = {ServerId}; DELETE FROM servers WHERE server_id = {ServerId};", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }
 }

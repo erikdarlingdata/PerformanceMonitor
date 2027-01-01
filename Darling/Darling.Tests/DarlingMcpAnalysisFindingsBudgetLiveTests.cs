@@ -165,7 +165,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
             /* full_text opts every finding's confidence_basis and advice back to the untruncated text — and
                a bigger limit opts back into all 30 chains, where no byte budget applies (the web read). */
             var fullJson = await DarlingMcpTools.GetAnalysisFindingsWithin(
-                analysisService, postgres, ServerName, 24, 30, false, true, null, null, false, responseByteBudget: null, null, ct);
+                analysisService, postgres, ServerName, 24, 30, false, true, null, null, null, false, responseByteBudget: null, null, ct);
             JsonAssert.Contains("\"finding_count\":30", fullJson);
             JsonAssert.Contains("\"findings_truncated\":false", fullJson);
             using var fullParsed = JsonDocument.Parse(fullJson);

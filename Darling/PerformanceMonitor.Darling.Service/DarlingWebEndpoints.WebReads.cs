@@ -65,11 +65,9 @@ public static partial class DarlingWebEndpoints
             ["audit_config"] = (c, pg, an) => DarlingMcpTools.AuditConfig(an, pg, Server(c), c.RequestAborted),
             ["compare_analysis"] = (c, pg, an) => DarlingMcpTools.CompareAnalysis(an, pg, Server(c), Hours(c, 4), QueryNullableInt(c, "baseline_hours_back"), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_analysis_facts"] = (c, pg, an) => DarlingMcpTools.GetAnalysisFacts(an, pg, Server(c), Hours(c, 4), Str(c, "source"), QueryDouble(c, "min_severity", 0), as_of: AsOf(c), cancellationToken: c.RequestAborted),
-            // #4198: the tool's own default (limit 18, previews) is sized for a chat caller's token budget.
-            // The viewer's two "Analysis Findings" tables render no preview-cut field and never asked for a
-            // budget, so this row keeps asking for what dev always returned: every chain, full text. See
-            // DarlingWebEndpointsTests.GetAnalysisFindingsRow_PassesTheOldViewerDefaults_EveryChainFullText.
-            ["get_analysis_findings"] = (c, pg, an) => DarlingMcpTools.GetAnalysisFindingsWithin(an, pg, Server(c), Hours(c, 24), Rows(c, "limit", MaxRowLimit), QueryBool(c, "include_drilldown", false), QueryBool(c, "full_text", true), AsOf(c), root_fact: null, summary: false, responseByteBudget: null, logger, c.RequestAborted),
+            // #4198: the tool's limit, previews and byte budget are sized for a chat caller. The web pages render no cut field, so this
+            // row asks for every chain, full text and no budget.
+            ["get_analysis_findings"] = (c, pg, an) => DarlingMcpTools.GetAnalysisFindingsWithin(an, pg, Server(c), Hours(c, 24), Rows(c, "limit", MaxRowLimit), QueryBool(c, "include_drilldown", false), QueryBool(c, "full_text", true), AsOf(c), root_fact: null, story_path_hash: null, summary: false, responseByteBudget: null, logger, c.RequestAborted),
 
             /* ── sessions ── */
             ["get_active_queries"] = (c, pg, an) => DatabaseNames(c) is { } databases
