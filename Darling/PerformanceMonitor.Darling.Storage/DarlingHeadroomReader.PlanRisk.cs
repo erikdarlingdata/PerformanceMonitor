@@ -32,7 +32,7 @@ public sealed record PlanRiskPlansRead(IReadOnlyDictionary<string, PlanRiskStore
 /// figures are 0 and null when only those spilled.</summary>
 public sealed record PlanRiskSpill(string QueryHash, long Spills, long Executions, DateTime? LastSpillUtc, int OtherDatabases = 0);
 
-/// <summary>One plan-risk candidate: a query hash and its query_stats CPU over the lookback's hours holding a CPU sample, summed across
+/// <summary>One plan-risk candidate: a query hash and its query_stats CPU over the ranked hours holding a CPU sample, summed across
 /// its databases (#10535). <paramref name="DatabaseName"/> is the database with the most of that CPU, ties to the name that sorts first
 /// ordinal, and <paramref name="OtherDatabases"/> counts its other named databases with CPU in those hours (#11115, #11116).
 /// <paramref name="UnnamedCpu"/> says rows with no database name held CPU above 0 for it in those hours (#11150).</summary>

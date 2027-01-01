@@ -232,14 +232,14 @@ public static class PlanRiskEngine
                 ? string.Create(Inv, $", {missing + tooLarge} had no stored plan the section could read ({tooLarge} too large to read)")
                 : "";
             sentence = string.Create(Inv,
-                $"No plan of the {Queries(candidates.Count)} with the most CPU could be judged: {withoutLine} parsed with no line to judge against ({(zeroCap ? NoStoreLine(request) : NoStoreLine(request) + " and no estimated available memory grant in the plan")}){unread}, and {(request.SpillsRead ? (candidates.Count == 1 ? "it has no spill in reach" : "none spills in reach") : (candidates.Count == 1 ? "its spills were not read" : "their spills were not read"))}, so no plan risk is judged.");
+                $"No plan of the {Queries(candidates.Count)} with the most CPU{RankedSince(request)} could be judged: {withoutLine} parsed with no line to judge against ({(zeroCap ? NoStoreLine(request) : NoStoreLine(request) + " and no estimated available memory grant in the plan")}){unread}, and {(request.SpillsRead ? (candidates.Count == 1 ? "it has no spill in reach" : "none spills in reach") : (candidates.Count == 1 ? "its spills were not read" : "their spills were not read"))}, so no plan risk is judged.");
         }
         else if (parsed == 0)
         {
             state = StateUnavailable;
             string noneHas = candidates.Count == 1
-                ? "The 1 query with the most CPU has no stored plan"
-                : string.Create(Inv, $"None of the {candidates.Count} queries with the most CPU has a stored plan");
+                ? $"The 1 query with the most CPU{RankedSince(request)} has no stored plan"
+                : string.Create(Inv, $"None of the {candidates.Count} queries with the most CPU{RankedSince(request)} has a stored plan");
             sentence = tooLarge > 0
                 ? string.Create(Inv, $"{noneHas} the section could read in its newest {RecentSamples} samples up to the end of the window ({tooLarge} too large to read), so no plan risk is judged.")
                 : string.Create(Inv, $"{noneHas} the section could read in its newest {RecentSamples} samples up to the end of the window, so no plan risk is judged. {NoPlanKeptSentence}");
@@ -261,8 +261,8 @@ public static class PlanRiskEngine
                 _ => string.Create(Inv, $"None of the {compared} queries whose plan was judged against a line passes the most one query can be granted by 10x data"),
             };
             string noneSpills = candidates.Count == 1
-                ? ", and the 1 query with the most CPU has no spill in reach"
-                : string.Create(Inv, $", and none of the {candidates.Count} queries with the most CPU spills in reach");
+                ? $", and the 1 query with the most CPU{RankedSince(request)} has no spill in reach"
+                : string.Create(Inv, $", and none of the {candidates.Count} queries with the most CPU{RankedSince(request)} spills in reach");
             if (candidates.Any(c => c.SpilledInOtherDatabases > 0))
             {
                 noneSpills += " in the database with the most of its CPU";
@@ -411,6 +411,9 @@ public static class PlanRiskEngine
     /// <summary>The range the queries were ranked over, in words.</summary>
     private static string RankedRange(PlanRiskRequest request) =>
         request.RankedFromUtc is { } ranked ? $"since {Moment(ranked)}" : "in the lookback";
+
+    /// <summary>The same for a sentence that names no range when the whole lookback was ranked.</summary>
+    private static string RankedSince(PlanRiskRequest request) => request.RankedFromUtc is null ? "" : " " + RankedRange(request);
 
     private static List<PlanRiskAssumption> Assumptions(PlanRiskRequest request, IReadOnlyList<PlanRiskCandidate> candidates)
     {

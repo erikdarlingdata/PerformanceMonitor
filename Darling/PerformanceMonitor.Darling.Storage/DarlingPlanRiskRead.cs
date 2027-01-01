@@ -157,12 +157,13 @@ internal static class DarlingPlanRiskRead
             hours = hours.Where(sampled.Contains).ToList();
         }
 
-        /* #14461: only raw query_stats rows lead to a plan, so a query is ranked on its CPU since the hour they reach back to. A window that
-           ends at or before that hour is ranked whole. */
-        var rawFloor = await StoreReadDeadline.WithinAsync(
-            t => DarlingHeadroomReader.ReadSpillReachFloorAsync(postgres, start, DateTime.UtcNow, rollupsOf, t), token);
-        DateTime? rankedFrom = rawFloor is { } floor && CpuHeadroomEngine.HourOf(floor) is var floorHour && floorHour > start && floorHour < end
-            ? floorHour
+        /* #14461: only raw query_stats rows lead to a plan, so a query is ranked on its CPU since the hour of the oldest one. A window that
+           ends at or before that row, and a store whose oldest row was not measured, is ranked whole. */
+        var (_, coverage) = await StoreReadDeadline.WithinAsync(
+            t => (rollupsOf ?? ComposeStoreAvailability.GetRollupsAsync)(postgres, t).AsTask(), token);
+        DateTime? rankedFrom = coverage.RawOldestOf("query_stats") is { } oldest && DateTime.SpecifyKind(oldest, DateTimeKind.Utc) < end
+            && CpuHeadroomEngine.HourOf(DateTime.SpecifyKind(oldest, DateTimeKind.Utc)) is var oldestHour && oldestHour > start
+            ? oldestHour
             : null;
         var rankStart = rankedFrom ?? start;
         if (rankedFrom is not null)
@@ -172,9 +173,7 @@ internal static class DarlingPlanRiskRead
 
         /* One ranking statement in the store over the hours holding a CPU sample: no other section reads the query kind at every hour
            of the lookback (ceilings reads only the crossing hours of the week), so there is no read to share. */
-        Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf = rollupsOf is null
-            ? async (source, ct) => (await ComposeStoreAvailability.GetRollupsAsync(source, ct)).Coverage
-            : async (source, ct) => (await rollupsOf(source, ct)).Coverage;
+        Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf = (_, _) => ValueTask.FromResult(coverage);
         var ranked = cpuSampleHours is null
             ? await DarlingHeadroomReader.ReadPlanRiskCandidatesAsync(
                 postgres, serverId, rankStart, end, hours, DarlingHeadroomReader.PlanRiskCandidates, commandTimeoutSeconds, coverageOf, token)

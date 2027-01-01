@@ -64,13 +64,16 @@ public sealed class HeadroomPlanRiskSpillReachLiveTests
 
     /// <summary>#14461: ten queries whose large CPU only the hourly rollup still holds leave the list to a small one that ran while the raw
     /// samples, which carry the plans, are kept.</summary>
-    [Fact]
-    public async Task TheRanking_StartsWhereTheStoreStillHoldsPlans()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheRanking_StartsWhereTheStoreStillHoldsPlans(bool callerHandsTheCpuHours)
     {
         var now = DateTime.UtcNow;
         var asOf = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Utc);
         var old = asOf.AddDays(-10);
-        var ran = asOf.AddHours(-24);
+        /* Past the four days raw is kept: a day's rows go together, so the oldest can be older than that. */
+        var ran = asOf.AddHours(-102);
         await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
         {
             await HeadroomPlanRiskTestData.CpuHourAsync(c, ct, old);
@@ -85,27 +88,25 @@ public sealed class HeadroomPlanRiskSpillReachLiveTests
             await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collect.query_stats WHERE collection_time < $1", DarlingMcpTestData.Naive(ran));
         }, async (postgres, ct) =>
         {
-            var coverage = await HeadroomCeilingsReadLiveTests.CoverageOf(asOf.AddDays(-30), asOf.AddHours(-12))(postgres, ct);
-            string Floor() => PlanRiskEngine.Moment(CpuHeadroomEngine.HourOf(
-                DarlingHeadroomReader.SpillReachFloor(RollupAvailability.All, coverage, asOf.AddDays(-21), DateTime.UtcNow)!.Value));
-            var before = Floor();
+            var coverage = await HeadroomCeilingsReadLiveTests.CoverageOf(asOf.AddDays(-30), asOf.AddHours(-12), queryStatsOldest: ran.AddMinutes(30))(postgres, ct);
             var read = await DarlingPlanRiskRead.ComputeAsync(
-                postgres, HeadroomCeilingsReadLiveTests.BoxId, asOf, 21, 30, (_, _) => ValueTask.FromResult((RollupAvailability.All, coverage)), null, ct);
+                postgres, HeadroomCeilingsReadLiveTests.BoxId, asOf, 21, 30, (_, _) => ValueTask.FromResult((RollupAvailability.All, coverage)), null, ct,
+                cpuSampleHours: callerHandsTheCpuHours ? [old, ran] : null);
 
             Assert.Equal("0xNEW", Assert.Single(read.Queries).QueryHash);
             Assert.Equal(1, read.QueriesChecked);
-            /* The floor follows the clock, so the hour can turn while the section reads. */
-            string[] moments = [before, Floor()];
-            Assert.Contains(moments, m => read.Sentence.Contains(m, StringComparison.Ordinal));
+            Assert.Contains(PlanRiskEngine.Moment(ran), read.Sentence, StringComparison.Ordinal);
         });
     }
 
-    /// <summary>#14461: a window that ends before the raw samples start is ranked over the whole lookback.</summary>
-    [Fact]
-    public async Task AWindowBeforeTheStoreHoldsPlans_IsRankedOverTheWholeLookback()
+    /// <summary>#14461: a window that ends before the oldest raw sample is ranked over the whole lookback, also inside that sample's hour.</summary>
+    [Theory]
+    [InlineData(5 * 24 * 60)]
+    [InlineData(35)]
+    public async Task AWindowBeforeTheStoreHoldsPlans_IsRankedOverTheWholeLookback(int oldestMinutesPastTheEnd)
     {
         var now = DateTime.UtcNow;
-        var asOf = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Utc).AddDays(-10);
+        var asOf = new DateTime(now.Year, now.Month, now.Day, now.Hour, 15, 0, DateTimeKind.Utc).AddDays(-10);
         await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
         {
             await HeadroomPlanRiskTestData.CpuHourAsync(c, ct, asOf.AddDays(-15));
@@ -114,10 +115,10 @@ public sealed class HeadroomPlanRiskSpillReachLiveTests
             await HeadroomPlanRiskTestData.FullRowAsync(c, ct, 2, asOf.AddHours(-24).AddMinutes(30), "0xE02", 40_000_000, HeadroomPlanRiskTestData.CrossingPlanXml, maxGrantKb: 2048);
         }, async (postgres, ct) =>
         {
-            async Task<PlanRiskResult> ReadAsync(RollupAvailability rollups) => await DarlingPlanRiskRead.ComputeAsync(
-                postgres, HeadroomCeilingsReadLiveTests.BoxId, asOf, 21, 30, HeadroomPlanRiskTestData.Rollups(rollups), null, ct);
+            async Task<PlanRiskResult> ReadAsync(RollupAvailability rollups, DateTime? oldest = null) => await DarlingPlanRiskRead.ComputeAsync(
+                postgres, HeadroomCeilingsReadLiveTests.BoxId, asOf, 21, 30, HeadroomPlanRiskTestData.Rollups(rollups, oldest), null, ct);
             var allRaw = await ReadAsync(RollupAvailability.None);
-            var pastFloor = await ReadAsync(RollupAvailability.All);
+            var pastFloor = await ReadAsync(RollupAvailability.All, asOf.AddMinutes(oldestMinutesPastTheEnd));
 
             Assert.Equal(2, pastFloor.QueriesChecked);
             Assert.Equal(allRaw.Queries.Select(q => (q.Rank, q.QueryHash, q.CpuMs)), pastFloor.Queries.Select(q => (q.Rank, q.QueryHash, q.CpuMs)));

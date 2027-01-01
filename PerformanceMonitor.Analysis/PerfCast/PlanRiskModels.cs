@@ -28,7 +28,7 @@ public sealed record PlanRiskPlanFacts(
 /// query_stats rows in <paramref name="DatabaseName"/>: executions of the spilling intervals, the newest such row, and the sum of delta_spills, which counts 8 KB
 /// pages, not spill events (#11084). Null when spills were not read (#11039). <paramref name="DatabaseName"/> is the database with
 /// most of the hash's CPU, whose plan <paramref name="Plan"/> is. <paramref name="OtherDatabases"/> counts its other named
-/// databases with CPU in the lookback (#11115, unnamed rows are not counted, #11116). <paramref name="UnnamedCpu"/> says unnamed
+/// databases with CPU in the ranked range (#11115, unnamed rows are not counted, #11116). <paramref name="UnnamedCpu"/> says unnamed
 /// rows held CPU for the hash, included in <paramref name="CpuMs"/> (#11150). <paramref name="SpilledInOtherDatabases"/> counts the
 /// other databases the hash spilled in, rows with no name as one (#13485).
 /// </summary>

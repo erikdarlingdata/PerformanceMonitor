@@ -398,7 +398,7 @@ FROM (VALUES (1, '_a', 30000000::bigint), (2, '_b', 70000000::bigint)) AS p(n, s
 
     /// <summary>A TimescaleDB store's coverage: every rollup present, the legacy hourlies empty, and the interval and io hourlies holding the
     /// buckets from <paramref name="floor"/> to below <paramref name="ceiling"/>.</summary>
-    internal static Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> CoverageOf(DateTime floor, DateTime ceiling)
+    internal static Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> CoverageOf(DateTime floor, DateTime ceiling, DateTime? queryStatsOldest = null)
     {
         string[] views =
         [
@@ -407,7 +407,7 @@ FROM (VALUES (1, '_a', 30000000::bigint), (2, '_b', 70000000::bigint)) AS p(n, s
         ];
         var coverage = new RollupCoverage(
             views.ToDictionary(v => v, _ => DarlingMcpTestData.Naive(floor), StringComparer.Ordinal),
-            new System.Collections.Generic.Dictionary<string, DateTime>(StringComparer.Ordinal),
+            HeadroomPlanRiskTestData.RawOldest(queryStatsOldest),
             RollupAvailability.All,
             views.ToDictionary(v => v, _ => DarlingMcpTestData.Naive(ceiling), StringComparer.Ordinal));
         return (_, _) => ValueTask.FromResult(coverage);
