@@ -86,11 +86,12 @@ ORDER BY coalesce(SUM(GREATEST(raw_temp_bytes, 0)), 0) DESC";
 
     /// <summary>
     /// Deadlock reports captured from the log for the window, the exemplar figure beside the <c>PG_DEADLOCK_RATE</c> counter.
+    /// Distinct hashes, because each <c>pg_read_file</c> tail re-read stores a report again (#14455).
     /// <c>$4</c> is the <see cref="PerformanceMonitor.Darling.Storage.EventWindowFloor"/> for <c>$2</c>. Windowed on <c>occurred_at</c>,
     /// falling back to <c>collection_time</c> when the parser could not read it (nullable), with the floor as chunk-excluding bound.
     /// </summary>
     public const string PgTargetDeadlockExemplarCountSql = @"
-SELECT CAST(count(*) AS integer) AS exemplar_count
+SELECT CAST(count(DISTINCT deadlock_hash) AS integer) AS exemplar_count
 FROM pg_deadlocks
 WHERE server_id = $1
 AND   COALESCE(occurred_at, collection_time) >= $2
