@@ -3066,6 +3066,8 @@ public sealed class AlertEngineTests
         h.Settings.BlockingEnabled = true;
         h.Settings.BlockingWaitSecondsThreshold = 60;
         h.Settings.CooldownMinutes = 5;
+        /* The run that wrote the newest snapshot is the newest run: the blocking goes on. */
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, h.Adapter.BlockingWait?.SnapshotTime, 1);
         var engine = h.Build();
 
         var at = await DriveBlockingWaitAsync(engine, h, 180_000, samples: 1, from: Harness.SampleBase);
@@ -3416,6 +3418,8 @@ public sealed class AlertEngineTests
         var h = new Harness();
         h.Settings.BlockingEnabled = true;
         h.Settings.BlockingWaitSecondsThreshold = 60;
+        /* The run that wrote the newest snapshot is the newest run: the blocking goes on. */
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, h.Adapter.BlockingWait?.SnapshotTime, 1);
 
         var at = await DriveBlockingWaitAsync(h.Build(), h, 180_000, samples: 1, from: Harness.SampleBase);
         Assert.Single(h.Deliverer.Outcomes);

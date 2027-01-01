@@ -170,6 +170,10 @@ public sealed partial class AlertEngine
 
     private readonly ConcurrentDictionary<string, DateTime> _lastBlockingWaitAlert = new();
 
+    /* The servers whose open Blocking Wait Time incident was announced. The cooldown stamp cannot say it: a failed send and the incident
+       before this one leave a stamp too. */
+    private readonly ConcurrentDictionary<string, bool> _blockingWaitAnnounced = new();
+
     private readonly ConcurrentDictionary<string, DateTime> _lastDeadlockAlert = new();
 
     private readonly ConcurrentDictionary<string, DateTime> _lastPoisonWaitAlert = new();

@@ -167,6 +167,16 @@ public sealed partial class AlertEngine
         && until - last.SnapshotTime <= TimeSpan.FromMinutes(EventAlertStanding.StaleIncidentMinutes)
         && last.Databases.All(d => EventAlertStanding.NotReadSince(reads, d, last.SnapshotTime, snapshot, last.Restored));
 
+    /// <summary>
+    /// True when a run after the snapshot found nothing to store. On Azure SQL Database it must have read every blocked database. Both times
+    /// are the run's start in whole microseconds, so the run that wrote the snapshot is never later than it.
+    /// </summary>
+    private static bool BlockingEndedAfter(CurrentBlockingWaitResult snapshot, IReadOnlyList<CollectorReads> reads, bool isAzureSqlDb) =>
+        isAzureSqlDb
+            ? snapshot.BlockedDatabases.Count > 0
+                && snapshot.BlockedDatabases.All(d => EventAlertStanding.ReadAfter(reads, d, snapshot.SnapshotTime))
+            : EventAlertStanding.ReadAfter(reads, string.Empty, snapshot.SnapshotTime);
+
     /// <summary>The name the blocked databases of a partial streak are saved under, in the per-server incident table.</summary>
     private const string BlockingWaitDatabasesMetric = "Blocking Wait Streak Databases";
 
@@ -507,7 +517,8 @@ public sealed partial class AlertEngine
         }
 
         /* Taken before the snapshot is read: a run that ends in between is then in the snapshot and not in the reads, never the reverse. */
-        var snapshotReads = isAzureSqlDb ? _readAdapter.GetCollectorReads(key, BlockingWaitCollectors)[0] : null;
+        var readsBeforeSnapshot = _readAdapter.GetCollectorReads(key, BlockingWaitCollectors);
+        var snapshotReads = isAzureSqlDb ? readsBeforeSnapshot[0] : null;
         CurrentBlockingWaitResult? current;
         var readClock = Stopwatch.StartNew();
         try
@@ -541,6 +552,10 @@ public sealed partial class AlertEngine
         }
 
         await DropRestoredCooldownIfUnsentAsync(key, BlockingWaitPersistenceMetric, OpenEngineAlerts.BlockingWaitClearedTitle, _lastBlockingWaitAlert, ct);
+        if (!_lastBlockingWaitAlert.ContainsKey(key))
+        {
+            _blockingWaitAnnounced.TryRemove(key, out _);
+        }
 
         long thresholdMs = (long)thresholdSeconds * 1000L;
         bool breaching = current.TotalWaitMs >= thresholdMs;
@@ -657,7 +672,10 @@ public sealed partial class AlertEngine
                     [d], current.BlockedSessionCount, current.SnapshotTime, current.SnapshotTime, WorstWaitMs: current.TotalWaitMs)), now);
             }
 
-            if (!suppressed && CooldownElapsed(_lastBlockingWaitAlert, key, now, alertCooldown))
+            /* A later run that found nothing to store means the blocking is over, so an announced incident is not repeated (#14416). */
+            var repeatsEndedBlocking = _blockingWaitAnnounced.ContainsKey(key)
+                && BlockingEndedAfter(current, readsBeforeSnapshot, isAzureSqlDb);
+            if (!suppressed && !repeatsEndedBlocking && CooldownElapsed(_lastBlockingWaitAlert, key, now, alertCooldown))
             {
                 var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = BlockingWaitPersistenceMetric };
                 muteCtx.Events = AlertContextBuilders.BlockingMuteEvents(blockingRows, excludedDatabases);
@@ -689,7 +707,10 @@ public sealed partial class AlertEngine
                     NumericCurrentValue: totalWaitSeconds, NumericThresholdValue: thresholdSeconds,
                     Muted: mute.Muted, Hold: mute.Hold, Severity: blockingContext.SeverityOverride,
                     ShortMessage: $"{totalWaitSeconds:F0}s total blocked wait across {current.BlockedSessionCount} {(current.BlockedSessionCount == 1 ? "session" : "sessions")} (threshold: {thresholdSeconds}s)"), ct);
-                AfterFire(BlockingWaitPersistenceMetric, _lastBlockingWaitAlert, key, now, alertCooldown, delivery);
+                if (!AfterFire(BlockingWaitPersistenceMetric, _lastBlockingWaitAlert, key, now, alertCooldown, delivery))
+                {
+                    _blockingWaitAnnounced[key] = true;
+                }
             }
         }
         else if (outcome == PersistenceOutcome.Resolve)
@@ -703,6 +724,7 @@ public sealed partial class AlertEngine
         async Task ResolveAsync()
         {
             ForgetEventAlert(key, BlockingWaitPersistenceMetric);
+            _blockingWaitAnnounced.TryRemove(key, out _);
             await ClearAsync(new AlertResolution(
                 key, serverName, BlockingWaitPersistenceMetric,
                 OpenEngineAlerts.BlockingWaitClearedTitle,
