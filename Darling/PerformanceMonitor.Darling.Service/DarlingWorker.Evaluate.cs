@@ -635,7 +635,7 @@ public sealed partial class DarlingWorker
                                the horizon finding comes from the one winning row. */
                             "collection",
                             Tier0NewestSample(finding, wraparound, xmin, slots, sequences, archiver, cronFailures), now),
-                        DetailText: null,
+                        DetailText: finding.ShortMessage,
                         finding.NumericCurrentValue,
                         finding.NumericThresholdValue,
                         Muted: mute.Muted,
@@ -2455,7 +2455,7 @@ public sealed partial class DarlingWorker
                                     WaitType = held.Subject,
                                 },
                                 "wait stats", newestCollection, now),
-                            DetailText: null,
+                            DetailText: held.ShortMessage,
                             held.NumericCurrentValue,
                             held.NumericThresholdValue,
                             Muted: heldMuted,
