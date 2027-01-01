@@ -160,6 +160,25 @@ public sealed class DarlingDeliveryModeTests
     }
 
     [Fact]
+    public async Task PerEvent_AnAlertWhoseContextHasNoDetailItems_KeepsItsExplanation()
+    {
+        var config = new DarlingConfig();
+        config.Alerts.DeliveryMode = AlertNotificationMode.PerEvent;
+        var (deliverer, history) = BuildDeliverer(config);
+        var outcome = OutcomeWithIncidents(1) with
+        {
+            Context = new AlertContext { Incidents = [new AlertIncident("slot", ["orders_cdc"], OccurrenceCount: 1)] },
+            DetailText = "The slot orders_cdc has lost WAL.",
+        };
+
+        await deliverer.DeliverAsync(outcome, TestContext.Current.CancellationToken);
+        await deliverer.DeliverAsync(OutcomeWithIncidents(1), TestContext.Current.CancellationToken);
+
+        Assert.Equal("The slot orders_cdc has lost WAL.", history.Records[0].DetailText);
+        Assert.Contains("db.dbo.T0", history.Records[1].DetailText, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task PerServerOverride_PerEvent_WinsOverGlobalSummary_AndSplits()
     {
         var config = new DarlingConfig(); // global Summary
