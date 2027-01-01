@@ -754,9 +754,9 @@ export function localizeAlertDetail(text, sample) {
 }
 
 /**
- * The two collectors the blocking reads draw from (#5244): the blocked-process-report XE session when it holds a row in the window
- * for the chosen databases, and the DMV snapshot only when it holds none. get_blocking_trend chooses for each minute (#14516), and on Azure SQL
- * Database each database chooses for itself (#13667), so an answer can hold both. The MCP answers name it in `source`; these are the same three tags. The DMV snapshot is a sample taken on
+ * The two collectors the blocking reads draw from (#5244): the blocked-process-report XE session in a minute where it holds a row for
+ * the chosen databases, and the DMV snapshot in every other minute (#14516, #14539). On Azure SQL Database each database chooses for
+ * itself (#13667). So an answer can hold both. The MCP answers name it in `source`; these are the same three tags. The DMV snapshot is a sample taken on
  * the collector's schedule, not a record of every event, so a trend drawn from it has a row only where a sample saw blocking.
  */
 export const SAMPLED_BLOCKING_SOURCE = "DMV snapshot";

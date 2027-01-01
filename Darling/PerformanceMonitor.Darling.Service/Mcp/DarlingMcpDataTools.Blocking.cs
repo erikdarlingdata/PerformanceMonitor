@@ -169,7 +169,7 @@ public sealed partial class DarlingMcpDataTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_blocking_stats"), Description("Gets blocking SEVERITY over time for a server: per-minute blocking duration (event count, total, max and average wait) and per-minute deadlock severity (victim count plus total, max and average wait across every process in the graphs). get_blocking_trend and get_deadlock_trend count incidents; this is how BAD they were. Ten one-second blocks and one ten-minute block are the same count and are not the same problem, which is the distinction this read exists to make. The source key names the collector that answered: blocked-process-report, or DMV snapshot when the reports have no rows for the chosen databases (judged per database on Azure SQL Database, where source can name both). The windows key holds each series' watched_ranges: in one, a minute with no row is one where the collector found nothing (a snapshot sees only its own moment, and lost events are named apart). Null when the series has no rows, too few runs tell, or the runs could not be read." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_blocking_stats"), Description("Gets blocking SEVERITY over time for a server: per-minute blocking duration (event count, total, max and average wait) and per-minute deadlock severity (victim count plus total, max and average wait across every process in the graphs). get_blocking_trend and get_deadlock_trend count incidents; this is how BAD they were. Ten one-second blocks and one ten-minute block are the same count and are not the same problem, which is the distinction this read exists to make. The source key names the collector that answered: blocked-process-report, or DMV snapshot for the minutes with no report (judged per database on Azure SQL Database), or both, and then count_note says what a minute counts. The windows key holds each series' watched_ranges: in one, a minute with no row is one where the collector found nothing (a snapshot sees only its own moment, and lost events are named apart). Null when the series has no rows, too few runs tell, or the runs could not be read." + McpHelpers.UtcStampsDescription)]
     public static Task<string> GetBlockingStats(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -293,6 +293,7 @@ public sealed partial class DarlingMcpDataTools
                 deadlocks.Count == 0 ? null : await DarlingWatchedRunReader.TryReadAsync(postgres, resolved.ServerId, start, end, logger, cancellationToken, "deadlocks"));
 
             var separate = await DarlingMcpBlockingTools.SeparatelyMonitoredForAsync(postgres, registryState, resolved.ServerId, cancellationToken);
+            var source = BlockingWaits.Combine(blocking.Select(b => b.Source));
             var json = JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
@@ -305,8 +306,11 @@ public sealed partial class DarlingMcpDataTools
                    hours_back. */
                 database_name = databases.Describe(),
                 /* #5244: which collector the blocking series came from (null when it has no rows): the blocked-process reports, or the
-                   DMV snapshot when those have no rows for the chosen databases, or both on Azure SQL Database (#13667). */
-                source = BlockingWaits.Combine(blocking.Select(b => b.Source)),
+                   DMV snapshot for the minutes those have no rows for, or both (#13667, #14539). */
+                source,
+                count_note = source == BlockingWaits.MixedSource
+                    ? BlockingWaits.MixedCountNote(await DarlingBlockingTrendReader.IsPerDatabaseServerAsync(postgres, resolved.ServerId, cancellationToken))
+                    : null,
                 /* Not limited to the chosen databases: the deadlock series never is. */
                 separately_monitored_note = separate is null ? null : AzureMasterScope.SeparatelyMonitoredListNote,
                 deadlock_scope_note = DeadlockScopeNote.ForAnswer(!databases.IsAll, deadlocks.Count),

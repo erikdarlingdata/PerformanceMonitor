@@ -108,7 +108,7 @@ public sealed class ViewerBlockingDepthSqlTests
     }
 
     [Fact]
-    public void BlockingSlicerSql_XePreferred_DmvFallbackOnlyWhenNoXe_WindowWidthBuckets()
+    public void BlockingSlicerSql_ReadsBothSources_WindowWidthBuckets()
     {
         Assert.Contains("FROM v_blocked_process_reports", ViewerDataService.BlockingSlicerSql, StringComparison.Ordinal);
         Assert.Contains("FROM v_dmv_blocking_snapshots", ViewerDataService.BlockingSlicerSql, StringComparison.Ordinal);
@@ -615,7 +615,7 @@ public sealed class ViewerBlockingDepthLivePostgresTests
     }
 
     [Fact]
-    public async Task BlockingSlicer_HourlyBuckets_XePreferredDmvExcluded_AgainstDevPostgres()
+    public async Task BlockingSlicer_HourlyBuckets_ChooseTheSourceForEachMinute_AndCountASessionOnce_AgainstDevPostgres()
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
@@ -634,17 +634,24 @@ public sealed class ViewerBlockingDepthLivePostgresTests
         {
             var hourA = TruncateToHour(DateTime.UtcNow.AddHours(-5));
             var hourB = hourA.AddHours(1);
-            /* Two XE events in hour A, one in hour B, plus a DMV row that must be excluded while XE exists. */
+            /* Two XE events in hour A and one in hour B. A snapshot of the same pair in a minute with no report counts. A snapshot of another pair in a
+               minute with a report does not. */
             await InsertBlockedProcessReportAsync(connection, BlockingSlicerServerId, hourA.AddMinutes(5), hourA.AddMinutes(5), waitTimeMs: 1000, reportXml: "", monitorLoop: 1);
             await InsertBlockedProcessReportAsync(connection, BlockingSlicerServerId, hourA.AddMinutes(20), hourA.AddMinutes(20), waitTimeMs: 2000, reportXml: "", monitorLoop: 1);
             await InsertBlockedProcessReportAsync(connection, BlockingSlicerServerId, hourB.AddMinutes(10), hourB.AddMinutes(10), waitTimeMs: 3000, reportXml: "", monitorLoop: 2);
-            await InsertDmvBlockingSnapshotAsync(connection, BlockingSlicerServerId, hourA.AddMinutes(30), hourA.AddMinutes(30), blockedSpid: 200, blockingSpid: 201, waitTimeMs: 9000);
+            await InsertDmvBlockingSnapshotAsync(connection, BlockingSlicerServerId, hourA.AddMinutes(30), hourA.AddMinutes(30), blockedSpid: 55, blockingSpid: 60, waitTimeMs: 9000);
+            await InsertDmvBlockingSnapshotAsync(connection, BlockingSlicerServerId, hourA.AddMinutes(20).AddSeconds(40), hourA.AddMinutes(20).AddSeconds(40), blockedSpid: 200, blockingSpid: 201, waitTimeMs: 7000);
 
             var buckets = await viewer.GetBlockingSlicerDataAsync(BlockingSlicerServerId, hourA.AddMinutes(-1), hourB.AddHours(1));
 
             Assert.Equal(2, buckets.Count);
-            Assert.Equal(2, buckets[0].SessionCount);   // hour A = 2 XE events (DMV excluded)
+            Assert.Equal(3, buckets[0].SessionCount);   // hour A = 2 XE events and the snapshot at minute 30
+            Assert.Equal(12, buckets[0].TotalCpu);
+            Assert.Equal(1, buckets[0].TotalElapsed);   // one blocker and one blocked session, seen in three minutes
+            Assert.Equal(1, buckets[0].TotalReads);
+            Assert.True(buckets[0].FromSnapshots);
             Assert.Equal(1, buckets[1].SessionCount);   // hour B = 1 XE event
+            Assert.False(buckets[1].FromSnapshots);
             Assert.True(buckets[0].BucketTime < buckets[1].BucketTime);
 
             bodySucceeded = true;

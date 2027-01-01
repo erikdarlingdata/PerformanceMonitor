@@ -320,9 +320,8 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Where the Blocking charts' data starts (#5098). The charts draw from the DMV snapshots only when the XE table has
-    /// no report in the window, so with an XE report the XE collector alone names the start, else the two-source probe
-    /// does. A window that starts before the log's horizon uses the XE rule, since the log cannot prove a first run.
+    /// Where the reports of the Blocking charts start (#5098), the first half of <see cref="GetBlockingTrendDataStartAsync"/>. With an XE
+    /// report in the window the XE collector alone names the start, else the two-source probe does. A window that starts before the log's horizon uses the XE rule, since the log cannot prove a first run.
     /// </summary>
     public async Task<DateTime?> GetBlockingChartDataStartAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)
@@ -344,7 +343,7 @@ public sealed partial class ViewerDataService
         /* The XE collector's own start, not the table rule of DataWindowFloor.Source.ForCollectorTable or the run rule of ForCollectorRuns:
            both answer the later of the retention edge and the server's registration, so a long-registered server reads covered however
            late the collector began. The coverage here is the collector's first logged run, and an XE report carries its own event time,
-           which can come before it (the first collection stores history): the earlier of the two is where the charts' data starts. */
+           which can come before it (the first collection stores history): the earlier of the two is where the reports start. */
         await using var command = _dataSource.CreateCommand(BlockingChartXeStartSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         AddBlockingParameters(command, serverId, startUtc, endUtc);
@@ -394,8 +393,8 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// Where the blocking trend's data starts: the earlier of <see cref="GetBlockingChartDataStartAsync"/> and the DMV snapshots' first
-    /// good run still held, since the trend draws the snapshots in every minute with no report (#14516).
+    /// Where the data of the blocking trend and the duration charts starts: the earlier of <see cref="GetBlockingChartDataStartAsync"/> and the DMV snapshots' first
+    /// good run still held, since they draw the snapshots in every minute with no report (#14516, #14539).
     /// </summary>
     public async Task<DateTime?> GetBlockingTrendDataStartAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)

@@ -6,9 +6,8 @@ namespace PerformanceMonitor.Ui;
 
 /// <summary>
 /// The axis label of a blocking chart, one place for both apps (#5244). A read answers from the blocked-process-report XE
-/// session when it holds a row in the window for the chosen databases, else from the DMV snapshot, so filtering [A] can
-/// show a DMV-only event that [A, B] drops. The trend chooses for each minute instead (#14516), and on Azure SQL Database each database chooses for itself (#13667), so
-/// one chart can hold both. The MCP answers name the same in <c>source</c>.
+/// session in a minute where it holds a row for the chosen databases, else from the DMV snapshot (#14516, #14539), so filtering [A] can
+/// show a DMV-only event that [A, B] drops. On Azure SQL Database each database chooses for itself (#13667). One chart can hold both. The MCP answers name the same in <c>source</c>.
 /// </summary>
 internal static class BlockingSourceLabel
 {
