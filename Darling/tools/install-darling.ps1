@@ -1647,14 +1647,10 @@ function Lock-DarlingInstallTree([string]$root, [string]$serviceAccount, [string
     # commands. /inheritance:d stops inheriting and keeps what the volume root gave as explicit ACEs, so SYSTEM
     # and Administrators keep full control. SIDs, not names, so an account name with a space needs no quoting.
     # /L acts on a link itself, never on what it points to.
-    $steps = @(
-        @('/inheritance:d'),
-        (@('/remove:g') + @($broad | ForEach-Object { "*$($_.Value)" })),
-        $grants)
-    foreach ($step in $steps) {
-        $output = & icacls.exe $root @step 2>&1
-        if ($LASTEXITCODE -ne 0) { return @("$root (icacls $($step -join ' ') failed: $($output -join ' '))") }
-    }
+    # One call, because each call passes the root's entries down to every object in the tree (#14524).
+    $step = @('/inheritance:d', '/remove:g') + @($broad | ForEach-Object { "*$($_.Value)" }) + $grants
+    $output = & icacls.exe $root @step 2>&1
+    if ($LASTEXITCODE -ne 0) { return @("$root (icacls $($step -join ' ') failed: $($output -join ' '))") }
     # The owner step (#5677). The tree is walked here and the owner of each object is set one at a time, in this process, on the
     # handle its name count is read from (see Initialize-DarlingNativeOwner). The root is opened once, without sharing delete or
     # rename, and kept open for the whole walk; each object's real path is read from its own handle and an object that is not
@@ -1756,6 +1752,12 @@ function Lock-DarlingInstallTree([string]$root, [string]$serviceAccount, [string
     # 0x10000000, GENERIC_WRITE 0x40000000) an inherit-only ACE can carry.
     $write = [int64]($rights::WriteData -bor $rights::AppendData -bor $rights::WriteAttributes -bor $rights::WriteExtendedAttributes -bor $rights::Delete -bor $rights::DeleteSubdirectoriesAndFiles -bor $rights::ChangePermissions -bor $rights::TakeOwnership) -bor 0x10000000 -bor 0x40000000
     if (-not (Get-Acl -LiteralPath $root).AreAccessRulesProtected) { $open += "$root (still inherits from its parent)" }
+    # The access list and the owner in one read, several times faster per object than Get-Acl (#14524).
+    $sections = [System.Security.AccessControl.AccessControlSections]'Access, Owner'
+    function Get-DarlingItemSecurity([string]$itemPath, [bool]$isFolder) {
+        if ($isFolder) { return New-Object System.Security.AccessControl.DirectorySecurity($itemPath, $sections) }
+        return New-Object System.Security.AccessControl.FileSecurity($itemPath, $sections)
+    }
     $targets = @(Get-Item -LiteralPath $root -Force) + @(Get-ChildItem -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue)
     foreach ($target in $targets) {
         if ($skipped.Contains($target.FullName)) { continue }
@@ -1782,10 +1784,11 @@ function Lock-DarlingInstallTree([string]$root, [string]$serviceAccount, [string
         # service's own grant from its config (the explicit-ACE branch below) and the service cannot start.
         $isSecretFile = (-not $target.PSIsContainer) -and ([IO.Path]::GetDirectoryName($path).TrimEnd('\') -ieq $root.TrimEnd('\')) -and (Test-DarlingServiceWrittenFileName $target.Name)
         if ($serviceSid -and ($path.TrimEnd('\') -ieq $root.TrimEnd('\') -or $isServiceWritePath -or $isSecretFile)) { $trustedHere += $serviceSid }
-        try { $acl = Get-Acl -LiteralPath $path -ErrorAction Stop }
+        try { $acl = Get-DarlingItemSecurity $path $target.PSIsContainer }
         catch { $open += "$path (its permissions could not be read)"; continue }
-        $explicit = @($acl.GetAccessRules($true, $false, $sidType) | Where-Object {
-            $_.AccessControlType -eq $allow -and (([int64]$_.FileSystemRights) -band $write) -ne 0 -and $trustedHere -notcontains $_.IdentityReference })
+        $writers = @(foreach ($rule in $acl.GetAccessRules($true, $true, $sidType)) {
+            if ($rule.AccessControlType -eq $allow -and (([int64]$rule.FileSystemRights) -band $write) -ne 0 -and $trustedHere -notcontains $rule.IdentityReference) { $rule } })
+        $explicit = @(foreach ($rule in $writers) { if (-not $rule.IsInherited) { $rule } })
         if ($explicit.Count -gt 0) {
             # Any file that has more than one name (a hard link anywhere in the tree, not only a backup), or whose names cannot be
             # counted, is reported and left as it is: /remove:g and /reset write to the one set of permissions all its names share,
@@ -1804,11 +1807,12 @@ function Lock-DarlingInstallTree([string]$root, [string]$serviceAccount, [string
                 # back, rather than left open until the next lock run.
                 if ($isServiceWritePath) { $null = & icacls.exe $path /grant "*$($serviceSid.Value):(OI)(CI)M" 2>&1 }
             }
+            # Read back after a change, so what is judged below is what the object carries.
+            try { $acl = Get-DarlingItemSecurity $path $target.PSIsContainer }
+            catch { $open += "$path (its permissions could not be read)"; continue }
+            $writers = @(foreach ($rule in $acl.GetAccessRules($true, $true, $sidType)) {
+                if ($rule.AccessControlType -eq $allow -and (([int64]$rule.FileSystemRights) -band $write) -ne 0 -and $trustedHere -notcontains $rule.IdentityReference) { $rule } })
         }
-        try { $acl = Get-Acl -LiteralPath $path -ErrorAction Stop }
-        catch { $open += "$path (its permissions could not be read)"; continue }
-        $writers = @($acl.GetAccessRules($true, $true, $sidType) | Where-Object {
-            $_.AccessControlType -eq $allow -and (([int64]$_.FileSystemRights) -band $write) -ne 0 -and $trustedHere -notcontains $_.IdentityReference })
         $owner = $acl.GetOwner($sidType)
         if ($writers.Count -gt 0) { $open += $path }
         elseif ($trustedHere -notcontains $owner) { $open += "$path (owned by $($owner.Value))" }

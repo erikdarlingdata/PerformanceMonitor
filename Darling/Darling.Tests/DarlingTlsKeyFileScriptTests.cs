@@ -411,6 +411,75 @@ public sealed class DarlingTlsKeyFileScriptTests
     }
 
     /// <summary>
+    /// #14524: in a retained backup only a file with entries of its own is reset, and only once the folder is restricted, so the
+    /// file is never opened to the folder's old readers on the way. A backup that is already right is read and not written.
+    /// </summary>
+    [Theory]
+    [InlineData("pwsh")]
+    [InlineData("powershell.exe")]
+    public void ARetainedBackup_ResetsOnlyTheFilesThatNeedIt_AfterTheFolderIsRestricted(string host)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("DACLs and Windows PowerShell are Windows'.");
+            return;
+        }
+
+        if (host == "pwsh" && !OnPath("pwsh.exe"))
+        {
+            Assert.Skip("PowerShell 7 (pwsh.exe) is not on PATH on this machine.");
+            return;
+        }
+
+        var script = Script("upgrade-darling.ps1");
+        var probe = new StringBuilder();
+        foreach (var name in new[] { "Get-DarlingFileNameCount", "Protect-DarlingRollbackBackupFolder" })
+        {
+            probe.AppendLine(ExtractFunction(script, name, "upgrade-darling.ps1"));
+        }
+
+        probe.AppendLine(FixturePreamble);
+        probe.AppendLine("""
+            $old = Join-Path $base '_rollback_old'
+            try {
+                New-Item -ItemType Directory -Path $old | Out-Null
+                foreach ($n in 'a.dll', 'b.dll', 'c.dll', 'web.pfx') { Set-Content -LiteralPath (Join-Path $old $n) -Value 'placeholder' }
+                $pfx = Join-Path $old 'web.pfx'
+                $realIcacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
+                & $realIcacls $pfx /grant '*S-1-5-32-545:(M)' ('*' + $me.Value + ':(F)') | Out-Null
+                $script:resets = @()
+                function icacls.exe {
+                    $script:resets += (Split-Path $args[0] -Leaf) + ':' + (Get-AccessSection $old).AreAccessRulesProtected
+                    & $realIcacls @args
+                }
+                $problem = Protect-DarlingRollbackBackupFolder $old -ResetChildren
+                'problem=' + $(if ($problem) { $problem } else { 'none' })
+                'resets=' + ($script:resets -join ',') + ';'
+                'sids=' + ((@(Get-ChildItem -LiteralPath $old -Force | ForEach-Object { Get-AceSids $_.FullName }) + @(Get-AceSids $old) | Sort-Object -Unique) -join ',') + ';'
+
+                $script:resets = @()
+                $script:folderWrites = 0
+                function Set-Acl { $script:folderWrites++ }
+                $again = Protect-DarlingRollbackBackupFolder $old -ResetChildren
+                'again=' + $(if ($again) { $again } else { 'none' })
+                'againWrites=' + ($script:resets.Count + $script:folderWrites) + ';'
+            }
+            finally {
+                if (Test-Path -LiteralPath $old) { & $realIcacls $old /grant ('*' + $me.Value + ':(OI)(CI)F') | Out-Null }
+                Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            """);
+
+        var all = string.Join("\n", RunWindowsPowerShell(probe.ToString(), host));
+
+        Assert.Contains("problem=none", all, StringComparison.Ordinal);
+        Assert.Contains("resets=web.pfx:True;", all, StringComparison.Ordinal);
+        Assert.Contains("sids=S-1-5-18,S-1-5-32-544;", all, StringComparison.Ordinal);
+        Assert.Contains("again=none", all, StringComparison.Ordinal);
+        Assert.Contains("againWrites=0;", all, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A retained backup that holds a file with a second name is not changed at all: setting the folder's DACL would rewrite the
     /// inherited entries of the file's other name too. The folder, the files in it and the other name keep their descriptors,
     /// and the warning names the file and the commands to run by hand.

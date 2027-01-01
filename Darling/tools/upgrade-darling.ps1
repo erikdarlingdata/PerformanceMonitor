@@ -1190,7 +1190,7 @@ function Get-UpgradeTlsKeyFileWarning([string]$exe, [string]$configPath) {
 # Gives a rollback backup folder a DACL of its own (#5700): inheritance off, SYSTEM and Administrators with full control that the
 # files in it inherit, and nobody else. On a folder made for a new backup it is applied BEFORE the files are copied in, so every
 # copy is born with only that. On an older retained backup, -ResetChildren also clears every explicit entry on the files in it
-# so they inherit the folder's. A backup folder that is a link is not followed. A retained backup is walked first, and one that
+# so they inherit the folder's, and a folder or file that already carries exactly that is read and not written (#14524). A backup folder that is a link is not followed. A retained backup is walked first, and one that
 # holds a link anywhere in it, or a file with more than one name, is not changed at all and is named, because setting a folder's
 # DACL also rewrites the inherited entries of a file's other name. Each folder and file is read back, and one that still grants
 # anyone else is a problem. Returns $null when all of it held, otherwise one sentence to warn with. It never throws; the caller
@@ -1216,12 +1216,17 @@ function Protect-DarlingRollbackBackupFolder([string]$path, [switch]$ResetChildr
         # A retained backup is walked before anything in it is changed (links are listed, never entered). Setting the folder's DACL
         # pushes the inherited entries onto every child, and onto the OTHER name of a file with more than one name, so a backup
         # holding either is left exactly as it is and the warning says what to run.
+        $files = @()
+        $hasFolders = $false
         if ($ResetChildren) {
             $blocked = @()
             $pending = New-Object System.Collections.Generic.Stack[string]
             $pending.Push($path)
             while ($pending.Count -gt 0) {
-                foreach ($entry in @(Get-ChildItem -LiteralPath $pending.Pop() -Force -ErrorAction Stop)) {
+                $current = $pending.Pop()
+                $listed = @(Get-ChildItem -LiteralPath $current -Force -ErrorAction Stop)
+                if ($current -eq $path) { $files = @($listed | Where-Object { -not $_.PSIsContainer }); $hasFolders = $files.Count -ne $listed.Count }
+                foreach ($entry in $listed) {
                     if ($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { $blocked += [pscustomobject]@{ Path = $entry.FullName; Name = $entry.Name; Link = $true } }
                     elseif ($entry.PSIsContainer) { $pending.Push($entry.FullName) }
                     elseif ((Get-DarlingFileNameCount $entry.FullName) -ne 1) { $blocked += [pscustomobject]@{ Path = $entry.FullName; Name = $entry.Name; Link = $false } }
@@ -1239,34 +1244,37 @@ function Protect-DarlingRollbackBackupFolder([string]$path, [switch]$ResetChildr
                 return "The rollback backup '$path' was not changed, so it may still be readable by accounts other than SYSTEM and Administrators: $why"
             }
         }
-        # The files are reset to inherit BEFORE the folder's DACL is set, so the folder's protected DACL then reaches them as it is set.
-        $reset = @()
-        $left = @()
-        if ($ResetChildren) {
-            foreach ($child in @(Get-ChildItem -LiteralPath $path -File -Force -ErrorAction Stop)) {
-                if (($child.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or (Get-DarlingFileNameCount $child.FullName) -ne 1) {
-                    $left += $child.Name
-                    continue
-                }
-                # icacls /reset /L: the file's own entries are dropped and it inherits again, on the file itself and never on a link's target. Its exit code is judged, with the error
-                # preference local to this function, because Windows PowerShell 5.1 turns redirected native stderr into a stop.
-                & icacls.exe $child.FullName /reset /L 2>&1 | Out-Null
-                if ($LASTEXITCODE -ne 0) { $left += $child.Name; continue }
-                $reset += $child
-            }
-        }
         $inherit = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
         $acl = New-Object System.Security.AccessControl.DirectorySecurity
         $acl.SetAccessRuleProtection($true, $false)
         foreach ($sid in @($systemSid, $adminsSid)) {
             $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', $inherit, 'None', 'Allow')))
         }
-        Set-Acl -LiteralPath $path -AclObject $acl -ErrorAction Stop
+        # Setting the folder's DACL passes it down to every file that inherits. Folders below it are only reached that way, so a
+        # backup that holds any is always set again.
+        $access = [System.Security.AccessControl.AccessControlSections]::Access
+        $folderSddl = if ($ResetChildren) { (New-Object System.Security.AccessControl.DirectorySecurity($path, $access)).GetSecurityDescriptorSddlForm($access) } else { '' }
+        if ($hasFolders -or $folderSddl -notmatch '^D:P(AI|AR)*(\(A;OICI;FA;;;SY\)\(A;OICI;FA;;;BA\)|\(A;OICI;FA;;;BA\)\(A;OICI;FA;;;SY\))$') {
+            Set-Acl -LiteralPath $path -AclObject $acl -ErrorAction Stop
+        }
         # DirectoryInfo.GetAccessControl is .NET Framework only, so PowerShell 7 stopped here (#6920). The DirectorySecurity and FileSecurity constructors read the
         # same DACL by name in both hosts, and (unlike Get-Acl) without opening the file, which a caller the new DACL does not name could not do.
         $after = New-Object System.Security.AccessControl.DirectorySecurity($path, [System.Security.AccessControl.AccessControlSections]::Access)
         if ((-not $after.AreAccessRulesProtected) -or (& $notOnlyAdmins $after).Count -gt 0) {
             return "The rollback backup '$path' still grants access to accounts other than SYSTEM and Administrators after its permissions were set. Run from an elevated prompt: $fix"
+        }
+        # The folder is restricted by here, so a file that is reset goes straight to SYSTEM and Administrators.
+        $reset = @()
+        $left = @()
+        foreach ($file in $files) {
+            $fileSddl = try { (New-Object System.Security.AccessControl.FileSecurity($file.FullName, $access)).GetSecurityDescriptorSddlForm($access) } catch { '' }
+            if ($fileSddl -match '^D:(AI|AR)*(\(A;ID;FA;;;SY\)\(A;ID;FA;;;BA\)|\(A;ID;FA;;;BA\)\(A;ID;FA;;;SY\))$') { continue }
+            if ((Get-DarlingFileNameCount $file.FullName) -ne 1) { $left += $file.Name; continue }
+            # icacls /reset /L: the file's own entries are dropped and it inherits again, on the file itself and never on a link's target. Its exit code is judged, with the error
+            # preference local to this function, because Windows PowerShell 5.1 turns redirected native stderr into a stop.
+            & icacls.exe $file.FullName /reset /L 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { $left += $file.Name; continue }
+            $reset += $file
         }
         foreach ($file in $reset) {
             if ((& $notOnlyAdmins (New-Object System.Security.AccessControl.FileSecurity($file.FullName, [System.Security.AccessControl.AccessControlSections]::Access))).Count -gt 0) { $left += $file.Name }
@@ -2676,14 +2684,10 @@ function Lock-DarlingInstallTree([string]$root, [string]$serviceAccount, [string
     # commands. /inheritance:d stops inheriting and keeps what the volume root gave as explicit ACEs, so SYSTEM
     # and Administrators keep full control. SIDs, not names, so an account name with a space needs no quoting.
     # /L acts on a link itself, never on what it points to.
-    $steps = @(
-        @('/inheritance:d'),
-        (@('/remove:g') + @($broad | ForEach-Object { "*$($_.Value)" })),
-        $grants)
-    foreach ($step in $steps) {
-        $output = & icacls.exe $root @step 2>&1
-        if ($LASTEXITCODE -ne 0) { return @("$root (icacls $($step -join ' ') failed: $($output -join ' '))") }
-    }
+    # One call, because each call passes the root's entries down to every object in the tree (#14524).
+    $step = @('/inheritance:d', '/remove:g') + @($broad | ForEach-Object { "*$($_.Value)" }) + $grants
+    $output = & icacls.exe $root @step 2>&1
+    if ($LASTEXITCODE -ne 0) { return @("$root (icacls $($step -join ' ') failed: $($output -join ' '))") }
     # The owner step (#5677). The tree is walked here and the owner of each object is set one at a time, in this process, on the
     # handle its name count is read from (see Initialize-DarlingNativeOwner). The root is opened once, without sharing delete or
     # rename, and kept open for the whole walk; each object's real path is read from its own handle and an object that is not
@@ -2785,6 +2789,12 @@ function Lock-DarlingInstallTree([string]$root, [string]$serviceAccount, [string
     # 0x10000000, GENERIC_WRITE 0x40000000) an inherit-only ACE can carry.
     $write = [int64]($rights::WriteData -bor $rights::AppendData -bor $rights::WriteAttributes -bor $rights::WriteExtendedAttributes -bor $rights::Delete -bor $rights::DeleteSubdirectoriesAndFiles -bor $rights::ChangePermissions -bor $rights::TakeOwnership) -bor 0x10000000 -bor 0x40000000
     if (-not (Get-Acl -LiteralPath $root).AreAccessRulesProtected) { $open += "$root (still inherits from its parent)" }
+    # The access list and the owner in one read, several times faster per object than Get-Acl (#14524).
+    $sections = [System.Security.AccessControl.AccessControlSections]'Access, Owner'
+    function Get-DarlingItemSecurity([string]$itemPath, [bool]$isFolder) {
+        if ($isFolder) { return New-Object System.Security.AccessControl.DirectorySecurity($itemPath, $sections) }
+        return New-Object System.Security.AccessControl.FileSecurity($itemPath, $sections)
+    }
     $targets = @(Get-Item -LiteralPath $root -Force) + @(Get-ChildItem -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue)
     foreach ($target in $targets) {
         if ($skipped.Contains($target.FullName)) { continue }
@@ -2811,10 +2821,11 @@ function Lock-DarlingInstallTree([string]$root, [string]$serviceAccount, [string
         # service's own grant from its config (the explicit-ACE branch below) and the service cannot start.
         $isSecretFile = (-not $target.PSIsContainer) -and ([IO.Path]::GetDirectoryName($path).TrimEnd('\') -ieq $root.TrimEnd('\')) -and (Test-DarlingServiceWrittenFileName $target.Name)
         if ($serviceSid -and ($path.TrimEnd('\') -ieq $root.TrimEnd('\') -or $isServiceWritePath -or $isSecretFile)) { $trustedHere += $serviceSid }
-        try { $acl = Get-Acl -LiteralPath $path -ErrorAction Stop }
+        try { $acl = Get-DarlingItemSecurity $path $target.PSIsContainer }
         catch { $open += "$path (its permissions could not be read)"; continue }
-        $explicit = @($acl.GetAccessRules($true, $false, $sidType) | Where-Object {
-            $_.AccessControlType -eq $allow -and (([int64]$_.FileSystemRights) -band $write) -ne 0 -and $trustedHere -notcontains $_.IdentityReference })
+        $writers = @(foreach ($rule in $acl.GetAccessRules($true, $true, $sidType)) {
+            if ($rule.AccessControlType -eq $allow -and (([int64]$rule.FileSystemRights) -band $write) -ne 0 -and $trustedHere -notcontains $rule.IdentityReference) { $rule } })
+        $explicit = @(foreach ($rule in $writers) { if (-not $rule.IsInherited) { $rule } })
         if ($explicit.Count -gt 0) {
             # Any file that has more than one name (a hard link anywhere in the tree, not only a backup), or whose names cannot be
             # counted, is reported and left as it is: /remove:g and /reset write to the one set of permissions all its names share,
@@ -2833,11 +2844,12 @@ function Lock-DarlingInstallTree([string]$root, [string]$serviceAccount, [string
                 # back, rather than left open until the next lock run.
                 if ($isServiceWritePath) { $null = & icacls.exe $path /grant "*$($serviceSid.Value):(OI)(CI)M" 2>&1 }
             }
+            # Read back after a change, so what is judged below is what the object carries.
+            try { $acl = Get-DarlingItemSecurity $path $target.PSIsContainer }
+            catch { $open += "$path (its permissions could not be read)"; continue }
+            $writers = @(foreach ($rule in $acl.GetAccessRules($true, $true, $sidType)) {
+                if ($rule.AccessControlType -eq $allow -and (([int64]$rule.FileSystemRights) -band $write) -ne 0 -and $trustedHere -notcontains $rule.IdentityReference) { $rule } })
         }
-        try { $acl = Get-Acl -LiteralPath $path -ErrorAction Stop }
-        catch { $open += "$path (its permissions could not be read)"; continue }
-        $writers = @($acl.GetAccessRules($true, $true, $sidType) | Where-Object {
-            $_.AccessControlType -eq $allow -and (([int64]$_.FileSystemRights) -band $write) -ne 0 -and $trustedHere -notcontains $_.IdentityReference })
         $owner = $acl.GetOwner($sidType)
         if ($writers.Count -gt 0) { $open += $path }
         elseif ($trustedHere -notcontains $owner) { $open += "$path (owned by $($owner.Value))" }
