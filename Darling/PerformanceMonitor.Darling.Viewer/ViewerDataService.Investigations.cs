@@ -43,19 +43,14 @@ public sealed partial class ViewerDataService
     /// <summary>A written note's longest lifetime in days (decision h).</summary>
     public const int InvestigationNoteMaxDays = InvestigationPersonWrites.NoteMaxDays;
 
-    /// <summary>The first store version whose requests table has <c>practice_of</c> (V191, #5918).</summary>
-    public const int PracticeStoreSchemaVersion = 191;
-
     /// <summary>The requests, newest first, with the state computed as the store's list computes it. #8578: <c>server_name</c> here is the registry's
     /// display name (the name the web list shows), falling back to the name the request was opened with for a server the registry no longer holds. $1 is the state
-    /// filter (NULL for every state). <paramref name="withPractice"/> adds the <c>practice_of</c> column, which only a store at
-    /// <see cref="PracticeStoreSchemaVersion"/> or later has: the Requests tab keeps its V184 floor and asks for it only then.</summary>
-    public static string InvestigationRequestsSelectSql(bool withPractice) => @"
+    /// filter (NULL for every state).</summary>
+    public const string InvestigationRequestsSelectSql = @"
 SELECT s.request_id, s.server_id, COALESCE(sv.display_name, sv.server_name, s.server_name) AS server_name, s.family, s.first_metric,
        s.opened_at, s.alert_count, s.effective_state,
        s.claimed_by, s.lease_until, s.claim_count, s.expires_at, s.reported_at, s.closed_at, s.closed_by, s.closed_reason,
-       (SELECT p.verdict FROM config.investigation_reports AS p WHERE p.request_id = s.request_id) AS verdict" +
-        (withPractice ? ", s.practice_of" : "") + @"
+       (SELECT p.verdict FROM config.investigation_reports AS p WHERE p.request_id = s.request_id) AS verdict, s.practice_of
 FROM (
     SELECT r.*,
            CASE
@@ -86,16 +81,6 @@ LIMIT 200";
 
     /// <summary>The report an agent returned for one request (at most one, the V184 unique key).</summary>
     public const string InvestigationReportsSelectSql = @"
-SELECT report_id, submitted_at, agent_id, report_format, verdict, root_cause, root_cause_found, summary, evidence::text
-FROM config.investigation_reports
-WHERE request_id = $1
-ORDER BY submitted_at DESC";
-
-    /// <summary>The first store version whose reports table has <c>family_of</c> and <c>queries_run</c> (V193).</summary>
-    public const int ReportFieldsStoreSchemaVersion = 193;
-
-    /// <summary><see cref="InvestigationReportsSelectSql"/> with the two V193 columns (#12805).</summary>
-    public const string InvestigationReportsWithFieldsSelectSql = @"
 SELECT report_id, submitted_at, agent_id, report_format, verdict, root_cause, root_cause_found, summary, evidence::text,
        family_of, queries_run::text
 FROM config.investigation_reports
@@ -151,21 +136,14 @@ VALUES ($1, $2, $3, $4, $5)";
     public async Task<IReadOnlyList<InvestigationRequestViewRow>> GetInvestigationRequestsAsync(
         string? state, CancellationToken cancellationToken = default)
     {
-        /* #5918: practice_of exists from V191. An older store keeps listing as before, with no practice column; a store whose
-           probe could not answer reads the older shape too. The read at V191 or later goes through SkewAsync like the other
-           V191 reads, so a column the store lacks is the house schema-skew message. */
-        var storeVersion = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-        var withPractice = storeVersion is int version && version >= PracticeStoreSchemaVersion;
-        return withPractice
-            ? await SkewAsync(() => ReadInvestigationRequestsAsync(state, true, cancellationToken))
-            : await ReadInvestigationRequestsAsync(state, false, cancellationToken);
+        return await SkewAsync(() => ReadInvestigationRequestsAsync(state, cancellationToken));
     }
 
     private async Task<IReadOnlyList<InvestigationRequestViewRow>> ReadInvestigationRequestsAsync(
-        string? state, bool withPractice, CancellationToken cancellationToken)
+        string? state, CancellationToken cancellationToken)
     {
         var rows = new List<InvestigationRequestViewRow>();
-        await using var command = _dataSource.CreateCommand(InvestigationRequestsSelectSql(withPractice));
+        await using var command = _dataSource.CreateCommand(InvestigationRequestsSelectSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         AddNullableText(command, string.IsNullOrWhiteSpace(state) ? null : state.Trim());
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
@@ -190,7 +168,7 @@ VALUES ($1, $2, $3, $4, $5)";
                 ClosedBy = reader.IsDBNull(14) ? null : reader.GetString(14),
                 ClosedReason = reader.IsDBNull(15) ? null : reader.GetString(15),
                 Verdict = reader.IsDBNull(16) ? null : reader.GetString(16),
-                PracticeOf = withPractice && !reader.IsDBNull(17) ? reader.GetGuid(17) : null,
+                PracticeOf = reader.IsDBNull(17) ? null : reader.GetGuid(17),
             });
         }
 
@@ -202,10 +180,6 @@ VALUES ($1, $2, $3, $4, $5)";
         Guid requestId, CancellationToken cancellationToken = default)
     {
         var detail = new InvestigationRequestDetail { RequestId = requestId };
-        /* A store below V193 has no report fields; a probe that could not answer reads the older shape too.
-           Read before the connection is opened, because the probe takes its own (#13139). */
-        var storeVersion = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-        var withFields = storeVersion is int version && version >= ReportFieldsStoreSchemaVersion;
         await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
 
         await using (var brief = Command(connection, InvestigationBriefSelectSql, requestId))
@@ -228,7 +202,7 @@ VALUES ($1, $2, $3, $4, $5)";
             }
         }
 
-        await using (var reports = Command(connection, withFields ? InvestigationReportsWithFieldsSelectSql : InvestigationReportsSelectSql, requestId))
+        await using (var reports = Command(connection, InvestigationReportsSelectSql, requestId))
         await using (var reader = await reports.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken)))
         {
             while (await reader.ReadAsync(cancellationToken))
@@ -244,8 +218,8 @@ VALUES ($1, $2, $3, $4, $5)";
                     RootCauseFound = reader.GetBoolean(6),
                     Summary = reader.IsDBNull(7) ? null : reader.GetString(7),
                     EvidenceJson = reader.GetString(8),
-                    FamilyOf = withFields && !reader.IsDBNull(9) ? reader.GetGuid(9) : null,
-                    QueriesRunJson = withFields && !reader.IsDBNull(10) ? reader.GetString(10) : null,
+                    FamilyOf = reader.IsDBNull(9) ? null : reader.GetGuid(9),
+                    QueriesRunJson = reader.IsDBNull(10) ? null : reader.GetString(10),
                 });
             }
         }

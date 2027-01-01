@@ -57,7 +57,7 @@ public sealed class ViewerMuteRuleFieldWidthTests
     private static (double Grid, (double Left, double Width) First, (double Left, double Width) Second) Measure(AlertMuteContext? context, string first, string second) =>
         StaTestThread.Run(() => WithTheme(() =>
         {
-            var dialog = context is null ? new MuteRuleEditDialog(scheduleSupported: false) : new MuteRuleEditDialog(context, scheduleSupported: false);
+            var dialog = context is null ? new MuteRuleEditDialog() : new MuteRuleEditDialog(context);
             dialog.Left = 0;
             dialog.Top = 0;
             StaTestThread.ShowOffScreen(dialog);

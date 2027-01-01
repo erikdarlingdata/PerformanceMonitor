@@ -97,8 +97,8 @@ public static class ViewerCommandDeadlines
     public const int CommandPlaneSeconds = 5;
 
     /// <summary>
-    /// The connect-time gate (<c>ReadOnlyProbeSql</c>, <c>StoreSchemaProbeSql</c>): the first statements after connect,
-    /// with no splash. Both probes catch their own failures (schema fails open, read-only fails safe), so a blown
+    /// The connect-time gate (<c>ReadOnlyProbeSql</c>, <c>ReadStoreVersionAsync</c>): the first statements after connect,
+    /// with no splash. Both probes catch their own failures (the version reads as unknown, read-only fails safe), so a blown
     /// deadline silently classifies a writable store read-only. That beats a startup that never finishes.
     /// </summary>
     public const int ConnectGateSeconds = 10;

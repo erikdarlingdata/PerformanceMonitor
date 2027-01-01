@@ -215,12 +215,6 @@ public sealed class PersonGrantViewRow
 /// <summary>The words of the People screen and the checks its dialogs run before they send anything.</summary>
 public static class PeopleText
 {
-    /// <summary>The lowest store version with the people tables (V237).</summary>
-    public const int StoreSchemaVersion = ViewerDataService.PeopleStoreSchemaVersion;
-
-    public const string NeedsUpgradeNote =
-        "This store does not have the people tables yet. Upgrade the store to the newest version (start the newest service once, which upgrades it), then open this screen again.";
-
     public const string ReadOnlyNote =
         "Read-only connection: people can be viewed but not changed here. ";
 
@@ -237,9 +231,6 @@ public static class PeopleText
     /// <summary>What the Delete confirmation asks: who goes, and that it cannot be put back.</summary>
     public static string DeleteConfirmation(string displayName) =>
         "Delete " + displayName + "?" + Environment.NewLine + Environment.NewLine + "This removes them from the list and cannot be undone.";
-
-    /// <summary>True when a store at <paramref name="storeVersion"/> has the people tables. A probe that could not answer (null) reads as yes, like every other fail-open rung check, and a failed read then says what went wrong.</summary>
-    public static bool StoreHasPeople(int? storeVersion) => storeVersion is not int v || v >= StoreSchemaVersion;
 
     public static string CapabilityLabel(string capability) => capability switch
     {

@@ -140,20 +140,6 @@ AND   NOT EXISTS
       )
 ORDER BY h.hour";
 
-    /// <summary>True when the store has the V361 rollup (the schema probe says V361 or later). An unknown version (the probe failed) says no.</summary>
-    private async Task<bool> ComparisonHourlyRollupAvailableAsync(CancellationToken cancellationToken)
-    {
-        var version = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-        return version is int known && known >= QueryStoreComparisonHourly.Version;
-    }
-
-    /// <summary>True when the store has the V365 daily table (#11493). An unknown version says no, and the read keeps to the hourly rollup.</summary>
-    private async Task<bool> ComparisonDailyTableAvailableAsync(CancellationToken cancellationToken)
-    {
-        var version = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-        return version is int known && known >= QueryStoreComparisonDaily.Version;
-    }
-
     /// <summary>Reads the valid hours of one wide window in the caller's snapshot and segments the window. Null: read the window as today.</summary>
     internal static async Task<QueryStoreComparisonHourlyEdges.Plan?> ReadComparisonHourlyPlanAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime lo, DateTime hi, TimeSpan edgeMargin, CancellationToken cancellationToken,

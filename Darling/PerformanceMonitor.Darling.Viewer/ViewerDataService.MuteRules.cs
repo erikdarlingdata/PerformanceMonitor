@@ -37,10 +37,16 @@ public sealed partial class ViewerDataService
     private const string NewestMuteRuleFirstSql = @"
 ORDER BY created_at_utc DESC";
 
+    /// <summary>The id an edit stores: an id-keyed rule whose server name changed takes the id <see cref="MuteRuleServerId.ForTypedNameSql"/> gives.
+    /// Any other edit keeps the id the caller sent. The unqualified columns are the row before the edit.</summary>
+    private const string EditedServerIdSql = "CASE WHEN server_id IS NULL OR lower(server_name) IS NOT DISTINCT FROM lower($4) THEN $10 "
+        + "ELSE (SELECT (" + MuteRuleServerId.ForTypedNameSql + ") FROM (SELECT $4::text AS name, config_mute_rules.server_id) AS n) END";
+
     private const string MuteRuleRowsSql = @"
 SELECT id, enabled, created_at_utc, expires_at_utc, reason,
        server_name, metric_name, database_pattern,
-       query_text_pattern, wait_type_pattern, job_name_pattern, server_id, client_app_pattern, external_source, starts_at_utc
+       query_text_pattern, wait_type_pattern, job_name_pattern, server_id, client_app_pattern, external_source, starts_at_utc,
+       recur_days, recur_start_time, recur_end_time, recur_time_zone, action
 FROM config_mute_rules";
 
     public const string MuteRulesSelectSql = MuteRuleRowsSql + NewestMuteRuleFirstSql;
@@ -49,77 +55,12 @@ FROM config_mute_rules";
 INSERT INTO config_mute_rules
     (id, enabled, created_at_utc, expires_at_utc, reason,
      server_name, metric_name, database_pattern,
-     query_text_pattern, wait_type_pattern, job_name_pattern, server_id, client_app_pattern, external_source, starts_at_utc)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)";
-
-    /// <summary>The id an edit stores: an id-keyed rule whose server name changed takes the id <see cref="MuteRuleServerId.ForTypedNameSql"/> gives.
-    /// Any other edit keeps the id the caller sent. The unqualified columns are the row before the edit.</summary>
-    private const string EditedServerIdSql = "CASE WHEN server_id IS NULL OR lower(server_name) IS NOT DISTINCT FROM lower($4) THEN $10 "
-        + "ELSE (SELECT (" + MuteRuleServerId.ForTypedNameSql + ") FROM (SELECT $4::text AS name, config_mute_rules.server_id) AS n) END";
-
-    /// <summary>The edit's write. It leaves <c>enabled</c> out: only <see cref="MuteRuleSetEnabledSql"/> writes it.</summary>
-    public const string MuteRuleUpdateSql = @"
-UPDATE config_mute_rules SET
-    expires_at_utc = $2, reason = $3,
-    server_name = $4, metric_name = $5, database_pattern = $6,
-    query_text_pattern = $7, wait_type_pattern = $8, job_name_pattern = $9, server_id = " + EditedServerIdSql + @", client_app_pattern = $11,
-    external_source = $12, starts_at_utc = $13
-WHERE id = $1";
-
-    /// <summary>The store version that added the recurring schedule columns on <c>config_mute_rules</c> (V231, #7040). A store below it
-    /// has none, so the viewer reads and writes the statements without them and hides the schedule fields.</summary>
-    internal const int RecurringMuteStoreSchemaVersion = 231;
-
-    private const string MuteRuleRowsWithRecurrenceSql = @"
-SELECT id, enabled, created_at_utc, expires_at_utc, reason,
-       server_name, metric_name, database_pattern,
-       query_text_pattern, wait_type_pattern, job_name_pattern, server_id, client_app_pattern, external_source, starts_at_utc,
-       recur_days, recur_start_time, recur_end_time, recur_time_zone
-FROM config_mute_rules";
-
-    /// <summary>The list read for a store that has the schedule (V231, #7040): the columns above plus the four recurrence columns.</summary>
-    public const string MuteRulesSelectWithRecurrenceSql = MuteRuleRowsWithRecurrenceSql + NewestMuteRuleFirstSql;
-
-    public const string MuteRuleInsertWithRecurrenceSql = @"
-INSERT INTO config_mute_rules
-    (id, enabled, created_at_utc, expires_at_utc, reason,
-     server_name, metric_name, database_pattern,
-     query_text_pattern, wait_type_pattern, job_name_pattern, server_id, client_app_pattern, external_source, starts_at_utc,
-     recur_days, recur_start_time, recur_end_time, recur_time_zone)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)";
-
-    public const string MuteRuleUpdateWithRecurrenceSql = @"
-UPDATE config_mute_rules SET
-    expires_at_utc = $2, reason = $3,
-    server_name = $4, metric_name = $5, database_pattern = $6,
-    query_text_pattern = $7, wait_type_pattern = $8, job_name_pattern = $9, server_id = " + EditedServerIdSql + @", client_app_pattern = $11,
-    external_source = $12, starts_at_utc = $13,
-    recur_days = $14, recur_start_time = $15, recur_end_time = $16, recur_time_zone = $17
-WHERE id = $1";
-
-    /// <summary>The store version that added the rule's action on <c>config_mute_rules</c> (V236, #7083). A store below it has no action column,
-    /// so the viewer reads and writes the older statements and every rule is a mute.</summary>
-    internal const int MuteActionStoreSchemaVersion = 236;
-
-    private const string MuteRuleRowsWithActionSql = @"
-SELECT id, enabled, created_at_utc, expires_at_utc, reason,
-       server_name, metric_name, database_pattern,
-       query_text_pattern, wait_type_pattern, job_name_pattern, server_id, client_app_pattern, external_source, starts_at_utc,
-       recur_days, recur_start_time, recur_end_time, recur_time_zone, action
-FROM config_mute_rules";
-
-    /// <summary>The list read for a store that has the action (V236, #7083): the recurrence read plus the action column.</summary>
-    public const string MuteRulesSelectWithActionSql = MuteRuleRowsWithActionSql + NewestMuteRuleFirstSql;
-
-    public const string MuteRuleInsertWithActionSql = @"
-INSERT INTO config_mute_rules
-    (id, enabled, created_at_utc, expires_at_utc, reason,
-     server_name, metric_name, database_pattern,
      query_text_pattern, wait_type_pattern, job_name_pattern, server_id, client_app_pattern, external_source, starts_at_utc,
      recur_days, recur_start_time, recur_end_time, recur_time_zone, action)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)";
 
-    public const string MuteRuleUpdateWithActionSql = @"
+    /// <summary>The edit's write. It leaves <c>enabled</c> out: only <see cref="MuteRuleSetEnabledSql"/> writes it.</summary>
+    public const string MuteRuleUpdateSql = @"
 UPDATE config_mute_rules SET
     expires_at_utc = $2, reason = $3,
     server_name = $4, metric_name = $5, database_pattern = $6,
@@ -279,21 +220,18 @@ WHERE id = $1";
     {
         var rules = new List<MuteRule>();
 
-        /* V231 (#7040): a store below it has no schedule columns, so the list reads the older statement and every rule is a one-off. */
-        var hasRecurrence = await SupportsMuteRecurrenceAsync(cancellationToken);
-        var hasAction = await SupportsMuteActionAsync(cancellationToken);
-        await using var command = _dataSource.CreateCommand(hasAction ? MuteRulesSelectWithActionSql : hasRecurrence ? MuteRulesSelectWithRecurrenceSql : MuteRulesSelectSql);
+        await using var command = _dataSource.CreateCommand(MuteRulesSelectSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         while (await reader.ReadAsync(cancellationToken))
         {
-            rules.Add(ReadMuteRule(reader, hasRecurrence, hasAction));
+            rules.Add(ReadMuteRule(reader));
         }
 
         return rules;
     }
 
-    private static MuteRule ReadMuteRule(NpgsqlDataReader reader, bool hasRecurrence, bool hasAction) => new()
+    private static MuteRule ReadMuteRule(NpgsqlDataReader reader) => new()
     {
         Id = reader.GetString(0),
         Enabled = reader.GetBoolean(1),
@@ -310,47 +248,12 @@ WHERE id = $1";
         ClientAppPattern = reader.IsDBNull(12) ? null : reader.GetString(12),
         ExternalSource = reader.IsDBNull(13) ? null : reader.GetString(13),
         StartsAtUtc = reader.IsDBNull(14) ? null : DateTime.SpecifyKind(reader.GetDateTime(14), DateTimeKind.Utc),
-        RecurDays = hasRecurrence && !reader.IsDBNull(15) ? reader.GetInt16(15) : null,
-        RecurStartTime = hasRecurrence && !reader.IsDBNull(16) ? reader.GetFieldValue<TimeOnly>(16) : null,
-        RecurEndTime = hasRecurrence && !reader.IsDBNull(17) ? reader.GetFieldValue<TimeOnly>(17) : null,
-        RecurTimeZone = hasRecurrence && !reader.IsDBNull(18) ? reader.GetString(18) : null,
-        Action = hasAction ? MuteRuleActions.Normalize(reader.GetString(19)) : MuteRuleActions.Mute,
+        RecurDays = reader.IsDBNull(15) ? null : reader.GetInt16(15),
+        RecurStartTime = reader.IsDBNull(16) ? null : reader.GetFieldValue<TimeOnly>(16),
+        RecurEndTime = reader.IsDBNull(17) ? null : reader.GetFieldValue<TimeOnly>(17),
+        RecurTimeZone = reader.IsDBNull(18) ? null : reader.GetString(18),
+        Action = MuteRuleActions.Normalize(reader.GetString(19)),
     };
-
-    /// <summary>Whether the store has the recurring schedule columns (V231, #7040). The dialog hides the schedule fields when it does not. A probe
-    /// that cannot tell reads as "no", so an unreachable probe never makes the viewer write a column an older store lacks.</summary>
-    public async Task<bool> SupportsMuteRecurrenceAsync(CancellationToken cancellationToken = default)
-    {
-        var version = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-        return version is int known && known >= RecurringMuteStoreSchemaVersion;
-    }
-
-    /// <summary>Whether the store has the rule action (V236, #7083). The dialog still offers the Action choice (it sits with the schedule fields), and a digest rule on a store without it is refused at save with an upgrade message. A probe that cannot
-    /// tell reads as "no", so an unreachable probe never makes the viewer write a column an older store lacks.</summary>
-    public async Task<bool> SupportsMuteActionAsync(CancellationToken cancellationToken = default)
-    {
-        var version = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-        return version is int known && known >= MuteActionStoreSchemaVersion;
-    }
-
-    private const string ActionNeedsNewerStore = "This store is below the version that keeps a mute rule's action. Upgrade the Darling service first.";
-
-    /// <summary>The check every write runs: the action is one of the two words, and a digest rule needs a store that keeps it.</summary>
-    private async Task<bool> ResolveActionSupportAsync(MuteRule rule, CancellationToken cancellationToken)
-    {
-        if (!MuteRuleActions.IsValid(rule.Action))
-        {
-            throw new ArgumentException(MuteRuleActions.InvalidActionMessage, nameof(rule));
-        }
-
-        var hasAction = await SupportsMuteActionAsync(cancellationToken);
-        if (!hasAction && rule.IsDigestAction)
-        {
-            throw new InvalidOperationException(ActionNeedsNewerStore);
-        }
-
-        return hasAction;
-    }
 
     /// <summary>The check every write runs (the dialog runs it first to show the text): the schedule is whole and the zone is an IANA id.</summary>
     private static void ThrowIfRecurrenceInvalid(MuteRule rule)
@@ -358,6 +261,14 @@ WHERE id = $1";
         if (!rule.TryNormalizeRecurrence(out var error))
         {
             throw new ArgumentException(error, nameof(rule));
+        }
+    }
+
+    private static void ThrowIfActionInvalid(MuteRule rule)
+    {
+        if (!MuteRuleActions.IsValid(rule.Action))
+        {
+            throw new ArgumentException(MuteRuleActions.InvalidActionMessage, nameof(rule));
         }
     }
 
@@ -373,8 +284,6 @@ WHERE id = $1";
             throw new ArgumentException(refusal);
         }
     }
-
-    private const string RecurrenceNeedsNewerStore = "This store is below the version that keeps recurring mute rules. Upgrade the Darling service first.";
 
     private static void AddNullableSmallInt(NpgsqlCommand command, int? value) =>
         command.Parameters.Add(new NpgsqlParameter
@@ -423,16 +332,10 @@ WHERE id = $1";
         }
 
         ThrowIfRecurrenceInvalid(rule);
-        var hasRecurrence = await SupportsMuteRecurrenceAsync(cancellationToken);
-        if (!hasRecurrence && rule.IsRecurring)
-        {
-            throw new InvalidOperationException(RecurrenceNeedsNewerStore);
-        }
-
-        var hasAction = await ResolveActionSupportAsync(rule, cancellationToken);
+        ThrowIfActionInvalid(rule);
         await ThrowIfZoneUnknownAsync(rule, cancellationToken);
 
-        await using var command = _dataSource.CreateCommand(hasAction ? MuteRuleInsertWithActionSql : hasRecurrence ? MuteRuleInsertWithRecurrenceSql : MuteRuleInsertSql);
+        await using var command = _dataSource.CreateCommand(MuteRuleInsertSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = rule.Id });
         command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = rule.Enabled });
@@ -449,15 +352,8 @@ WHERE id = $1";
         AddNullableText(command, rule.ClientAppPattern);
         AddNullableText(command, rule.ExternalSource);
         AddNullableTimestamp(command, rule.StartsAtUtc);
-        if (hasRecurrence)
-        {
-            AddRecurrence(command, rule);
-        }
-
-        if (hasAction)
-        {
-            AddNullableText(command, MuteRuleActions.Normalize(rule.Action));
-        }
+        AddRecurrence(command, rule);
+        AddNullableText(command, MuteRuleActions.Normalize(rule.Action));
 
         await ExecuteWriteAsync(command, cancellationToken);
         await SignalConfigReloadAsync(cancellationToken);
@@ -475,23 +371,17 @@ WHERE id = $1";
         ArgumentNullException.ThrowIfNull(opened);
 
         ThrowIfRecurrenceInvalid(rule);
-        var hasRecurrence = await SupportsMuteRecurrenceAsync(cancellationToken);
-        if (!hasRecurrence && rule.IsRecurring)
-        {
-            throw new InvalidOperationException(RecurrenceNeedsNewerStore);
-        }
-
-        var hasAction = await ResolveActionSupportAsync(rule, cancellationToken);
+        ThrowIfActionInvalid(rule);
         await ThrowIfZoneUnknownAsync(rule, cancellationToken);
 
         /* #13139: the write's connection is back in the pool before the reload signal takes its own. */
         {
             await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-            await RefuseMuteRuleChangedSinceOpenedAsync(connection, transaction, opened, hasRecurrence, hasAction, cancellationToken);
+            await RefuseMuteRuleChangedSinceOpenedAsync(connection, transaction, opened, cancellationToken);
 
             await using var command = new NpgsqlCommand(
-                hasAction ? MuteRuleUpdateWithActionSql : hasRecurrence ? MuteRuleUpdateWithRecurrenceSql : MuteRuleUpdateSql, connection, transaction);
+                MuteRuleUpdateSql, connection, transaction);
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = rule.Id });
             AddNullableTimestamp(command, rule.ExpiresAtUtc);
@@ -506,15 +396,8 @@ WHERE id = $1";
             AddNullableText(command, rule.ClientAppPattern);
             AddNullableText(command, rule.ExternalSource);
             AddNullableTimestamp(command, rule.StartsAtUtc);
-            if (hasRecurrence)
-            {
-                AddRecurrence(command, rule);
-            }
-
-            if (hasAction)
-            {
-                AddNullableText(command, MuteRuleActions.Normalize(rule.Action));
-            }
+            AddRecurrence(command, rule);
+            AddNullableText(command, MuteRuleActions.Normalize(rule.Action));
 
             await ExecuteWriteAsync(command, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
@@ -525,18 +408,18 @@ WHERE id = $1";
 
     /// <summary>Refuses an edit of a rule that was changed or removed after it was opened. The row stays locked until the write commits.</summary>
     private static async Task RefuseMuteRuleChangedSinceOpenedAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, MuteRule opened, bool hasRecurrence, bool hasAction, CancellationToken cancellationToken)
+        NpgsqlConnection connection, NpgsqlTransaction transaction, MuteRule opened, CancellationToken cancellationToken)
     {
         try
         {
             await using var command = new NpgsqlCommand(
-                (hasAction ? MuteRuleRowsWithActionSql : hasRecurrence ? MuteRuleRowsWithRecurrenceSql : MuteRuleRowsSql) + " WHERE id = $1 FOR UPDATE",
+                MuteRuleRowsSql + " WHERE id = $1 FOR UPDATE",
                 connection, transaction);
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = opened.Id });
             await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
             if (!await reader.ReadAsync(cancellationToken)
-                || !EditedFields(ReadMuteRule(reader, hasRecurrence, hasAction)).Equals(EditedFields(opened)))
+                || !EditedFields(ReadMuteRule(reader)).Equals(EditedFields(opened)))
             {
                 throw new MuteRuleChangedException();
             }

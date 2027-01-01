@@ -14,31 +14,21 @@ using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
-/// <summary>What the People screen reads: the people, or the fact that the store is below the rung that holds them.</summary>
-public sealed record PeopleReadResult(bool StoreNeedsUpgrade, IReadOnlyList<PersonRow> People);
-
 /// <summary>
 /// The People screen's data and writes for the Viewer (#7107). The list is a SELECT on <c>config.person</c>, <c>config.person_identity</c>
 /// and <c>config.person_grant</c>. A change goes through the service as a command, because only the store owner writes those tables.
 /// </summary>
 public sealed partial class ViewerDataService
 {
-    /// <summary>The store rung (V237) that adds the people tables.</summary>
-    public const int PeopleStoreSchemaVersion = 237;
-
     /// <summary>The wait for a people command's answer: the service polls its queue about every 5 seconds and a write waits at most 30 seconds in the store.</summary>
     public static readonly TimeSpan PersonCommandTimeout = TimeSpan.FromSeconds(60);
 
     /// <summary>
-    /// Reads the people with their identities and grants. A store below V237 has no tables, so the answer says the store needs an upgrade and
-    /// nothing is queried. A probe that cannot tell reads the tables anyway, and a failed read surfaces its own message.
+    /// Reads the people with their identities and grants.
     /// </summary>
-    public async Task<PeopleReadResult> ReadPeopleAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<PersonRow>> ReadPeopleAsync(CancellationToken cancellationToken = default)
     {
-        var version = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-        if (!PeopleText.StoreHasPeople(version))
-            return new PeopleReadResult(true, Array.Empty<PersonRow>());
-        return new PeopleReadResult(false, await PersonDirectory.ListAsync(_dataSource, cancellationToken));
+        return await PersonDirectory.ListAsync(_dataSource, cancellationToken);
     }
 
     /// <summary>The ids of the people with history, which stops a delete (#8777). Null when this login cannot read the history (the admin role

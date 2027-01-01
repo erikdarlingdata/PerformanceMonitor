@@ -75,7 +75,6 @@ public partial class SettingsWindow : Window
     private bool _paused;
 
     /// <summary>Whether the store has the Agent Alert Fired switch (#14043). A Viewer can open a store an older service has not migrated yet.</summary>
-    private bool _storeHasAgentAlertFired = true;
 
     /// <summary>Guards the theme combo's SelectionChanged from firing an Apply while <see cref="LoadColorTheme"/>
     /// is seeding the selection.</summary>
@@ -188,10 +187,6 @@ public partial class SettingsWindow : Window
             if (sections.Alert is not null)
             {
                 SeedAlertControlsFrom(sections.Alert);
-                _storeHasAgentAlertFired = await _dataService.StoreHasAgentAlertFiredSwitchAsync();
-                AlertAgentAlertFiredCheckBox.ToolTip = _storeHasAgentAlertFired
-                    ? "Alerts when an enabled SQL Server Agent alert fired since the last capture, with or without an operator."
-                    : "Not available on this store. Update the Darling service first.";
             }
 
             if (sections.Notification is not null)
@@ -1901,7 +1896,7 @@ public partial class SettingsWindow : Window
         AlertLowDiskThresholdPercentBox.IsEnabled = enabled;
         AlertPvsCheckBox.IsEnabled = enabled;
         AlertAgentAlertGapsCheckBox.IsEnabled = enabled;
-        AlertAgentAlertFiredCheckBox.IsEnabled = enabled && _storeHasAgentAlertFired;
+        AlertAgentAlertFiredCheckBox.IsEnabled = enabled;
         AlertBackupOverdueCheckBox.IsEnabled = enabled;
         AlertLogBackupOverdueCheckBox.IsEnabled = enabled;
         AlertCheckDbOverdueCheckBox.IsEnabled = enabled;

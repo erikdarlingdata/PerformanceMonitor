@@ -133,7 +133,7 @@ public sealed class ViewerReadOnlyAlertMenuGateTests
     {
         var open = StaTestThread.Run(() => WithTheme(() =>
         {
-            var dialog = new MuteRuleEditDialog(scheduleSupported: false);
+            var dialog = new MuteRuleEditDialog();
             StaTestThread.ShowOffScreen(dialog);
             StaTestThread.WaitForIdle(dialog.Dispatcher, TimeSpan.FromSeconds(10));
             var visible = dialog.IsVisible;

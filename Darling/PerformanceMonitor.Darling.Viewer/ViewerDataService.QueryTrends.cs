@@ -582,12 +582,8 @@ public sealed partial class ViewerDataService
         (QueryStoreTrendRows Rows, DateTime ReadStart)? fromTable = null;
         if (!route.UseRollup && QueryStoreIntervalWide.MayReadTable(startUtc, endUtc, QueryStoreDurationTrendMinWindow))
         {
-            var schemaVersion = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-            if (schemaVersion is int version && version >= QueryStoreIntervalWideMinSchemaVersion)
-            {
-                fromTable = await TryReadQueryStoreDurationTrendFromTableAsync(
-                    serverId, startUtc, endUtc, literalEndUtc, databaseNames, cancellationToken);
-            }
+            fromTable = await TryReadQueryStoreDurationTrendFromTableAsync(
+                serverId, startUtc, endUtc, literalEndUtc, databaseNames, cancellationToken);
         }
 
         QueryStoreTrendRows rows;

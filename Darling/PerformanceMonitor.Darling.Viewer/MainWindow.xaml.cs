@@ -598,6 +598,7 @@ public partial class MainWindow : Window
         _refreshTimer = new DispatcherTimer { Interval = _refreshInterval };
         _refreshTimer.Tick += OnRefreshTimerTick;
         _refreshTimer.Tick += OnStoreRetryTick;
+        _refreshTimer.Tick += OnStoreVersionTick;
         _refreshTimer.Start();
 
         /* The Overview keeps its own timer so it refreshes when it is the visible tab and the aggregate timer
@@ -621,13 +622,11 @@ public partial class MainWindow : Window
         /* Finding B3: one real connect, so an unreachable store is not misread as a read-only seat. */
         await dataService.EnsureStoreReachableAsync(cancellationToken);
 
-        /* Finding B1: gate on schema skew before any control-plane write can hit a raw Postgres 42703/42P01. The viewer never
-           migrates: that is the service's job. The probe fails open (null), so a healthy store is never falsely blocked. */
-        var storeRead = await dataService.ReadStoreSchemaVersionAsync(cancellationToken);
-        if (ViewerDataService.StoreIsBehind(storeRead, ViewerDataService.RequiredStoreSchemaVersion) && storeRead.Version is int version)
+        /* Finding B1: the viewer never migrates a store, so an older one is refused before a read or write names a column it lacks.
+           An unknown version is let in and asked again on the refresh timer. */
+        if (await dataService.CheckStoreVersionAsync(DateTime.UtcNow, cancellationToken) is string refusal)
         {
-            return $"The Darling store is at schema v{version}, but this viewer needs v{ViewerDataService.RequiredStoreSchemaVersion}. " +
-                "Update or restart the Darling service so it migrates the store, then reopen the viewer.";
+            return refusal;
         }
 
         /* The probe fails safe to read-only. The write surfaces gate on ViewerDataService.IsReadOnly, and the write paths
@@ -742,6 +741,27 @@ public partial class MainWindow : Window
         if (StoreUnavailableShell.RetryServerListOnTick(_storeUnavailable, _serverListReadFailed, _storeRetryInFlight))
         {
             _ = RetryServerListAsync();
+        }
+    }
+
+    /// <summary>The refresh timer's third handler: asks for a store version that was unknown, and refuses the store when it turns out to be older.</summary>
+    private async void OnStoreVersionTick(object? sender, EventArgs e)
+    {
+        if (_storeUnavailable || _dataService is not { } dataService)
+        {
+            return;
+        }
+
+        try
+        {
+            if (await dataService.RecheckUnknownStoreVersionAsync(DateTime.UtcNow, _closing.Token) is string refusal)
+            {
+                ShowConnectionFailure(refusal);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            /* The window is closing. */
         }
     }
 

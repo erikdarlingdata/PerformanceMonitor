@@ -485,11 +485,6 @@ public sealed partial class ViewerDataService : IAsyncDisposable
     /// <see cref="ViewerPasswordKey.StoreIdentityOf"/>.</summary>
     public string StoreConnectionIdentity { get; }
 
-    /// <summary><see cref="GetStoreSchemaVersionAsync"/>'s result, cached per instance (one store connection) once the Queries
-    /// grid's table-read gate (#3953) has probed it. A store upgraded mid-session keeps reading raw until the viewer
-    /// reconnects, which errs toward raw, never toward a stale "table" claim.</summary>
-    private int? _cachedStoreSchemaVersion;
-
     /// <summary>The fleet's server clocks for the alert-history reads (#4766), held between polls: see
     /// <see cref="ServerClockCache"/>. Per instance, like the store connection it reads.</summary>
     private readonly ServerClockCache _alertClocks;

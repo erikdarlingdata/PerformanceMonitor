@@ -40,7 +40,7 @@ public sealed class ViewerMuteRuleReviewRound1Tests
     {
         var shown = StaTestThread.Run(() =>
         {
-            var dialog = new MuteRuleEditDialog(new AlertMuteContext { ServerName = "S", MetricName = "Failed Agent Job", JobName = "nightly" }, scheduleSupported: false);
+            var dialog = new MuteRuleEditDialog(new AlertMuteContext { ServerName = "S", MetricName = "Failed Agent Job", JobName = "nightly" });
             try
             {
                 return ((TextBox)dialog.FindName("JobNamePatternBox")).Visibility;
@@ -57,7 +57,7 @@ public sealed class ViewerMuteRuleReviewRound1Tests
     private static MuteRule SaveFrom(AlertMuteContext context) =>
         StaTestThread.Run(() =>
         {
-            var dialog = new MuteRuleEditDialog(context, scheduleSupported: false);
+            var dialog = new MuteRuleEditDialog(context);
             try
             {
                 var combo = (ComboBox)dialog.FindName("MetricCombo");

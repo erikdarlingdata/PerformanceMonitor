@@ -87,7 +87,7 @@ public partial class PeopleWindow : Window
         var load = ++_peopleLoad;
         try
         {
-            var result = await ReadPeople();
+            var people = await ReadPeople();
             /* #13606: a reload that began later owns the list. */
             if (load != _peopleLoad)
             {
@@ -95,20 +95,11 @@ public partial class PeopleWindow : Window
             }
 
             _readFailure = "";
-            _storeReady = !result.StoreNeedsUpgrade;
+            _storeReady = true;
             SetButtons();
-            if (result.StoreNeedsUpgrade)
-            {
-                PeopleGrid.ItemsSource = null;
-                DetailPanel.Visibility = Visibility.Collapsed;
-                EmptyState.SetMessage(EmptyMessage, PeopleText.NeedsUpgradeNote);
-                EmptyMessage.Visibility = Visibility.Visible;
-                return;
-            }
-
             DetailPanel.Visibility = Visibility.Visible;
             /* Only a seat that can delete needs to know who has history, and only the admin role reads it. */
-            var rows = PersonViewRow.From(result.People, _readOnly ? null : await ReadPeopleWithHistory());
+            var rows = PersonViewRow.From(people, _readOnly ? null : await ReadPeopleWithHistory());
             if (load != _peopleLoad)
             {
                 return;

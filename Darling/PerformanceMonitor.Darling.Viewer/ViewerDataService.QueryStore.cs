@@ -932,24 +932,19 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>#9111: the built run of whole UTC days this read takes from the closed-day rollups, or null to read the interval table
-    /// alone: a store below the rollups' version, a server with no built day in the window, or one whose builds have stopped. #9287: the
+    /// alone: a server with no built day in the window, or one whose builds have stopped. #9287: the
     /// run is clipped to the days wholly inside retention on the store's clock. A day near the retention edge comes from its rollup as
     /// collected, and the same day read from the interval table can lack the rows the purge dropped early.</summary>
     private async Task<(QueryStoreClosedDayRollup.ServedDays? Served, QueryStoreClosedDayRollup.SourceReason Reason, IReadOnlyList<DateOnly> BuiltDays)> ResolveServedDaysAsync(
         Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, int serverId, DateTime readStart, DateTime end, CancellationToken cancellationToken,
         bool includePartialFirstDay = false)
     {
-        if (_cachedStoreSchemaVersion is not int version || version < QueryStoreClosedDayRollup.Version)
-        {
-            return (null, QueryStoreClosedDayRollup.SourceReason.Unavailable, Array.Empty<DateOnly>());
-        }
-
         return await QueryStoreClosedDayRollup.ResolveServedDaysWithReasonAsync(
             connection, transaction, serverId, readStart, end, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken, includePartialFirstDay);
     }
 
     /// <summary>#11138: <see cref="ResolveServedDaysAsync"/> for the slicer, from one statement whatever the bin. With
-    /// <paramref name="readHourStamps"/> (an unfiltered 60 minute read on a store at <see cref="QueryStoreSlicerHourRollup.Version"/> or above) the
+    /// <paramref name="readHourStamps"/> (an unfiltered 60 minute read) the
     /// statement also says whether every served day's per-hour rows are its build's
     /// (<see cref="QueryStoreClosedDayRollup.ResolveSlicerServedDaysAsync"/>). <c>HourRollupReady</c> is false without it.</summary>
     private async Task<(QueryStoreClosedDayRollup.ServedDays? Served, QueryStoreClosedDayRollup.SourceReason Reason, IReadOnlyList<DateOnly> BuiltDays, bool HourRollupReady)> ResolveSlicerServedDaysAsync(
@@ -964,12 +959,6 @@ public sealed partial class ViewerDataService
         return await QueryStoreClosedDayRollup.ResolveSlicerServedDaysAsync(
             connection, transaction, serverId, readStart, end, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken, includePartialFirstDay: true);
     }
-
-    /// <summary>
-    /// The store schema version (the migration creating <c>query_store_interval_wide</c>) the grid and slicer require (#3953, #8549).
-    /// The MCP top read has its own constant in <see cref="PerformanceMonitor.Darling.Service.Mcp.DarlingDataReader"/>.
-    /// </summary>
-    private const int QueryStoreIntervalWideMinSchemaVersion = 145;
 
     /// <summary>
     /// The top Query Store queries for one server over the window, by total duration. #3953: reads the interval table when
@@ -998,22 +987,17 @@ public sealed partial class ViewerDataService
         int serverId, DateTime startUtc, DateTime endUtc, int top, IReadOnlyList<string>? databaseNames,
         DateTime? literalEndUtc, QueryTagFilter? tags, CancellationToken cancellationToken)
     {
-        /* Review D4R H1: the window check comes FIRST, before the schema probe (a 121-column
-           EXISTS catalog query) and before TryGetQueryStoreTopQueriesFromTableAsync (a second
+        /* Review D4R H1: the window check comes FIRST, before TryGetQueryStoreTopQueriesFromTableAsync (a second
            connection, a transaction, and the gate's own round trips including the unindexed table
            floor scan). A window under GridWideMinWindow that raw still holds can only ever read raw (clause 5),
            so it must reach raw with ZERO extra store round trips versus before this table existed. */
         if (QueryStoreIntervalWide.MayReadTable(startUtc, endUtc, QueryStoreIntervalWide.GridWideMinWindow))
         {
-            var schemaVersion = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-            if (schemaVersion is int version && version >= QueryStoreIntervalWideMinSchemaVersion)
+            var tableRead = await TryGetQueryStoreTopQueriesFromTableAsync(
+                serverId, startUtc, endUtc, literalEndUtc, top, databaseNames, tags, cancellationToken);
+            if (tableRead is { } served)
             {
-                var tableRead = await TryGetQueryStoreTopQueriesFromTableAsync(
-                    serverId, startUtc, endUtc, literalEndUtc, top, databaseNames, tags, cancellationToken);
-                if (tableRead is { } served)
-                {
-                    return (served.Rows, served.Plan);
-                }
+                return (served.Rows, served.Plan);
             }
         }
 
@@ -1209,7 +1193,7 @@ public sealed partial class ViewerDataService
                edges, the open days and any day that is not built stay on the interval table. No run reads the interval table alone. */
             /* The built-day lookup itself reads the rollup bookkeeping tables, so a fault in it counts. Once it says no day is served, the
                rest of the read is the interval table alone and a fault there is not the rollups' to retry. */
-            rollupsTried = useRollups && _cachedStoreSchemaVersion is int rollupVersion && rollupVersion >= QueryStoreClosedDayRollup.Version;
+            rollupsTried = useRollups;
             var (served, servedReason, builtDays) = rollupsTried
                 ? await ResolveServedDaysAsync(connection, transaction, serverId, plan.ReadStart, literalEndUtc ?? endUtc, cancellationToken)
                 : (null, useRollups ? QueryStoreClosedDayRollup.SourceReason.Unavailable : QueryStoreClosedDayRollup.SourceReason.FellBack, Array.Empty<DateOnly>());
@@ -1899,8 +1883,6 @@ public sealed partial class ViewerDataService
         PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window? finished = null,
         QueryTagFilter? tags = null)
     {
-        /* #13136: the table read below needs the version while this method holds its connection, and the lookup leases one of its own. */
-        _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
         await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
         /* #7730: the key table's test ahead of each window's top-100 cut once its backfill has run; ReadTopComparisonRowsAsync
            leaves out the marker texts of a store the backfill has not reached. */
@@ -2020,19 +2002,15 @@ public sealed partial class ViewerDataService
                statement below as it was. */
             QueryStoreComparisonHourlyEdges.Plan? currentHourly = null;
             QueryStoreComparisonHourlyEdges.Plan? baselineHourly = null;
-            if (await ComparisonHourlyRollupAvailableAsync(cancellationToken))
+            /* #11493: the whole UTC days the daily table holds exactly for a window are read from it, in this same snapshot, and their hours leave the hour list. */
+            if (current.Wide)
             {
-                /* #11493: on a store with the V365 daily table, the whole UTC days it holds exactly for a window are read from it, in this same snapshot, and their hours leave the hour list. */
-                var useDaily = await ComparisonDailyTableAvailableAsync(cancellationToken);
-                if (current.Wide)
-                {
-                    currentHourly = await ReadComparisonHourlyPlanAsync(connection, transaction, serverId, current.ReadStart, currentEnd, current.Margin, cancellationToken, useDaily, current.Span);
-                }
+                currentHourly = await ReadComparisonHourlyPlanAsync(connection, transaction, serverId, current.ReadStart, currentEnd, current.Margin, cancellationToken, useDailyTable: true, longestSpan: current.Span);
+            }
 
-                if (baseline.Wide)
-                {
-                    baselineHourly = await ReadComparisonHourlyPlanAsync(connection, transaction, serverId, baseline.ReadStart, baselineEnd, baseline.Margin, cancellationToken, useDaily, baseline.Span);
-                }
+            if (baseline.Wide)
+            {
+                baselineHourly = await ReadComparisonHourlyPlanAsync(connection, transaction, serverId, baseline.ReadStart, baselineEnd, baseline.Margin, cancellationToken, useDailyTable: true, longestSpan: baseline.Span);
             }
 
             /* #13853: without the index over the rows that have no interval start, the arm for them walks the server's whole range once more. */
@@ -2564,7 +2542,7 @@ public sealed partial class ViewerDataService
 
     /// <summary>Query Store slicer buckets over [<paramref name="startUtc"/>, <paramref name="endUtc"/>], at the width <see cref="SlicerBuckets"/> picks for it ($5 minutes).
     /// #8549: a window of <see cref="QueryStoreIntervalWide.SlicerWideMinWindow"/> or more, or one raw no longer holds (#12998), reads the interval table when the grid's gate
-    /// (<see cref="QueryStoreIntervalWide.ResolveReadAsync"/>, schema version, coverage, the raw chunk floor) lets it; any "no" or fault reads
+    /// (<see cref="QueryStoreIntervalWide.ResolveReadAsync"/>, coverage, the raw chunk floor) lets it; any "no" or fault reads
     /// <see cref="QueryStoreSlicerSql"/>, as before.</summary>
     public async Task<List<TimeSliceBucket>> GetQueryStoreSlicerDataAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null,
@@ -2581,14 +2559,10 @@ public sealed partial class ViewerDataService
     {
         if (QueryStoreIntervalWide.MayReadTable(startUtc, endUtc, QueryStoreIntervalWide.SlicerWideMinWindow))
         {
-            var schemaVersion = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-            if (schemaVersion is int version && version >= QueryStoreIntervalWideMinSchemaVersion)
+            var served = await TryGetQueryStoreSlicerFromTableAsync(serverId, startUtc, endUtc, databaseNames, cancellationToken);
+            if (served is not null)
             {
-                var served = await TryGetQueryStoreSlicerFromTableAsync(serverId, startUtc, endUtc, databaseNames, cancellationToken);
-                if (served is not null)
-                {
-                    return served.Value;
-                }
+                return served.Value;
             }
         }
 
@@ -2630,13 +2604,12 @@ public sealed partial class ViewerDataService
             /* #8549: the table read alone gets the longer deadline, as the grid's does. */
             /* #9111: whole built days come from the hourly rollup when the bin is a whole number of hours, in this read's snapshot. */
             var bucketMinutes = SlicerBuckets.MinutesFor(startUtc, endUtc);
-            rollupsTried = useRollups && bucketMinutes % 60 == 0 && _cachedStoreSchemaVersion is int rollupVersion && rollupVersion >= QueryStoreClosedDayRollup.Version;
+            rollupsTried = useRollups && bucketMinutes % 60 == 0;
 
-            /* #11061, #11138: an unfiltered 60 minute read on a store with the per-hour rows asks the served-days read whether every served
+            /* #11061, #11138: an unfiltered 60 minute read asks the served-days read whether every served
                day's per-hour rows are its build's, in the same statement. */
             var readHourStamps = bucketMinutes == 60
-                && (databaseNames is null || databaseNames.Count == 0)
-                && _cachedStoreSchemaVersion is int hourVersion && hourVersion >= QueryStoreSlicerHourRollup.Version;
+                && (databaseNames is null || databaseNames.Count == 0);
             var (served, servedReason, builtDays, hourRollupReady) = rollupsTried
                 ? await ResolveSlicerServedDaysAsync(connection, transaction, serverId, plan.ReadStart, endUtc, readHourStamps, cancellationToken)
                 : (null, useRollups ? QueryStoreClosedDayRollup.SourceReason.Unavailable : QueryStoreClosedDayRollup.SourceReason.FellBack, Array.Empty<DateOnly>(), false);
