@@ -384,6 +384,12 @@ public sealed partial class AlertEngine
     /* When the open Long-Running Query alert began, null when none is open, absent until the alert history is read (#13779). */
     private readonly ConcurrentDictionary<string, DateTime?> _openLongRunningQueryAlert = new();
 
+    /* Holds a server whose open Long-Running Query alert was sent or muted. An alert that every channel failed is not in it. */
+    private readonly ConcurrentDictionary<string, bool> _toldLongRunningQueryAlert = new();
+
+    /* The newest capture of the Long-Running Query alert that ended while the read still returned it (#14417). */
+    private readonly ConcurrentDictionary<string, DateTime> _endedLongRunningQueryCapture = new();
+
     private readonly ConcurrentDictionary<string, bool> _activeLowDiskAlert = new();
 
     private readonly ConcurrentDictionary<string, bool> _activeLongRunningJobAlert = new();
