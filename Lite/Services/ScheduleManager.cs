@@ -1304,7 +1304,7 @@ public class ScheduleManager
     }
 
     /// <summary>
-    /// Merges new defaults into a collector list. Removes obsolete, adds missing.
+    /// Merges new defaults into a collector list. Removes obsolete, adds missing. A list with every collector off stays Off (#9569).
     /// Returns true if any changes were made.
     /// </summary>
     private bool MergeIntoList(List<CollectorSchedule> list, List<CollectorSchedule> defaults, HashSet<string> defaultNames)
@@ -1321,11 +1321,14 @@ public class ScheduleManager
         }
 
         /* Add missing collectors */
+        var allOff = AllCollectorsOff(list);
         foreach (var defaultSchedule in defaults)
         {
             if (!loadedNames.Contains(defaultSchedule.Name))
             {
-                list.Add(CloneSchedule(defaultSchedule));
+                var added = CloneSchedule(defaultSchedule);
+                added.Enabled &= !allOff;
+                list.Add(added);
                 _logger?.LogInformation("Added missing collector '{Name}' from defaults", defaultSchedule.Name);
                 changed = true;
             }
@@ -1588,7 +1591,8 @@ public class ScheduleManager
             new() { Name = "dag_link_db_states", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "Distributed availability group link per-database health (synchronization state, send/redo queue sizes and rates, secondary lag) from sys.dm_hadr_database_replica_states; zero rows on a server with no distributed AG (not collected on Azure SQL DB)" },
             new() { Name = "plan_correction", Enabled = true, FrequencyMinutes = 5, RetentionDays = 30, Description = "Automatic plan correction: per-database FORCE_LAST_GOOD_PLAN enablement from sys.database_automatic_tuning_options plus the engine's live recommendation set from sys.dm_db_tuning_recommendations, with the regressed query's text resolved through Query Store (SQL Server 2017+ and Azure; Enterprise/Developer edition)" },
             new() { Name = "pvs_stats", Enabled = true, FrequencyMinutes = 60, RetentionDays = 90, Description = "Accelerated Database Recovery persistent version store size and cleanup state per database from sys.dm_tran_persistent_version_store_stats, with the aborted-transaction count and the skipped-page counters that say why cleanup is not reclaiming; SQL Server 2019+ only, always collected on Azure SQL DB (ADR is always on there)" },
-            new() { Name = "query_store_health", Enabled = true, FrequencyMinutes = 60, RetentionDays = 30, Description = "Per-database Query Store health from sys.database_query_store_options: actual vs desired state (the cap-hit READ_ONLY transition and its readonly_reason), current vs max storage, cleanup mode and thresholds, and the runtime-stats interval length; one row per database, OFF recorded explicitly" }
+            new() { Name = "query_store_health", Enabled = true, FrequencyMinutes = 60, RetentionDays = 30, Description = "Per-database Query Store health from sys.database_query_store_options: actual vs desired state (the cap-hit READ_ONLY transition and its readonly_reason), current vs max storage, cleanup mode and thresholds, and the runtime-stats interval length; one row per database, OFF recorded explicitly" },
+            new() { Name = "query_store_forced_plans", Enabled = true, FrequencyMinutes = 5, RetentionDays = 30, Description = "Plans Query Store has forced in each database, with the force failure count and last failure reason, whether or not the plan ran; feeds the Forced Plan Failing alert (SQL Server 2016 and later, and Azure)" }
         };
     }
 

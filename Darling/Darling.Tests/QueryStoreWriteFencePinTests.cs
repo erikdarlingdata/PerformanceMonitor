@@ -27,13 +27,13 @@ public sealed class QueryStoreWriteFencePinTests
         var fence = new PerformanceMonitor.Darling.Service.QueryStoreWriteFence();
         fence.BeginWrite(1);
         fence.EndWrite(1, false);
-        Assert.False(fence.Snapshot(1).Quiet);
-        Assert.True(fence.Snapshot(2).Quiet, "another server is untouched");
+        Assert.False(fence.NameSnapshot(1).Quiet);
+        Assert.True(fence.NameSnapshot(2).Quiet, "another server is untouched");
 
         fence.BeginWrite(1);
-        Assert.False(fence.Snapshot(1).Quiet);
+        Assert.False(fence.NameSnapshot(1).Quiet);
         fence.EndWrite(1, true);
-        Assert.True(fence.Snapshot(1).Quiet);
+        Assert.True(fence.NameSnapshot(1).Quiet);
     }
 
     [Fact]
@@ -44,17 +44,17 @@ public sealed class QueryStoreWriteFencePinTests
         fence.BeginWrite(1);
         fence.EndWrite(1, false);
         fence.EndWrite(1, true);
-        Assert.False(fence.Snapshot(1).Quiet);
+        Assert.False(fence.NameSnapshot(1).Quiet);
 
         fence.BeginWrite(1);
         fence.EndWrite(1, true);
-        Assert.True(fence.Snapshot(1).Quiet);
+        Assert.True(fence.NameSnapshot(1).Quiet);
 
         /* The failure ends after the clean overlapping write does. */
         fence.BeginWrite(1);
         fence.BeginWrite(1);
         fence.EndWrite(1, true);
         fence.EndWrite(1, false);
-        Assert.False(fence.Snapshot(1).Quiet);
+        Assert.False(fence.NameSnapshot(1).Quiet);
     }
 }

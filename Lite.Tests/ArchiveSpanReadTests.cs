@@ -89,15 +89,21 @@ public sealed class ArchiveSpanReadTests : IDisposable
     private string Row(int server, DateTime collected, long failures) =>
         $"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, is_forced_plan, force_failure_count, plan_forcing_type, last_force_failure_reason) VALUES ({_nextId++}, {Ts(collected)}, {server}, 'S{server}', '{Db}', 11, 22, true, {failures}, 'MANUAL', 'GENERAL_FAILURE')";
 
+    /// <summary>One capture of one forced plan: the database's marker row and the plan's row.</summary>
+    private string Capture(DateTime collected, long failures) =>
+        "INSERT INTO query_store_forced_plans (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, force_failure_count) VALUES " +
+        $"({_nextId++}, {Ts(collected)}, {ServerId}, 'S{ServerId}', '{Db}', NULL, NULL, NULL), " +
+        $"({_nextId++}, {Ts(collected)}, {ServerId}, 'S{ServerId}', '{Db}', 11, 22, {failures})";
+
     /// <summary>Moves every hot row older than <paramref name="before"/> (and, when given, newer than <paramref name="after"/>) into a
     /// Parquet archive file, then rebuilds the views, which bumps the archive view generation. Returns the file's path.</summary>
-    private async Task<string> ArchiveAsync(DateTime before, DateTime? after = null)
+    private async Task<string> ArchiveAsync(DateTime before, DateTime? after = null, string table = "query_store_stats")
     {
-        var path = Path.Combine(_archiveDir, $"2026010{++_archiveFiles}_000000_query_store_stats.parquet").Replace("\\", "/");
+        var path = Path.Combine(_archiveDir, $"2026010{++_archiveFiles}_000000_{table}.parquet").Replace("\\", "/");
         var range = $"collection_time < {Ts(before)}" + (after is DateTime a ? $" AND collection_time >= {Ts(a)}" : "");
         await ExecuteAsync(
-            $"COPY (SELECT * FROM query_store_stats WHERE {range}) TO '{DuckDbInitializer.EscapeSqlPath(path)}' (FORMAT PARQUET)",
-            $"DELETE FROM query_store_stats WHERE {range}");
+            $"COPY (SELECT * FROM {table} WHERE {range}) TO '{DuckDbInitializer.EscapeSqlPath(path)}' (FORMAT PARQUET)",
+            $"DELETE FROM {table} WHERE {range}");
         await _duckDb.CreateArchiveViewsAsync();
         return path;
     }
@@ -107,10 +113,10 @@ public sealed class ArchiveSpanReadTests : IDisposable
     {
         /* The archive holds only old rows. The window rows, two collections of one forced plan whose failure counter rose, are hot. */
         await ExecuteAsync(
-            Row(ServerId, Whole(NowUtc.AddDays(-5)), 0),
-            Row(ServerId, Whole(NowUtc.AddMinutes(-50)), 1),
-            Row(ServerId, Whole(NowUtc.AddMinutes(-20)), 4));
-        var archiveFile = await ArchiveAsync(before: NowUtc.AddDays(-1));
+            Capture(Whole(NowUtc.AddDays(-5)), 0),
+            Capture(Whole(NowUtc.AddMinutes(-50)), 1),
+            Capture(Whole(NowUtc.AddMinutes(-20)), 4));
+        var archiveFile = await ArchiveAsync(before: NowUtc.AddDays(-1), table: "query_store_forced_plans");
 
         var first = await _service.GetForcePlanFailuresAsync(ServerId, TestContext.Current.CancellationToken);
         Assert.Equal(3, Assert.Single(first).FailureDelta);
@@ -127,9 +133,9 @@ public sealed class ArchiveSpanReadTests : IDisposable
     {
         /* The earlier collection sits in the archive, the later one in the hot table: the delta needs both. */
         await ExecuteAsync(
-            Row(ServerId, Whole(NowUtc.AddMinutes(-90)), 1),
-            Row(ServerId, Whole(NowUtc.AddMinutes(-20)), 4));
-        await ArchiveAsync(before: NowUtc.AddMinutes(-60));
+            Capture(Whole(NowUtc.AddMinutes(-90)), 1),
+            Capture(Whole(NowUtc.AddMinutes(-20)), 4));
+        await ArchiveAsync(before: NowUtc.AddMinutes(-60), table: "query_store_forced_plans");
 
         var rows = await _service.GetForcePlanFailuresAsync(ServerId, TestContext.Current.CancellationToken);
 
@@ -142,13 +148,13 @@ public sealed class ArchiveSpanReadTests : IDisposable
         /* The span is cached while the archive is old. Then the hot rows move to Parquet (the archive-and-reset does this and bumps
            the generation), so the cached span is stale and the read must look at the archive again. */
         await ExecuteAsync(
-            Row(ServerId, Whole(NowUtc.AddDays(-5)), 0),
-            Row(ServerId, Whole(NowUtc.AddMinutes(-50)), 1),
-            Row(ServerId, Whole(NowUtc.AddMinutes(-20)), 4));
-        await ArchiveAsync(before: NowUtc.AddDays(-1));
+            Capture(Whole(NowUtc.AddDays(-5)), 0),
+            Capture(Whole(NowUtc.AddMinutes(-50)), 1),
+            Capture(Whole(NowUtc.AddMinutes(-20)), 4));
+        await ArchiveAsync(before: NowUtc.AddDays(-1), table: "query_store_forced_plans");
         Assert.Equal(3, Assert.Single(await _service.GetForcePlanFailuresAsync(ServerId, TestContext.Current.CancellationToken)).FailureDelta);
 
-        await ArchiveAsync(before: NowUtc.AddMinutes(10), after: NowUtc.AddDays(-1));
+        await ArchiveAsync(before: NowUtc.AddMinutes(10), after: NowUtc.AddDays(-1), table: "query_store_forced_plans");
 
         Assert.Equal(3, Assert.Single(await _service.GetForcePlanFailuresAsync(ServerId, TestContext.Current.CancellationToken)).FailureDelta);
     }
@@ -157,8 +163,8 @@ public sealed class ArchiveSpanReadTests : IDisposable
     public async Task AStoreWithNoArchive_ReadsTheHotTable()
     {
         await ExecuteAsync(
-            Row(ServerId, Whole(NowUtc.AddMinutes(-50)), 1),
-            Row(ServerId, Whole(NowUtc.AddMinutes(-20)), 4));
+            Capture(Whole(NowUtc.AddMinutes(-50)), 1),
+            Capture(Whole(NowUtc.AddMinutes(-20)), 4));
 
         Assert.Equal(3, Assert.Single(await _service.GetForcePlanFailuresAsync(ServerId, TestContext.Current.CancellationToken)).FailureDelta);
     }

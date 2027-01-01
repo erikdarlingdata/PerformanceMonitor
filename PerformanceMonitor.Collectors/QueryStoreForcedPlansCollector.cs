@@ -25,7 +25,7 @@ namespace PerformanceMonitor.Collectors;
 ///
 /// <para>Never join <c>sys.query_store_plan</c> and <c>sys.query_store_query</c> in one statement, since that join is expensive on a
 /// primary (#6221). The plan read is bounded by <see cref="MaxRowsPerDatabase"/> and no XML is read. The variant check
-/// is in the store (<c>DarlingForcedPlanStateReader</c>). Plain table (<see cref="StaysPlainTable"/>, #3035, #3044,
+/// is in Darling's store (<c>DarlingForcedPlanStateReader</c>). Plain table (<see cref="StaysPlainTable"/>, #3035, #3044,
 /// #3107).</para>
 ///
 /// <para>An OBJECT-scoped <c>USE PLAN</c> guide in the query's own database is found by <c>scope_object_id</c> alone. One named in a later
@@ -88,9 +88,6 @@ public sealed class QueryStoreForcedPlansCollector : CollectorDefinitionBase<Que
 
     /// <summary>The plan table stays a plain table with a 30-day time-sliced DELETE (see the class remarks).</summary>
     public override bool StaysPlainTable => true;
-
-    /// <summary>Darling stores and reads it; Lite has no twin yet (the read is a Darling MCP tool).</summary>
-    public override bool IsDarlingOnly => true;
 
     /// <summary>Query Store is 2016 (v13) and later; Azure SQL DB and Managed Instance are never version-gated; unknown (0) is assumed newest.</summary>
     public override bool AppliesTo(CollectorTargetInfo target) =>

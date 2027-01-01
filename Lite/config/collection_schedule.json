@@ -323,6 +323,13 @@
       "frequency_minutes": 60,
       "retention_days": 30,
       "description": "Per-database Query Store health from sys.database_query_store_options: actual vs desired state (the cap-hit READ_ONLY transition and its readonly_reason), current vs max storage, cleanup mode and thresholds, and the runtime-stats interval length; one row per database, OFF recorded explicitly"
+    },
+    {
+      "name": "query_store_forced_plans",
+      "enabled": true,
+      "frequency_minutes": 5,
+      "retention_days": 30,
+      "description": "Plans Query Store has forced in each database, with the force failure count and last failure reason, whether or not the plan ran; feeds the Forced Plan Failing alert (SQL Server 2016 and later, and Azure)"
     }
   ],
   "server_overrides": {}

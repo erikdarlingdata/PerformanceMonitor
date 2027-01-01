@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json.Nodes;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
 using Xunit;
@@ -102,6 +103,38 @@ public sealed class CollectorSchedulePresetOffTests : IDisposable
         Assert.Equal(1, waitStats.FrequencyMinutes);
         Assert.Equal(schedule.Count - 1, schedule.Count(s => s.Enabled));
         Assert.Equal("Aggressive", ScheduleManager.DetectPreset(schedule));
+    }
+
+    /// <summary>#14436: a build that adds a collector does not turn collection on again where it was turned off.</summary>
+    [Fact]
+    public void A_collector_that_a_new_build_adds_is_off_where_every_collector_is_off()
+    {
+        var manager = new ScheduleManager(_configDir);
+        foreach (var name in manager.GetDefaultSchedule().Select(s => s.Name).ToList())
+        {
+            manager.UpdateSchedule(name, enabled: false);
+        }
+
+        List<CollectorSchedule> Every(bool enabled) => manager.GetDefaultSchedule()
+            .Select(s => new CollectorSchedule { Name = s.Name, Enabled = enabled, FrequencyMinutes = s.FrequencyMinutes, RetentionDays = s.RetentionDays })
+            .ToList();
+        manager.SetScheduleForServer("off", Every(false));
+        manager.SetScheduleForServer("on", Every(true));
+
+        /* The file of a build that does not have the collector. */
+        var path = Path.Combine(_configDir, "collection_schedule.json");
+        var saved = JsonNode.Parse(File.ReadAllText(path))!;
+        foreach (var list in new[] { saved["default_schedule"]!, saved["server_overrides"]!["off"]!["collectors"]!, saved["server_overrides"]!["on"]!["collectors"]! })
+        {
+            Assert.True(list.AsArray().Remove(list.AsArray().Single(s => (string?)s!["name"] == "query_store_forced_plans")));
+        }
+
+        File.WriteAllText(path, saved.ToJsonString());
+
+        var upgraded = new ScheduleManager(_configDir);
+        Assert.False(upgraded.GetDefaultSchedule().Single(s => s.Name == "query_store_forced_plans").Enabled);
+        Assert.False(upgraded.GetScheduleForServer("off", "query_store_forced_plans")!.Enabled);
+        Assert.True(upgraded.GetScheduleForServer("on", "query_store_forced_plans")!.Enabled);
     }
 
     [Fact]

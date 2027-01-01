@@ -186,6 +186,8 @@ public static class DuckDbSchemaGenerator
                is guaranteed non-null (a database that has never had a regression carries no
                recommendation at all), so this is the only column that can carry the constraint. */
             ["plan_correction.database_name"] = "NOT NULL",
+            /* The marker row names its database too. */
+            ["query_store_forced_plans.database_name"] = "NOT NULL",
             ["trace_flags.trace_flag"] = "NOT NULL",
             ["trace_flags.status"] = "NOT NULL",
             ["trace_flags.is_global"] = "NOT NULL",

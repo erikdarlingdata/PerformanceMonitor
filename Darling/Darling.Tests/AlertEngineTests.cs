@@ -708,6 +708,8 @@ public sealed class AlertEngineTests
         /* #3539: an optional mute PROBE for pins that need to see which AlertMuteContext the engine asked
            about (the poison-wait mute keys on the worst wait type); null keeps the flat Muted answer. */
         public Func<AlertMuteContext, bool>? IsMuted { get; set; }
+        /// <summary>The reason of an open digest window, or null.</summary>
+        public string? DigestWindow { get; set; }
         public DateTime Now { get; set; } = new(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc);
 
         /* #3013: the swallowed-read counter is an OPTIONAL harness input, defaulting to null, so every
@@ -766,7 +768,8 @@ public sealed class AlertEngineTests
             readFailures: ReadFailures,
             escalationSeedReader: EscalationSeedReader,
             overrides: Overrides,
-            openFireReader: OpenFireReader);
+            openFireReader: OpenFireReader,
+            digestWindowReason: _ => DigestWindow);
 
         /* #3282: every snapshot gets a DISTINCT, increasing CPU sample instant unless the test says
            otherwise, because that is the realistic case — the sweep sees a new ring-buffer sample each
@@ -7958,10 +7961,8 @@ public sealed class AlertEngineTests
     [Fact]
     public async Task ForcePlanFailure_NewerObservationWithARise_FiresAgain_CarryingItsOwnNumbers()
     {
-        /* A plan that keeps failing across successive collections is still a standing condition: each
-           collection is a NEW observation with a new rise, and it re-fires — the guard removes repeats of
-           one observation, not the second card for a second failure. The card carries the new observation's
-           delta and total, not the first one's. */
+        /* The first failure is held and the next rise pages. The page carries the delta and total of the new
+           observation, not the held one's. */
         var h = new Harness();
         h.Settings.ForcePlanFailureEnabled = true;
         h.Settings.CooldownMinutes = 5;
@@ -7991,42 +7992,92 @@ public sealed class AlertEngineTests
         Assert.Empty(h.Resolutions);
     }
 
-    [Fact]
-    public async Task ForcePlanFailure_NewObservationInsideTheCooldown_FiresOnceTheCooldownElapses()
+    private static async Task ForcePlanCollectionAsync(Harness h, AlertEngine engine, DateTime at, long total)
     {
-        /* The memory is 'last ALERTED observation', not 'last SEEN': a collection that lands while the
-           cooldown from the previous card is still running has not been reported, so when the cooldown
-           elapses and the row is still that observation, it fires. Folding the two memories into one
-           'last seen' stamp would record it as seen on the quiet pass and then never fire it — the guard
-           would have been silencing a real second failure, which is worse than the repeat it replaces. */
+        h.Now = at.AddSeconds(30);
+        h.Adapter.ForcePlanFailures.Clear();
+        h.Adapter.ForcePlanFailures.Add(ForcePlanRow(at, delta: 1, total: total));
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+    }
+
+    /// <summary>#14436: one page per episode, also past the 24 hours of the first-failure memory and across a restart.</summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(180)]
+    public async Task ForcePlanFailure_ThatNeverStops_PagesOnce_AndClearsOnce(int minutesBetweenCollections)
+    {
         var h = new Harness();
         h.Settings.ForcePlanFailureEnabled = true;
         h.Settings.CooldownMinutes = 5;
-        h.Now = Collection0402.AddSeconds(30);
-        h.Adapter.ForcePlanFailures.Add(ForcePlanRow(Collection0402));
+        h.Now = Collection0402;
         var engine = h.Build();
-        await HoldTheFirstForcePlanFailureAsync(h, engine, Collection0402.AddMinutes(-16));
+        for (var i = 0; i < 10; i++)
+        {
+            await ForcePlanCollectionAsync(h, engine, Collection0402.AddMinutes(i * minutesBetweenCollections), i + 1);
+        }
 
-        await engine.EvaluateServerAsync(Harness.Snapshot());
-        Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.NotNull(h.Deliverer.Outcomes[0].Hold);
+        var page = h.Deliverer.Outcomes[1];
+        Assert.Null(page.Hold);
 
-        /* A fast collection: the next observation lands two minutes later, inside the five-minute cooldown. */
-        var quickCollection = Collection0402.AddMinutes(2);
+        var stored = new AlertHistoryFire(Collection0402.AddMinutes(minutesBetweenCollections), 1, AlertContextSerializer.Serialize(page.Context!));
+        h.OpenFireReader = (q, _) => Task.FromResult(
+            q.MetricName == ForcePlanTokens.MetricName ? AlertHistoryStanding.Of(stored) : AlertHistoryStanding.Empty);
+        h.Now = h.Now.AddMinutes(1);
+        engine = h.Build();
+        for (var i = 10; i < 13; i++)
+        {
+            await ForcePlanCollectionAsync(h, engine, Collection0402.AddMinutes(i * minutesBetweenCollections), i + 1);
+        }
+
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Empty(h.Resolutions);
+
+        /* Only the collector that reads every forced plan says that the database was read again. */
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, c == "query_store_forced_plans" ? DateTime.MaxValue : null, 5);
         h.Adapter.ForcePlanFailures.Clear();
-        h.Adapter.ForcePlanFailures.Add(ForcePlanRow(quickCollection, delta: 1, total: 2));
-        h.Now = quickCollection.AddSeconds(30);
-        await engine.EvaluateServerAsync(Harness.Snapshot());
-        Assert.Single(h.Deliverer.Outcomes); /* cooldown holds it — rate limiting is still the cooldown's job */
+        for (var i = 0; i < 2; i++)
+        {
+            h.Now = h.Now.AddHours(2);
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+        }
 
-        /* Cooldown elapsed, same not-yet-reported observation: it fires now. */
-        h.Now = Collection0402.AddMinutes(5).AddSeconds(30);
-        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.False(Assert.Single(h.Resolutions).NotRechecked);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+    }
+
+    /// <summary>#14436: a page that nobody received does not open the episode, so the next collection sends it, once.</summary>
+    [Theory]
+    [InlineData(AlertChannelOutcome.Failed)]
+    [InlineData(AlertChannelOutcome.Throttled)]
+    public async Task ForcePlanFailure_APageNobodyReceived_IsSentAtTheNextCollection(AlertChannelOutcome outcome)
+    {
+        var h = new Harness();
+        h.Settings.ForcePlanFailureEnabled = true;
+        h.Settings.CooldownMinutes = 30;
+        h.Now = Collection0402;
+        var engine = h.Build();
+        await ForcePlanCollectionAsync(h, engine, Collection0402, 1);
+
+        h.Deliverer.Report = _ => AlertDelivery.FromFanout(
+            new EmailFanoutResult(outcome, outcome == AlertChannelOutcome.Failed ? "SMTP: refused" : null,
+                AlertChannelOutcome.NotAttempted, null, AnyChannelConfigured: true),
+            muted: false, trayChannelPresent: false);
+        await ForcePlanCollectionAsync(h, engine, Collection0402.AddMinutes(5), 2);
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
 
-        /* And only once. */
-        h.Now = h.Now.AddMinutes(6);
-        await engine.EvaluateServerAsync(Harness.Snapshot());
-        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        h.Deliverer.Report = null;
+        await ForcePlanCollectionAsync(h, engine, Collection0402.AddMinutes(10), 3);
+        Assert.Equal(3, h.Deliverer.Outcomes.Count);
+        Assert.Null(h.Deliverer.Outcomes[2].Hold);
+
+        for (var i = 3; i < 12; i++)
+        {
+            await ForcePlanCollectionAsync(h, engine, Collection0402.AddMinutes(i * 5), i + 1);
+        }
+
+        Assert.Equal(3, h.Deliverer.Outcomes.Count);
     }
 
     [Fact]
@@ -8051,6 +8102,43 @@ public sealed class AlertEngineTests
         h.Now = h.Now.AddMinutes(6);
         await engine.EvaluateServerAsync(Harness.Snapshot());
         Assert.Single(h.Deliverer.Outcomes);
+    }
+
+    /// <summary>#14436: a page that a mute or a digest window held back tells nobody, so the first rise after the silence pages.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ForcePlanFailure_ThatWasSilenced_PagesAtTheFirstRiseAfterTheSilence(bool byDigestWindow)
+    {
+        var h = new Harness();
+        h.Settings.ForcePlanFailureEnabled = true;
+        h.Settings.CooldownMinutes = 30;
+        h.Now = Collection0402;
+        var engine = h.Build();
+        await ForcePlanCollectionAsync(h, engine, Collection0402, 1);
+
+        (h.DigestWindow, h.Muted) = (byDigestWindow ? "night" : null, !byDigestWindow);
+        for (var i = 1; i < 4; i++)
+        {
+            await ForcePlanCollectionAsync(h, engine, Collection0402.AddMinutes(i * 5), i + 1);
+        }
+
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Equal((!byDigestWindow, byDigestWindow), (h.Deliverer.Outcomes[1].Muted, h.Deliverer.Outcomes[1].Hold is not null));
+
+        (h.DigestWindow, h.Muted) = (null, false);
+        h.Now = h.Now.AddMinutes(1);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+
+        for (var i = 4; i < 8; i++)
+        {
+            await ForcePlanCollectionAsync(h, engine, Collection0402.AddMinutes(i * 5), i + 1);
+        }
+
+        Assert.Equal(3, h.Deliverer.Outcomes.Count);
+        Assert.Equal((false, null), (h.Deliverer.Outcomes[2].Muted, h.Deliverer.Outcomes[2].Hold));
+        Assert.Equal(Collection0402.AddMinutes(20), h.Deliverer.Outcomes[2].Context!.NewestSample!.InstantUtc);
     }
 
     [Fact]
@@ -8083,13 +8171,9 @@ public sealed class AlertEngineTests
     }
 
     [Fact]
-    public async Task ForcePlanFailure_StamplessRow_KeepsThePre3579CooldownRepeat()
+    public async Task ForcePlanFailure_StamplessRow_PagesOnceWithoutAHold()
     {
-        /* The stated fallback for an adapter that supplies no observation stamp (the shipped two always do):
-           a null never matches a remembered stamp, so every read counts as new and the cooldown alone
-           rate-limits it — the pre-#3579 behaviour, degraded towards repetition rather than silence, the
-           same direction IAlertStateStore's no-op fallbacks degrade. Pinned so the fallback is a decision
-           and not an accident of null comparison. */
+        /* A row without a collection stamp cannot be judged for repetition, so it pages at once. It is one episode too. */
         var h = new Harness();
         h.Settings.ForcePlanFailureEnabled = true;
         h.Settings.CooldownMinutes = 5;
@@ -8102,7 +8186,7 @@ public sealed class AlertEngineTests
 
         h.Now = h.Now.AddMinutes(6);
         await engine.EvaluateServerAsync(Harness.Snapshot());
-        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Null(Assert.Single(h.Deliverer.Outcomes).Hold);
     }
 
     [Fact]
@@ -9690,9 +9774,7 @@ public sealed class AlertEngineTests
     [Fact]
     public async Task ForcePlanFailure_EveryChannelFailed_IsTriedAgainOnTheSameObservation_AfterAMinute()
     {
-        /* The plan's observation memory (#3579) is written before delivery. A fire nobody received puts the
-           prior value back (none, the first time), so the retry reads the same observation as news instead of
-           one the operator already has a card for. */
+        /* The page is marked open before delivery. A page nobody received puts that back, so the retry sends the same observation. */
         var h = new Harness();
         h.Settings.ForcePlanFailureEnabled = true;
         h.Settings.CooldownMinutes = 5;
@@ -9721,12 +9803,36 @@ public sealed class AlertEngineTests
         h.Deliverer.Report = _ => DeliveredByWebhook();
         Assert.Equal(3, await SweepAfterAsync(TimeSpan.FromSeconds(2)));
 
-        /* ...and a delivered fire waits the whole cooldown: a newer observation is held until it is up. */
+        /* ...and opens the page, so a newer rise sends nothing, also after the cooldown (#14436). */
         h.Adapter.ForcePlanFailures.Clear();
         h.Adapter.ForcePlanFailures.Add(ForcePlanRow(Collection0450, delta: 2, total: 3));
         Assert.Equal(3, await SweepAfterAsync(TimeSpan.FromSeconds(61)));
-        Assert.Equal(3, await SweepAfterAsync(TimeSpan.FromSeconds(238)));
-        Assert.Equal(4, await SweepAfterAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(3, await SweepAfterAsync(TimeSpan.FromSeconds(240)));
+    }
+
+    /// <summary>The page failed just before the 24 hours ended, and the next rise comes after them.</summary>
+    [Fact]
+    public async Task ForcePlanFailure_EveryChannelFailed_PagesAtTheNextRise_AlsoWhenTheDayOfTheFirstFailureIsOver()
+    {
+        var h = new Harness();
+        h.Settings.ForcePlanFailureEnabled = true;
+        h.Deliverer.Report = _ => FailedByEmail();
+        h.Adapter.ForcePlanFailures.Add(ForcePlanRow(Collection0402));
+        var engine = h.Build();
+        await HoldTheFirstForcePlanFailureAsync(h, engine, Collection0402);
+
+        var lastOfTheDay = Collection0402.AddHours(24).AddMinutes(-1);
+        foreach (var (rise, delivered) in new[] { (lastOfTheDay, false), (lastOfTheDay.AddMinutes(5), true) })
+        {
+            h.Adapter.ForcePlanFailures.Clear();
+            h.Adapter.ForcePlanFailures.Add(ForcePlanRow(rise));
+            h.Deliverer.Report = _ => delivered ? DeliveredByWebhook() : FailedByEmail();
+            h.Now = rise.AddSeconds(30);
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+        }
+
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.All(h.Deliverer.Outcomes, outcome => Assert.Null(outcome.Hold));
     }
 
     [Fact]

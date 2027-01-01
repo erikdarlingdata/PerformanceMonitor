@@ -57,7 +57,6 @@ public sealed class DarlingAlertReadAdapter : IAlertReadAdapter
     /// <param name="blockingSnapshotCadenceMinutes">The same resolver for dmv_blocking_snapshot (#1839).</param>
     /// <param name="readFailures">The retry counter (#3848), injectable so tests leave
     /// <see cref="AlertReadFailureCounter.Shared"/> alone. Null counts nothing.</param>
-    /// <param name="queryStoreWriteFence">Fence around Query Store writes (#4659). Null: the forced-plan read reuses nothing.</param>
     /// <param name="delay">The pause between attempts, injectable for tests of <see cref="AlertPassRetryDelaySeconds"/>.</param>
     public DarlingAlertReadAdapter(
         NpgsqlDataSource postgres,
@@ -66,11 +65,9 @@ public sealed class DarlingAlertReadAdapter : IAlertReadAdapter
         AlertReadFailureCounter? readFailures = null,
         Func<TimeSpan, CancellationToken, Task>? delay = null,
         ILogger? logger = null,
-        QueryStoreWriteFence? queryStoreWriteFence = null,
         Func<int, string, int>? collectorCadenceMinutes = null)
     {
         _collectorCadenceMinutes = collectorCadenceMinutes;
-        _queryStoreWriteFence = queryStoreWriteFence;
         _postgres = postgres ?? throw new ArgumentNullException(nameof(postgres));
         _runningJobsCadenceMinutes = runningJobsCadenceMinutes;
         _blockingSnapshotCadenceMinutes = blockingSnapshotCadenceMinutes;
@@ -2176,101 +2173,65 @@ AND   (e.expected_state = '(ignore)'
         }
     }
 
-    /// <summary>How far back <see cref="ForcePlanFailuresSql"/> looks for a plan's two most recent
-    /// collections. Bound as a parameter rather than written into the SQL — see that query's remarks.</summary>
+    /// <summary>How long a plan stays in the answer of <see cref="ForcePlanFailuresSql"/> after its last rise.</summary>
     internal static readonly TimeSpan ForcePlanFailureWindow = TimeSpan.FromHours(2);
 
+    /// <summary>How far back <see cref="ForcePlanFailuresSql"/> reads: a rise at the start of the window needs the capture before it.</summary>
+    internal static readonly TimeSpan ForcePlanFailureReadBack = ForcePlanFailureWindow + TimeSpan.FromHours(2);
+
     /// <summary>
-    /// Forced plans whose failure counter rose between the two newest collections carrying them (#2157). $1 server_id, $2
-    /// window start from <see cref="NaiveUtcNow"/>, as <c>collection_time</c> is naive UTC and <c>now()</c> shifts with the
-    /// session TimeZone. The CTE takes MAX because forcing columns repeat across interval rows. <c>observed_at</c> (#3579)
-    /// and <c>prior_observed_at</c> (#4659) are appended so ordinals hold.
-    /// <para><c>PgTableTuning.ForcePlanFailuresIndexName</c> must <c>INCLUDE</c> every column read here (#3573).</para>
+    /// Each forced plan's newest rise of its failure counter in the window (#2157, #14436), while the newest capture of its
+    /// database still lists the plan. $1 server_id, $2 start of the read, $3 start of the window, both from <see cref="NaiveUtcNow"/>,
+    /// as <c>collection_time</c> is naive UTC and <c>now()</c> shifts with the session TimeZone.
+    /// <para>It reads <c>query_store_forced_plans</c>, which has every forced plan at every capture. <c>query_store_stats</c> has
+    /// a row only for a plan that ran, and a force that always fails never runs. <c>observed_at</c> is the capture that showed the
+    /// rise (#3579). A row with no plan marks a capture of its database. <c>missed</c> counts the captures without the plan, so it
+    /// changes when a plan is unforced and forced again, and only the plan's present force is judged.</para>
     /// </summary>
     public const string ForcePlanFailuresSql = @"
-WITH per_collection AS (
+WITH captured AS (
     SELECT
-        qs.database_name,
-        qs.query_id,
-        qs.plan_id,
-        qs.collection_time,
-        MAX(COALESCE(qs.force_failure_count, 0)) AS failures,
-        MAX(CASE WHEN qs.is_forced_plan THEN 1 ELSE 0 END) AS forced,
-        MAX(COALESCE(qs.plan_forcing_type, '')) AS forcing_type,
-        MAX(COALESCE(qs.last_force_failure_reason, '')) AS reason
-    FROM query_store_stats AS qs
-    WHERE qs.server_id = $1
-    AND   qs.collection_time > $2
-    GROUP BY qs.database_name, qs.query_id, qs.plan_id, qs.collection_time
+        fp.database_name,
+        fp.query_id,
+        fp.plan_id,
+        fp.plan_forcing_type,
+        fp.last_force_failure_reason,
+        fp.force_failure_count,
+        fp.collection_time,
+        DENSE_RANK() OVER (PARTITION BY fp.database_name ORDER BY fp.collection_time) AS capture,
+        MAX(fp.collection_time) OVER (PARTITION BY fp.database_name) AS newest_capture
+    FROM collect.query_store_forced_plans AS fp
+    WHERE fp.server_id = $1
+    AND   fp.collection_time > $2
 ),
-ranked AS (
+listed AS (
     SELECT
-        pc.*,
-        ROW_NUMBER() OVER (PARTITION BY pc.database_name, pc.query_id, pc.plan_id ORDER BY pc.collection_time DESC) AS rn
-    FROM per_collection AS pc
+        c.*,
+        c.capture - ROW_NUMBER() OVER (PARTITION BY c.database_name, c.query_id, c.plan_id ORDER BY c.collection_time) AS missed
+    FROM captured AS c
+    WHERE c.plan_id IS NOT NULL
+),
+steps AS (
+    SELECT
+        l.*,
+        l.force_failure_count - LAG(l.force_failure_count) OVER (PARTITION BY l.database_name, l.query_id, l.plan_id, l.missed ORDER BY l.collection_time) AS failure_delta,
+        MAX(l.collection_time) OVER (PARTITION BY l.database_name, l.query_id, l.plan_id, l.missed) AS last_listed
+    FROM listed AS l
 )
-SELECT
-    n.database_name,
-    n.query_id,
-    n.plan_id,
-    n.forcing_type,
-    n.reason,
-    n.failures - p.failures AS failure_delta,
-    n.failures AS total_failures,
-    n.collection_time AS observed_at,
-    p.collection_time AS prior_observed_at
-FROM ranked AS n
-JOIN ranked AS p
-  ON  p.database_name = n.database_name
-  AND p.query_id = n.query_id
-  AND p.plan_id = n.plan_id
-  AND p.rn = 2
-WHERE n.rn = 1
-AND   n.forced = 1
-AND   n.failures > p.failures
-ORDER BY n.database_name, n.query_id, n.plan_id";
-
-    /// <summary>#4659's probe: the server's newest collection inside the window. An Index Only Scan on the same
-    /// covering index (<c>server_id, collection_time DESC</c>) that reads one tuple.</summary>
-    public const string ForcePlanFailuresNewestCollectionSql = @"
-SELECT MAX(qs.collection_time)
-FROM query_store_stats AS qs
-WHERE qs.server_id = $1
-AND   qs.collection_time > $2";
-
-    /// <summary>#4659: one server's last full answer, keyed by the newest collection it was computed at and by the
-    /// write-fence generation it was read under. Each row carries its older (rn = 2) collection so a later pass can
-    /// drop the rows the sliding window has since excluded.</summary>
-    private sealed record ForcePlanFailuresMemo(DateTime NewestCollection, long Generation, IReadOnlyList<(ForcePlanFailureInfo Info, DateTime PriorObservedAt)> Rows);
-
-    private readonly ConcurrentDictionary<int, ForcePlanFailuresMemo> _forcePlanFailuresMemo = new();
-
-    private readonly QueryStoreWriteFence? _queryStoreWriteFence;
-
-    /// <summary>Test seam: awaited after the full read has read its rows and before the fence is checked for the
-    /// save.</summary>
-    internal Func<Task>? BeforeMemoStoreForTests { get; set; }
-
-    /// <summary>Number of times the full forced-plan failure read has run on this adapter (#4659).</summary>
-    internal int ForcePlanFailuresFullReads;
-
-    /// <summary>#4659: keeps the entry read under the higher generation, so a slow pass never overwrites a newer memo.</summary>
-    internal void StoreMemoForTests(int serverId, long generation, DateTime newest) =>
-        StoreMemo(serverId, new ForcePlanFailuresMemo(newest, generation, Array.Empty<(ForcePlanFailureInfo, DateTime)>()));
-
-    internal long? MemoGenerationForTests(int serverId) =>
-        _forcePlanFailuresMemo.TryGetValue(serverId, out var m) ? m.Generation : null;
-
-    private void StoreMemo(int serverId, ForcePlanFailuresMemo fresh) =>
-        _forcePlanFailuresMemo.AddOrUpdate(serverId, fresh, (_, existing) => existing.Generation > fresh.Generation ? existing : fresh);
-
-    /// <summary>#4659, PURE: the previous answer at a later window start. Exactly the full read's answer while the
-    /// server's newest collection is unchanged: the window's lower edge can only remove a plan whose older
-    /// collection it passes, never add one. The returned rows are the memo's own objects, shared across passes and
-    /// with the engine: callers must not mutate them.</summary>
-    internal static List<ForcePlanFailureInfo> ReuseForWindow(
-        IReadOnlyList<(ForcePlanFailureInfo Info, DateTime PriorObservedAt)> rows, DateTime windowStartNaive) =>
-        rows.Where(r => r.PriorObservedAt > windowStartNaive).Select(r => r.Info).ToList();
+SELECT DISTINCT ON (s.database_name, s.query_id, s.plan_id)
+    s.database_name,
+    s.query_id,
+    s.plan_id,
+    s.plan_forcing_type AS forcing_type,
+    s.last_force_failure_reason AS reason,
+    s.failure_delta,
+    s.force_failure_count AS total_failures,
+    s.collection_time AS observed_at
+FROM steps AS s
+WHERE s.failure_delta > 0
+AND   s.collection_time > $3
+AND   s.last_listed = s.newest_capture
+ORDER BY s.database_name, s.query_id, s.plan_id, s.collection_time DESC";
 
     /// <summary>The restart and memory dump rise the store holds (#8884): the shared <see cref="InstanceEvents.StateSql"/> over this server's
     /// <c>collector_state</c> rows, judged by the shared <see cref="InstanceEvents"/> functions. Lite's twin is
@@ -2494,49 +2455,17 @@ ORDER BY collection_time";
     {
         var serverId = ParseServerKey(serverKey);
 
-        /* One value, whole microseconds, for the probe, the SQL and the trim: Npgsql sends a timestamp at
-           microsecond precision, so the trim compares against exactly what the store compared against. */
-        var windowStart = FloorToMicrosecond(NaiveUtcNow() - ForcePlanFailureWindow);
-        var fence = _queryStoreWriteFence;
-        var before = fence?.Snapshot(serverId);
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
-
-        DateTime? newest;
-        using (var probe = new NpgsqlCommand(ForcePlanFailuresNewestCollectionSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds })
-        {
-            probe.Parameters.AddWithValue(serverId);
-            probe.Parameters.AddWithValue(windowStart);
-            var scalar = await probe.ExecuteScalarAsync(cancellationToken);
-            newest = scalar is DateTime stamp ? stamp : null;
-        }
-
-        if (newest is null)
-        {
-            _forcePlanFailuresMemo.TryRemove(serverId, out _);
-            return new List<ForcePlanFailureInfo>();
-        }
-
-        /* Reused only when no Query Store write was in flight when this pass began, the memo was read under the
-           same generation, and nothing began since. A live fan-out commits one database at a time under one
-           collection_time, so the newest collection alone cannot say a later database's rows are still to come. */
-        if (before is { Quiet: true } b
-            && _forcePlanFailuresMemo.TryGetValue(serverId, out var memo)
-            && memo.Generation == b.Generation
-            && memo.NewestCollection == newest.Value
-            && fence!.Snapshot(serverId) == (b.Generation, true))
-        {
-            return ReuseForWindow(memo.Rows, windowStart);
-        }
-
-        Interlocked.Increment(ref ForcePlanFailuresFullReads);
-        var rows = new List<(ForcePlanFailureInfo Info, DateTime PriorObservedAt)>();
+        var rows = new List<ForcePlanFailureInfo>();
         using var command = new NpgsqlCommand(ForcePlanFailuresSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds };
         command.Parameters.AddWithValue(serverId);
-        command.Parameters.AddWithValue(windowStart);
+        var now = NaiveUtcNow();
+        command.Parameters.AddWithValue(now - ForcePlanFailureReadBack);
+        command.Parameters.AddWithValue(now - ForcePlanFailureWindow);
         using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            var info = new ForcePlanFailureInfo
+            rows.Add(new ForcePlanFailureInfo
             {
                 DatabaseName = reader.IsDBNull(0) ? "" : reader.GetString(0),
                 QueryId = reader.IsDBNull(1) ? 0 : reader.GetInt64(1),
@@ -2550,28 +2479,10 @@ ORDER BY collection_time";
                    The engine only ever compares one plan's stamps with each other, so the Kind is honesty
                    rather than arithmetic. */
                 ObservedAtUtc = reader.IsDBNull(7) ? null : DateTime.SpecifyKind(reader.GetDateTime(7), DateTimeKind.Utc)
-            };
-            rows.Add((info, reader.GetDateTime(8)));
+            });
         }
 
-        if (BeforeMemoStoreForTests is { } beforeStore)
-        {
-            await beforeStore();
-        }
-
-        /* Saved only if the fence was quiet at both ends and did not move: a write that began, committed or
-           ended during the read may or may not be in what was read. */
-        var after = fence?.Snapshot(serverId);
-        if (before is { Quiet: true } b0 && after is { Quiet: true } a0 && a0.Generation == b0.Generation)
-        {
-            StoreMemo(serverId, new ForcePlanFailuresMemo(newest.Value, b0.Generation, rows));
-        }
-
-        /* Not quiet, or the generation moved: nothing is stored and nothing is removed. A memo that cannot be
-           reused is harmless, because reuse needs an equal generation and a quiet fence; removing here could evict
-           a newer valid memo a concurrent pass just stored. */
-
-        return rows.Select(r => r.Info).ToList();
+        return rows;
     }
 
     private int ResolveRunningJobsCadence(int serverId) =>

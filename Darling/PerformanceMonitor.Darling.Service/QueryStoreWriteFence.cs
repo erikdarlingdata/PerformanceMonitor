@@ -12,10 +12,10 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Tells readers that cache answers from <c>query_store_stats</c> that it changed for a server (#4659). Every batch
-/// write calls <see cref="BeginWrite"/> before its transaction and <see cref="EndWrite"/> in a <c>finally</c>
-/// (<see cref="DarlingCollectorRunner"/>'s COPY). A cached answer is trusted only with no write in flight, no poison
-/// and an unmoved generation. One writer per store is the product's invariant.
+/// Tells <see cref="QueryStoreBackfill"/>, which caches the database names it read from <c>query_store_stats</c>, which names
+/// were written for a server (#4659, #5518). Every batch write calls <see cref="BeginWrite"/> before its transaction and
+/// <see cref="EndWrite"/> in a <c>finally</c> (<see cref="DarlingCollectorRunner"/>'s COPY). A list is cached only when it was
+/// read with no write in flight and no poison. One writer per store is the product's invariant.
 /// <para>A write that throws may still commit, so it poisons the server. A success clears it only if it began with no
 /// write in flight, no failure ended during its span and nothing is in flight when it ends. This assumes a faulted
 /// commit does not appear minutes later, as does the candidate-list cache (#5518), which adds an age limit.</para>
@@ -23,7 +23,7 @@ namespace PerformanceMonitor.Darling.Service;
 public sealed class QueryStoreWriteFence
 {
     private readonly object _gate = new();
-    private readonly Dictionary<int, (long Generation, int InFlight, bool Poisoned, bool CleanSpan)> _state = new();
+    private readonly Dictionary<int, (int InFlight, bool Poisoned, bool CleanSpan)> _state = new();
 
     /* #5518: the database names each server's batches have named, with the sequence number of the latest one. A
        reader that caches a list of names (QueryStoreBackfill's per-tick candidate list) asks whether any name
@@ -35,7 +35,7 @@ public sealed class QueryStoreWriteFence
 
     /// <param name="serverId">The server the write targets.</param>
     /// <param name="databases">The database names the batch writes (#5518), recorded BEFORE the transaction opens,
-    /// like the generation, so a name is visible to a reader the moment its write is in flight, and a write that
+    /// so a name is visible to a reader the moment its write is in flight, and a write that
     /// then fails is recorded as well. Null or empty for a caller with no names to give.</param>
     public void BeginWrite(int serverId, IReadOnlyCollection<string>? databases = null)
     {
@@ -60,7 +60,7 @@ public sealed class QueryStoreWriteFence
 
             var s = _state.GetValueOrDefault(serverId);
             /* A write that starts with nothing in flight opens a fresh clean span; an overlapping one inherits it. */
-            _state[serverId] = (s.Generation + 1, s.InFlight + 1, s.Poisoned, s.InFlight == 0 || s.CleanSpan);
+            _state[serverId] = (s.InFlight + 1, s.Poisoned, s.InFlight == 0 || s.CleanSpan);
         }
     }
 
@@ -74,12 +74,12 @@ public sealed class QueryStoreWriteFence
             var inFlight = Math.Max(0, s.InFlight - 1);
             if (!succeeded)
             {
-                _state[serverId] = (s.Generation + 1, inFlight, true, false);
+                _state[serverId] = (inFlight, true, false);
             }
             else
             {
                 var clears = inFlight == 0 && s.CleanSpan;
-                _state[serverId] = (s.Generation + 1, inFlight, clears ? false : s.Poisoned, s.CleanSpan);
+                _state[serverId] = (inFlight, clears ? false : s.Poisoned, s.CleanSpan);
             }
         }
     }
@@ -127,16 +127,6 @@ public sealed class QueryStoreWriteFence
             }
 
             return false;
-        }
-    }
-
-    /// <summary>The server's generation, and whether no write is in flight and none ended ambiguously.</summary>
-    public (long Generation, bool Quiet) Snapshot(int serverId)
-    {
-        lock (_gate)
-        {
-            var s = _state.GetValueOrDefault(serverId);
-            return (s.Generation, s.InFlight == 0 && !s.Poisoned);
         }
     }
 }

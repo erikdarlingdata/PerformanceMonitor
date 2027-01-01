@@ -1069,6 +1069,7 @@ public partial class RemoteCollectorService
                 "dag_link_db_states" => await CollectDagLinkDatabaseStatesAsync(server, cancellationToken),
                 "plan_correction" => await CollectPlanCorrectionAsync(server, cancellationToken),
                 "pvs_stats" => await CollectPvsStatsAsync(server, cancellationToken),
+                "query_store_forced_plans" => await CollectQueryStoreForcedPlansAsync(server, cancellationToken),
                 _ => throw new ArgumentException($"Unknown collector: {collectorName}")
             };
 

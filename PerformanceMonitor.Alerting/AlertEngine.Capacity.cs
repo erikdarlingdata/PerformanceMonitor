@@ -1310,8 +1310,7 @@ public sealed partial class AlertEngine
     ///
     /// <para>The rise gate fires once per <see cref="DatabaseFileGrowthInfo.ObservedAtUtc"/> per (server, database,
     /// file), whatever the cooldown (#3636), because collection is hourly and this check runs far more often. A file
-    /// breaching the level gate re-fires on the cooldown, as does a row without a stamp. See
-    /// <c>CheckForcePlanFailuresAsync</c> (#3579).</para>
+    /// breaching the level gate re-fires on the cooldown, as does a row without a stamp.</para>
     /// </summary>
     private async Task CheckFileGrowthAsync(
         string key, string serverName, int? serverId, string fingerprintServer, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)

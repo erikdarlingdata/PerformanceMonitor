@@ -25,8 +25,8 @@ namespace Darling.Tests;
 /// real reader constant that actually references the index's LEADING key column — so an index added here
 /// without a reader that could use it fails the build, the same discipline the #4247 measurement pass applied
 /// retroactively to the five that got dropped for having none. This checks the access PATH (a real reader
-/// touches the column that makes the index selective), not the full column set — a covering index's INCLUDE
-/// list is pinned against its own read elsewhere (e.g. <see cref="ForcePlanFailuresAccessPathTests"/>).
+/// touches the column that makes the index selective), not the full column set — not a covering index's
+/// INCLUDE list.
 /// </summary>
 public sealed class TuningIndexReaderPairingTests
 {
@@ -39,7 +39,6 @@ public sealed class TuningIndexReaderPairingTests
         {
             ["idx_query_stats_server_hash_time"] = ("server_id", DarlingStoredPlanReader.QueryStatsPlanXmlByHashSql),
             ["idx_query_store_stats_server_db_query_plan_time"] = ("server_id", DarlingStoredPlanReader.QueryStorePlanCandidatesSql),
-            ["idx_query_store_stats_server_time_forcing"] = ("server_id", DarlingAlertReadAdapter.ForcePlanFailuresSql),
             [PgTableTuning.LegacyRowIndexName] = ("server_id", QueryStoreIntervalWide.HasLegacyRowSql),
             [PgTableTuning.QueryStatsServerRestartRowIndexName] = ("server_id", DailySummarySql.RangeSqlPlainStore),
             [PgTableTuning.ProcedureStatsServerRestartRowIndexName] = ("server_id", ViewerDataService.BuildRankedWinnersSql("collect.procedure_stats_io_hourly")),
