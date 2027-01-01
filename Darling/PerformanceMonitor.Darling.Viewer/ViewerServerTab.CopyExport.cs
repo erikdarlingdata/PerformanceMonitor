@@ -63,7 +63,7 @@ public partial class ViewerServerTab
                     enrichedPlanXml = await _dataService.GetQueryStatsPlanXmlAsync(_server.ServerId, stats.DatabaseName, stats.QueryHash);
                     break;
                 case ViewerQueryStoreRow qs:
-                    enrichedPlanXml = await _dataService.GetQueryStorePlanTextAsync(_server.ServerId, qs.DatabaseName, qs.QueryId, qs.PlanId);
+                    enrichedPlanXml = await _dataService.GetQueryStorePlanTextAsync(_server.ServerId, qs.DatabaseName, qs.QueryId, qs.PlanId, qs.QueryPlanHash);
                     break;
                 case ViewerQuerySnapshotRow snapshot when snapshot.HasQueryPlan:
                     enrichedPlanXml = !string.IsNullOrEmpty(snapshot.QueryPlan)

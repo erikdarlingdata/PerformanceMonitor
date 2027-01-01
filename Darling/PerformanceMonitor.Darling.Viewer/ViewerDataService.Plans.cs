@@ -153,10 +153,11 @@ public sealed partial class ViewerDataService
     /// The stored Query Store plan for a grid row, or null when none was captured. Read through
     /// <see cref="QueryStorePlanViaMapSql"/> (#2210). The inline column (<see cref="QueryStorePlanTextSql"/>) is read ONLY when the map
     /// has no row for the plan_id: a map row without content is absent, with no second look, and so is a map row that holds another
-    /// plan under a reused plan_id (#14494).
+    /// plan under a reused plan_id (#14494). <paramref name="planHash"/> is the row's own plan hash, which decides that. Null or empty
+    /// means the newest collected one.
     /// </summary>
     public async Task<string?> GetQueryStorePlanTextAsync(
-        int serverId, string databaseName, long queryId, long planId, CancellationToken cancellationToken = default)
+        int serverId, string databaseName, long queryId, long planId, string? planHash = null, CancellationToken cancellationToken = default)
     {
         string? mapped = null;
         string? mapHash = null;
@@ -180,11 +181,17 @@ public sealed partial class ViewerDataService
 
         if (inMap)
         {
-            return mapped is not null && await QueryStorePlanMap.HoldsPlanOfAsync(
-                _dataSource, mapHash, serverId, databaseName, queryId, planId, DateTime.UtcNow,
-                ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken))
-                ? mapped
-                : null;
+            if (mapped is null)
+            {
+                return null;
+            }
+
+            var holdsPlan = string.IsNullOrEmpty(planHash)
+                ? await QueryStorePlanMap.HoldsPlanOfAsync(
+                    _dataSource, mapHash, serverId, databaseName, queryId, planId, DateTime.UtcNow,
+                    ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken))
+                : QueryStorePlanMap.IsPlanOf(mapHash, planHash);
+            return holdsPlan ? mapped : null;
         }
 
         await using var command = _dataSource.CreateCommand(QueryStorePlanTextSql);

@@ -57,7 +57,9 @@ public sealed class QueryStoreReusedPlanIdLiveTests
                 AssertUnavailable(await DarlingMcpPlanTools.GetQueryStorePlanXml(postgres, Db, query, ServerName, plan, ct), plan);
                 Assert.Null(await DarlingStoredPlanReader.ReadQueryStorePlanByIdAsync(postgres, ServerId, Db, query, plan, cancellationToken: ct));
                 await using var viewer = new ViewerDataService(connectionString);
-                Assert.Null(await viewer.GetQueryStorePlanTextAsync(ServerId, Db, query, plan, ct));
+                Assert.Null(await viewer.GetQueryStorePlanTextAsync(ServerId, Db, query, plan, cancellationToken: ct));
+                /* The plan is opened for a row that ran it, whatever was collected last. */
+                Assert.Equal(Plan($"other-{plan}"), await viewer.GetQueryStorePlanTextAsync(ServerId, Db, query, plan, Other, ct));
             }
         });
 
@@ -96,10 +98,12 @@ public sealed class QueryStoreReusedPlanIdLiveTests
             await MapAsync(connection, 34, "plan-34", Other, end, ct);
 
             await using var viewer = new ViewerDataService(connectionString);
+            /* Both ids went to another statement: the newest collected hash is the map's, the older row's is not. */
+            Assert.Null(await viewer.GetQueryStorePlanTextAsync(ServerId, Db, 3, 31, Other, ct));
             foreach (var plan in new long[] { 31, 32, 33, 34 })
             {
                 Assert.Contains($"plan-{plan}", await DarlingMcpPlanTools.GetQueryStorePlanXml(postgres, Db, 3, ServerName, plan, ct), StringComparison.Ordinal);
-                Assert.Equal(Plan($"plan-{plan}"), await viewer.GetQueryStorePlanTextAsync(ServerId, Db, 3, plan, ct));
+                Assert.Equal(Plan($"plan-{plan}"), await viewer.GetQueryStorePlanTextAsync(ServerId, Db, 3, plan, cancellationToken: ct));
             }
         });
 
