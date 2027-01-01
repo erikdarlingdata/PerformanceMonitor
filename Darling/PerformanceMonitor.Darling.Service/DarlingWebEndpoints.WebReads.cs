@@ -360,7 +360,7 @@ public static partial class DarlingWebEndpoints
                 : UnparseableParam("bucket_minutes"),
             ["get_pg_standby_stats"] = (c, pg, an) => DarlingMcpPgStandbyStatsTools.GetPgStandbyStats(pg, Server(c), Hours(c, 24), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_replication_stats"] = (c, pg, an) => DarlingMcpPgReplicationStatsTools.GetPgReplicationStats(pg, Server(c), Hours(c, 24), Rows(c, "limit", 25), as_of: AsOf(c), cancellationToken: c.RequestAborted),
-            ["get_pg_blocking"] = (c, pg, an) => DarlingMcpPgBlockingTools.GetPgBlocking(pg, Server(c), Hours(c, 24), Rows(c, "limit", 50), QueryBool(c, "one_per_root", false), as_of: AsOf(c), cancellationToken: c.RequestAborted),
+            ["get_pg_blocking"] = (c, pg, an) => DarlingMcpPgBlockingTools.GetPgBlocking(pg, Server(c), Hours(c, 24), Rows(c, "limit", 50), QueryBool(c, "one_per_root", false), AsOf(c), full_text: true, responseByteBudget: null, logger: null, cancellationToken: c.RequestAborted),
             /* #12276: the web-only PostgreSQL blocking tree of one capture. A captured_at that is missing or unreadable is refused, never defaulted. */
             ["get_pg_blocking_tree"] = (c, pg, an) => !RequireText(c, "captured_at", out var pgTreeCapturedAt)
                 ? MissingParam("captured_at")
@@ -600,9 +600,9 @@ public static partial class DarlingWebEndpoints
             ["get_health_parser_memory_node_oom"] = (c, pg, an) => DarlingMcpHealthParserTools.GetMemoryNodeOOM(pg, Server(c), Hours(c, 24), Rows(c, "limit", 50), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_health_parser_scheduler_issues"] = (c, pg, an) => DarlingMcpHealthParserTools.GetSchedulerIssues(pg, Server(c), Hours(c, 24), Rows(c, "limit", 50), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_health_parser_severe_errors"] = (c, pg, an) => DatabaseNames(c) is { } databases
-                ? DarlingMcpHealthParserTools.GetSevereErrors(pg, Server(c), Hours(c, 24), Rows(c, "limit", 50), databases, AsOf(c), null, c.RequestAborted)
+                ? DarlingMcpHealthParserTools.GetSevereErrors(pg, Server(c), Hours(c, 24), Rows(c, "limit", 50), databases, AsOf(c), full_text: true, responseByteBudget: null, cancellationToken: c.RequestAborted)
                 : DatabaseNamesRefusal(c),
-            ["get_health_parser_significant_waits"] = (c, pg, an) => DarlingMcpHealthParserTools.GetSignificantWaits(pg, Server(c), Hours(c, 24), Rows(c, "limit", 50), as_of: AsOf(c), cancellationToken: c.RequestAborted),
+            ["get_health_parser_significant_waits"] = (c, pg, an) => DarlingMcpHealthParserTools.GetSignificantWaits(pg, Server(c), Hours(c, 24), Rows(c, "limit", 50), AsOf(c), full_text: true, responseByteBudget: null, logger: null, cancellationToken: c.RequestAborted),
             ["get_health_parser_system_health"] = (c, pg, an) => !QueryBool(c, "chart", false)
                 ? DarlingMcpHealthParserTools.GetSystemHealth(pg, Server(c), Hours(c, 24), Rows(c, "limit", 50), as_of: AsOf(c), cancellationToken: c.RequestAborted)
                 : OptionalInt(c, "bucket_minutes", out var bucketMinutes)
