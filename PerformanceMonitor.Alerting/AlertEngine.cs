@@ -206,7 +206,8 @@ public sealed partial class AlertEngine
 
     private readonly ConcurrentDictionary<string, DateTime> _lastWaitPileupEvaluation = new();
 
-    /* The first check of this process for an alert the history shows open from before it, until a reading judges it. */
+    /* The first check of this process for an alert the history shows open from before it, until one reading covers every database or the
+       stale limit passes. */
     private readonly ConcurrentDictionary<string, DateTime> _waitPileupFromBefore = new();
 
     /* #5715: the same Warning-to-Critical escalation for the four older two-tier alerts, one instance each, keyed like the

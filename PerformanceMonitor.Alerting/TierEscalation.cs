@@ -11,7 +11,7 @@ namespace PerformanceMonitor.Alerting;
 
 /// <summary>
 /// The Warning-to-Critical escalation for a two-level alert (#5641), which a fire site opts into.
-/// <para>While an incident is open with Warning the highest delivered tier, the first Critical is an escalation: the fire site
+/// <para>While an incident is open with Warning the highest recorded tier (delivered, or held at a site that records a held one), the first Critical is an escalation: the fire site
 /// lets it past its own cooldown and sets <see cref="AlertContext.EscalationBypassesCooldown"/> so the email and webhook
 /// cooldowns and the repeat ceiling pass it too. Delivery records Critical and restarts the clock, and falling back to Warning
 /// delivers nothing. <see cref="Close"/> ends the incident. If every channel failed, the site calls <see cref="Restore"/> so the
