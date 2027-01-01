@@ -249,9 +249,9 @@ SELECT
     AVG(wait_time_ms) AS avg_wait_time_ms,
     MAX(wait_time_ms) AS max_wait_time_ms,
     /* A wait keeps one row and may have several blockers, so these two read every row: each blocker, and each wait
-       with a sleeping blocker. */
+       with a sleeping blocker in its longest sample. */
     (SELECT COUNT(DISTINCT (session_scope, blocking_spid)) FROM waits_marked WHERE blocking_spid IS NOT NULL) AS distinct_head_blockers,
-    (SELECT COUNT(DISTINCT (session_scope, blocked_spid, wait_blocker, wait_no)) FROM waits_ranked WHERE blocking_status = 'sleeping') AS sleeping_blocker_count,
+    " + BlockingWaits.SleepingBlockerWaitsSql("waits") + @" AS sleeping_blocker_count,
     (SELECT COALESCE(MAX(bucket_event_count), 0) FROM buckets) AS peak_4h_event_count,
     /* #5644: the report rows before they collapse to waits, the unit the health band's per-hour count tiers were
        measured in. Appended last so every ordinal above is where it was; the fleet tile and the viewer band read it. */

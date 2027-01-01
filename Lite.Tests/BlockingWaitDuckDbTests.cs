@@ -226,19 +226,22 @@ public class BlockingWaitDuckDbTests : IClassFixture<SharedDuckDbFixture>, IDisp
     }
 
     /// <summary>One session waits for three blockers in two samples, and only the lowest spid sleeps, which is not the
-    /// row the wait keeps: one event of two reports with its longest time, three head blockers, one sleeping.</summary>
+    /// row the wait keeps: one event of two reports with its longest time, three head blockers, one sleeping. The blocker of
+    /// session 53 sleeps in the first sample and runs in the last, so it is no sleeping blocker.</summary>
     [Fact]
     public async Task OneWaitWithThreeBlockers_IsOneEvent_WithEveryHeadBlocker_AndTheSleepingOneFound()
     {
         await SeedWaitAsync(52, 60, Ago(30), reports: 2, blockingStatus: "sleeping");
         await SeedWaitAsync(52, 61, Ago(30), reports: 2, blockingStatus: "running");
         await SeedWaitAsync(52, 62, Ago(30), reports: 2, blockingStatus: "running");
+        await SeedWaitAsync(53, 63, Ago(20), reports: 1, blockingStatus: "sleeping");
+        await SeedWaitAsync(53, 63, Ago(20), reports: 2, blockingStatus: "running");
 
-        await AssertAllThreeAgreeAsync(1);
+        await AssertAllThreeAgreeAsync(2);
 
         var metadata = (await BlockingFactAsync()).Metadata;
         Assert.Equal(10_000.0, metadata["max_wait_time_ms"]);
-        Assert.Equal(3.0, metadata["distinct_head_blockers"]);
+        Assert.Equal(4.0, metadata["distinct_head_blockers"]);
         Assert.Equal(1.0, metadata["sleeping_blocker_count"]);
 
         using var readLock = _duckDb.AcquireReadLock();
