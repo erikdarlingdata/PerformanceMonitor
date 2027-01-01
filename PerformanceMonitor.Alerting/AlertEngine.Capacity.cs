@@ -108,9 +108,38 @@ public sealed partial class AlertEngine
             var lrqOccurrences = await ObserveOccurrencesAsync(
                 key, LongRunningQueryWatermarkMetric, AlertContextBuilders.LongRunningQueryIncidents(fingerprintServer, longRunning), now);
             readClock.Restart();
+            /* The first check of this process: an open fire row in the history is an alert from before the restart. */
+            var historyRead = true;
+            if (!_openLongRunningQueryAlert.TryGetValue(key, out var openedAt))
+            {
+                AlertHistoryFire? standingFire = null;
+                if (!EndedBeforeThisSweep(key, "Long-Running Query"))
+                {
+                    (historyRead, standingFire) = await ReadStandingFireAsync(key, "Long-Running Query", EscalationSeed.LongRunningQueriesClearedTitle, ct);
+                    readClock.Restart();
+                }
+
+                if (standingFire is not null)
+                {
+                    openedAt = standingFire.FireAtUtc;
+                    _lastLongRunningQueryAlert[key] = standingFire.FireAtUtc;
+                }
+
+                /* After a failed read the alert can still be open: the next check reads again. */
+                if (historyRead)
+                {
+                    _openLongRunningQueryAlert[key] = openedAt;
+                }
+            }
+
             if (longRunning.Count > 0)
             {
-                _openLongRunningQueryAlert.TryAdd(key, now);                        /* :350 */
+                /* A silenced server sends nothing, so after a failed history read the next check still has to read what was sent. */
+                if (historyRead || !suppressed)
+                {
+                    _openLongRunningQueryAlert[key] = openedAt ?? now;              /* :350 */
+                }
+
                 if (!suppressed && CooldownElapsed(_lastLongRunningQueryAlert, key, now, alertCooldown)) /* :351 */
                 {
                     var worst = longRunning[0];                                     /* :353 */
@@ -244,12 +273,12 @@ public sealed partial class AlertEngine
                     readClock.Restart();
                 }
             }
-            else if (_openLongRunningQueryAlert.TryGetValue(key, out var openedAt)) /* :395 */
+            else if (openedAt is { } openSince)                                     /* :395 */
             {
                 /* #13779: no row can also mean that nothing read the query's database. The capture that opened the alert can be older than the alert. */
                 var last = await _readAdapter.GetLongRunningQueryLastCapturesAsync(
                     key,
-                    openedAt.AddMinutes(-SnapshotPassReach.LastCaptureMinutes),
+                    openSince.AddMinutes(-SnapshotPassReach.LastCaptureMinutes),
                     now,
                     lrqThresholdMinutes,
                     _settings.LongRunningQueryExcludeSpServerDiagnostics,
@@ -268,12 +297,12 @@ public sealed partial class AlertEngine
                     return;
                 }
 
-                _openLongRunningQueryAlert.TryRemove(key, out _);
+                _openLongRunningQueryAlert[key] = null;
                 await ClearOccurrencesAsync(key, LongRunningQueryWatermarkMetric);                          /* :397 */
                 readClock.Restart();
                 await ClearAsync(new AlertResolution(
                     key, serverName, "Long-Running Query",
-                    "Long-Running Queries Cleared",                             /* :401 */
+                    EscalationSeed.LongRunningQueriesClearedTitle,              /* :401 */
                     standing.Reason is null
                         ? $"{serverName}: No queries over threshold"            /* :402 */
                         : $"{serverName}: Long-Running Query alert resolved - {standing.Reason}",

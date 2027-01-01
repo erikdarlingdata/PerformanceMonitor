@@ -57,6 +57,9 @@ public static class EscalationSeed
     public const string VolumeFreeSpaceResolvedTitle = "Volume Free Space Resolved";
     public const string PvsResolvedTitle = "Version Store (PVS) Resolved";
 
+    /// <summary>The clear of an alert with no tiers: only the read of an alert from before the restart needs it.</summary>
+    public const string LongRunningQueriesClearedTitle = "Long-Running Queries Cleared";
+
     /// <summary>
     /// #7068: answers an <see cref="OpenFireQuery"/> from <paramref name="store"/>, the standing-incident seed's reader for
     /// Lite and Darling alike. A failed read throws and the engine logs and counts it.
