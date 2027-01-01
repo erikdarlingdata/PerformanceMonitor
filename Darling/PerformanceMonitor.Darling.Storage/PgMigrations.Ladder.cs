@@ -1471,5 +1471,7 @@ END $$;";
         new Migration(AgentAlertFiredSwitch.Version, "agent-alert-fired-switch", AgentAlertFiredSwitch.MigrationSql),
         /* V423 (#14177): collect.query_store_text.first_compiled, a nullable column with no default, a catalog change only. An older build never names the column, so a rollback reads nothing differently. */
         new Migration(QueryStoreTextStore.FirstCompiledVersion, "query-store-text-first-compiled", QueryStoreTextStore.AddFirstCompiledSql),
+        /* V424 (#14506): collect.pg_database_stats.postmaster_start_time, a nullable column with no default, a catalog change only. An older build never names the column, so a rollback reads nothing differently. */
+        new Migration(PgDatabaseStatsStartTime.Version, "pg-database-stats-start-time", PgDatabaseStatsStartTime.MigrationSql),
     };
 }

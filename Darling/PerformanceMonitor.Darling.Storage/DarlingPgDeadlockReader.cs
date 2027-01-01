@@ -96,7 +96,7 @@ public static class DarlingPgDeadlockReader
     /// <summary>
     /// The rises of <c>pg_stat_database.deadlocks</c> in the window, by database: $1 server_id, $2 start, $3 end. Both samples of a
     /// rise are in the window, so its deadlocks are too. A falling counter is a reset and counts nothing.
-    /// So does a step to another node, where the nodes have different <c>stats_reset</c> times.
+    /// So does a step to another node, where the nodes have different start or <c>stats_reset</c> times.
     /// </summary>
     public const string CounterRisesSql = """
         WITH steps AS (
@@ -104,7 +104,7 @@ public static class DarlingPgDeadlockReader
                 s.database_name,
                 s.collection_time,
                 CASE WHEN NOT 
-        """ + PostmasterRestart.OtherNodeByStatsResetSql + """
+        """ + PostmasterRestart.OtherNodeDatabaseSql + """
          THEN s.deadlocks - LAG(s.deadlocks) OVER series END AS rise
             FROM pg_database_stats AS s
             WHERE s.server_id = $1
@@ -193,7 +193,7 @@ public static class DarlingPgDeadlockReader
     /// <c>stats_reset</c> than the sample before or a step to another node breaks it. So does a database whose samples end before the
     /// newest one, or start later than the first with a count above 0: its deadlocks can be lost.
     /// </summary>
-    public const string CounterCoverageSql = "WITH " + PostmasterRestart.NodeChangesCte + """
+    public const string CounterCoverageSql = "WITH " + PostmasterRestart.NodeChangesCte + $"""
         , steps AS (
             SELECT
                 s.database_name,
@@ -202,7 +202,8 @@ public static class DarlingPgDeadlockReader
                 s.deadlocks IS NULL
                 OR (LAG(s.collection_time) OVER series IS NOT NULL
                     AND (coalesce(s.deadlocks < LAG(s.deadlocks) OVER series, false)
-                         OR s.stats_reset IS DISTINCT FROM LAG(s.stats_reset) OVER series)) AS broken
+                         OR s.stats_reset IS DISTINCT FROM LAG(s.stats_reset) OVER series
+                         OR {PostmasterRestart.OtherNodeDatabaseSql})) AS broken
             FROM pg_database_stats AS s
             WHERE s.server_id = $1
             AND   s.collection_time >= $2
