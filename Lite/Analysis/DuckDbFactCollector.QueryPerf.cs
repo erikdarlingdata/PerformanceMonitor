@@ -803,8 +803,6 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             var worstLatestCpu = 0.0;
             var worstBestCpu = 0.0;
             var worstDimension = 1;
-            var worstLatestForced = 0;
-            var worstForceFailures = 0L;
             DateTime? worstBestLastExec = null;
 
             for (var i = 0; i < kept.Count; i++)
@@ -815,8 +813,6 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
                 if (i == 0)
                 {
                     worstQueryId = row.QueryId;
-                    worstLatestForced = row.LatestIsForced;
-                    worstForceFailures = row.ForceFailureCount;
                     worstFactor = row.RegressionFactor;
                     worstLatestCpu = row.LatestCpu;
                     worstBestCpu = row.BestCpu;
@@ -852,8 +848,6 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
                 Metadata = new Dictionary<string, double>
                 {
                     ["offender_count"] = offenderCount,
-                    ["latest_is_forced"] = worstLatestForced,
-                    ["force_failure_count"] = worstForceFailures,
                     /* #3953 parity: Lite reads its raw slice (0); Darling's 1 is the interval table. */
                     ["plan_regression_source"] = 0,
                     /* #5630, the names Darling's fact carries: candidates dropped for any of the three reasons (the
@@ -885,6 +879,14 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
                 fact.Metadata["best_cpu_per_exec_us"] = worstBestCpu;
                 fact.Metadata["regressed_dimension"] = worstDimension;
                 PlanRegressionRanking.AddLargestOtherFactor(fact, kept.Select(k => (k.DatabaseName, k.QueryId, k.RegressionFactor)));
+
+                /* #14460: both keys are absent when the read failed, so the fact claims nothing about the force. */
+                if (await ReadPlanRegressionForceAsync(context, kept[0]) is { } force)
+                {
+                    fact.Metadata["lead_force_failing"] = force.Failures > 0 ? 1 : 0;
+                    fact.Metadata["force_failure_count"] = force.Failures;
+                    fact.ForceFailureReason = force.Reason;
+                }
             }
 
             /* #6267: the failure figures, and the larger of the two values. */

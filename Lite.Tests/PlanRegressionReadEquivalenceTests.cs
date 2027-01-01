@@ -242,7 +242,6 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
         Assert.Equal("SELECT 'other database' FROM dbo.archiveonly", byKey[("Db2", 8)].QueryText);
         Assert.Null(byKey[("Db1", 10)].QueryText);
         Assert.Null(byKey[("Db1", 6)].QueryText);
-        Assert.Equal(1, byKey[("Db1", 4)].LatestIsForced);
 
         /* Ordered by key: two queries whose lost CPU and factor tie are in either order. */
         Assert.Equal(reference.OrderBy(c => c.DatabaseName).ThenBy(c => c.QueryId), shipped.OrderBy(c => c.DatabaseName).ThenBy(c => c.QueryId));
