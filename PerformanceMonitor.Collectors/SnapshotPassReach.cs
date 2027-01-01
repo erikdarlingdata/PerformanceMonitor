@@ -31,6 +31,7 @@ public sealed class SnapshotPassReach
         ["attention"] = new(TimeSpan.FromDays(2)),
         ["dmv_blocking_snapshot"] = new(TimeSpan.FromDays(2)),
         ["query_store"] = new(TimeSpan.FromDays(2)), /* #13785 */
+        ["query_store_forced_plans"] = new(TimeSpan.FromDays(2)),
         ["pvs_stats"] = new(TimeSpan.FromDays(2)),
     };
 

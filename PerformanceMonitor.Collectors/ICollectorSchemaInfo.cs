@@ -147,7 +147,7 @@ public interface ICollectorSchemaInfo
 
     /// <summary>
     /// True when only Darling stores and schedules this collector: Lite creates no table, lists no schedule row and never
-    /// dispatches it (#5632). The holder is <c>query_store_forced_plans</c>, whose reader is a Darling MCP read.
+    /// dispatches it (#5632).
     /// </summary>
     bool IsDarlingOnly => false;
 

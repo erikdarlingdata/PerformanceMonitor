@@ -84,14 +84,14 @@ public sealed class QueryStoreForcedPlansCollectorTests
     }
 
     [Fact]
-    public void TheCollector_IsRegistered_EveryFiveMinutes_ThirtyDays_AsAPlainDarlingOnlyTable()
+    public void TheCollector_IsRegistered_EveryFiveMinutes_ThirtyDays_AsAPlainTableOfBothApps()
     {
         var instance = QueryStoreForcedPlansCollector.Instance;
         Assert.Contains(instance, CollectorCatalog.All);
         Assert.Equal(5, CollectorScheduleDefaults.All["query_store_forced_plans"].FrequencyMinutes);
         Assert.Equal(30, CollectorScheduleDefaults.All["query_store_forced_plans"].RetentionDays);
         Assert.True(instance.StaysPlainTable);
-        Assert.True(instance.IsDarlingOnly);
+        Assert.False(instance.IsDarlingOnly);
         Assert.DoesNotContain(TimescaleSupport.HypertableTables, t => t.TargetTable == "query_store_forced_plans");
     }
 

@@ -85,6 +85,7 @@ public class DuckDbSchemaTests : IDisposable
             "ag_database_replica_states",
             "pvs_stats",
             "query_store_health",
+            "query_store_forced_plans",
             "notification_routes",
             "notification_route_key_leftovers",
             "investigation_requests",

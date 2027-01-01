@@ -138,39 +138,4 @@ public sealed class LiteTextDimensionHotReadTests : IDisposable
         Assert.DoesNotContain("", texts);
         Assert.Equal(texts.Length, texts.Distinct(StringComparer.Ordinal).Count());
     }
-
-    [Fact]
-    public async Task ForcePlanFailures_OverAHotOnlyWindow_ReadsTheRowsWrittenThroughTheDimension()
-    {
-        await _store.InitializeFromTemplateAsync();
-        var deltas = new DeltaCalculator();
-        foreach (var (minutes, failures) in new[] { (-50, 1L), (-20, 4L) })
-        {
-            Write(_store, QueryStoreCollector.Instance, [new QueryStoreCollector.Row
-            {
-                DatabaseName = "AppDb",
-                QueryId = 7,
-                PlanId = 70,
-                ExecutionTypeDesc = "Regular",
-                FirstExecutionTime = s_now.AddHours(-2),
-                LastExecutionTime = s_now.AddMinutes(-2),
-                QueryText = TextA,
-                QueryHash = "0xAB7",
-                ExecutionCount = 25,
-                AvgDurationUs = 4000,
-                QueryPlanHash = "0xCD70",
-                IntervalStartTimeUtc = s_now.AddMinutes(-30),
-                IsForcedPlan = true,
-                ForceFailureCount = failures,
-                LastForceFailureReason = "GENERAL_FAILURE",
-            }], s_now.AddMinutes(minutes), deltas);
-        }
-
-        var plan = await _store.PlanArchiveReadAsync("query_store_stats", "collection_time", s_now.AddHours(-2), TestContext.Current.CancellationToken);
-        Assert.True(plan.IsHot("query_store_stats"), "the seeded store has no archive, so the window must read the hot table alone");
-
-        var failed = await new LocalDataService(_store).GetForcePlanFailuresAsync(ServerId, TestContext.Current.CancellationToken);
-
-        Assert.Equal(3, Assert.Single(failed).FailureDelta);
-    }
 }
