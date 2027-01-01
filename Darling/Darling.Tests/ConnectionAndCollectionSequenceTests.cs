@@ -209,4 +209,59 @@ public sealed class ConnectionAndCollectionSequenceTests
     [InlineData("bad pass:31 purge bad")]
     public async Task CollectionStopped_IsSentOnce_AndClearsOnlyWhenCollectionRuns(string steps) =>
         Assert.Null(await RunAsync(AlertSequences.Parse(steps), collection: true, refireMinutes: 0, atStartup: false));
+
+    /// <summary>The server answers again after one restart, and collection is first judged after a second one.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AServerBackBetweenTwoRestarts_LeavesCollectionStoppedOpen_UntilCollectionRuns(bool collectionRuns)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var h = new Harness();
+        var rows = new List<(DateTime At, string Metric)>();
+        var started = h.Now;
+        /* As the store's read does: rows from before the start, closed only by the titles the evaluator asks for. */
+        h.History.StandingFor = (_, metric) =>
+        {
+            var titles = h.History.OpenFireQuestions[^1].Titles;
+            var earlier = rows.Where(r => r.At < started).Reverse().ToList();
+            return new AlertHistoryStanding(
+                earlier.Where(r => r.Metric == metric).Select(r => new AlertHistoryFire(r.At, 0, null)).ToList(),
+                earlier.Where(r => titles.Contains(r.Metric)).Select(r => new AlertHistoryClear(r.At, null, null)).ToList());
+        };
+
+        DarlingSelfAlertEvaluator Restart()
+        {
+            h.Now = h.Now.AddMinutes(1);
+            started = h.Now;
+            return h.Build();
+        }
+
+        async Task LookAsync(Task look)
+        {
+            await look;
+            rows.AddRange(h.Deliverer.Outcomes.Skip(rows.Count).Select(o => (h.Now, o.MetricName)).ToList());
+            h.Now = h.Now.AddMinutes(1);
+        }
+
+        Task Connection(DarlingSelfAlertEvaluator e, bool online) => e.ApplyConnectionOutcomeAsync(ServerId, "seq", online, "refused", ct);
+        Task Collection(DarlingSelfAlertEvaluator e, bool runs) => e.JudgeAndApplyCollectionStoppedAsync(
+            ServerId, "seq", runs ? h.Now : h.Now.AddHours(-3), recentRunCount: 10, recentSuccessCount: runs ? 1 : 0, ct);
+
+        var evaluator = h.Build();
+        await LookAsync(Connection(evaluator, online: true));
+        await LookAsync(Connection(evaluator, online: false));
+        await LookAsync(Collection(evaluator, runs: false));
+
+        evaluator = Restart();
+        await LookAsync(Connection(evaluator, online: true));
+        Assert.Equal(new[] { "Server Unreachable", "Collection Stopped", "Server Restored" }, rows.Select(r => r.Metric));
+
+        evaluator = Restart();
+        await LookAsync(Connection(evaluator, online: true));
+        await LookAsync(Collection(evaluator, collectionRuns));
+        await LookAsync(Collection(evaluator, collectionRuns));
+        Assert.Equal(new[] { "Server Unreachable", "Collection Stopped", "Server Restored" }, rows.Select(r => r.Metric));
+        Assert.Equal(collectionRuns ? new[] { "Collection Resumed" } : [], h.History.Records.Select(r => r.MetricName));
+    }
 }
