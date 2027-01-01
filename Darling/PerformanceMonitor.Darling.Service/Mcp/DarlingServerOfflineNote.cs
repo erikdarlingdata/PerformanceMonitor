@@ -58,21 +58,21 @@ internal static class DarlingServerOfflineNote
         DateTime? windowEndUtc = null) =>
         (await LeadWithNewestAsync(postgres, serverId, displayName, nowUtc, windowEndUtc, cancellationToken)).Lead;
 
-    /// <summary><see cref="LeadAsync"/>, with the newest SUCCESS collection it judged by (#7724), so a caller can say what was collected.</summary>
-    private static async Task<(string? Lead, DateTime? Newest)> LeadWithNewestAsync(
+    /// <summary><see cref="LeadAsync"/>, with the newest SUCCESS collection it judged by (#7724), so a caller can say what was collected, and when the server was added.</summary>
+    private static async Task<(string? Lead, DateTime? Newest, DateTime? Added)> LeadWithNewestAsync(
         NpgsqlDataSource postgres, int serverId, string displayName, DateTime nowUtc, DateTime? windowEndUtc,
         CancellationToken cancellationToken)
     {
         if (await ReadFreshnessAsync(postgres, serverId, cancellationToken) is not var (registered, last, attempted))
         {
-            return (null, null);
+            return (null, null, null);
         }
 
         /* #6155: a window that ends at or before the newest collection lies inside collected history, so an empty read there is a true
            negative even though the server has gone quiet since. Only a window that reaches into the silence is missing data. */
         if (windowEndUtc is { } windowEnd && last is { } newest && windowEnd <= newest)
         {
-            return (null, last);
+            return (null, last, registered);
         }
 
         /* #7590: a failed connect stored by the window's end is Offline whatever the collection age, and the note says so instead of the age. */
@@ -83,7 +83,7 @@ internal static class DarlingServerOfflineNote
             (connectDownSince, lastConnectError) = (null, null);
         }
 
-        return (LeadFor(displayName, last, registered, nowUtc, connectDownSince, lastConnectError, attempted), last);
+        return (LeadFor(displayName, last, registered, nowUtc, connectDownSince, lastConnectError, attempted), last, registered);
     }
 
     /// <summary>The registry's failed-connect state for one server (#7590): since when and the last error, or nulls while the last connect succeeded,
@@ -321,7 +321,7 @@ internal static class DarlingServerOfflineNote
 
         /* The caller's window end is the read's anchor (as_of, or now for a live read), so offline is judged as of it, not as of the
            clock: an as_of read of a past window must not answer as the server is today. */
-        var (lead, newest) = await LeadWithNewestAsync(postgres, serverId, displayName, windowEndUtc, windowEndUtc, cancellationToken);
+        var (lead, newest, _) = await LeadWithNewestAsync(postgres, serverId, displayName, windowEndUtc, windowEndUtc, cancellationToken);
         if (lead is null)
         {
             /* #9339: a server that is online now can still have skipped or failed collection inside the window (a THREADPOOL episode
@@ -361,7 +361,7 @@ internal static class DarlingServerOfflineNote
     internal static async Task<(string? Sentence, DateTime? Newest)> NothingAfterAsync(
         NpgsqlDataSource postgres, int serverId, string displayName, DateTime windowEndUtc, CancellationToken cancellationToken)
     {
-        var (lead, newest) = await LeadWithNewestAsync(postgres, serverId, displayName, windowEndUtc, windowEndUtc, cancellationToken);
+        var (lead, newest, _) = await LeadWithNewestAsync(postgres, serverId, displayName, windowEndUtc, windowEndUtc, cancellationToken);
         return lead is null || newest is not { } at
             ? (lead, null)
             : ($"The server is offline, and nothing after its last collection at {at.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)} UTC is known.", newest);
@@ -398,8 +398,8 @@ internal static class DarlingServerOfflineNote
             return WordOf(answer, "status") == "unavailable" ? McpHelpers.WithServerOfflineHint(answer) : null;
         }
 
-        var (lead, newest) = await LeadWithNewestAsync(postgres, serverId, displayName, windowEndUtc, windowEndUtc, cancellationToken);
-        return lead is null ? null : McpHelpers.OfflineReadAnswer(lead, newest, windowEndUtc, windowStartUtc, answer);
+        var (lead, newest, added) = await LeadWithNewestAsync(postgres, serverId, displayName, windowEndUtc, windowEndUtc, cancellationToken);
+        return lead is null ? null : McpHelpers.OfflineReadAnswer(lead, newest, added, windowEndUtc, windowStartUtc, answer);
     }
 
     /// <summary>True when <paramref name="answer"/> is a JSON object whose <c>status</c> is <c>empty</c>.</summary>

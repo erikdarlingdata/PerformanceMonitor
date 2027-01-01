@@ -249,8 +249,9 @@ FROM collect.servers CROSS JOIN generate_series(0, 1) AS n WHERE server_name = $
         foreach (var tool in new[] { "get_wait_stats", "get_memory_trend", "get_cpu_scheduler_pressure" })
         {
             var yesterday = await CallAsync(tool, server, ("hours_back", 4), ("as_of", McpEveryReadStore.AsOfText(now.AddDays(-1))));
-            Assert.StartsWith("This server was added on ", (string?)yesterday["message"], StringComparison.Ordinal);
-            Assert.DoesNotContain("offline", yesterday.ToJsonString(), StringComparison.Ordinal);
+            Assert.True((string?)yesterday["status"] == "unavailable" && !yesterday.ToJsonString().Contains("offline", StringComparison.Ordinal), $"{tool}: {yesterday.ToJsonString()}");
+            /* get_wait_stats has its own words for a range without data, so the time the server was added decides there. */
+            Assert.True(tool == "get_wait_stats" || WatchedRange.IsAddedAfterRange((string?)yesterday["message"]), $"{tool}: {yesterday.ToJsonString()}");
 
             var today = await CallAsync(tool, server, ("hours_back", 4));
             Assert.True(SaysOffline(today, server), $"{tool}: {today.ToJsonString()}");

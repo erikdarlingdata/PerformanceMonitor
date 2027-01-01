@@ -1302,15 +1302,16 @@ internal static class McpHelpers
     /// #14514: a read's <c>empty</c> or <c>unavailable</c> <paramref name="answer"/>, changed in place to <c>unavailable</c> for a server already
     /// judged offline. The <c>message</c> is <paramref name="offlineLead"/> and then the read's own message, because only the read knows what
     /// the window recorded. Every other key stays. Null, with the answer untouched, when the window ends at or before the newest collection, or
-    /// when the answer says the server was added after the range: it was not offline before it existed.
+    /// when the server was added after the range (by <paramref name="serverAddedUtc"/> or by the answer's own words): it was not offline before it existed.
     /// <para>An <c>empty</c> answer whose window holds that collection also gains <c>collected_through</c> and <c>collected_through_note</c>,
     /// by the rules of <see cref="OfflineEmptyAnswer"/>.</para>
     /// </summary>
     public static System.Text.Json.Nodes.JsonObject? OfflineReadAnswer(
-        string offlineLead, DateTime? newestCollectionUtc, DateTime windowEndUtc, DateTime? windowStartUtc, System.Text.Json.Nodes.JsonObject answer)
+        string offlineLead, DateTime? newestCollectionUtc, DateTime? serverAddedUtc, DateTime windowEndUtc, DateTime? windowStartUtc,
+        System.Text.Json.Nodes.JsonObject answer)
     {
         var own = WordAt(answer, "message");
-        if ((newestCollectionUtc is { } newest && windowEndUtc <= newest) || WatchedRange.IsAddedAfterRange(own))
+        if (windowEndUtc <= newestCollectionUtc || windowEndUtc <= serverAddedUtc || WatchedRange.IsAddedAfterRange(own))
         {
             return null;
         }
