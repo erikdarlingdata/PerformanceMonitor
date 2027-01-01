@@ -112,7 +112,7 @@ FROM
     /// good collection is too old, <see cref="RunningJobsRead.LastGoodCollection"/> carries its time.
     /// <para>The collector writes no row when no job runs, so its latest SUCCESS run in <c>v_collection_log</c> decides: a run
     /// with no rows means nothing is running, unless a newer snapshot exists (log row not yet written). With no log row left
-    /// (retention) the newest snapshot stands. Darling twin: <c>ViewerDataService.RunningJobsSql</c>.</para>
+    /// (retention) the newest snapshot stands. Darling twin: <c>RunningJobsStatements.RunningJobsSql</c>.</para>
     /// <para>The snapshot must also pass the #1812 bound (<see cref="RunningJobsCurrency.Cutoff"/>), whatever the log says.</para>
     /// </summary>
     /// <param name="serverId">The server.</param>

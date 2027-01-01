@@ -13,6 +13,7 @@ using System.Reflection;
 using System.Threading.Tasks;
 using ModelContextProtocol.Server;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
@@ -95,7 +96,7 @@ public sealed class DarlingMcpPvsToolsTests
     [Fact]
     public void PvsTrendSql_Top5AtNewestCollection_PctPerPointFromSameRow()
     {
-        var sql = DarlingPvsReader.PvsTrendSql;
+        var sql = PvsStatements.PvsTrendSql;
 
         /* The #2018 chart's exact read: top-5 by PVS size AT THE NEWEST COLLECTION (the databases whose
            growth story matters), then every stored point in the window for just those. */
@@ -123,11 +124,10 @@ public sealed class DarlingMcpPvsToolsTests
     }
 
     [Theory]
-    [InlineData(nameof(DarlingPvsReader.PvsStatsLatestSql))]
-    [InlineData(nameof(DarlingPvsReader.PvsTrendSql))]
-    public void Reads_ArePostgresDialect_NoTsqlIsms(string sqlName)
+    [InlineData(DarlingPvsReader.PvsStatsLatestSql)]
+    [InlineData(PvsStatements.PvsTrendSql)]
+    public void Reads_ArePostgresDialect_NoTsqlIsms(string sql)
     {
-        var sql = (string)typeof(DarlingPvsReader).GetField(sqlName, BindingFlags.Public | BindingFlags.Static)!.GetValue(null)!;
         Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("getdate", sql.ToLowerInvariant());

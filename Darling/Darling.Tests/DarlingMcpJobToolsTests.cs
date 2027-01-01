@@ -64,7 +64,7 @@ public sealed class DarlingMcpJobToolsSurfaceAndSqlTests
     [Fact]
     public void RunningJobsSql_LatestSnapshot_OrderedByDuration()
     {
-        var sql = DarlingJobReader.RunningJobsSql;
+        var sql = RunningJobsStatements.RunningJobsSql;
         Assert.Contains("FROM v_running_jobs", sql, StringComparison.Ordinal);
         Assert.Contains("MAX(collection_time)", sql, StringComparison.Ordinal);
         Assert.Contains("current_duration_seconds", sql, StringComparison.Ordinal);
@@ -78,7 +78,7 @@ public sealed class DarlingMcpJobToolsSurfaceAndSqlTests
     [Fact]
     public void RunningJobsSql_IsPostgresDialect_NoTsqlIsms()
     {
-        var sql = DarlingJobReader.RunningJobsSql;
+        var sql = RunningJobsStatements.RunningJobsSql;
         var lower = sql.ToLowerInvariant();
         Assert.DoesNotContain("getdate", lower);
         Assert.DoesNotContain("convert(", lower);

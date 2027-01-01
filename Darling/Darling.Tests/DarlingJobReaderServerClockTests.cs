@@ -11,6 +11,7 @@ using System.Data;
 using System.Linq;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 using static Darling.Tests.McpServerClockTestSupport;
 
@@ -89,7 +90,7 @@ public sealed class DarlingJobReaderServerClockTests
     [Fact]
     public void TheSql_ReturnsTheRawLocalStartTime_AndReadsNoOffset()
     {
-        var sql = DarlingJobReader.RunningJobsSql;
+        var sql = RunningJobsStatements.RunningJobsSql;
 
         Assert.DoesNotContain("make_interval", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("offset_minutes", sql, StringComparison.Ordinal);

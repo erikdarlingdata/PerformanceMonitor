@@ -59,36 +59,6 @@ AND   collection_time = (
 AND   ($2::text[] IS NULL OR database_name = ANY($2))
 ORDER BY persistent_version_store_size_mb DESC NULLS LAST, lower(database_name), database_name";
 
-    /// <summary>The #2018 trend window for the TOP-5 databases by newest PVS size, per-point
-    /// percent-of-database. $1 server_id, $2 window start (naive UTC), $3 database filter (#5244: a text[], NULL = every
-    /// database): the top five are the top five of the CHOSEN databases.</summary>
-    public const string PvsTrendSql = @"
-WITH top_dbs AS (
-    SELECT database_name
-    FROM v_pvs_stats
-    WHERE server_id = $1
-    AND   collection_time = (
-        SELECT MAX(collection_time)
-        FROM v_pvs_stats
-        WHERE server_id = $1
-    )
-    AND   ($3::text[] IS NULL OR database_name = ANY($3))
-    ORDER BY persistent_version_store_size_mb DESC NULLS LAST, lower(database_name), database_name
-    LIMIT 5
-)
-SELECT
-    p.database_name,
-    p.collection_time,
-    p.persistent_version_store_size_mb,
-    CASE WHEN p.database_data_size_mb > 0
-         THEN p.persistent_version_store_size_mb / p.database_data_size_mb * 100.0
-    END AS pct_of_database
-FROM v_pvs_stats p
-JOIN top_dbs t ON t.database_name = p.database_name
-WHERE p.server_id = $1
-AND   p.collection_time >= $2
-ORDER BY lower(p.database_name), p.database_name, p.collection_time";
-
     /// <summary>The newest PVS snapshot at or before a given time (#13582). $1 server_id, $2 search start, $3 the time.</summary>
     public const string PvsSnapshotAsOfSql = @"
 SELECT MAX(collection_time)
@@ -122,7 +92,7 @@ AND   collection_time = $3
 AND   ($2::text[] IS NULL OR database_name = ANY($2))
 ORDER BY persistent_version_store_size_mb DESC NULLS LAST, lower(database_name), database_name";
 
-    /// <summary><see cref="PvsTrendSql"/> up to the time $4, for the top five of the snapshot taken at $5 (#13582).</summary>
+    /// <summary><see cref="PvsStatements.PvsTrendSql"/> up to the time $4, for the top five of the snapshot taken at $5 (#13582).</summary>
     public const string PvsTrendAsOfSql = @"
 WITH top_dbs AS (
     SELECT database_name
@@ -261,7 +231,7 @@ ORDER BY lower(p.database_name), p.database_name, p.collection_time";
             }
         }
 
-        await using var command = postgres.CreateCommand(snapshotAt is null ? PvsTrendSql : PvsTrendAsOfSql);
+        await using var command = postgres.CreateCommand(snapshotAt is null ? PvsStatements.PvsTrendSql : PvsTrendAsOfSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(DateTime.SpecifyKind(sinceUtc, DateTimeKind.Unspecified));

@@ -35,66 +35,6 @@ internal static class DarlingJobReader
         long CurrentDurationSeconds, long AvgDurationSeconds, long P95DurationSeconds, long SuccessfulRunCount,
         bool IsRunningLong, decimal? PercentOfAverage);
 
-    /// <summary>
-    /// The latest running-jobs snapshot for one server, longest-running first (twins: Lite's <c>ReadRunningJobsAsync</c>, the viewer's
-    /// <c>RunningJobsSql</c>). Columns match <c>DarlingAlertReadAdapter.AnomalousJobsSql</c> plus display fields. $1 server_id.
-    /// <para>No row is written when no job runs, so the newest row can be weeks old. The latest SUCCESSFUL <c>running_jobs</c> run in
-    /// <c>collection_log</c> decides: rows stored means the newest snapshot is that run's, none stored means nothing is running unless a
-    /// snapshot is newer than that log row (stamped when the run ends). No such log row keeps the newest snapshot.</para>
-    /// <para><c>collection_time &gt;= $2</c> (<see cref="PerformanceMonitor.Alerting.RunningJobsCurrency.Cutoff"/>, #1812) keeps an
-    /// offline server or lost msdb login from leaving a job running for days. $2 is naive UTC.</para>
-    /// </summary>
-    public const string RunningJobsSql = """
-        SELECT
-            collection_time,
-            job_name,
-            job_id,
-            job_enabled,
-            start_time,
-            current_duration_seconds,
-            avg_duration_seconds,
-            p95_duration_seconds,
-            successful_run_count,
-            is_running_long,
-            percent_of_average
-        FROM v_running_jobs
-        WHERE server_id = $1
-        AND   collection_time = (
-            SELECT MAX(collection_time)
-            FROM v_running_jobs
-            WHERE server_id = $1
-        )
-        AND   collection_time >= $2
-        AND   (
-            NOT EXISTS
-            (
-                SELECT 1
-                FROM collection_log
-                WHERE server_id = $1
-                AND   collector_name = 'running_jobs'
-                AND   status = 'SUCCESS'
-            )
-            OR EXISTS
-            (
-                SELECT 1
-                FROM
-                (
-                    SELECT collection_time, rows_collected
-                    FROM collection_log
-                    WHERE server_id = $1
-                    AND   collector_name = 'running_jobs'
-                    AND   status = 'SUCCESS'
-                    ORDER BY collection_time DESC
-                    LIMIT 1
-                ) AS last_run
-                WHERE last_run.rows_collected IS NULL
-                OR    last_run.rows_collected > 0
-                OR    v_running_jobs.collection_time > last_run.collection_time
-            )
-        )
-        ORDER BY current_duration_seconds DESC
-        """;
-
     /// <summary>The newest collection time for the running_jobs collector: its latest SUCCESS run (a run that found nothing logs
     /// SUCCESS with zero rows) or its newest snapshot, whichever is later. The same text as the viewer's
     /// <c>ViewerDataService.RunningJobsLastGoodCollectionSql</c>. $1 server_id.</summary>
@@ -221,7 +161,7 @@ internal static class DarlingJobReader
         var clock = await DarlingServerClockReader.ReadAsync(postgres, serverId, cancellationToken);
 
         var rows = new List<RunningJobRow>();
-        await using (var command = postgres.CreateCommand(RunningJobsSql))
+        await using (var command = postgres.CreateCommand(RunningJobsStatements.RunningJobsSql))
         {
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             DarlingMcpReadParameters.AddInt(command, serverId);
@@ -248,7 +188,7 @@ internal static class DarlingJobReader
         return new RunningJobsRead(rows, PerformanceMonitor.Alerting.RunningJobsCurrency.NotCurrentSince(lastGoodTime, cutoff));
     }
 
-    /// <summary>Maps one row of <see cref="RunningJobsSql"/> (11 columns, in the SELECT's order).</summary>
+    /// <summary>Maps one row of <see cref="RunningJobsStatements.RunningJobsSql"/> (11 columns, in the SELECT's order).</summary>
     internal static RunningJobRow MapRunningJobRow(DbDataReader reader, ServerClock clock) =>
         new(
             reader.GetDateTime(0),
