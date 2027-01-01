@@ -157,20 +157,32 @@ internal static class DarlingPlanRiskRead
             hours = hours.Where(sampled.Contains).ToList();
         }
 
+        /* #14461: only raw query_stats rows lead to a plan, so a query is ranked on its CPU since the hour of the oldest one. A window that
+           ends at or before that row, and a store whose oldest row was not measured, is ranked whole. */
+        var (_, coverage) = await StoreReadDeadline.WithinAsync(
+            t => (rollupsOf ?? ComposeStoreAvailability.GetRollupsAsync)(postgres, t).AsTask(), token);
+        DateTime? rankedFrom = coverage.RawOldestOf("query_stats") is { } oldest && DateTime.SpecifyKind(oldest, DateTimeKind.Utc) < end
+            && CpuHeadroomEngine.HourOf(DateTime.SpecifyKind(oldest, DateTimeKind.Utc)) is var oldestHour && oldestHour > start
+            ? oldestHour
+            : null;
+        var rankStart = rankedFrom ?? start;
+        if (rankedFrom is not null)
+        {
+            hours = hours.Where(h => h >= rankStart).ToList();
+        }
+
         /* One ranking statement in the store over the hours holding a CPU sample: no other section reads the query kind at every hour
            of the lookback (ceilings reads only the crossing hours of the week), so there is no read to share. */
-        Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf = rollupsOf is null
-            ? async (source, ct) => (await ComposeStoreAvailability.GetRollupsAsync(source, ct)).Coverage
-            : async (source, ct) => (await rollupsOf(source, ct)).Coverage;
+        Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf = (_, _) => ValueTask.FromResult(coverage);
         var ranked = cpuSampleHours is null
             ? await DarlingHeadroomReader.ReadPlanRiskCandidatesAsync(
-                postgres, serverId, start, end, hours, DarlingHeadroomReader.PlanRiskCandidates, commandTimeoutSeconds, coverageOf, token)
+                postgres, serverId, rankStart, end, hours, DarlingHeadroomReader.PlanRiskCandidates, commandTimeoutSeconds, coverageOf, token)
             : await DarlingHeadroomReader.ReadPlanRiskCandidatesOverCpuHoursAsync(
-                postgres, serverId, start, end, hours, DarlingHeadroomReader.PlanRiskCandidates, commandTimeoutSeconds, coverageOf, token);
+                postgres, serverId, rankStart, end, hours, DarlingHeadroomReader.PlanRiskCandidates, commandTimeoutSeconds, coverageOf, token);
         var top = Ranked(ranked);
         if (top.Count == 0)
         {
-            return PlanRiskEngine.Compute(new PlanRiskRequest([], null));
+            return PlanRiskEngine.Compute(new PlanRiskRequest([], null, RankedFromUtc: rankedFrom));
         }
 
         var queries = top.Select(t => (t.QueryHash, t.DatabaseName)).ToList();
@@ -318,7 +330,7 @@ internal static class DarlingPlanRiskRead
             StoreSnapshotRead: semaphores.Count > 0, SpillsRead: spillsRead, SpillsReadSeconds: NamedSeconds(spillsReadDeadline),
             GrantCapPercent: zeroCap ? null : grantCap?.Percent, GrantCapSnapshotUtc: zeroCap ? null : grantCap?.CollectionTime,
             GrantCapZeroSnapshotUtc: zeroCap ? grantCap?.CollectionTime : null,
-            SpillsOutOfReach: spillsOutOfReach, SpillsKnownFromUtc: spillsRead && spillFloor > start ? spillFloor : null));
+            SpillsOutOfReach: spillsOutOfReach, SpillsKnownFromUtc: spillsRead && spillFloor > start ? spillFloor : null, RankedFromUtc: rankedFrom));
     }
 
     /// <summary>The spills read's own deadline in seconds, from its start, when the caller passes none (#11039). The plan_risk section's rank,

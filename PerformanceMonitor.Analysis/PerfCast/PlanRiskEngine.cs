@@ -217,13 +217,13 @@ public static class PlanRiskEngine
         if (candidates.Count == 0)
         {
             state = StateUnavailable;
-            sentence = "No query CPU was collected in the lookback, so no plan risk is judged.";
+            sentence = $"No query CPU was collected {RankedRange(request)}, so no plan risk is judged.";
         }
         else if (shown.Count > 0)
         {
             state = StatePlanRisk;
             sentence = string.Create(Inv,
-                $"Of the {Queries(candidates.Count)} with the most CPU in the lookback, {ordered.Count} {(ordered.Count == 1 ? "carries" : "carry")} a plan risk: a memory grant that passes the most one query can be granted by 10x data, or a spill today. Risks to tune for before growth, not a forecast of the plans SQL Server picks.");
+                $"Of the {Queries(candidates.Count)} with the most CPU {RankedRange(request)}, {ordered.Count} {(ordered.Count == 1 ? "carries" : "carry")} a plan risk: a memory grant that passes the most one query can be granted by 10x data, or a spill today. Risks to tune for before growth, not a forecast of the plans SQL Server picks.");
         }
         else if (parsed == 0 && withoutLine > 0)
         {
@@ -232,14 +232,14 @@ public static class PlanRiskEngine
                 ? string.Create(Inv, $", {missing + tooLarge} had no stored plan the section could read ({tooLarge} too large to read)")
                 : "";
             sentence = string.Create(Inv,
-                $"No plan of the {Queries(candidates.Count)} with the most CPU could be judged: {withoutLine} parsed with no line to judge against ({(zeroCap ? NoStoreLine(request) : NoStoreLine(request) + " and no estimated available memory grant in the plan")}){unread}, and {(request.SpillsRead ? (candidates.Count == 1 ? "it has no spill in reach" : "none spills in reach") : (candidates.Count == 1 ? "its spills were not read" : "their spills were not read"))}, so no plan risk is judged.");
+                $"No plan of the {Queries(candidates.Count)} with the most CPU{RankedSince(request)} could be judged: {withoutLine} parsed with no line to judge against ({(zeroCap ? NoStoreLine(request) : NoStoreLine(request) + " and no estimated available memory grant in the plan")}){unread}, and {(request.SpillsRead ? (candidates.Count == 1 ? "it has no spill in reach" : "none spills in reach") : (candidates.Count == 1 ? "its spills were not read" : "their spills were not read"))}, so no plan risk is judged.");
         }
         else if (parsed == 0)
         {
             state = StateUnavailable;
             string noneHas = candidates.Count == 1
-                ? "The 1 query with the most CPU has no stored plan"
-                : string.Create(Inv, $"None of the {candidates.Count} queries with the most CPU has a stored plan");
+                ? $"The 1 query with the most CPU{RankedSince(request)} has no stored plan"
+                : string.Create(Inv, $"None of the {candidates.Count} queries with the most CPU{RankedSince(request)} has a stored plan");
             sentence = tooLarge > 0
                 ? string.Create(Inv, $"{noneHas} the section could read in its newest {RecentSamples} samples up to the end of the window ({tooLarge} too large to read), so no plan risk is judged.")
                 : string.Create(Inv, $"{noneHas} the section could read in its newest {RecentSamples} samples up to the end of the window, so no plan risk is judged. {NoPlanKeptSentence}");
@@ -261,8 +261,8 @@ public static class PlanRiskEngine
                 _ => string.Create(Inv, $"None of the {compared} queries whose plan was judged against a line passes the most one query can be granted by 10x data"),
             };
             string noneSpills = candidates.Count == 1
-                ? ", and the 1 query with the most CPU has no spill in reach"
-                : string.Create(Inv, $", and none of the {candidates.Count} queries with the most CPU spills in reach");
+                ? $", and the 1 query with the most CPU{RankedSince(request)} has no spill in reach"
+                : string.Create(Inv, $", and none of the {candidates.Count} queries with the most CPU{RankedSince(request)} spills in reach");
             if (candidates.Any(c => c.SpilledInOtherDatabases > 0))
             {
                 noneSpills += " in the database with the most of its CPU";
@@ -408,6 +408,13 @@ public static class PlanRiskEngine
             string.Create(Inv, $"At {m:0.0}x data, this query's serial desired memory grant ({Mb(plan.SerialDesiredKb)} MB today, the serial grant being the one compared) would pass the {Mb(lineKb)} MB one query can be granted here. ") + NotAForecastClause);
     }
 
+    /// <summary>The range the queries were ranked over, in words.</summary>
+    private static string RankedRange(PlanRiskRequest request) =>
+        request.RankedFromUtc is { } ranked ? $"since {Moment(ranked)}" : "in the lookback";
+
+    /// <summary>The same for a sentence that names no range when the whole lookback was ranked.</summary>
+    private static string RankedSince(PlanRiskRequest request) => request.RankedFromUtc is null ? "" : " " + RankedRange(request);
+
     private static List<PlanRiskAssumption> Assumptions(PlanRiskRequest request, IReadOnlyList<PlanRiskCandidate> candidates)
     {
         var list = new List<PlanRiskAssumption>
@@ -415,7 +422,7 @@ public static class PlanRiskEngine
             new("selectivity_holds", "Every predicate keeps its selectivity as data grows, so a sort or hash reads rows in proportion to the data."),
             new("serial_grant_lower_bound", "The serial grant is projected for every plan: a parallel plan wants at least that at its DOP, so a crossing multiplier is the latest the risk can start."),
             new("estimated_plans", "Stored plans are estimated plans: the optimizer's row estimates, not what ran. Spills come from query_stats, never from plan XML."),
-            new("newest_plan", string.Create(Inv, $"Each query's newest stored plan among its newest {RecentSamples} samples at or before as_of is judged, which may not be the plan that used the most CPU in the lookback.")),
+            new("newest_plan", string.Create(Inv, $"Each query's newest stored plan among its newest {RecentSamples} samples at or before as_of is judged, which may not be the plan that used the most CPU {RankedRange(request)}.")),
         };
         if (request.GrantCapZeroSnapshotUtc is { } zeroAt)
         {
@@ -447,7 +454,8 @@ public static class PlanRiskEngine
 
         if (candidates.Count > 0)
         {
-            list.Add(new("top_queries_only", $"Only the {Queries(candidates.Count)} with the most CPU in the lookback {(candidates.Count == 1 ? "is" : "are")} checked."));
+            string older = request.RankedFromUtc is null ? "" : " A query that last ran before then has no sample whose plan the store could still hold.";
+            list.Add(new("top_queries_only", $"Only the {Queries(candidates.Count)} with the most CPU {RankedRange(request)} {(candidates.Count == 1 ? "is" : "are")} checked.{older}"));
         }
 
         return list;
