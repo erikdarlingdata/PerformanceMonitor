@@ -2486,11 +2486,14 @@ public static class FactAdvice
     /// <summary>#14422: a standard fact for the same problem is in this run at a severity that makes it a finding.</summary>
     internal static bool StandardFactFired(IReadOnlyDictionary<string, Fact> facts, string anomalyKey)
     {
-        return AnomalyIncidentReconciler.StandardFactsOf(anomalyKey).Any(Fired)
-            || (anomalyKey == "ANOMALY_BLOCKING_SPIKE" && Fired("BLOCKING_CHAIN"));
+        return facts.TryGetValue(anomalyKey, out var anomaly)
+            && (AnomalyIncidentReconciler.ResolveFamilies(anomalyKey, anomaly.Metadata).Any(Fired)
+                || (anomalyKey == "ANOMALY_BLOCKING_SPIKE" && Fired("BLOCKING_CHAIN")));
 
-        bool Fired(string key)
-            => facts.TryGetValue(key, out var fact) && fact.Severity >= InferenceEngine.MinimumSeverityThreshold;
+        /* The bad actor family is an alias: each card's own key ends in the queryid that the anomaly names. */
+        bool Fired(string family)
+            => facts.TryGetValue(family == PgTargetFactKeys.BadActorFamily ? PgTargetFactKeys.BadActorKeyPrefix + anomaly!.ObjectName : family, out var fact)
+                && fact.Severity >= InferenceEngine.MinimumSeverityThreshold;
     }
 
     /// <summary>#14422: severity includes amplifiers, so this names no threshold. Mutes are applied after the advice is written.</summary>
@@ -2665,8 +2668,11 @@ public static class FactAdvice
 
         var rem =
             $"Open the Wait Stats tab and zoom to this {span} to see which of the named types drove the shift, then chase " +
-            "the dominant one with its normal playbook. If the elevated profile persists across windows, the threshold-based " +
-            "finding for the leading wait type will fire and the standard advice applies.";
+            "the dominant one with its normal playbook. " +
+            (StandardFactFired(facts, "ANOMALY_WAIT_PROFILE")
+                ? SameRunFindingText
+                : "If the elevated profile persists across windows, the threshold-based " +
+                  "finding for the leading wait type will fire and the standard advice applies.");
 
         return fallback with
         {
