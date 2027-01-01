@@ -27,8 +27,8 @@ public sealed partial class AlertEngine
 
     private readonly (string Metric, string ResolutionTitle, bool CountMuted, bool TierlessRowIsWarning, TierEscalation Escalation)[] _escalationSeedFamilies;
 
-    /// <summary>#7068: the history reader that tells an alert such as Volume Free Space or Long-Running Query its
-    /// incident is already open after a restart; null leaves that state in memory only.</summary>
+    /// <summary>#7068: the history reader that tells an alert its incident is already open after a restart; null leaves that state in
+    /// memory only.</summary>
     private readonly Func<OpenFireQuery, CancellationToken, Task<AlertHistoryStanding>>? _openFireReader;
 
     /// <summary>
@@ -74,18 +74,11 @@ public sealed partial class AlertEngine
     private readonly ConcurrentDictionary<string, bool> _observationGuardSeeded = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// #7068: the history of an alert for the first sweep of this process that finds the condition, else null. Without it a
-    /// restart reads the standing condition as news.
+    /// #7068: the history of an alert, once per process, else null. Without it a restart reads the standing condition as news.
+    /// A failed read does not count, so the next check reads again.
     /// </summary>
-    private async Task<AlertHistoryStanding?> ReadFirstStandingAsync(
-        string key, string metric, string resolutionTitle, CancellationToken ct, bool countMuted = true) =>
-        _observationGuardSeeded.TryAdd(metric + "|" + key, true)
-            ? await ReadStandingAsync(key, metric, resolutionTitle, ct, countMuted)
-            : null;
-
-    /// <summary><see cref="ReadFirstStandingAsync"/> for a check that must see the history even when nothing stands: a failed read
-    /// does not count as the first, so the next check reads again.</summary>
-    private async Task<AlertHistoryStanding?> ReadFirstAnsweredStandingAsync(string key, string metric, string resolutionTitle, CancellationToken ct)
+    private async Task<AlertHistoryStanding?> ReadFirstAnsweredStandingAsync(
+        string key, string metric, string resolutionTitle, CancellationToken ct, bool countMuted = true)
     {
         var guard = metric + "|" + key;
         if (_observationGuardSeeded.ContainsKey(guard))
@@ -93,7 +86,7 @@ public sealed partial class AlertEngine
             return null;
         }
 
-        var standing = await ReadStandingAsync(key, metric, resolutionTitle, ct);
+        var standing = await ReadStandingAsync(key, metric, resolutionTitle, ct, countMuted);
         if (standing is not null)
         {
             _observationGuardSeeded.TryAdd(guard, true);
@@ -243,6 +236,14 @@ public sealed partial class AlertEngine
             var blockingWaitPersistence = await _stateStore.LoadAlertPersistenceAsync(key, BlockingWaitPersistenceMetric);
             if (blockingWaitPersistence.HasValue)
             {
+                if (blockingWaitPersistence.Value is { State: { Firing: false, ConsecutiveBreaches: > 0 }, LastObservedSampleUtc: { } counted }
+                    && await _stateStore.LoadIncidentOccurrencesAsync(key, BlockingWaitDatabasesMetric) is { Count: > 0 } databases
+                    /* The count and the list are two writes: a list of an earlier snapshot says nothing about this one. */
+                    && databases.Values.All(d => d.LastObservedUtc == counted))
+                {
+                    _lastBlockingWaitBreach[key] = new BlockingWaitBreach(counted, databases.Keys.ToList(), Saved: true, Restored: true);
+                }
+
                 _blockingWaitPersistence[key] = blockingWaitPersistence.Value;
                 if (blockingWaitPersistence.Value.State.Firing)
                 {

@@ -244,8 +244,7 @@ public sealed partial class AlertEngine
 
         /* An alert that ended while the server was silenced has no clear row from before the start. */
         var open = standing.NewestOpen() is not null
-            && !_clearedSinceStart.ContainsKey((key, RunnableQueueEvaluator.MetricName, null))
-            && !(_owedClears.TryGetValue(key, out var owed) && owed.Any(o => o.MetricName == RunnableQueueEvaluator.MetricName));
+            && !EndedBeforeThisSweep(key, RunnableQueueEvaluator.MetricName);
         _activeRunnableQueueAlert[key] = open;
         if (open)
         {
@@ -447,11 +446,10 @@ public sealed partial class AlertEngine
     /// </summary>
     private async Task SeedWaitPileupAsync(string key, DateTime now, CancellationToken ct)
     {
-        var standing = await ReadFirstStandingAsync(key, WaitPileupEvaluator.MetricName, WaitPileupEvaluator.ClearedTitle, ct, countMuted: false);
+        var standing = await ReadFirstAnsweredStandingAsync(key, WaitPileupEvaluator.MetricName, WaitPileupEvaluator.ClearedTitle, ct, countMuted: false);
         /* A clear that is owed, or was sent at this start, is not in what the history says about the time before it. */
         if (standing?.NewestOpen() is not { } fire
-            || _clearedSinceStart.ContainsKey((key, WaitPileupEvaluator.MetricName, null))
-            || (_owedClears.TryGetValue(key, out var owed) && owed.Any(o => o.MetricName == WaitPileupEvaluator.MetricName)))
+            || EndedBeforeThisSweep(key, WaitPileupEvaluator.MetricName))
         {
             return;
         }
@@ -573,35 +571,17 @@ public sealed partial class AlertEngine
         var readClock = Stopwatch.StartNew();
         try
         {
+            await SeedOpenAttentionAsync(key, now, ct);
+            readClock.Restart();
+
             var window = await _readAdapter.GetAttentionWindowAsync(key, AttentionEvaluator.ReadLookbackMinutes, ct);
             readClock.Restart();
 
             var reading = AttentionEvaluator.Read(window, now);
             if (reading is null)
             {
-                /* #13784: a clear that already waits for an unread database keeps its own limit when the runs stop too. */
-                var overdue = _eventClearDueSince.ContainsKey((key, AttentionEvaluator.MetricName))
-                    ? JudgeEventClear(key, AttentionEvaluator.MetricName, [AttentionWindowSql.CollectorName], now, "client timeouts", _ => true, _ => true).Reason
-                    : null;
-                if (_activeAttentionAlert.TryGetValue(key, out var standing) && standing
-                    && _lastAttentionEvaluation.TryGetValue(key, out var lastEvaluated)
-                    && (now - lastEvaluated >= TimeSpan.FromMinutes(AttentionEvaluator.StaleIncidentMinutes) || overdue is not null))
-                {
-                    ForgetEventAlert(key, AttentionEvaluator.MetricName);
-                    /* The collector was disabled, slowed past the window, or keeps failing while the alert stood, so no
-                       reading can ever clear it. It resolves through the normal resolve path with the reason in the text. */
-                    _activeAttentionAlert[key] = false;
-                    _attentionEscalation.Close(key);
-                    _lastAttentionEvaluation.TryRemove(key, out _);
-                    await ClearAsync(new AlertResolution(
-                        key, serverName, AttentionEvaluator.MetricName,
-                        EscalationSeed.ClientTimeoutsClearedTitle,
-                        overdue is not null ? $"{serverName}: Client Timeouts alert resolved - {overdue}" : string.Create(CultureInfo.InvariantCulture,
-                            $"{serverName}: Client Timeouts alert resolved - no fresh attention collector runs for {AttentionEvaluator.StaleIncidentMinutes} minutes, so the rate could not be re-checked (the attention collector may be disabled, slow or failing)"),
-                        NotRechecked: true), suppressed, now, ct);
-                    readClock.Restart();
-                }
-
+                await EndUncheckedAttentionAsync(key, serverName, suppressed, now, ct);
+                readClock.Restart();
                 return;
             }
 
@@ -742,6 +722,11 @@ public sealed partial class AlertEngine
 
                     readClock.Restart();
                 }
+                else if (!suppressed && !finding.Muted && finding.Severity == AlertSeverityLevel.Warning && _lastAttentionAlert.ContainsKey(key))
+                {
+                    /* The cooldown of an earlier alert holds this Warning. A Critical that rises from it passes that cooldown. */
+                    _attentionEscalation.Record(key, finding.Severity);
+                }
             }
             else if (_activeAttentionAlert.TryGetValue(key, out var wasActive) && wasActive)
             {
@@ -777,7 +762,62 @@ public sealed partial class AlertEngine
         {
             LogCheckFailure(key, "client timeouts", ex, "Failed to check client timeouts for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
             _readFailures?.RecordReadFailure(key, "client timeouts", readClock.ElapsedMilliseconds);
+            await EndUncheckedAttentionAsync(key, serverName, suppressed, now, ct);
         }
+    }
+
+    /// <summary>
+    /// Takes over the alert a restart left open, once per server. A failed history read is tried again on the next sweep. Its events
+    /// are not stored, so it clears after a run that read every database since the start, and the 30 minutes start here.
+    /// </summary>
+    private async Task SeedOpenAttentionAsync(string key, DateTime now, CancellationToken ct)
+    {
+        if (_activeAttentionAlert.ContainsKey(key)
+            || await ReadStandingAsync(key, AttentionEvaluator.MetricName, EscalationSeed.ClientTimeoutsClearedTitle, ct) is not { } standing)
+        {
+            return;
+        }
+
+        var fire = EndedBeforeThisSweep(key, AttentionEvaluator.MetricName) ? null : standing.NewestOpen();
+        _activeAttentionAlert[key] = fire is not null;
+        if (fire is not null)
+        {
+            _lastAttentionEvaluation[key] = now;
+            _attentionStandingRate[key] = fire.CurrentValue;
+            _openEventSources[(key, AttentionEvaluator.MetricName)] = [new AlertEventSource([], 1, DateTime.MinValue, _engineStartUtc, Unknown: true)];
+        }
+    }
+
+    /// <summary>
+    /// Ends an alert that no usable reading has checked for <see cref="AttentionEvaluator.StaleIncidentMinutes"/>, with the reason in the
+    /// text. A clear that already waits for an unread database keeps its own limit (#13784).
+    /// </summary>
+    private async Task EndUncheckedAttentionAsync(string key, string serverName, bool suppressed, DateTime now, CancellationToken ct)
+    {
+        if (!_activeAttentionAlert.TryGetValue(key, out var standing) || !standing
+            || !_lastAttentionEvaluation.TryGetValue(key, out var lastEvaluated))
+        {
+            return;
+        }
+
+        var overdue = _eventClearDueSince.ContainsKey((key, AttentionEvaluator.MetricName))
+            ? JudgeEventClear(key, AttentionEvaluator.MetricName, [AttentionWindowSql.CollectorName], now, "client timeouts", _ => true, _ => true).Reason
+            : null;
+        if (overdue is null && now - lastEvaluated < TimeSpan.FromMinutes(AttentionEvaluator.StaleIncidentMinutes))
+        {
+            return;
+        }
+
+        ForgetEventAlert(key, AttentionEvaluator.MetricName);
+        _activeAttentionAlert[key] = false;
+        _attentionEscalation.Close(key);
+        _lastAttentionEvaluation.TryRemove(key, out _);
+        await ClearAsync(new AlertResolution(
+            key, serverName, AttentionEvaluator.MetricName,
+            EscalationSeed.ClientTimeoutsClearedTitle,
+            overdue is not null ? $"{serverName}: Client Timeouts alert resolved - {overdue}" : string.Create(CultureInfo.InvariantCulture,
+                $"{serverName}: Client Timeouts alert resolved - no fresh attention collector runs for {AttentionEvaluator.StaleIncidentMinutes} minutes, so the rate could not be re-checked (the attention collector may be disabled, slow or failing)"),
+            NotRechecked: true), suppressed, now, ct);
     }
 
     /// <summary>

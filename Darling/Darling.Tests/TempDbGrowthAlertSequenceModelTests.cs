@@ -167,7 +167,8 @@ public sealed class TempDbGrowthAlertSequenceModelTests
         adapter.Inner = h.Adapter;
 
         var history = new SequenceAlertHistory(lite);
-        h.OpenFireReader = (q, _) => Task.FromResult(history.Answer(q));
+        var historyFails = false;
+        h.OpenFireReader = (q, _) => historyFails ? throw new InvalidOperationException("history is down") : Task.FromResult(history.Answer(q));
 
         var model = new Model(TimeSpan.FromMinutes(cooldownMinutes), lite);
         var engine = h.Build();
@@ -182,6 +183,7 @@ public sealed class TempDbGrowthAlertSequenceModelTests
             switch (what)
             {
                 case "sendfails": w.Failing = !w.Failing; continue;
+                case "historyfails": historyFails = !historyFails; continue;
                 case "mute": w.Muted = !w.Muted; continue;
                 case "suppress": w.Suppressed = !w.Suppressed; continue;
                 case "switch": h.Settings.TempDbGrowthFitEnabled = w.Off; w.Off = !w.Off; continue;
@@ -308,6 +310,15 @@ public sealed class TempDbGrowthAlertSequenceModelTests
     [InlineData("files:1 again:61 sendfails files:1 sendfails restart again:31")]
     public async Task AnOpenAlertThatReachedNobody_IsSentRightAfterARestart(string steps)
     {
+        Assert.Null(await RunAsync(Parse(steps), cooldownMinutes: 30, lite: false));
+        Assert.Null(await RunAsync(Parse(steps), cooldownMinutes: 30, lite: true));
+    }
+
+    /// <summary>The first history read after the restart fails and the second one answers: the told files are not news, and the alert clears.</summary>
+    [Fact]
+    public async Task AFailedHistoryRead_IsAskedAgain_SoTheOpenAlertIsNotRepeated_AndClears()
+    {
+        const string steps = "files:1 historyfails restart historyfails again:31 files:0 files:0 files:0";
         Assert.Null(await RunAsync(Parse(steps), cooldownMinutes: 30, lite: false));
         Assert.Null(await RunAsync(Parse(steps), cooldownMinutes: 30, lite: true));
     }

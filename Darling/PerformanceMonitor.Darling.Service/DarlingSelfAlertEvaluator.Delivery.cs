@@ -433,7 +433,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private static readonly Dictionary<string, string[]> StateAlertResolutionTitles =
         new Dictionary<string, string[]>(StringComparer.Ordinal)
         {
-            ["Collection Stopped"] = new[] { "Collection Resumed", "Server Restored" },
+            ["Collection Stopped"] = new[] { "Collection Resumed" },
             [ServerUnreachableMetric] = new[] { "Server Restored" },
             [CaptureDownMetric] = PerformanceMonitor.Darling.Storage.AlertClosingTitles.CaptureDown,
             [AgentDownMetric] = new[] { "Agent Restarted" },
@@ -456,6 +456,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             [RawPurgeOverHorizonMetric] = new[] { RawPurgeOverHorizonClearedMetric },
             [ComposeHoursStuckMetric] = new[] { ComposeHoursStuckClearedMetric },
             [ToastSlackMetric] = new[] { ToastSlackClearedMetric },
+            [NotificationChannelFailingMetric] = new[] { NotificationChannelRecoveredMetric },
             [PlanContentDefaultRowsMetric] = new[] { PlanContentDefaultRowsClearedMetric },
             [PlanContentExpiryHeldMetric] = new[] { PlanContentExpiryHeldClearedMetric },
             [PlanContentDanglingStampsMetric] = new[] { PlanContentDanglingStampsClearedMetric },
@@ -479,6 +480,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private static readonly HashSet<string> KeyedFleetMetrics = new(StringComparer.Ordinal)
     {
         JobCadenceMetric, RetentionHoldMetric, RawPurgeOverHorizonMetric, ComposeHoursStuckMetric,
+        NotificationChannelFailingMetric,
         CompressionJobMetric, RefreshJobStuckMetric, RetentionJobStuckMetric, DailyRollupStaleMetric, ToastSlackMetric,
         CostRegressionMetric,
     };

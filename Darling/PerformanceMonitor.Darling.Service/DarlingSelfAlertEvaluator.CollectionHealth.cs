@@ -1030,8 +1030,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         active.TryGetValue(key, out var alerted) ? alerted.Where(unread).ToHashSet(StringComparer.Ordinal) : new HashSet<string>(StringComparer.Ordinal);
 
     /// <summary>The databases the open alert row <paramref name="fire"/> named that this read did not judge. A row that stores no names has none.</summary>
-    private static IEnumerable<string> NamedAndUnread(AlertHistoryFire fire, IReadOnlySet<string> unread) =>
-        (AlertContextSerializer.TryReadStandingFor(fire.ContextJson) ?? Array.Empty<string>()).Where(unread.Contains);
+    private static IEnumerable<string> NamedAndUnread(AlertHistoryFire fire, Func<string, bool> unread) =>
+        (AlertContextSerializer.TryReadStandingFor(fire.ContextJson) ?? Array.Empty<string>()).Where(unread);
 
     private async Task ApplyOverdueMetricAsync(
         int serverId, string serverName, string metric, string kind, IReadOnlyList<DatabaseProtectionOverdue> overdue, IReadOnlySet<string> unread,
@@ -1063,7 +1063,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
             if (seed.Seeded is { } seededFrom)
             {
-                waiting.UnionWith(NamedAndUnread(seededFrom, unread));
+                waiting.UnionWith(NamedAndUnread(seededFrom, unread.Contains));
             }
 
             var decision = DecideStateAlert(_lastDatabaseProtectionAlert, stateKey, metric, key, now, out var refire);
@@ -1129,7 +1129,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
                 /* An alert from before the restart stands while a database it named is not judged. It counts as sent, unless this
                    process already saw the condition clear. */
-                var named = NamedAndUnread(leftOpen, unread).ToHashSet(StringComparer.Ordinal);
+                var named = NamedAndUnread(leftOpen, unread.Contains).ToHashSet(StringComparer.Ordinal);
                 var firstLook = _standingSeedDone.TryAdd(StateRetryKey(metric, stateKey), true);
                 if (named.Count > 0)
                 {
@@ -1241,7 +1241,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         var judged = read.Databases.Select(d => d.DatabaseName).Concat(read.Omitted).ToHashSet(StringComparer.Ordinal);
-        var waiting = StillWaiting(_activeIdentityCapacity, key, name => !judged.Contains(name));
+        bool Unread(string name) => !judged.Contains(name);
+        var waiting = StillWaiting(_activeIdentityCapacity, key, Unread);
         if (hits.Count > 0)
         {
             /* The worst first: critical before warning, then the fullest. A column banded on days can be less full than one banded on percent. */
@@ -1249,10 +1250,16 @@ internal sealed partial class DarlingSelfAlertEvaluator
             var isCritical = hits.Any(h => h.Band == IdentityCapacityMath.BandCritical);
             waiting.UnionWith(hits.Select(h => h.Column.DatabaseName));
             _activeIdentityCapacity[key] = waiting;
-            if ((await SeedServerStateAsync(
-                    _lastIdentityCapacityAlert, key, serverId, IdentityCapacityMetric, sweepGeneration, cancellationToken, ranked: true)).Forgotten)
+            var seed = await SeedServerStateAsync(
+                _lastIdentityCapacityAlert, key, serverId, IdentityCapacityMetric, sweepGeneration, cancellationToken, ranked: true);
+            if (seed.Forgotten)
             {
                 return;
+            }
+
+            if (seed.Seeded is { } seededFrom)
+            {
+                waiting.UnionWith(NamedAndUnread(seededFrom, Unread));
             }
 
             var decision = DecideStateAlert(_lastIdentityCapacityAlert, key, IdentityCapacityMetric, key, now, out var refire, severityRank: isCritical ? 2 : 1);
@@ -1281,7 +1288,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     shortMessage: $"{CountText.Plural(hits.Count, "identity column")} near the end of {(hits.Count == 1 ? "its" : "their")} type, fullest {worst.Column.DatabaseName}.{worst.Column.TableName}.{worst.Column.ColumnName} at {worst.Percent.ToString("F1", CultureInfo.InvariantCulture)}% used",
                     numericCurrentValue: worstOnDays ? worstDays : worst.Percent,
                     numericThresholdValue: worstOnDays ? worstDaysBar : worstBar,
-                    cancellationToken);
+                    cancellationToken,
+                    context: new AlertContext { StandingFor = waiting.Order(StringComparer.Ordinal).ToList() });
                 if (IsStaleSweep(serverId, sweepGeneration))
                 {
                     return;
@@ -1294,9 +1302,30 @@ internal sealed partial class DarlingSelfAlertEvaluator
         {
             _activeIdentityCapacity[key] = waiting;
         }
-        else if (SawStateClear(IdentityCapacityMetric, key)
-            && await EpisodeEndedAsync(_activeIdentityCapacity.TryRemove(key, out _), key, IdentityCapacityMetric, key, cancellationToken, (serverId, sweepGeneration)))
+        else
         {
+            if (_activeIdentityCapacity.TryRemove(key, out _))
+            {
+                _endedEpisodeChecked[StateRetryKey(IdentityCapacityMetric, key)] = true;
+            }
+            else
+            {
+                if (await ReadFireLeftOpenAsync(key, IdentityCapacityMetric, key, cancellationToken, (serverId, sweepGeneration)) is not { } leftOpen)
+                {
+                    return;
+                }
+
+                /* An alert from before the restart stands while a database it named is not judged. The seed stays undone, so the next
+                   look at the bar takes the sent time and the severity from the history. */
+                var named = NamedAndUnread(leftOpen, Unread).ToHashSet(StringComparer.Ordinal);
+                if (named.Count > 0)
+                {
+                    _activeIdentityCapacity[key] = named;
+                    return;
+                }
+            }
+
+            SawStateClear(IdentityCapacityMetric, key);
             EndStateAlert(_lastIdentityCapacityAlert, key, IdentityCapacityMetric, key);
             await RecordResolutionAsync(new AlertResolution(
                 key, serverName, IdentityCapacityMetric,
@@ -1392,23 +1421,6 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 && await EpisodeEndedAsync(false, key, ServerUnreachableMetric, key, cancellationToken, (serverId, generation));
             if (decision == ConnectionAlertDecision.Restored || endedWhileDown)
             {
-                /* "Server Restored" also closes "Collection Stopped" in the history. One left open by an earlier process is taken over
-                   before the row is written, so it keeps standing until collection runs. */
-                var (stoppedSeeded, forgotten) = await SeedServerStateAsync(
-                    _lastCollectionStoppedAlert, key, serverId, "Collection Stopped", generation, cancellationToken);
-                if (forgotten)
-                {
-                    /* Nothing was sent: the server's next registration looks for both ends again. */
-                    _endedEpisodeChecked.TryRemove(StateRetryKey(ServerUnreachableMetric, key), out _);
-                    _standingSeedDone.TryRemove(StateRetryKey("Collection Stopped", key), out _);
-                    return;
-                }
-
-                if (stoppedSeeded is not null)
-                {
-                    _activeCollectionStopped[key] = true;
-                }
-
                 /* Severity null → the shared AlertSeverity map renders "Server Restored" green/RESOLVED. */
                 await FireAsync(
                     key, serverName, "Server Restored", "Online", "Online",
@@ -2134,7 +2146,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             if (DagAlertPolicy.IsOwnGlobalPrimary(link))
             {
                 await EndDagLagAsync(
-                    key, serverId, serverName, link.DagName, link.MemberAgName, subject, sweepGeneration, cancellationToken);
+                    key, serverId, serverName, link.DagName, link.MemberAgName, subject, snapshotUtc ?? now, sweepGeneration, cancellationToken);
             }
         }
     }
@@ -2186,6 +2198,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 }
 
                 _activeDagLag[key] = true;
+                NoteDagLagBehind(key, snapshotUtc ?? now);
                 var decision = DecideStateAlert(_lastDagLagAlert, key, DagLagMetric, key, now, out var refire);
                 if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
                 {
@@ -2208,15 +2221,21 @@ internal sealed partial class DarlingSelfAlertEvaluator
             else if (judgement == AgSyncJudgement.CaughtUp)
             {
                 await EndDagLagAsync(
-                    key, serverId, serverName, first.DagName, first.MemberAgName, subject, sweepGeneration, cancellationToken);
+                    key, serverId, serverName, first.DagName, first.MemberAgName, subject, roleUtc: null, sweepGeneration, cancellationToken);
             }
         }
     }
 
+    /// <summary>Keeps the newest time a link was known to be behind.</summary>
+    private void NoteDagLagBehind(string key, DateTime behindUtc) =>
+        _dagLagBehindUtc.AddOrUpdate(key, behindUtc, (_, known) => known > behindUtc ? known : behindUtc);
+
     /// <summary>Ends a link's lag alert, with its recovery when one is open.</summary>
+    /// <param name="roleUtc">When the server's role as global primary was read, which must not be before the newest lag. Null when the
+    /// lag itself was measured under the threshold.</param>
     private async Task EndDagLagAsync(
-        string key, int serverId, string serverName, string dagName, string memberAgName, string subject, int? sweepGeneration,
-        CancellationToken cancellationToken)
+        string key, int serverId, string serverName, string dagName, string memberAgName, string subject, DateTime? roleUtc,
+        int? sweepGeneration, CancellationToken cancellationToken)
     {
         if (!await TakeOverDagAlertAsync(
                 _activeDagLag, _lastDagLagAlert, DagLagMetric, key, serverId, serverName, dagName, memberAgName,
@@ -2225,6 +2244,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
+        /* The link and the lag collector run apart, so the role can be from before the failover that made this side lag. */
+        if (_dagLagBehindUtc.TryGetValue(key, out var behindUtc) && roleUtc < behindUtc)
+        {
+            return;
+        }
+
+        _dagLagBehindUtc.TryRemove(key, out _);
         EndStateAlert(_lastDagLagAlert, key, DagLagMetric, key);
         if (_activeDagLag.TryRemove(key, out _))
         {
@@ -2271,6 +2297,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
             if (firstJudgement)
             {
                 stamps.TryAdd(key, open.FireAtUtc);
+            }
+
+            /* The history has no snapshot time, so the send time stands in for it. */
+            if (metric == DagLagMetric)
+            {
+                NoteDagLagBehind(key, open.FireAtUtc);
             }
         }
 
@@ -2347,6 +2379,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 MoveDagState(_activeDagDisconnected, _lastDagDisconnectAlert, DagLinkDisconnectedMetric, replacedKey, key);
                 MoveDagState(_activeDagNotHealthy, _lastDagNotHealthyAlert, DagLinkNotHealthyMetric, replacedKey, key);
                 MoveDagState(_activeDagLag, _lastDagLagAlert, DagLagMetric, replacedKey, key);
+                if (_dagLagBehindUtc.TryRemove(replacedKey, out var behindUtc))
+                {
+                    NoteDagLagBehind(key, behindUtc);
+                }
             }
         }
 

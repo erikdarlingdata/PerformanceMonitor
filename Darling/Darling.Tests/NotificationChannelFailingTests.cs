@@ -735,9 +735,9 @@ public sealed class NotificationChannelFailingTests
         Assert.Single(strayHealthy.Bodies);
 
         var counts = webhooks.GetChannelFailureCounts();
-        Assert.Equal(5, counts.Count);
-        Assert.All(counts, c => Assert.Null(c.RouteId));
-        var slack = counts.Single(c => c.Channel == NotificationRouter.SlackChannel);
+        var route = Assert.Single(counts, c => c.RouteId is not null);
+        Assert.Equal((0, false), (route.ConsecutiveFailures, route.Delivered));
+        var slack = counts.Single(c => c.Channel == NotificationRouter.SlackChannel && c.RouteId is null);
         Assert.True(slack.Configured);
         Assert.Equal(2, slack.ConsecutiveFailures);
         Assert.Equal(2, webhooks.GetSlackHealth().ConsecutiveFailures);
@@ -928,7 +928,7 @@ public sealed class NotificationChannelFailingTests
 
     /// <summary>A Slack-only <see cref="IAlertSettings"/>: every other channel unconfigured, so a post can only
     /// go to the endpoint under test.</summary>
-    private sealed class FakeSlackSettings : IAlertSettings
+    internal sealed class FakeSlackSettings : IAlertSettings
     {
         public bool SmtpEnabled => false;
         public string SmtpServer => "";

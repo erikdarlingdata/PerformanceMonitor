@@ -41,6 +41,9 @@ public sealed class DagAlertEvaluator
     private readonly HashSet<string> _activeDisconnected = new(StringComparer.Ordinal);
     private readonly HashSet<string> _activeNotHealthy = new(StringComparer.Ordinal);
     private readonly HashSet<string> _activeLag = new(StringComparer.Ordinal);
+
+    /// <summary>The time of the newest lag snapshot that was behind, per link. A role read before it does not end the lag.</summary>
+    private readonly Dictionary<string, DateTime> _lagBehindUtc = new(StringComparer.Ordinal);
     private readonly FailedSendRetryTracker _retries = new();
     private readonly OpenAlertServers _openAlertServers = new();
     private readonly Dictionary<int, int> _generations = new();
@@ -129,6 +132,12 @@ public sealed class DagAlertEvaluator
         if (firstJudgement)
         {
             StampsFor(metric)?.TryAdd(key, open.FireAtUtc);
+        }
+
+        /* The history has no snapshot time, so the send time stands in for it. */
+        if (metric == DagAlertPolicy.LagMetric)
+        {
+            NoteLagBehind(key, open.FireAtUtc);
         }
     }
 
@@ -238,7 +247,7 @@ public sealed class DagAlertEvaluator
 
             if (DagAlertPolicy.IsOwnGlobalPrimary(link))
             {
-                alerts.AddRange(EndLag(key, serverId, serverName, link.DagName, link.MemberAgName));
+                alerts.AddRange(EndLag(key, serverId, serverName, link.DagName, link.MemberAgName, snapshotUtc ?? now));
             }
         }
 
@@ -277,6 +286,7 @@ public sealed class DagAlertEvaluator
             {
                 TakeOver(DagAlertPolicy.LagMetric, key, serverId, serverName, first.DagName, first.MemberAgName);
                 var markedActive = _activeLag.Add(key);
+                NoteLagBehind(key, snapshotUtc ?? now);
                 var retryKey = RetryKey(DagAlertPolicy.LagMetric, key);
                 var decision = Decide(_lastLag, key, retryKey, stateRefire, now);
                 if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
@@ -296,17 +306,37 @@ public sealed class DagAlertEvaluator
             }
             else if (judgement == AgSyncJudgement.CaughtUp)
             {
-                alerts.AddRange(EndLag(key, serverId, serverName, first.DagName, first.MemberAgName));
+                alerts.AddRange(EndLag(key, serverId, serverName, first.DagName, first.MemberAgName, roleUtc: null));
             }
         }
 
         return Stamp(alerts, serverId, serverName);
     }
 
+    /// <summary>Keeps the newest time a link was known to be behind.</summary>
+    private void NoteLagBehind(string key, DateTime behindUtc)
+    {
+        if (!_lagBehindUtc.TryGetValue(key, out var known) || known < behindUtc)
+        {
+            _lagBehindUtc[key] = behindUtc;
+        }
+    }
+
     /// <summary>Ends a link's lag alert, with its recoveries when one is open.</summary>
-    private IEnumerable<AgAlert> EndLag(string key, int serverId, string serverName, string dagName, string memberAgName)
+    /// <param name="roleUtc">When the server's role as global primary was read, which must not be before the newest lag. Null when the
+    /// lag itself was measured under the threshold.</param>
+    private IEnumerable<AgAlert> EndLag(
+        string key, int serverId, string serverName, string dagName, string memberAgName, DateTime? roleUtc)
     {
         TakeOver(DagAlertPolicy.LagMetric, key, serverId, serverName, dagName, memberAgName);
+
+        /* The link and the lag collector run apart, so the role can be from before the failover that made this side lag. */
+        if (_lagBehindUtc.TryGetValue(key, out var behindUtc) && roleUtc < behindUtc)
+        {
+            return [];
+        }
+
+        _lagBehindUtc.Remove(key);
         _lastLag.Remove(key);
         _retries.Clear(RetryKey(DagAlertPolicy.LagMetric, key));
         return _activeLag.Remove(key)
@@ -392,6 +422,10 @@ public sealed class DagAlertEvaluator
                 MoveState(_activeDisconnected, _lastDisconnect, DagAlertPolicy.LinkDisconnectedMetric, replacedKey, key);
                 MoveState(_activeNotHealthy, _lastNotHealthy, DagAlertPolicy.LinkNotHealthyMetric, replacedKey, key);
                 MoveState(_activeLag, _lastLag, DagAlertPolicy.LagMetric, replacedKey, key);
+                if (_lagBehindUtc.Remove(replacedKey, out var behindUtc))
+                {
+                    NoteLagBehind(key, behindUtc);
+                }
             }
         }
 

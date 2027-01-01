@@ -324,27 +324,31 @@ public sealed partial class AlertEngine
     /// failed (HTTP 429 or 5xx, timeout, unreachable mail server) would be silent for the whole cooldown. When
     /// <see cref="EveryChannelFailed"/>, this counts the failure in <c>_failedSends</c> and sets <c>last = now - cooldown + delay</c>
     /// so the cooldown opens <see cref="ChannelFailureRetryDelay"/> after this fire. Any other result ends the failure streak.
+    /// <para><paramref name="retryHeld"/> treats a send that the notification cooldown held the same way. That cooldown can end well
+    /// before this one does: it started with another send. Returns true when the alert is to be tried again.</para>
     /// </summary>
-    private void AfterFire<TKey>(
+    private bool AfterFire<TKey>(
         string family, ConcurrentDictionary<TKey, DateTime> stamps, TKey key, DateTime now,
-        TimeSpan cooldown, AlertDelivery? delivery)
+        TimeSpan cooldown, AlertDelivery? delivery, bool retryHeld = false)
         where TKey : notnull
     {
         /* Families with a second "already reported" marker (a count watermark, a collection time, a
            last-alerted level, a saved watermark) put it back at their own call site: this method only
            knows the cooldown. */
         var streakKey = Convert.ToString(key, CultureInfo.InvariantCulture) ?? string.Empty;
-        if (!EveryChannelFailed(delivery))
+        var held = retryHeld && FailedSendBackoff.HeldByCooldown(delivery);
+        if (!held && !EveryChannelFailed(delivery))
         {
             _failedSends.RecordDelivered(family, streakKey);
-            return;
+            return false;
         }
 
         var delay = _failedSends.RecordFailure(family, streakKey, now, cooldown, out var failures);
         stamps[key] = now - cooldown + delay;
         _logger?.LogInformation(
-            "Every channel failed for {Family} on {Key} (failure {Failures}); trying again in {Delay}",
-            family, streakKey, failures, delay);
+            "{Reason} for {Family} on {Key} (attempt {Failures}); trying again in {Delay}",
+            held ? "The notification cooldown held the message" : "Every channel failed", family, streakKey, failures, delay);
+        return true;
     }
 
     /// <summary>

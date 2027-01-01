@@ -27,8 +27,8 @@ public sealed record EscalationSeedQuery(
     bool TierlessRowIsWarning);
 
 /// <summary>
-/// Asked on the first sweep of a server key in a process (#7068), with or without the condition, by a worsening-gated alert
-/// (Volume Free Space, Version Store (PVS)), and again after a failed read: the newest <see cref="MetricName"/> fire before <see cref="UntilUtc"/> that no
+/// Asked on the first sweep of a server key in a process (#7068), with or without the condition, by an alert that outlives a
+/// restart, and again after a failed read: the newest <see cref="MetricName"/> fire before <see cref="UntilUtc"/> that no
 /// <see cref="ResolutionTitles"/> row closed. No lower bound: an incident standing for days is the same one after a restart.
 /// </summary>
 /// <param name="ServerKey">The engine's server key.</param>

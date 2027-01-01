@@ -141,17 +141,19 @@ public static class EventAlertStanding
 
     /// <summary>
     /// True when no run read <paramref name="database"/> after <paramref name="time"/>, the run of <paramref name="snapshot"/> not counted.
-    /// False when that is not known: the last run did not list the database, or the reads before it are gone (#13667).
+    /// False when that is not known: the last run did not list the database, or the reads before it are gone (#13667). With
+    /// <paramref name="restored"/> the database was unread when this process started, so a read that is not known did not happen.
     /// </summary>
-    public static bool NotReadSince(CollectorReads reads, string database, DateTime time, DateTime? snapshot)
+    public static bool NotReadSince(CollectorReads reads, string database, DateTime time, DateTime? snapshot, bool restored = false)
     {
         ArgumentNullException.ThrowIfNull(reads);
         if (reads.DatabaseReads?.GetValueOrDefault(database) is not { } newest)
         {
-            return false;
+            return restored && reads.DatabaseReads?.ContainsKey(database) != false;
         }
 
-        return newest <= time || (newest == snapshot && reads.EarlierDatabaseReads?.GetValueOrDefault(database) <= time);
+        var earlier = reads.EarlierDatabaseReads?.GetValueOrDefault(database);
+        return newest <= time || (newest == snapshot && (earlier <= time || (restored && earlier is null)));
     }
 
     /// <summary>

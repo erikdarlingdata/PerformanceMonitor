@@ -230,7 +230,7 @@ public partial class WebhookAlertService
 
     /// <summary>
     /// After a delivery, clears the count and last error of every entry in <paramref name="entries"/> (<see cref="EntriesNaming"/>),
-    /// creating each so a used destination is listed. Failures count against the same entries, so none survives a working delivery.
+    /// creating each so its delivery is remembered. Failures count against the same entries, so none survives a working delivery.
     /// Returns the label and count of each entry that was failing.
     /// </summary>
     private List<(string Label, int Failures)> ClearDestination(string channel, List<int?> entries)
@@ -239,6 +239,7 @@ public partial class WebhookAlertService
         foreach (var routeId in entries)
         {
             var health = HealthOf(channel, routeId);
+            health.Delivered = true;
             var failures = Interlocked.Exchange(ref health.Failures, 0);
             health.LastError = null;
             if (failures > 0)
