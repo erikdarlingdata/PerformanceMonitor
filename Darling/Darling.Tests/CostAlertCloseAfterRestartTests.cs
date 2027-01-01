@@ -60,6 +60,9 @@ public sealed class CostAlertCloseAfterRestartTests
         var cleared = Assert.Single(h.History.Records);
         Assert.Equal(DarlingSelfAlertEvaluator.CostRegressionClearedTitle, cleared.MetricName);
         Assert.Equal("COST-SRV", cleared.ServerName);
+        Assert.Contains("COST-SRV", cleared.DetailText, StringComparison.Ordinal);
+        Assert.Contains("query_store", cleared.DetailText, StringComparison.Ordinal);
+        Assert.DoesNotContain("majority", cleared.DetailText, StringComparison.Ordinal);
         Assert.Equal(Key, cleared.AlertKey);
         Assert.Empty(h.Deliverer.Outcomes);
     }
@@ -135,6 +138,9 @@ public sealed class CostAlertCloseAfterRestartTests
 
         var cleared = Assert.Single(h.History.Records);
         Assert.Equal("server 7", cleared.ServerName);
+        Assert.Contains("server 7", cleared.DetailText, StringComparison.Ordinal);
+        Assert.Contains("query_store", cleared.DetailText, StringComparison.Ordinal);
+        Assert.DoesNotContain("majority", cleared.DetailText, StringComparison.Ordinal);
         Assert.Equal(Key, cleared.AlertKey);
     }
 }

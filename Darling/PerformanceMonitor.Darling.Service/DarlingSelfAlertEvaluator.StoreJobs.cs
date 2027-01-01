@@ -1914,8 +1914,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         var view = string.IsNullOrEmpty(job.HypertableName) ? "daily rollup" : job.HypertableName;
         var detail = $"TimescaleDB daily rollup {view} (refresh job {key}) is behind its source: {job.Reason}. The refresh policy " +
             "refreshes only the whole buckets inside its window, so a day the window has moved past is never refreshed by the " +
-            $"policy on its own; refresh the missed days by hand with CALL refresh_continuous_aggregate('collect.{view}', " +
-            "<its newest bucket end>, <its source's newest bucket end>), then check that the refresh job runs on schedule. " +
+            "policy on its own and must be refreshed by hand. " +
             "The job itself is not stuck, and the service has not altered it. Until the rollup catches up, every reader of it " +
             "is served answers that stop at its newest bucket.";
 

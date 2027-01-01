@@ -67,8 +67,10 @@ internal static class CollectionHistoryAudit
 
     /// <summary>One source to audit: its relation, whether it is judged on collection passes (a row per
     /// server per pass) as well as on servers, and how it is read. A <see cref="ReadShape.Probe"/> source never
-    /// judges passes, because a probe only learns whether a server has a row in an hour.</summary>
-    internal sealed record Rollup(string Relation, bool JudgesPasses, ReadShape Shape = ReadShape.Scan);
+    /// judges passes, because a probe only learns whether a server has a row in an hour. <c>CollectorName</c> is the collector
+    /// that feeds a workload source, for <see cref="ReadQuietServersAsync"/>. Null when an hour without rows is never quiet.</summary>
+    internal sealed record Rollup(
+        string Relation, bool JudgesPasses, ReadShape Shape = ReadShape.Scan, string? CollectorName = null);
 
     /// <summary>One hour bucket read from a source: distinct servers, and rows (collection passes) in it. Passes
     /// is 0 for a source that does not judge them.</summary>
@@ -100,13 +102,24 @@ internal static class CollectionHistoryAudit
         TimescaleSupport.QueryStoreStatsCorrectedHourlyView,
     };
 
+    /// <summary>The collector that feeds each audited hourly view, as <c>collection_log</c> names it.</summary>
+    private static readonly Dictionary<string, string> s_collectorByView = new(StringComparer.Ordinal)
+    {
+        [TimescaleSupport.QueryStatsDbIntervalHourlyView] = "query_stats",
+        [TimescaleSupport.QueryStatsIoHourlyView] = "query_stats",
+        [TimescaleSupport.ProcedureStatsIoHourlyView] = "procedure_stats",
+        [TimescaleSupport.QueryStoreStatsHourlyView] = "query_store",
+        [TimescaleSupport.QueryStoreStatsCorrectedHourlyView] = "query_store",
+    };
+
     /// <summary>The audited sources: the live hourly aggregates (servers only) except
     /// <see cref="UnauditedHourlyViews"/>, then the perfmon baseline (servers and collection passes). Derived from
     /// the store's own lists.</summary>
     internal static IReadOnlyList<Rollup> Rollups { get; } = TimescaleSupport.HourlyAggregates
         .Where(a => !UnauditedHourlyViews.Contains(a.View))
         .Select(a => new Rollup(
-            "collect." + a.View, false, ProbedHourlyViews.Contains(a.View) ? ReadShape.Probe : ReadShape.Scan))
+            "collect." + a.View, false, ProbedHourlyViews.Contains(a.View) ? ReadShape.Probe : ReadShape.Scan,
+            s_collectorByView.GetValueOrDefault(a.View)))
         .Append(new Rollup("collect." + TimescaleSupport.PerfmonIntervalBaselineView, true))
         .ToArray();
 
@@ -260,6 +273,57 @@ HAVING COUNT(p.one) > 0";
         return buckets;
     }
 
+    /// <summary>One hour of the audited day, from the collection log. <c>Contributors</c> are the enabled servers whose collector
+    /// stored rows in that hour of the day on any prior day. <c>Quiet</c> are those of them whose collector ran with success in
+    /// the audited hour and stored nothing.</summary>
+    internal readonly record struct QuietHour(int Contributors, int Quiet);
+
+    /// <summary>
+    /// The contributors and the quiet ones among them by hour, for the collector $1 and the audited day $2. A server that never
+    /// stores rows in an hour is no contributor, so it cannot stand in for a missing one.
+    /// </summary>
+    internal static readonly string QuietServersSql = $@"
+WITH contributors AS (
+    SELECT h.server_id, EXTRACT(HOUR FROM h.hour_start)::int AS hour_of_day
+    FROM collect.collection_log_hourly AS h
+    JOIN config.config_monitored_servers AS c
+      ON c.server_id = h.server_id
+     AND c.is_enabled
+    WHERE h.collector_name = $1
+    AND   h.hour_start >= $2::timestamp - INTERVAL '{PriorDays} days'
+    AND   h.hour_start <  $2::timestamp
+    AND   h.runs_with_rows > 0
+    GROUP BY h.server_id, EXTRACT(HOUR FROM h.hour_start)
+)
+SELECT $2::timestamp + n.hour_of_day * INTERVAL '1 hour', COUNT(*)::int, COUNT(q.server_id)::int
+FROM contributors AS n
+LEFT JOIN collect.collection_log_hourly AS q
+  ON  q.server_id = n.server_id
+  AND q.collector_name = $1
+  AND q.hour_start = $2::timestamp + n.hour_of_day * INTERVAL '1 hour'
+  AND q.success_count > 0
+  AND q.runs_with_rows = 0
+GROUP BY n.hour_of_day";
+
+    /// <summary>Reads <see cref="QuietServersSql"/> by hour (UTC). An hour without contributors is absent.</summary>
+    internal static async Task<IReadOnlyDictionary<DateTime, QuietHour>> ReadQuietServersAsync(
+        NpgsqlDataSource postgres, string collectorName, DateTime auditDayUtc, CancellationToken cancellationToken)
+    {
+        await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.CollectionAudit, cancellationToken);
+        await using var command = new NpgsqlCommand(QuietServersSql, connection) { CommandTimeout = CommandTimeoutSeconds };
+        command.Parameters.AddWithValue(collectorName);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(auditDayUtc.Date, DateTimeKind.Unspecified) });
+
+        var quiet = new Dictionary<DateTime, QuietHour>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            quiet[DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc)] = new QuietHour(reader.GetInt32(1), reader.GetInt32(2));
+        }
+
+        return quiet;
+    }
+
     /// <summary>
     /// The median of <paramref name="values"/>: the middle one, or the mean of the middle two. Zero for none.
     /// </summary>
@@ -278,9 +342,12 @@ HAVING COUNT(p.one) > 0";
     /// <summary>
     /// The flagged ranges for the audited day, or null when the rollup has fewer than <see cref="MinimumPriorDays"/> prior days
     /// with rows. Empty means audited and clean. All 24 hours are judged, hour 23 included. <see cref="IsSettled"/>, which the
-    /// caller checks, says whether the source had its chance to materialize hour 23.
+    /// caller checks, says whether the source had its chance to materialize hour 23. With
+    /// <paramref name="quietServers"/>, an hour low on servers is flagged only when more than half of usual is still missing
+    /// after the quiet contributors are taken off. Usual and the counts shown do not change.
     /// </summary>
-    internal static IReadOnlyList<FlaggedRange>? Analyze(DateTime auditDayUtc, IReadOnlyList<HourBucket> buckets)
+    internal static IReadOnlyList<FlaggedRange>? Analyze(
+        DateTime auditDayUtc, IReadOnlyList<HourBucket> buckets, IReadOnlyDictionary<DateTime, QuietHour>? quietServers = null)
     {
         var auditDay = auditDayUtc.Date;
         var byHour = new Dictionary<DateTime, HourBucket>();
@@ -327,9 +394,13 @@ HAVING COUNT(p.one) > 0";
             var usualServers = Median(servers);
             var usualPasses = Median(passes);
             byHour.TryGetValue(auditDay.AddHours(hour), out var actual);
+            var quiet = quietServers?.GetValueOrDefault(auditDay.AddHours(hour)) ?? default;
 
             /* L3 (review of #5461): usual must be at least 1, so an even-count median of 0.5 cannot flag a quiet hour. */
-            var serversLow = usualServers >= 1 && actual.Servers < ShortfallFraction * usualServers;
+            /* Max with usual keeps the hour flagged when the log lacks the prior days. */
+            var missing = Math.Max(quiet.Contributors, usualServers) - actual.Servers - quiet.Quiet;
+            var serversLow = usualServers >= 1 && actual.Servers < ShortfallFraction * usualServers
+                && missing > ShortfallFraction * usualServers;
             var passesLow = usualPasses >= 1 && actual.Passes < ShortfallFraction * usualPasses;
             if (serversLow || passesLow)
             {
@@ -432,8 +503,12 @@ HAVING COUNT(p.one) > 0";
                 .Append(" (a read failed, or the source had not caught up to the end of the day). ");
         }
 
-        text.Append("A service outage, a restart, or collection that fell behind leaves this shape; compare with the Collection Stopped and Collection Gap At Start alerts for the same day. ")
-            .Append("A change to the perfmon collection schedule reads as fewer passes and can trigger this for a few days, until the 7-day median catches up.");
+        text.Append("A service outage, a restart, or collection that fell behind leaves this shape; compare with the Collection Stopped and Collection Gap At Start alerts for the same day.");
+        if (findings.Any(f => f.Rollup.JudgesPasses))
+        {
+            text.Append(" A change to the perfmon collection schedule reads as fewer passes and can trigger this for a few days, until the 7-day median catches up.");
+        }
+
         return text.ToString();
     }
 }

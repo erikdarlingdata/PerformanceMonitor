@@ -8396,7 +8396,8 @@ VALUES ($1, $2, $3, $4, $5, 0, $6, NULL, 0, 0, 0)", connection);
     /* ---------------- #8302: a stale daily rollup is its own condition, not a stuck job ---------------- */
 
     private static StorePolicyJobHealth StaleRollup(params long[] jobIds) => Reading(jobIds.Select(id => new StuckPolicyJob(
-        id, "query_store_stats_interval_daily", "newest materialized bucket ended 4.0 days behind its source's", SchedulerRetries: false,
+        id, "query_store_stats_interval_daily", "newest materialized bucket ended 4.0 days behind its source's, refresh with "
+            + "CALL refresh_continuous_aggregate('collect.query_store_stats_interval_daily', '2026-07-01 00:00', '2026-07-05 00:00')", SchedulerRetries: false,
         Family: TimescaleSupport.StorePolicyJobFamily.Refresh, Arm: StuckPolicyJobArm.DailyRollupStale)).ToList());
 
     [Fact]
@@ -8415,7 +8416,9 @@ VALUES ($1, $2, $3, $4, $5, 0, $6, NULL, 0, 0, 0)", connection);
         Assert.Equal(AlertSeverityLevel.Warning, fired.Severity);
         Assert.Equal("rollupstale:7001", fired.ServerKey);
         Assert.Contains("query_store_stats_interval_daily", fired.DetailText, StringComparison.Ordinal);
-        Assert.Contains("refresh_continuous_aggregate", fired.DetailText, StringComparison.Ordinal);
+        /* The command is in the text once, with real dates and no placeholder to fill in. */
+        Assert.Equal(2, fired.DetailText!.Split("CALL refresh_continuous_aggregate").Length);
+        Assert.DoesNotContain("<", fired.DetailText, StringComparison.Ordinal);
         Assert.DoesNotContain("re-armed", fired.DetailText, StringComparison.Ordinal);
 
         /* Still behind an hour on: no escalation, no re-arm, and nothing more sent while refire is off. */
