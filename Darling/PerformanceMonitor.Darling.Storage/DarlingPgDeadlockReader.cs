@@ -88,6 +88,64 @@ public static class DarlingPgDeadlockReader
         LIMIT $4
         """;
 
+    /// <summary>How often the deadlock counter of one database rose, and the sample that showed the last rise.</summary>
+    public readonly record struct CounterRise(string? Database, long Deadlocks, DateTime LastRiseUtc);
+
+    /// <summary>
+    /// The rises of <c>pg_stat_database.deadlocks</c> in the window, by database: $1 server_id, $2 start, $3 end, $4 the oldest sample a
+    /// rise may start from. A falling counter is a reset and a step to another node counts nothing, so neither is a rise.
+    /// </summary>
+    public const string CounterRisesSql = """
+        WITH steps AS (
+            SELECT
+                s.database_name,
+                s.collection_time,
+                CASE WHEN NOT 
+        """ + PostmasterRestart.OtherNodeByStatsResetSql + """
+         THEN s.deadlocks - LAG(s.deadlocks) OVER series END AS rise
+            FROM pg_database_stats AS s
+            WHERE s.server_id = $1
+            AND   s.collection_time > $4
+            AND   s.collection_time <= $3
+            WINDOW series AS (
+                PARTITION BY s.database_name
+                ORDER BY s.collection_time
+            )
+        )
+        SELECT
+            database_name,
+            CAST(SUM(rise) AS bigint) AS deadlocks,
+            MAX(collection_time)      AS last_rise
+        FROM steps
+        WHERE rise > 0
+        AND   collection_time > $2
+        GROUP BY database_name
+        ORDER BY SUM(rise) DESC, database_name
+        """;
+
+    /// <summary>The databases whose deadlock counter rose in the window, most deadlocks first.</summary>
+    public static async Task<List<CounterRise>> GetCounterRisesAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        var rises = new List<CounterRise>();
+        await using var command = postgres.CreateCommand(CounterRisesSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        /* One window further back, so the first sample of the window has the one before it. */
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc - (endUtc - startUtc), DateTimeKind.Unspecified));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rises.Add(new CounterRise(
+                reader.IsDBNull(0) ? null : reader.GetString(0), reader.GetInt64(1),
+                DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc)));
+        }
+
+        return rises;
+    }
+
     /// <summary>
     /// Reports in full, with graph text: one report by identity, or the most recent graphs. <c>$2</c> is a hash, <c>$3</c>/<c>$4</c>
     /// the time and victim pid of a <see cref="PgDeadlockLogParser.ReportIdentity"/> (#4005). A hash finds only a row whose hash

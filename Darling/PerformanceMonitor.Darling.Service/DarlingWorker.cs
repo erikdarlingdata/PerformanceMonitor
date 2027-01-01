@@ -1860,6 +1860,9 @@ LIMIT 1";
             (active, newestReading, snapshot, serverId, message, now, ct) => ResolvePgWhenRecheckedAsync(
                 active, newestReading, snapshot, serverId, OpenEngineAlerts.DeadlocksDetectedMetric, OpenEngineAlerts.DeadlocksClearedTitle,
                 message, PgDeadlocksCollector.Instance.Name, AlertEngine.RollingCountWindowHours * 60, now, ct),
+            (active, newestReading, snapshot, serverId, message, now, ct) => ResolvePgWhenRecheckedAsync(
+                active, newestReading, snapshot, serverId, OpenEngineAlerts.DeadlocksDetectedMetric, OpenEngineAlerts.DeadlocksClearedTitle,
+                message, PgDatabaseStatsCollector.Instance.Name, AlertEngine.RollingCountWindowHours * 60, now, ct),
             JudgeMute, _pgFailedSends, logger);
 
         _pgBlockingAlert = new PgBlockingAlert(
