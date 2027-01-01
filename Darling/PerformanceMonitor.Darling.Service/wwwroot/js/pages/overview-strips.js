@@ -152,10 +152,10 @@ export function buildStrips(reads) {
     errorNote: failedNote(reads.waits, "Waits"),
   };
 
-  /* #7219: get_blocking_trend counts blocked-process reports, or the blocked sessions of each DMV snapshot when the window holds no
-     reports (the AWS RDS case and the database-filter case), or both on Azure SQL Database (#13667), and its `source` key says which; a blocked session is not a report. */
+  /* #7219: get_blocking_trend counts blocked-process reports, or the blocked sessions of each DMV snapshot in a minute with no
+     report (#14516), and its `source` key says which; a blocked session is not a report. */
   const blockingSource = reads.blocking && reads.blocking.kind === "data" && reads.blocking.data ? reads.blocking.data.source : null;
-  const blockingLabel = { "DMV snapshot": "Blocked sessions", "blocked-process-report and DMV snapshot": "Blocking rows" }[blockingSource] || "Blocked-process reports";
+  const blockingLabel = { "DMV snapshot": "Blocked sessions", "blocked-process-report and DMV snapshot": "Reports or blocked sessions" }[blockingSource] || "Blocked-process reports";
   const blocking = {
     key: "blocking", title: "Blocking", unit: "per min", event: true, min: 0,
     series: [

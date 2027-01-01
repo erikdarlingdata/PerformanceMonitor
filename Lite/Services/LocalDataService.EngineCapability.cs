@@ -55,7 +55,7 @@ LIMIT 1";
     /// True for Azure SQL Database, where each database numbers its own sessions (#13661): two rows of one capture can carry one session
     /// id there, and a blocker is always in its victim's database.
     /// </summary>
-    private async Task<bool> SessionIdsPerDatabaseAsync(int serverId) =>
+    internal async Task<bool> SessionIdsPerDatabaseAsync(int serverId) =>
         await GetSqlEngineEditionAsync(serverId) == CollectorEngineCapability.AzureSqlDatabaseEngineEdition;
 
     /// <summary>

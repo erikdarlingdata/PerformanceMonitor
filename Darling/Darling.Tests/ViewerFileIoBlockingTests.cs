@@ -481,7 +481,7 @@ VALUES (1, $1, $2, $3, 'Db', 'nullreads_log', NULL, 7, NULL, 7, NULL, 7)", conne
             var minuteA = baseTime;
             var minuteB = baseTime.AddMinutes(3);
 
-            /* Two XE reports in minute A + one in minute B, plus DMV rows that must be excluded while XE exists. */
+            /* Two XE reports in minute A + one in minute B, plus DMV rows in minute A, which its reports leave out. */
             await InsertBlockedProcessReportAsync(connection, BlockingServerId, minuteA, minuteA.AddSeconds(5));
             await InsertBlockedProcessReportAsync(connection, BlockingServerId, minuteA, minuteA.AddSeconds(40));
             await InsertBlockedProcessReportAsync(connection, BlockingServerId, minuteB, minuteB.AddSeconds(10));
@@ -490,7 +490,7 @@ VALUES (1, $1, $2, $3, 'Db', 'nullreads_log', NULL, 7, NULL, 7, NULL, 7)", conne
 
             var withXe = await viewer.GetBlockingTrendAsync(BlockingServerId, baseTime.AddMinutes(-1), baseTime.AddMinutes(10));
 
-            /* Only the XE buckets appear (DMV excluded by WHERE NOT EXISTS): minute A = 2, minute B = 1. */
+            /* Only the XE buckets appear (a minute with a report takes no DMV row): minute A = 2, minute B = 1. */
             Assert.Equal(2, withXe.Count);
             Assert.Equal(2, withXe[0].Count);
             Assert.Equal(1, withXe[1].Count);

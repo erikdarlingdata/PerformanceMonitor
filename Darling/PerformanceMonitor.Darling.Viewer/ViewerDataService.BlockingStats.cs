@@ -29,8 +29,8 @@ public sealed record BlockingDurationStatsPoint(
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Blocking-duration aggregate per minute, the severity companion to <see cref="BlockingTrendSql"/> with the same
-    /// XE-preferred / DMV-fallback selection, so the two reconcile: XE buckets on <c>event_time</c>, and DMV snapshot rows count
+    /// Blocking-duration aggregate per minute, the severity companion to <see cref="BlockingTrendSql"/> over the
+    /// same two sources. This read chooses between them for the window, the trend for each minute: XE buckets on <c>event_time</c>, and DMV snapshot rows count
     /// only for a scope (<see cref="SnapshotSessionScope"/>) with no XE row in the window (#13667). COUNT(*) is <c>bigint</c> (GetInt64), SUM of a bigint is <c>numeric</c> (cast back)
     /// and AVG is cast to <c>double precision</c>. $1 server_id, $2 window start, $3 window end (naive UTC), $4 the
     /// <see cref="EventWindowFloor"/> for $2 (the hypertables partition on <c>collection_time</c>, so an event-time window alone

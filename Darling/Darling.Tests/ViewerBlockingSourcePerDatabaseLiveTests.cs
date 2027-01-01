@@ -49,9 +49,9 @@ public sealed class ViewerBlockingSourcePerDatabaseLiveTests
 
         /* Snapshot minutes beside report minutes: the wording claims neither alone. */
         var sources = trend.Select(p => p.Source).ToList();
-        Assert.Equal(edition == 5 ? "rows" : "reports", BlockingTrendLabels.UnitFor(sources));
-        Assert.Equal(edition == 5, BlockingSourceLabel.For("", sources).Contains("DMV", System.StringComparison.Ordinal));
-        Assert.Equal(edition == 5, ViewerServerTab.BlockingSourceNote(sources).Contains("DMV", System.StringComparison.Ordinal));
+        Assert.Equal("rows", BlockingTrendLabels.UnitFor(sources));
+        Assert.Contains("DMV", BlockingSourceLabel.For("", sources), System.StringComparison.Ordinal);
+        Assert.Equal(edition == 5, ViewerServerTab.BlockingSourceNote(stats.Select(p => p.Source)).Contains("DMV", System.StringComparison.Ordinal));
         Assert.Contains("report", ViewerServerTab.BlockingSourceNote(sources), System.StringComparison.Ordinal);
     });
 

@@ -61,6 +61,7 @@ public sealed class BlockingChartsDataStartTests : IDisposable
         QueryWindowRelation.WaitStats => "wait_stats",
         QueryWindowRelation.BlockedProcessReports => "blocked_process_report",
         QueryWindowRelation.Deadlocks => "deadlocks",
+        QueryWindowRelation.DmvBlockingSnapshots => "dmv_blocking_snapshot",
         _ => throw new ArgumentOutOfRangeException(nameof(relation))
     };
 
@@ -191,13 +192,15 @@ INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, event_time, 
 VALUES ($1, $2, $2, $3, $4, 'db1', 1, 100)", _nextId++, Naive(at), ServerId, ServerName);
 
     /// <summary>The tab's note for the blocking charts, as the step runs it: the source check, then the probe with its flag.</summary>
-    private async Task<(bool Visible, string Text)> BlockingNoteAsync(DateTime? earliestDrawn, DateTime startUtc, DateTime endUtc)
+    private async Task<(bool Visible, string Text)> BlockingNoteAsync(DateTime? earliestDrawn, DateTime startUtc, DateTime endUtc, bool isTrend = false)
     {
         var service = new LocalDataService(_duckDb);
         var fromXe = await service.HasBlockedProcessReportsInWindowAsync(ServerId, startUtc, endUtc);
         /* #5098: the XE branch names the combined start (collector floor, earliest report, threshold history); the DMV branch is the shared probe. */
         var floor = fromXe
-            ? await service.GetBlockingXeDataStartAsync(ServerId, startUtc, endUtc)
+            ? isTrend
+                ? await service.GetBlockingTrendDataStartAsync(ServerId, startUtc, endUtc)
+                : await service.GetBlockingXeDataStartAsync(ServerId, startUtc, endUtc)
             : await service.GetQueryWindowFloorAsync(QueryWindowRelation.BlockedProcessReports, ServerId, startUtc, endUtc, includeAlsoCovered: true);
         floor = ServerTab.EarlierOfFloorAndRowShown(floor, earliestDrawn);
         return StaTestThread.Run(() =>
@@ -208,11 +211,12 @@ VALUES ($1, $2, $2, $3, $4, 'db1', 1, 100)", _nextId++, Naive(at), ServerId, Ser
         });
     }
 
-    /// <summary>#5098: the DMV covers the whole window and the XE collector began mid-window; the read drew the XE rows, so the note names the XE start.</summary>
+    /// <summary>#5098: the DMV covers the whole window and the XE collector began mid-window. The stats drew the XE rows alone, so their
+    /// note names the XE start. The trend draws the snapshots before it, so it has no note (#14516).</summary>
     [Theory]
-    [InlineData("BlockingTrend")]
-    [InlineData("BlockingStats")]
-    public async Task DmvCoversTheWindow_XeStartsMidway_NamesTheXeStart(string surface)
+    [InlineData("BlockingTrend", false)]
+    [InlineData("BlockingStats", true)]
+    public async Task DmvCoversTheWindow_XeStartsMidway_OnlyTheStatsNameTheXeStart(string surface, bool noted)
     {
         await _duckDb.InitializeFromTemplateAsync();
         var xeFrom = FixedEnd.AddDays(-3);
@@ -226,10 +230,31 @@ FROM generate_series($4::TIMESTAMP, $5::TIMESTAMP, INTERVAL 30 MINUTE) AS g(t)",
         await SeedDmvRowAsync(FixedEnd.AddDays(-6));
         await SeedRowAsync(QueryWindowRelation.BlockedProcessReports, xeFrom.AddHours(2));
 
-        var (visible, text) = await BlockingNoteAsync(DrawnFor(surface, xeFrom.AddHours(2)), FixedEnd.AddDays(-7), FixedEnd);
+        var (visible, text) = await BlockingNoteAsync(DrawnFor(surface, xeFrom.AddHours(2)), FixedEnd.AddDays(-7), FixedEnd, isTrend: surface == "BlockingTrend");
+
+        Assert.Equal(noted, visible);
+        if (noted)
+        {
+            Assert.Equal(SinceText(xeFrom), text);
+        }
+    }
+
+    /// <summary>#14516: a DMV snapshot run that failed stored nothing, so the trend's note names the first good run.</summary>
+    [Fact]
+    public async Task TheTrendsNote_DoesNotCountFailedSnapshotRuns()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var xeFrom = FixedEnd.AddDays(-3);
+        var snapshotsFrom = FixedEnd.AddDays(-5);
+        await SeedRunsAsync(QueryWindowRelation.BlockedProcessReports, xeFrom, FixedEnd);
+        await SeedRowAsync(QueryWindowRelation.BlockedProcessReports, xeFrom.AddHours(2));
+        await SeedRunsAsync(QueryWindowRelation.DmvBlockingSnapshots, FixedEnd.AddDays(-9), FixedEnd);
+        await ExecAsync("UPDATE collection_log SET status = 'ERROR' WHERE collector_name = 'dmv_blocking_snapshot' AND collection_time < $1", snapshotsFrom);
+
+        var (visible, text) = await BlockingNoteAsync(DrawnFor("BlockingTrend", xeFrom.AddHours(2)), FixedEnd.AddDays(-7), FixedEnd, isTrend: true);
 
         Assert.True(visible);
-        Assert.Equal(SinceText(xeFrom), text);
+        Assert.Equal(SinceText(snapshotsFrom), text);
     }
 
     /// <summary>#5098: no XE row in the window, so the read drew the DMV rows and the note is as before (the DMV covers the window: quiet).</summary>

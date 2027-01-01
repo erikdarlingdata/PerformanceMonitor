@@ -1410,8 +1410,19 @@ SELECT
             () => GetBlockedProcessThresholdOnAsync(serverId, startUtc, endUtc));
 
     /// <summary>
+    /// Where the blocking trend's data starts: the earlier of the XE start and the DMV snapshots' first coverage, since the trend draws
+    /// the snapshots in every minute with no report (#14516).
+    /// </summary>
+    public async Task<DateTime?> GetBlockingTrendDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null)
+    {
+        var reports = await GetBlockingXeDataStartAsync(serverId, startUtc, endUtc, databaseNames);
+        var snapshots = await GetQueryWindowFloorAsync(QueryWindowRelation.DmvBlockingSnapshots, serverId, startUtc, endUtc, goodRunsOnly: true);
+        return reports is null || snapshots < reports ? snapshots : reports;
+    }
+
+    /// <summary>
     /// Gets the blocking trend: blocked-process reports per minute (report rows, not blocked sessions, since one wait can
-    /// write several reports, #7219). A scope with no report in the window counts the blocked sessions of each DMV snapshot instead (#13667).
+    /// write several reports, #7219). A minute where a scope has no report counts its blocked sessions in each DMV snapshot instead (#13667, #14516).
     /// </summary>
     public async Task<List<TrendPoint>> GetBlockingTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
     {
@@ -1424,7 +1435,7 @@ SELECT
 
         /* Use blocked_process_reports from XE session - more reliable than point-in-time snapshots
            Group by event_time (when blocking actually occurred) rather than collection_time */
-        /* DMV snapshot rows count only for a scope with no report in the window (#13667), so nothing double-counts.
+        /* DMV snapshot rows count only in a minute where their scope has no report (#13667, #14516), so nothing double-counts.
            A session counts once in each snapshot, however many blockers it has. */
         command.CommandText = ApplySessionScope(@"
 WITH bpr AS (
@@ -1451,7 +1462,7 @@ FROM (
     SELECT bucket, incident_count, source FROM bpr
     UNION ALL
     SELECT bucket, incident_count, source FROM dmv
-    WHERE session_scope NOT IN (SELECT session_scope FROM bpr)
+    WHERE NOT EXISTS (SELECT 1 FROM bpr WHERE bpr.bucket = dmv.bucket AND bpr.session_scope = dmv.session_scope)
 ) AS arms
 GROUP BY bucket
 ORDER BY bucket", perDatabase);

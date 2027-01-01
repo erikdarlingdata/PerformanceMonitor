@@ -481,7 +481,8 @@ public partial class CorrelatedTimelineLanesControl : UserControl
         var zone = _displayZone();
         await LiteBlockingLaneDataStart.ShowAsync(
             BlockingLaneDataStartBanner,
-            relation => Task.Run(() => _dataService!.GetQueryWindowFloorAsync(relation, _serverId, startUtc, endUtc)),
+            relation => Task.Run(() => _dataService!.GetQueryWindowFloorAsync(relation, _serverId, startUtc, endUtc,
+                goodRunsOnly: relation == QueryWindowRelation.DmvBlockingSnapshots)),
             startUtc, endUtc, blockingBars, deadlockBars, zone,
             blockingReadTookXe: () => Task.Run(() => _dataService!.HasBlockedProcessReportsInWindowAsync(_serverId, startUtc, endUtc)),
             xeOnlyBlockingFloorOf: () => Task.Run(() => _dataService!.GetQueryWindowFloorAsync(QueryWindowRelation.BlockedProcessReports, _serverId, startUtc, endUtc, includeAlsoCovered: false)),

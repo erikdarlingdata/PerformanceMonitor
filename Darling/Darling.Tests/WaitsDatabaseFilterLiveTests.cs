@@ -378,7 +378,7 @@ public sealed class WaitsDatabaseFilterLiveTests
     }
 
     [Fact]
-    public async Task BlockingStats_AndBlockingTrend_ChooseTheSameSource_TheDmvArmOnlyWhenXeHasNoRowsForTheChosenDatabases()
+    public async Task BlockingStats_ChooseOneSourceForTheWindow_AndBlockingTrend_OneForEachMinute_ForTheChosenDatabases()
     {
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), SkipReason);
@@ -390,14 +390,14 @@ public sealed class WaitsDatabaseFilterLiveTests
             var seed = await SeedAsync(cs!, ct);
             var start = seed.End.AddHours(-1);
 
-            /* MixedServer: XE has a row for B only (m1, 5000), DMV has a row for A only (m2, 222). Filter [A] has no XE row, so BOTH tools
-               answer from the DMV arm; [A, B] has an XE row, so BOTH answer from the XE arm (and never mix in A's DMV row). */
+            /* MixedServer: XE has a row for B only (m1, 5000), DMV has a row for A only (m2, 222). Filter [A] has no XE row, so both tools
+               answer from the DMV arm. [A, B] has an XE row: the stats answer from the XE arm alone, and the trend adds A's DMV row in m2, which has no report (#14516). */
             async Task<((DateTime, long, long)[] Stats, (DateTime, int)[] Trend, string? StatsSource, string? TrendSource)> AskAsync(DatabaseFilter filter)
             {
                 var stats = await DarlingDataReader.GetBlockingDurationStatsAsync(postgres, MixedServerId, start, seed.End, filter, ct);
                 var trend = await DarlingBlockingTrendReader.GetBlockingTrendAsync(postgres, MixedServerId, start, seed.End, filter, ct);
                 return (stats.Select(r => (r.Time, r.EventCount, r.TotalDurationMs)).ToArray(), trend.Select(p => (p.Time, p.Count)).ToArray(),
-                    stats.Select(r => r.Source).Distinct().SingleOrDefault(), trend.Select(p => p.Source).Distinct().SingleOrDefault());
+                    PerformanceMonitor.Common.BlockingWaits.Combine(stats.Select(r => r.Source)), PerformanceMonitor.Common.BlockingWaits.Combine(trend.Select(p => p.Source)));
             }
 
             var a = await AskAsync(DatabaseFilter.Of([DbA]));
@@ -409,10 +409,10 @@ public sealed class WaitsDatabaseFilterLiveTests
 
             var ab = await AskAsync(DatabaseFilter.Of([DbA, DbB]));
             Assert.Equal(new[] { (seed.M1, 1L, 5000L) }, ab.Stats);
-            Assert.Equal(new[] { (seed.M1, 1) }, ab.Trend);
-            /* Adding B to the filter moves the answer to the XE arm, and the source says so: A's DMV-only row is not mixed in. */
+            Assert.Equal(new[] { (seed.M1, 1), (seed.M2, 1) }, ab.Trend);
+            /* Adding B to the filter moves the stats to the XE arm. The trend keeps A's minute beside B's and names both sources. */
             Assert.Equal("blocked-process-report", ab.StatsSource);
-            Assert.Equal("blocked-process-report", ab.TrendSource);
+            Assert.Equal("blocked-process-report and DMV snapshot", ab.TrendSource);
 
             /* The two tools' JSON carries the same word under a top-level source key. */
             var statsJson = JsonDocument.Parse(await DarlingMcpDataTools.GetBlockingStats(postgres, MixedServerName, 1, DatabaseFilter.Of([DbA]), seed.End.ToString("o"), cancellationToken: ct)).RootElement;
@@ -425,16 +425,18 @@ public sealed class WaitsDatabaseFilterLiveTests
             var trendJsonA = JsonDocument.Parse(await DarlingMcpBlockingTools.GetBlockingTrend(postgres, MixedServerName, 1, seed.End.ToString("o"), DatabaseFilter.Of([DbA]), cancellationToken: ct)).RootElement;
             Assert.Equal("DMV snapshot", trendJsonA.GetProperty("source").GetString());
             var trendJsonAb = JsonDocument.Parse(await DarlingMcpBlockingTools.GetBlockingTrend(postgres, MixedServerName, 1, seed.End.ToString("o"), DatabaseFilter.Of([DbA, DbB]), cancellationToken: ct)).RootElement;
-            Assert.Equal("blocked-process-report", trendJsonAb.GetProperty("source").GetString());
+            Assert.Equal("blocked-process-report and DMV snapshot", trendJsonAb.GetProperty("source").GetString());
 
             var b = await AskAsync(DatabaseFilter.One(DbB));
             Assert.Equal(ab.Stats, b.Stats);
-            Assert.Equal(ab.Trend, b.Trend);
+            Assert.Equal(new[] { (seed.M1, 1) }, b.Trend);
+            Assert.Equal("blocked-process-report", b.TrendSource);
 
-            /* Unfiltered: XE has rows, so the XE arm, as always. */
+            /* Unfiltered: both databases, so the same answer as [A, B]. */
             var all = await AskAsync(DatabaseFilter.All);
             Assert.Equal(ab.Stats, all.Stats);
             Assert.Equal(ab.Trend, all.Trend);
+            Assert.Equal(ab.TrendSource, all.TrendSource);
 
             bodySucceeded = true;
         }
@@ -510,7 +512,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
             await InsertDmvAsync(connection, DmvOnlyServerId, DmvOnlyServerName, m1, db, wait, spid, ct);
         }
 
-        /* MixedServerName: XE has B only (m1, 5000) and DMV has A only (m2, 222), so which arm answers depends on the filter. */
+        /* MixedServerName: XE has B only (m1, 5000) and DMV has A only (m2, 222), so which arms answer depends on the filter. */
         await DarlingMcpTestData.ExecAsync(connection, ct,
             "INSERT INTO blocked_process_reports (blocked_report_id, collection_time, server_id, server_name, event_time, wait_time_ms, blocking_spid, blocked_spid, blocking_status, database_name) VALUES ($1,$2,$3,$4,$2,$5,60,$6,'suspended',$7)",
             CollectionIdGenerator.Next(), m1, MixedServerId, MixedServerName, 5000L, 91, DbB);

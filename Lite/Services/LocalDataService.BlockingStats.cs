@@ -32,8 +32,8 @@ public sealed record BlockingDurationStatsPoint(
 public partial class LocalDataService
 {
     /// <summary>
-    /// Blocking duration per minute, the companion to <see cref="GetBlockingTrendAsync"/> with the same source selection, so the
-    /// two reconcile: XE reports, or the DMV snapshots of a scope with no report in the window (no double count, #13667). Both arms
+    /// Blocking duration per minute, the companion to <see cref="GetBlockingTrendAsync"/> over the same two sources. This read
+    /// chooses between them for the window, the trend for each minute: XE reports, or the DMV snapshots of a scope with no report in the window (no double count, #13667). Both arms
     /// honor the #1319 database filter.
     /// </summary>
     public async Task<List<BlockingDurationStatsPoint>> GetBlockingDurationStatsAsync(
