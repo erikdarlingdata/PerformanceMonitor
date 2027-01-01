@@ -103,25 +103,25 @@ public sealed class BlockingDatabaseFilterLiveTests
             var start = now.AddHours(-1);
 
             var all = await DarlingBlockingTrendReader.GetBlockingTrendAsync(postgres, ServerId, start, now, DatabaseFilter.All, ct);
-            /* XE has A, B and C: the DMV arm stays out because the XE source has rows. */
-            Assert.Equal(3, all.Sum(p => p.Count));
+            /* Each row is in a minute of its own: three reports, and four snapshots in minutes with no report (#14516). */
+            Assert.Equal(7, all.Sum(p => p.Count));
 
             var chosen = await DarlingBlockingTrendReader.GetBlockingTrendAsync(postgres, ServerId, start, now, DatabaseFilter.Of(["A", "B"]), ct);
-            Assert.Equal(2, chosen.Sum(p => p.Count));
+            Assert.Equal(4, chosen.Sum(p => p.Count));
 
-            /* D has DMV-captured blocking only. The fallback asks whether XE has rows for the CHOSEN databases, so D charts. */
+            /* D has DMV-captured blocking only. */
             var dmvOnly = await DarlingBlockingTrendReader.GetBlockingTrendAsync(postgres, ServerId, start, now, DatabaseFilter.One("D"), ct);
             Assert.Equal(1, dmvOnly.Sum(p => p.Count));
 
-            /* A set that includes a database with XE rows keeps the XE arm alone, as an unfiltered read does. */
+            /* A's report and snapshot, and D's snapshot. */
             var mixed = await DarlingBlockingTrendReader.GetBlockingTrendAsync(postgres, ServerId, start, now, DatabaseFilter.Of(["A", "D"]), ct);
-            Assert.Equal(1, mixed.Sum(p => p.Count));
+            Assert.Equal(3, mixed.Sum(p => p.Count));
 
             var none = await DarlingBlockingTrendReader.GetBlockingTrendAsync(postgres, ServerId, start, now, DatabaseFilter.One("Nope"), ct);
             Assert.Empty(none);
 
             var bare = await DarlingBlockingTrendReader.GetBlockingTrendAsync(postgres, ServerId, start, now, ct);
-            Assert.Equal(3, bare.Sum(p => p.Count));
+            Assert.Equal(7, bare.Sum(p => p.Count));
         });
     }
 
@@ -234,10 +234,10 @@ public sealed class BlockingDatabaseFilterLiveTests
             using (var doc = JsonDocument.Parse(await DarlingMcpBlockingTools.GetBlockingTrend(
                 postgres, ServerName, 1, null, DatabaseFilter.Of(["A", "B"]), cancellationToken: ct)))
             {
-                Assert.Equal(2, doc.RootElement.GetProperty("trend").EnumerateArray().Sum(p => p.GetProperty("count").GetInt32()));
+                Assert.Equal(4, doc.RootElement.GetProperty("trend").EnumerateArray().Sum(p => p.GetProperty("count").GetInt32()));
                 Assert.Equal("the chosen databases", doc.RootElement.GetProperty("database_name").GetString());
-                /* N1: the exact tag, not just "some tag": a tool that hard-codes one source fails here. XE has rows for A and B. */
-                Assert.Equal("blocked-process-report", doc.RootElement.GetProperty("source").GetString());
+                /* N1: the exact tag, not just "some tag": a tool that hard-codes one source fails here. A and B each have a report and a snapshot. */
+                Assert.Equal("blocked-process-report and DMV snapshot", doc.RootElement.GetProperty("source").GetString());
             }
 
             /* The collectors ran (seeded below) and none of the chosen databases' blocking was in the captures: an all-clear

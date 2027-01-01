@@ -70,14 +70,14 @@ public sealed class ViewerBlockingSourceLivePostgresTests
             await InsertBlockedProcessReportAsync(connection, XeOnlyServerId, m1, "B", 2000, ct);
             await InsertDmvBlockingSnapshotAsync(connection, DmvOnlyServerId, m1, "A", 3000, ct);
 
-            /* [A]: the XE arm holds A's report, so it answers and A's DMV rows stay out. */
+            /* [A]: the severity read draws A's report alone. The trend also draws A's snapshot, in a minute with no report (#14516). */
             var a = new[] { "A" };
             var statsA = await viewer.GetBlockingDurationStatsAsync(MixedServerId, start, end, a, ct);
             var onlyA = Assert.Single(statsA);
             Assert.Equal(1000, onlyA.TotalDurationMs);
             Assert.Equal(Xe, onlyA.Source);
             var trendA = await viewer.GetBlockingTrendAsync(MixedServerId, start, end, a, ct);
-            Assert.Equal((1, Xe), Assert.Single(trendA.Select(p => (p.Count, p.Source!))));
+            Assert.Equal(new[] { (1, Xe), (1, Dmv) }, trendA.Select(p => (p.Count, p.Source!)));
 
             /* [B]: the XE arm holds nothing for B, so the DMV arm answers with B's row ALONE. Before #5244 the severity read ignored
                the filter and drew the XE row for A here. */

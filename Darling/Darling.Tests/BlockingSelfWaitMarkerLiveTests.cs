@@ -75,9 +75,10 @@ public sealed class BlockingSelfWaitMarkerLiveTests
             var rows = await DarlingBlockingReader.GetRecentBlockedProcessReportsWithXmlAsync(postgres, ServerId, now.AddHours(-1), now, 50, ct);
             Assert.Equal(keptSpids, rows.Where(r => !r.SelfWait).Select(r => r.BlockedSpid).OrderBy(s => s).ToList());
 
-            /* And the trend, a counting read, counts the rows the flag leaves false (the XE arm: 101 and the (0, 0) report). */
+            /* And the trend, a counting read, counts the rows the flag leaves false (101 and the (0, 0) report), and the real pair of the DMV
+               snapshot, whose minute has no report (#14516). */
             var trend = await DarlingBlockingTrendReader.GetBlockingTrendAsync(postgres, ServerId, now.AddHours(-1), now, DatabaseFilter.All, ct);
-            Assert.Equal(rows.Count(r => !r.SelfWait), trend.Sum(p => p.Count));
+            Assert.Equal(rows.Count(r => !r.SelfWait) + 1, trend.Sum(p => p.Count));
         });
     }
 
