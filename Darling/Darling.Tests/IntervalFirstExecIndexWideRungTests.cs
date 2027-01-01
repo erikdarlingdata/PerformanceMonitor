@@ -31,11 +31,6 @@ namespace Darling.Tests;
 public sealed class IntervalFirstExecIndexWideRungTests
 {
     private const int RungVersion = 154;
-    private const int PreviousVersion = 153;
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe \u2014 no longer the newest, since V155 landed above it.</summary>
-    private const int ProbeOrdinal = 129;
-
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     /// <summary>
@@ -46,31 +41,6 @@ public sealed class IntervalFirstExecIndexWideRungTests
     public void TheRungIsRegistered_AndTheLadderIsDenseAboveIt()
     {
         Assert.Equal("interval-tables-wide-first-exec-index", PgMigrations.Scripts.Single(s => s.Version == RungVersion).Name);
-    }
-
-    /// <summary>
-    /// The viewer probe's sentinel carries this rung, and the map treats it as an arm gated below the current
-    /// top's arm: a missing arm maps a fully-migrated store one rung short, permanently, because
-    /// <see cref="ViewerDataService.RequiredStoreSchemaVersion"/> is <see cref="StorageVersion.SchemaVersion"/>.
-    /// </summary>
-    [Fact]
-    public void TheProbeCarriesThisRungsSentinel_AndTheArmSitsBelowTheCurrentTop()
-    {
-        var probe = ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal);
-        Assert.Contains("idx_query_store_interval_wide_first_exec", probe, StringComparison.Ordinal);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-        Assert.Equal("hasIntervalWideFirstExecIndex", method.GetParameters()[ProbeOrdinal].Name);
-
-        /* Every rung above this one (V155's hasQueryStoreIntervalEnd) must also be false, or the map finds the
-           newer arm first and this assertion is checking the wrong rung's fallthrough. */
-        var behind = Enumerable.Repeat((object)true, arity).ToArray();
-        for (var i = ProbeOrdinal; i < arity; i++)
-        {
-            behind[i] = false;
-        }
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
     /// <summary>

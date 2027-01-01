@@ -50,12 +50,6 @@ public sealed class PgCpuCapacityHeadroomTests
 {
     internal const int RungVersion = 115;
 
-    /// <summary>The version a store one rung behind this one reports.</summary>
-    private const int PreviousVersion = 114;
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe. Its OWN ordinal, which never moves.</summary>
-    internal const int ProbeOrdinal = 90;
-
     private static readonly DateTime Now = new(2026, 9, 10, 12, 0, 0, DateTimeKind.Utc);
 
     private static FleetServerCard Card(
@@ -862,54 +856,6 @@ public sealed class PgCpuCapacityHeadroomTests
            and a 0 would claim measured headroom for a window nobody measured. */
         Assert.DoesNotContain("DEFAULT", rung, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("NOT NULL", rung.Replace("IF NOT EXISTS", "", StringComparison.Ordinal), StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The connect-time gate. A COLUMN sentinel, because <c>collect.pg_cpu_utilization</c> has existed since
-    /// V106 and table existence cannot separate the rungs. <c>acu_utilization_percent</c> is the one chosen
-    /// because it is what every CPU band reads: without it a card and the High CPU alert both fall to
-    /// Unknown, which is the failure this probe exists to prevent.
-    ///
-    /// <para><b>The top-rung guard.</b> Every sentinel true must map to exactly this version, or the viewer
-    /// refuses a fully-migrated store forever. The all-true argument list is built by reflection so the
-    /// arity tracks the signature: the literal-true form silently defaults a newly added sentinel to false
-    /// and maps one version low, which is the failure this guard exists for. When a later rung lands, this
-    /// clause moves to it and the equality below becomes <c>ProbeOrdinal &lt; arity - 1</c> here.</para>
-    /// </summary>
-    [Fact]
-    public void TheProbeAsksForTheCapacityColumn_AndMapsAFullyMigratedStoreToThisRung()
-    {
-        Assert.Contains(
-            "table_name = 'pg_cpu_utilization'",
-            ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-        Assert.Contains(
-            "column_name = 'acu_utilization_percent'",
-            ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService)
-            .GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* V115 is no longer the top rung (V116 / #3285 now is), so its sentinel is no longer the last
-           argument — exactly the handoff this test's comment above anticipated. */
-        Assert.True(ProbeOrdinal < arity - 1);
-
-        /* A store migrated to exactly V115 — this rung's sentinel true and every LATER sentinel false —
-           maps to 115. Future-proof against further rungs: it turns off everything above this ordinal. */
-        var toThisRung = Enumerable.Repeat((object)true, arity).ToArray();
-        for (var i = ProbeOrdinal + 1; i < arity; i++)
-        {
-            toThisRung[i] = false;
-        }
-
-        Assert.Equal(RungVersion, (int)method.Invoke(null, toThisRung)!);
-
-        /* One rung behind: this sentinel AND every later one false must report 114. */
-        var behind = (object[])toThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
     /* ─────────────────────── helpers ─────────────────────── */

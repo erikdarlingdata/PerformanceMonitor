@@ -152,5 +152,4 @@ public sealed class CollectionHealthEffectiveCadenceTests
         Assert.Equal(0, unknown.FrequencyMinutes);
     }
 
-
 }

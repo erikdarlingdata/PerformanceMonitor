@@ -230,5 +230,4 @@ public sealed class ViewerHourlyWindowEdgesTests
 
         await ViewerDataService.ObserveAsync(Task.CompletedTask);
     }
-
 }

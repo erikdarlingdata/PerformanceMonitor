@@ -77,5 +77,4 @@ public sealed class StoredPlanAnalysisFilterTests
         Assert.DoesNotContain("could not be read", result);
     }
 
-
 }

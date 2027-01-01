@@ -283,5 +283,4 @@ public sealed class ViewerQueryStoreHistoryTotalExecutionsTests
         Assert.Equal("runtime_stats_interval_id", columns[50]);
         Assert.Equal("replica_role", columns[51]);
     }
-
 }

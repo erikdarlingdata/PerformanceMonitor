@@ -311,7 +311,6 @@ public sealed class QueryFleetSummaryQueryStoreLiveTests
             Assert.False(await IndexExistsAsync(connection, ct), "no view yet, so no index");
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             Assert.True(await IndexExistsAsync(connection, ct), "a fresh store has the (query_hash, bucket) index");
-            Assert.True(await ProbeSentinelAsync(connection, ct));
 
             /* A store at V245: the index and the stamp are gone, and the artifacts of every later rung with them (the probe's newest sentinels
                are theirs, so a store at V245 has none of them), the probe reads rung 245, and the migration puts every rung above 245 back.
@@ -319,11 +318,9 @@ public sealed class QueryFleetSummaryQueryStoreLiveTests
             await RungRewindArtifacts.DropSentinelsAboveAsync(connection, 245, ct);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM darling_schema_version WHERE version >= 246");
             Assert.False(await IndexExistsAsync(connection, ct));
-            Assert.False(await ProbeSentinelAsync(connection, ct));
 
             Assert.Equal(PgMigrations.Scripts.Count(s => s.Version >= 246), await PgMigrations.MigrateAsync(connection, ct));
             Assert.True(await IndexExistsAsync(connection, ct), "the V245 to V246 upgrade builds the index");
-            Assert.True(await ProbeSentinelAsync(connection, ct));
             await using (var stamp = new NpgsqlCommand("SELECT max(version) FROM darling_schema_version", connection))
             {
                 Assert.Equal(StorageVersion.SchemaVersion, Convert.ToInt32(await stamp.ExecuteScalarAsync(ct)));
@@ -335,25 +332,5 @@ public sealed class QueryFleetSummaryQueryStoreLiveTests
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
         }
-    }
-
-    /// <summary>
-    /// The Viewer's schema probe, the V246 sentinel, read by its own parameter name (#11213). The probe's columns are the parameters of <c>MapProbedSchemaVersion</c>
-    /// in order, and the ladder names V246's, so the read counts from no end: a rung added after it moves no position here. A count from the end had drifted onto a
-    /// newer rung's sentinel, which reads true on a hypertable with no chunks, so the rewind to V245 could not turn it false.
-    /// </summary>
-    private static async Task<bool> ProbeSentinelAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var v246Parameter = RungRewindArtifacts.Ladder.Single(r => r.Version == 246).ProbeParameter;
-        var parameters = typeof(ViewerDataService)
-            .GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
-            .GetParameters();
-        var column = Array.FindIndex(parameters, p => string.Equals(p.Name, v246Parameter, StringComparison.Ordinal));
-        Assert.True(column >= 0, $"MapProbedSchemaVersion has no parameter {v246Parameter}");
-
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-        return reader.GetBoolean(column);
     }
 }

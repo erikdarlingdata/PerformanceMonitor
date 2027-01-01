@@ -239,5 +239,4 @@ public sealed class AlertEngineSampleAgeTests
         await h.Build().EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
         AssertAge(Assert.Single(h.Deliverer.Outcomes), "query store", FiveMinutesAgo);
     }
-
 }

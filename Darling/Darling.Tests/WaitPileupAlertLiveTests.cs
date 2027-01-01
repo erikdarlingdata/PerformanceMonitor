@@ -138,7 +138,7 @@ public sealed class WaitPileupAlertLiveTests
     }
 
     [Fact]
-    public async Task AStoreUpgradedFromV341_GainsTheSettingsOffAtTheDefaults_KeepsItsOtherSettings_AndTheProbeNamesTheRung()
+    public async Task AStoreUpgradedFromV341_GainsTheSettingsOffAtTheDefaults_KeepsItsOtherSettings()
     {
         var baseConnectionString = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
@@ -166,11 +166,6 @@ public sealed class WaitPileupAlertLiveTests
                 "AND attname LIKE 'wait_pileup%'", connection))
             {
                 Assert.Equal(0L, await check.ExecuteScalarAsync(ct));
-            }
-
-            await using (var older = new ViewerDataService(scratch.ConnectionString))
-            {
-                Assert.Equal(341, await older.GetStoreSchemaVersionAsync(ct));
             }
 
             var applied = await PgMigrations.MigrateAsync(connection, ct);

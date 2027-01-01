@@ -43,7 +43,7 @@ public sealed class ObjectUsageLiveTests
     // ── The rung ────────────────────────────────────────────────────────────────────────────
 
     [Fact]
-    public void TheRungIsV268_AndTheProbeMapsItToV268WhenNoNewerRungIsThere()
+    public void TheRungIsV268()
     {
         var rung = PgMigrations.Scripts.Single(r => r.Version == 268);
         Assert.Equal("object-usage", rung.Name);
@@ -54,22 +54,6 @@ public sealed class ObjectUsageLiveTests
         Assert.Contains("collect.object_executions_daily_built", rung.Sql, StringComparison.Ordinal);
         Assert.Contains(ObjectExecutionsDaily.DatabaseDaysTable, rung.Sql, StringComparison.Ordinal);
         Assert.Contains(ObjectExecutionsDaily.RetentionTable, rung.Sql, StringComparison.Ordinal);
-        Assert.Contains("attname = 'answering_server_name'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var parameters = method.GetParameters();
-        var ordinal = Array.FindIndex(parameters, p => p.Name == "hasObjectUsage");
-        Assert.True(ordinal >= 0);
-        var all = Enumerable.Repeat((object)true, parameters.Length).ToArray();
-        for (var i = ordinal + 1; i < parameters.Length; i++)
-        {
-            all[i] = false;
-        }
-
-        Assert.Equal(rung.Version, (int)method.Invoke(null, all)!);
-        var without = (object[])all.Clone();
-        without[ordinal] = false;
-        Assert.Equal(rung.Version - 1, (int)method.Invoke(null, without)!);
     }
 
     [Fact]

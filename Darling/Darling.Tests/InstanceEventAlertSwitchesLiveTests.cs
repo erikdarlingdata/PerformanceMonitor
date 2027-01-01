@@ -129,7 +129,7 @@ public sealed class InstanceEventAlertSwitchesLiveTests
     }
 
     [Fact]
-    public async Task AStoreUpgradedFromV270_GainsBothSwitchesOn_KeepsItsOtherSettings_AndTheProbeNamesTheRung()
+    public async Task AStoreUpgradedFromV270_GainsBothSwitchesOn_KeepsItsOtherSettings()
     {
         var baseConnectionString = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
@@ -157,11 +157,6 @@ public sealed class InstanceEventAlertSwitchesLiveTests
                 "AND attname IN ('instance_restarted_enabled', 'memory_dumps_enabled')", connection))
             {
                 Assert.Equal(0L, await check.ExecuteScalarAsync(ct));
-            }
-
-            await using (var older = new ViewerDataService(scratch.ConnectionString))
-            {
-                Assert.Equal(270, await older.GetStoreSchemaVersionAsync(ct));
             }
 
             var applied = await PgMigrations.MigrateAsync(connection, ct);

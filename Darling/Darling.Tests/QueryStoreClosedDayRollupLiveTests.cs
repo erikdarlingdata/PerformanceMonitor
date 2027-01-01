@@ -253,7 +253,7 @@ CROSS JOIN LATERAL (SELECT CAST(1000 + (q * 131 + d * 17 + h * 7) % 90000 AS big
     /// answer for a store that lacks this rung's tables, so the probe's own V283 arm is proved by the ladder's pure probe tests.
     /// </summary>
     [Fact]
-    public async Task TheRungIsOnADenseLadder_MakesItsTablesEmpty_RunsTwice_AndTheStoreProbeSeesThem()
+    public async Task TheRungIsOnADenseLadder_MakesItsTablesEmpty_RunsTwice()
     {
         var rung = PgMigrations.Scripts.Single(s => s.Version == QueryStoreClosedDayRollup.Version);
         Assert.Contains(PgMigrations.Scripts, s => s.Version == rung.Version - 1);

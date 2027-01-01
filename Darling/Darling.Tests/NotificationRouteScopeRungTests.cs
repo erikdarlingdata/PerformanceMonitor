@@ -148,9 +148,7 @@ public sealed class NotificationRouteScopeRungTests
             var before = await ScalarAsync(connection,
                 "SELECT string_agg(route_id || '|' || metric_match || '|' || slack_url || '|' || enabled, ';' ORDER BY route_id) FROM config.config_notification_routes", ct);
 
-            Assert.Equal(180, await ProbedVersionAsync(connection, ct));
             await PgMigrations.MigrateAsync(connection, ct);
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
             /* The stored rows are exactly as they were; both scopes read NULL (fleet-wide). A legacy '*' survives the migration (NOT VALID). */
             Assert.Equal(before, await ScalarAsync(connection,
@@ -393,24 +391,6 @@ INSERT INTO config.config_notification_routes (metric_match, slack_url, scope_se
 
     private static async Task<long> BeaconAsync(NpgsqlConnection connection, CancellationToken ct) =>
         Convert.ToInt64(await ScalarAsync(connection, "SELECT config_version FROM config.config_service WHERE id = 1", ct), CultureInfo.InvariantCulture);
-
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-
-        var sentinels = new object[arity];
-        for (var i = 0; i < arity; i++)
-        {
-            sentinels[i] = reader.GetBoolean(i);
-        }
-
-        return (int)method.Invoke(null, sentinels)!;
-    }
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
     {

@@ -8,7 +8,6 @@
 
 using System;
 using System.Linq;
-using System.Reflection;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Darling.Storage;
@@ -29,30 +28,6 @@ public sealed class OversizedPlanBacklogDropCountsRungTests
     private const string TableName = "collect.oversized_plan_backlog_drops";
 
     private static PgMigrations.Migration Rung => PgMigrations.Scripts.Single(s => s.Version == 264);
-
-    [Fact]
-    public void TheViewerProbe_FindsTheTable_AndMapsItToV264WhenNoNewerRungIsThere()
-    {
-        Assert.Contains($"to_regclass('{TableName}') IS NOT NULL", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var parameters = method.GetParameters();
-        var ordinal = Array.FindIndex(parameters, p => p.Name == "hasOversizedPlanBacklogDropCounts");
-        Assert.True(ordinal >= 0);
-
-        /* Every sentinel but the newer rungs' answers V264; without the table the store maps one rung lower. */
-        var all = Enumerable.Repeat((object)true, parameters.Length).ToArray();
-        for (var i = ordinal + 1; i < parameters.Length; i++)
-        {
-            all[i] = false;
-        }
-
-        Assert.Equal(264, (int)method.Invoke(null, all)!);
-
-        var without = (object[])all.Clone();
-        without[ordinal] = false;
-        Assert.Equal(263, (int)method.Invoke(null, without)!);
-    }
 
     /// <summary>
     /// The rung against a store that holds backlog rows, dropped ones among them: every row is still there afterwards and

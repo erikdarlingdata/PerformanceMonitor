@@ -164,13 +164,6 @@ public sealed class ViewerCustomViewsTests
         Assert.DoesNotContain("UPDATE", banner, StringComparison.Ordinal);
         Assert.False(new ViewerDataService.CustomViewWriteAccess(false, false, false).CanWrite);
     }
-
-    [Theory]
-    [InlineData(null, true)]
-    [InlineData(203, false)]
-    [InlineData(204, true)]
-    public void TheManager_NeedsTheV204Columns(int? probedVersion, bool expected) =>
-        Assert.Equal(expected, ViewerDataService.CustomViewsAvailable(probedVersion));
 }
 
 /* #1776 own-store: every fact mints its own scratch database through ScratchPostgres and its own roles, and never touches another test's

@@ -86,18 +86,17 @@ public sealed class CollectionLogHourlyLiveTests
 
         Assert.True(await TableExistsAsync(connection, ct));
         Assert.Equal(new[] { "server_id", "collector_name", "hour_start" }, await PrimaryKeyColumnsAsync(connection, ct));
-        Assert.Equal(StorageVersion.SchemaVersion, await ProbeAsync(scratch.ConnectionString, ct));
+        Assert.Equal(StorageVersion.SchemaVersion, await StoreVersionAsync(scratch.ConnectionString, ct));
 
         /* Back to V185: the table gone and the ladder at 185. The probe must say 185, not 186. */
         /* V190 (#5857) and V189 (#5867) sit above this rung too, so their sentinels go first. */
         await RungRewindArtifacts.DropSentinelsAboveAsync(connection, 185, ct);
         await ExecAsync(connection, ct, "DELETE FROM darling_schema_version WHERE version >= 186;");
         Assert.False(await TableExistsAsync(connection, ct));
-        Assert.Equal(185, await ProbeAsync(scratch.ConnectionString, ct));
 
         await PgMigrations.MigrateAsync(connection, ct);
         Assert.True(await TableExistsAsync(connection, ct));
-        Assert.Equal(StorageVersion.SchemaVersion, await ProbeAsync(scratch.ConnectionString, ct));
+        Assert.Equal(StorageVersion.SchemaVersion, await StoreVersionAsync(scratch.ConnectionString, ct));
         Assert.Equal(StorageVersion.SchemaVersion, await ScalarAsync<int>(connection, ct, "SELECT max(version) FROM darling_schema_version;"));
 
         /* Idempotent: the rung re-applied over its own table (the stamp rewound, the table kept) changes nothing. */
@@ -106,7 +105,7 @@ public sealed class CollectionLogHourlyLiveTests
         await PgMigrations.MigrateAsync(connection, ct);
         Assert.Equal(1L, await ScalarAsync<long>(connection, ct,
             "SELECT count(*) FROM pg_indexes WHERE schemaname = 'collect' AND indexname = 'idx_collection_log_hourly_hour';"));
-        Assert.Equal(StorageVersion.SchemaVersion, await ProbeAsync(scratch.ConnectionString, ct));
+        Assert.Equal(StorageVersion.SchemaVersion, await StoreVersionAsync(scratch.ConnectionString, ct));
     }
 
     [Fact]
@@ -456,10 +455,10 @@ FROM unnest($4::text[], $5::timestamp[], $6::integer[], $7::text[], $8::text[], 
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task<int?> ProbeAsync(string connectionString, CancellationToken ct)
+    private static async Task<int?> StoreVersionAsync(string connectionString, CancellationToken ct)
     {
         await using var service = new ViewerDataService(connectionString);
-        return await service.GetStoreSchemaVersionAsync(ct);
+        return (await service.ReadStoreVersionAsync(ct)).Version;
     }
 
     private static async Task<bool> TableExistsAsync(NpgsqlConnection connection, CancellationToken ct) =>

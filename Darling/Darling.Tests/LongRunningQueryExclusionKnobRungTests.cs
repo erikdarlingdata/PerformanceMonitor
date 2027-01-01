@@ -44,12 +44,6 @@ namespace Darling.Tests;
 public sealed class LongRunningQueryExclusionKnobRungTests
 {
     private const int RungVersion = 135;
-    private const int PreviousVersion = 134;
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument — V136 appended its
-    /// own — so this is a position within the signature rather than its end.</summary>
-    private const int ProbeOrdinal = 110;
-
     private const string ProgramsColumn = "long_running_query_excluded_program_name_prefixes";
     private const string LoginsColumn = "long_running_query_excluded_logins";
 
@@ -123,40 +117,6 @@ public sealed class LongRunningQueryExclusionKnobRungTests
         }
 
         return count;
-    }
-
-    /* ---- the probe (three sites) --------------------------------------------------------------------- */
-
-    /// <summary>
-    /// The viewer probe carries this rung's sentinel, and a store that stopped here maps to it: the map has the
-    /// parameter, and its arm returns this rung's own version. The top-arm claims (last argument,
-    /// returns the build's version) moved to <c>PgDatabaseSizeAndHostMemoryRungTests</c> with V136.
-    /// </summary>
-    [Fact]
-    public void TheProbeCarriesThisRungsSentinel_AndAFullyMigratedStoreMapsToTheLaddersTop()
-    {
-        Assert.Contains(
-            $"table_name = 'config_alert_settings'\n                                                     AND   column_name = '{ProgramsColumn}'",
-            ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* A position within the signature, not its end: `ProbeOrdinal == arity - 1` asserted this rung is the
-           NEWEST sentinel, which stopped being true the moment V136 appended its own. */
-        Assert.True(ProbeOrdinal < arity - 1);
-
-        var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
-
-        var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
     /* ---- every settings-row surface handles both columns -------------------------------------------- */
@@ -248,5 +208,4 @@ public sealed class LongRunningQueryExclusionKnobRungTests
         Assert.Empty(settings.LongRunningQueryExcludedProgramNamePrefixes);
         Assert.Equal(new[] { "etl_reader" }, settings.LongRunningQueryExcludedLogins);
     }
-
 }

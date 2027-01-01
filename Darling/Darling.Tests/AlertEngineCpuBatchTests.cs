@@ -531,5 +531,4 @@ public sealed class AlertEngineCpuBatchTests
 
         return count;
     }
-
 }

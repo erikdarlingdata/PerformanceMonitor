@@ -56,8 +56,6 @@ public sealed class QueryStoreReplicaConnectionTestTests : IDisposable
     private static ConnectionProbeResult Probe(string? replica, string? replicaError) =>
         new(true, 16, 3, "Enterprise", false, false, false, true, null, QueryStoreReplica: replica, QueryStoreReplicaError: replicaError);
 
-    /* ---------------- the probe opens the replica connection collection would open ---------------- */
-
     [Fact]
     public async Task TheReplicaProbe_OpensTheConnectionTheCollectionBuilderGives_ReadOnlyIntentOnTheReplicaHost()
     {

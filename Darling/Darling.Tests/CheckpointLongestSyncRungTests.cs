@@ -9,7 +9,6 @@
 using System;
 using System.Globalization;
 using System.Linq;
-using System.Reflection;
 using System.Text.RegularExpressions;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
@@ -40,10 +39,6 @@ public sealed class CheckpointLongestSyncRungTests
 {
     /// <summary>The rung's registered name - how every test here (and the live schema-drop helper) finds it.</summary>
     public const string RungName = "checkpoint-longest-sync";
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe - the newest, so the last argument. The ordinal is a
-    /// fact of the probe's shape, not of the rung's number, so a renumber leaves it alone.</summary>
-    private const int ProbeOrdinal = 131;
 
     private const string MillisecondsColumn = "checkpoint_longest_sync_ms";
     private const string InstantColumn = "checkpoint_longest_sync_at";
@@ -78,31 +73,5 @@ public sealed class CheckpointLongestSyncRungTests
            no hypertable: it must stay the plain table the sweep's own retention DELETE assumes. */
         Assert.DoesNotContain("v_store_metrics", PgSchemaGenerator.AllPassthroughViews);
         Assert.DoesNotContain(CollectorCatalog.All, c => c.TargetTable == "store_metrics");
-    }
-
-    /// <summary>
-    /// The viewer probe's sentinel carries this rung and the map treats it as the TOP arm: a missing top arm maps a
-    /// fully-migrated store one rung short, permanently, because
-    /// <see cref="ViewerDataService.RequiredStoreSchemaVersion"/> is <see cref="StorageVersion.SchemaVersion"/>.
-    /// </summary>
-    [Fact]
-    public void TheProbeMapsAFullyMigratedStoreToThisTopRung()
-    {
-        var probe = ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal);
-        Assert.Contains($"table_name = 'store_metrics' AND column_name = '{MillisecondsColumn}'", probe, StringComparison.Ordinal);
-
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-        Assert.True(ProbeOrdinal < arity - 1);
-        Assert.Equal("hasCheckpointLongestSync", method.GetParameters()[ProbeOrdinal].Name);
-
-        var all = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, all)!);
-
-        var behind = (object[])all.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(RungVersion - 1, (int)method.Invoke(null, behind)!);
     }
 }

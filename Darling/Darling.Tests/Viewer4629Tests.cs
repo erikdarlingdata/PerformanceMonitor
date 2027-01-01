@@ -121,5 +121,4 @@ public class Viewer4629Tests
             $"{relativePath}: {fgLabel} {fgHex} on {backgroundKey} {bgHex} is {WcagContrast.Format(ratio)}, below the {WcagContrast.TextMinimum}:1 text floor (#4629).");
     }
 
-
 }

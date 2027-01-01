@@ -48,5 +48,4 @@ public sealed class TopQueriesHourlyRoutingTests
 
 
 
-
 }

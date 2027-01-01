@@ -144,5 +144,4 @@ public sealed class PlanSync4535ConfigPlumbingTests
             Assert.Equal(oldWarnings[i].Message, newWarnings[i].Message);
         }
     }
-
 }

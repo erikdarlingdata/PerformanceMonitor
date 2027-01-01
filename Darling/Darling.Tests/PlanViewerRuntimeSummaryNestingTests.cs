@@ -124,5 +124,4 @@ public sealed class PlanViewerRuntimeSummaryNestingTests
         var valueText = texts.Single(t => Grid.GetColumn(t) == 1 && Grid.GetRow(t) == Grid.GetRow(labelText));
         return (labelText, valueText);
     }
-
 }

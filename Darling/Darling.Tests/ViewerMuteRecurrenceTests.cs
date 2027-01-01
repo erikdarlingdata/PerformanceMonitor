@@ -28,18 +28,6 @@ namespace Darling.Tests;
 public sealed class ViewerMuteRecurrenceTests
 {
     [Fact]
-    public void TheProbeSentinel_MapsTheScheduleColumn_ToV231_AndItsAbsence_ToAnOlderVersion()
-    {
-        static int Map(bool hasMuteRecurrence) => ViewerDataService.MapProbedSchemaVersion(
-            true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            hasMuteRecurrence: hasMuteRecurrence);
-
-        Assert.Equal(231, Map(true));
-        Assert.True(Map(false) < 231);
-        Assert.Equal(231, ViewerDataService.RecurringMuteStoreSchemaVersion);
-    }
-
-    [Fact]
     public void ABlankSchedule_IsAOneOffRule_EvenWithTheZoneTheBoxStartsWith()
     {
         var rule = new MuteRule();
@@ -118,7 +106,7 @@ public sealed class ViewerMuteRecurrenceTests
     }
 
     [Fact]
-    public async Task Live_AScheduleRoundTripsThroughTheViewer_AndAStoreBelowV231WritesAndReadsNone()
+    public async Task Live_AScheduleRoundTripsThroughTheViewer()
     {
         var baseConnectionString = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the viewer's mute schedule round trip.");
@@ -135,8 +123,6 @@ public sealed class ViewerMuteRecurrenceTests
 
             await using (var viewer = new ViewerDataService(scratch.ConnectionString))
             {
-                Assert.True(await viewer.SupportsMuteRecurrenceAsync(ct));
-
                 var nightly = new MuteRule
                 {
                     MetricName = "Long-Running Query",
@@ -169,21 +155,6 @@ public sealed class ViewerMuteRecurrenceTests
 
                 await Assert.ThrowsAsync<ArgumentException>(() => viewer.InsertMuteRuleAsync(
                     new MuteRule { MetricName = "High CPU", RecurStartTime = new TimeOnly(1, 0) }, ct));
-            }
-
-            /* A store below V231 has no columns: the list still reads, and the viewer refuses a schedule it cannot keep. */
-            await ExecAsync(connection,
-                "ALTER TABLE config.config_mute_rules DROP COLUMN recur_days, DROP COLUMN recur_start_time, DROP COLUMN recur_end_time, DROP COLUMN recur_time_zone", ct);
-            /* The probe reads newest first, so every sentinel above V231 goes too, or the store would still read as the newest rung: the Daily Health Report
-               columns (V232, #7041), the report notice (V233, #6979), the alert key (V234, #7076), the blocking bars (V235) and the rule action (V236, #7083). */
-            await RungRewindArtifacts.DropSentinelsAboveAsync(connection, 231, ct);
-            await using (var older = new ViewerDataService(scratch.ConnectionString))
-            {
-                Assert.False(await older.SupportsMuteRecurrenceAsync(ct));
-                Assert.Equal(2, (await older.GetMuteRulesAsync(ct)).Count);
-                await older.InsertMuteRuleAsync(new MuteRule { MetricName = "Blocking Detected" }, ct);
-                await Assert.ThrowsAsync<InvalidOperationException>(() => older.InsertMuteRuleAsync(
-                    new MuteRule { MetricName = "High CPU", RecurStartTime = new TimeOnly(1, 0), RecurEndTime = new TimeOnly(2, 0), RecurTimeZone = "UTC" }, ct));
             }
 
             bodySucceeded = true;

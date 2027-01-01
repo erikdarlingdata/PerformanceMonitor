@@ -74,6 +74,4 @@ public sealed class CollectionCaveatsRungTests
         Assert.DoesNotContain(CollectorCatalog.All, c => c.TargetTable == TableName);
         Assert.Equal(CollectionCaveatStore.TableName, "collect." + TableName);
     }
-
-    /* ---- the probe (top arm) -------------------------------------------------------------------------- */
 }

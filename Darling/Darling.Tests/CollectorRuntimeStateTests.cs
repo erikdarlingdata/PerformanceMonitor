@@ -439,5 +439,4 @@ public sealed class CollectorRuntimeStateTests
 
 
 
-
 }

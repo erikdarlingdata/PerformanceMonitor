@@ -36,13 +36,6 @@ namespace Darling.Tests;
 public sealed class NotificationRoutesRungTests
 {
     private const int RungVersion = 131;
-    private const int PreviousVersion = 130;
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument — V132 appended
-    /// its own — so the invariant that outlives the handoff is that the ordinal is FIXED: a later rung
-    /// appends after it and never shifts it.</summary>
-    private const int ProbeOrdinal = 106;
-
     private const string Table = "config_notification_routes";
 
     private static readonly string[] DestinationColumns = { "teams_url", "slack_url", "generic_url", "pagerduty_routing_key", "smtp_recipients" };
@@ -305,41 +298,6 @@ public sealed class NotificationRoutesRungTests
         Assert.NotNull(ViewerDataService.ValidateNotificationRoute(new NotificationRouteRow { MetricMatch = "Blocking Detected", AgentLevel = 1, AgentLeaseMinutes = 4 }));
         Assert.NotNull(ViewerDataService.ValidateNotificationRoute(new NotificationRouteRow { MetricMatch = "Blocking Detected", AgentLevel = 1, AgentExpiryMinutes = 1441 }));
         Assert.Null(ViewerDataService.ValidateNotificationRoute(new NotificationRouteRow { MetricMatch = "Blocking Detected", AgentLevel = 1, AgentMaxPerHour = 60, AgentMaxPerDay = 500, AgentLeaseMinutes = 120, AgentExpiryMinutes = 15 }));
-    }
-
-    /* ---- the probe (three sites, one rung behind the top) -------------------------------------------- */
-
-    /// <summary>
-    /// The viewer probe's three sites carry this rung's sentinel, and the map has an arm for it one rung behind
-    /// the top. The probe asks the question, the caller reads the answer, the map has the parameter — a sentinel
-    /// present at only some of them shifts every LATER ordinal onto the wrong column, and a missing arm maps a
-    /// store that stopped here one rung short.
-    /// </summary>
-    [Fact]
-    public void TheProbeCarriesThisRungsSentinel_AndAFullyMigratedStoreMapsToTheLaddersTop()
-    {
-        Assert.Contains($"table_name = '{Table}'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* This rung's sentinel sits strictly BELOW the last argument now that V132 has appended its own; the
-           "is the last argument" claim moved to PerfmonCounterTypeRungTests with the top. */
-        Assert.True(ProbeOrdinal < arity - 1, "V131's sentinel is expected to sit below the top rung's now that V132 has landed");
-
-        /* Every sentinel true = a fully-migrated store, which must map to exactly the ladder's top. Stated
-           against StorageVersion rather than this rung's number, so it survives every later rung. */
-        var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
-
-        var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
     /* ---- the MCP surface ----------------------------------------------------------------------------- */

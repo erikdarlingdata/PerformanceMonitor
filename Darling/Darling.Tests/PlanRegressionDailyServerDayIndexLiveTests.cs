@@ -36,32 +36,10 @@ public sealed class PlanRegressionDailyServerDayIndexLiveTests
 
     private const string Skip = "Set DARLING_TEST_PG to a Postgres connection string to run the live #8570 per-day totals index tests (they mint their own scratch databases).";
 
-    [Fact]
-    public void TheProbeMapsTheIndexSentinelToV267_AndWithoutItToV266()
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var parameters = method.GetParameters();
-        var ordinal = Array.FindIndex(parameters, p => p.Name == "hasPlanRegressionDailyServerDayIndex");
-        Assert.True(ordinal >= 0);
-
-        /* Every sentinel but the newer rungs' answers V267; without the index the store maps one rung lower. */
-        var all = Enumerable.Repeat((object)true, parameters.Length).ToArray();
-        for (var i = ordinal + 1; i < parameters.Length; i++)
-        {
-            all[i] = false;
-        }
-
-        Assert.Equal(RungVersion, (int)method.Invoke(null, all)!);
-
-        var without = (object[])all.Clone();
-        without[ordinal] = false;
-        Assert.Equal(RungVersion - 1, (int)method.Invoke(null, without)!);
-    }
-
     /// <summary>A store the ladder migrated has the index on its two columns, the probe names the rung by it, and running the rung again
     /// after a rewind builds it again.</summary>
     [Fact]
-    public async Task AMigratedStore_HasTheIndex_AndTheProbeNamesItsRung()
+    public async Task AMigratedStore_HasTheIndex()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
@@ -73,11 +51,9 @@ public sealed class PlanRegressionDailyServerDayIndexLiveTests
         Assert.Equal(new[] { "server_id", "day" }, await KeyColumnsAsync(connection, ct));
         // Newer rungs move the probe past this one: drop their sentinels so the probe names this rung.
         await RungRewindArtifacts.DropSentinelsAboveAsync(connection, RungVersion, ct);
-        Assert.Equal(RungVersion, await ProbedVersionAsync(connection, ct));
 
         await RungRewindArtifacts.DropSentinelsAboveAsync(connection, RungVersion - 1, ct);
         Assert.Null(await KeyColumnsAsync(connection, ct));
-        Assert.Equal(RungVersion - 1, await ProbedVersionAsync(connection, ct));
 
         var rung = PgMigrations.Scripts.Single(m => m.Version == RungVersion);
         Assert.Equal("plan-regression-daily-server-day-index", rung.Name);
@@ -88,7 +64,6 @@ public sealed class PlanRegressionDailyServerDayIndexLiveTests
         }
 
         Assert.Equal(new[] { "server_id", "day" }, await KeyColumnsAsync(connection, ct));
-        Assert.Equal(RungVersion, await ProbedVersionAsync(connection, ct));
     }
 
     /// <summary>
@@ -192,22 +167,5 @@ AND   c.relname = $1;", connection);
             await connection.DisposeAsync();
             throw;
         }
-    }
-
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var map = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var sentinels = new object[map.GetParameters().Length];
-
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-        Assert.Equal(sentinels.Length, reader.FieldCount);
-        for (var i = 0; i < sentinels.Length; i++)
-        {
-            sentinels[i] = reader.GetBoolean(i);
-        }
-
-        return (int)map.Invoke(null, sentinels)!;
     }
 }

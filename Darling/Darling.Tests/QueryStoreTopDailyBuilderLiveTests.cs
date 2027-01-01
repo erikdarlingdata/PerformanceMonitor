@@ -798,5 +798,4 @@ FROM collect.query_store_top_daily WHERE server_id = 1 AND day = DATE '2026-01-1
         Assert.Equal(TimeSpan.FromHours(1), QueryStoreTopDaily.SkewSlack);
         Assert.Contains("60s", typeof(QueryStoreTopDaily).GetField("StatementTimeoutSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!.ToString(), StringComparison.Ordinal);
     }
-
 }

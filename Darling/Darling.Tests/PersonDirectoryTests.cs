@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Reflection;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -172,20 +171,10 @@ public sealed class PersonDirectoryCommandTests
     }
 
     [Fact]
-    public void TheRungIsV237_AndTheProbeMapsIt()
+    public void TheRungIsV237()
     {
         var rung = PgMigrations.Scripts.Single(m => m.Name == "people-identities-grants");
         Assert.Equal(237, rung.Version);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var parameters = method.GetParameters();
-        var own = Array.FindIndex(parameters, p => p.Name == "hasPeopleGrants");
-        Assert.True(own >= 0);
-        /* Every sentinel up to this rung's own: the rungs above it are off, so the map reads this rung. */
-        var all = parameters.Select((_, i) => (object)(i <= own)).ToArray();
-        Assert.Equal(237, (int)method.Invoke(null, all)!);
-        all[own] = false;
-        Assert.Equal(236, (int)method.Invoke(null, all)!);
     }
 }
 

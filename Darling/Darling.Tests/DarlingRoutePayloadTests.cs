@@ -114,5 +114,4 @@ public sealed class DarlingRoutePayloadTests
     {
         Assert.Equal(stored, DarlingMcpAlertTools.NormalizeRouteMatch(typed));
     }
-
 }

@@ -250,5 +250,4 @@ public sealed class AwsRoleAllowlistTests
         Assert.Contains(problems, p => p.StartsWith("allowedAwsRoles[4]: ", StringComparison.Ordinal));
     }
 
-
 }

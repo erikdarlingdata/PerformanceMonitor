@@ -122,5 +122,4 @@ public sealed class ViewerAlertClockCacheTests
         Assert.Equal(expected, ServerClockCache.IsFresh(Start, Start.AddSeconds(ageSeconds), Lifetime));
     }
 
-
 }

@@ -94,7 +94,7 @@ WHERE server_id = $1;";
     /// below, and running the rung again makes it again.
     /// </summary>
     [Fact]
-    public async Task AMigratedStore_HasTheDroppedRowIndex_AndTheProbeNamesItsRung()
+    public async Task AMigratedStore_HasTheDroppedRowIndex()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -113,11 +113,9 @@ WHERE server_id = $1;";
 
         /* The probe maps the newest sentinel present, so the sentinels of any rung above this one go first. */
         await RungRewindArtifacts.DropSentinelsAboveAsync(connection, RungVersion, ct);
-        Assert.Equal(RungVersion, await ProbedVersionAsync(connection, ct));
 
         await RungRewindArtifacts.DropSentinelsAboveAsync(connection, RungVersion - 1, ct);
         Assert.Null(await ReadIndexAsync(connection, ct));
-        Assert.Equal(RungVersion - 1, await ProbedVersionAsync(connection, ct));
 
         var rung = PgMigrations.Scripts.Single(m => m.Version == RungVersion).Sql;
         for (var run = 0; run < 2; run++)
@@ -127,7 +125,6 @@ WHERE server_id = $1;";
         }
 
         Assert.NotNull(await ReadIndexAsync(connection, ct));
-        Assert.Equal(RungVersion, await ProbedVersionAsync(connection, ct));
     }
 
     /// <summary>
@@ -276,23 +273,5 @@ WHERE server_id = $1;";
         await using var command = new NpgsqlCommand(RowsSql, connection);
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
         return (long)(await command.ExecuteScalarAsync(ct))!;
-    }
-
-    /// <summary>The schema version the viewer's probe reads from this store.</summary>
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var map = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var sentinels = new object[map.GetParameters().Length];
-
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-        Assert.Equal(sentinels.Length, reader.FieldCount);
-        for (var i = 0; i < sentinels.Length; i++)
-        {
-            sentinels[i] = reader.GetBoolean(i);
-        }
-
-        return (int)map.Invoke(null, sentinels)!;
     }
 }

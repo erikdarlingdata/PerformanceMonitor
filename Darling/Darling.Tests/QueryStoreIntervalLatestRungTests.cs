@@ -9,7 +9,6 @@
 using System;
 using System.Globalization;
 using System.Linq;
-using System.Reflection;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -31,33 +30,11 @@ namespace Darling.Tests;
 public sealed class QueryStoreIntervalLatestRungTests
 {
     private const int RungVersion = 143;
-    private const int PreviousVersion = 142;
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe — the newest, so the last argument.</summary>
-    private const int ProbeOrdinal = 118;
-
     private static PgMigrations.Migration V143 => PgMigrations.Scripts.Single(m => m.Version == RungVersion);
 
     [Fact]
     public void TheRungIsRegisteredAtItsVersion()
     {
         Assert.Equal("query-store-interval-latest", V143.Name);
-    }
-
-    /// <summary>
-    /// The viewer's schema map, given every sentinel up to this rung's ordinal, returns this rung's version, and with
-    /// this rung's sentinel clear, the previous rung's: a sentinel at the wrong ordinal maps a store one rung off.
-    /// </summary>
-    [Fact]
-    public void TheProbeMapsAStoreStoppedHereToThisRung()
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-        Assert.True(ProbeOrdinal < arity - 1);
-        var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 }

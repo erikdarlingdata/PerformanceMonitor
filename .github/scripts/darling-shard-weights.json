@@ -2103,7 +2103,7 @@
     "Darling.Tests.MigrationLockHolderLogTests": 0.1,
     "Darling.Tests.MigrationLockUncontendedAcquireTimingTests": 0.55,
     "Darling.Tests.MigrationLockWaitContentionTests": 5.08,
-    "Darling.Tests.MigrationProbeLadderTests": 0.01,
+    "Darling.Tests.RungRewindLadderTests": 0.01,
     "Darling.Tests.MigrationRungCommandTimeoutLiveTests": 1.86,
     "Darling.Tests.MigrationRungObjectsLiveTests": 5.86,
     "Darling.Tests.MigrationUpgradeLadderLiveTests": 25.03,

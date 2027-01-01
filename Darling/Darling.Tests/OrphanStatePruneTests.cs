@@ -58,5 +58,4 @@ public class OrphanStatePruneTests
         Assert.Single(recorded);
     }
 
-
 }

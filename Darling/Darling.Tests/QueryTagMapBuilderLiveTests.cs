@@ -1149,45 +1149,24 @@ public sealed class QueryTagMapBuilderLiveTests
     }
 
     [Fact]
-    public async Task TheV194Rung_KeepsExistingSightingRows_SwapsTheKeyForTheDatabaseOne_AndTheViewerProbeReadsTheNewTop()
+    public async Task TheV194Rung_KeepsExistingSightingRows_SwapsTheKeyForTheDatabaseOne()
     {
         await WithStoreAsync(async env =>
         {
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(env));
             Assert.Equal("ux_query_tag_sightings_key_db", await ScalarAsync(env, "SELECT indexname FROM pg_indexes WHERE tablename = 'query_tag_sightings' AND indexname LIKE 'ux_%'"));
 
             /* A store one rung behind, holding sightings written under the six-part key. */
             await RungRewindArtifacts.DropSentinelsAboveAsync(env.Store, 193, env.Ct);
             await ExecAsync(env, "DELETE FROM darling_schema_version WHERE version >= 194");
             Assert.Equal("ux_query_tag_sightings_key", await ScalarAsync(env, "SELECT indexname FROM pg_indexes WHERE tablename = 'query_tag_sightings' AND indexname LIKE 'ux_%'"));
-            Assert.Equal(193, await ProbedVersionAsync(env));
             await ExecAsync(env,
                 $"INSERT INTO collect.query_tag_sightings (server_id, key_kind, key, database_name, application_name) VALUES ({Server}, 'hash', '0xAA', 'Sales', 'App'), ({Server}, 'hash', '0xAA', NULL, 'Other')");
 
             await PgMigrations.MigrateAsync(env.Store, env.Ct);
 
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(env));
             Assert.Equal("2", await ScalarAsync(env, "SELECT count(*) FROM collect.query_tag_sightings"));
             Assert.Equal("ux_query_tag_sightings_key_db", await ScalarAsync(env, "SELECT indexname FROM pg_indexes WHERE tablename = 'query_tag_sightings' AND indexname LIKE 'ux_%'"));
         });
-    }
-
-    private static async Task<int> ProbedVersionAsync(Env env)
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, env.Store);
-        await using var reader = await command.ExecuteReaderAsync(env.Ct);
-        Assert.True(await reader.ReadAsync(env.Ct));
-
-        var sentinels = new object[arity];
-        for (var i = 0; i < arity; i++)
-        {
-            sentinels[i] = reader.GetBoolean(i);
-        }
-
-        return (int)method.Invoke(null, sentinels)!;
     }
 
     /* #9308: the extend cursor survives a service start. A key whose sightings are gone leaves the map only at a REBUILD (an

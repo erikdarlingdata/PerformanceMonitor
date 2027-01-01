@@ -336,49 +336,6 @@ public sealed class FleetSweepStoreLivePostgresTests
     }
 
     /// <summary>
-    /// The probe's arity, against a real store rather than by counting text: the SELECT returns
-    /// exactly one boolean per <c>MapProbedSchemaVersion</c> parameter — the agreement the V122 lane
-    /// verified and this rung extends by one — and feeding the map the ACTUAL sentinel row of a
-    /// freshly-migrated store answers exactly this build's version. This is the whole connect-time
-    /// gate exercised end to end, minus only the viewer instance around it.
-    /// </summary>
-    [Fact]
-    public async Task TheProbeAgainstAMigratedStore_ReturnsOneColumnPerMapParameter_AndMapsToThisBuild()
-    {
-        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
-        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
-            "Set DARLING_TEST_PG to a Postgres connection string to run the live probe-arity test (it mints its own scratch database).");
-
-        var ct = TestContext.Current.CancellationToken;
-
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
-
-        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
-        await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, null, ct);
-
-        var method = typeof(ViewerDataService)
-            .GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-
-        /* One column per parameter — the drift the three-site discipline exists to prevent, measured
-           on the wire instead of inferred from the source. */
-        Assert.Equal(arity, reader.FieldCount);
-
-        var sentinels = new object[arity];
-        for (var i = 0; i < arity; i++)
-        {
-            sentinels[i] = reader.GetBoolean(i);
-        }
-
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, sentinels)!);
-    }
-
-    /// <summary>
     /// #4315: the five presentation reads (the web feed's <c>/api/sweeps*</c> routes and
     /// <c>get_sweep_reports</c> share every one of them) used to log-and-degrade a store fault into an
     /// empty list, which both surfaces rendered as a genuinely quiet span or worklist — a page reading

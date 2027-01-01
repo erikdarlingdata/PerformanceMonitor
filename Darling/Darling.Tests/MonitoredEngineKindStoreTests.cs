@@ -94,37 +94,6 @@ public sealed class MonitoredEngineKindStoreTests
         Assert.DoesNotContain("ALTER TABLE servers", sql, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void TheProbeAsksForTheColumn()
-    {
-        Assert.Contains(
-            "table_name = 'servers' AND column_name = 'engine_kind'",
-            ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheProbeMapsAStoreAtThisRungTo82()
-    {
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService)
-            .GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* 57 positional sentinels, then this rung's own, then FALSE for anything a later rung appends. The
-           leading count is FIXED at this rung's ordinal deliberately: deriving it from arity reads identically
-           while this is the top rung, then slides one place right per new rung — the assertion keeps passing
-           while quietly testing a newer arm. */
-        var all = Enumerable.Repeat(true, 57).Cast<object>().ToArray();
-        object[] Args(bool ownFlag) => all
-            .Concat(new object[] { ownFlag })
-            .Concat(Enumerable.Repeat((object)false, arity - 58))
-            .ToArray();
-
-        Assert.Equal(82, (int)method.Invoke(null, Args(true))!);
-        Assert.Equal(81, (int)method.Invoke(null, Args(false))!);
-    }
-
     /* ---------------- the write path ---------------- */
 
     /// <summary>

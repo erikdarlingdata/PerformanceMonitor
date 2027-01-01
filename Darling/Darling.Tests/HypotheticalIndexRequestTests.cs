@@ -125,5 +125,4 @@ public sealed class HypotheticalIndexRequestTests
     [Fact]
     public void TheGenericPlanFloorIsPostgres16()
         => Assert.Equal(16, HypotheticalIndexExperiment.MinimumPostgresMajorForGenericPlan);
-
 }

@@ -221,5 +221,4 @@ public sealed class WebWaitStatsMultiSelectBehaviourTests
         Assert.Equal(new[] { "W13" }, Strings(r.GetProperty("reads")));
         Assert.Equal(new[] { "W13" }, Strings(r.GetProperty("checkedBack")));
     }
-
 }

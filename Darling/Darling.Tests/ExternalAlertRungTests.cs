@@ -9,7 +9,6 @@
 using System;
 using System.Globalization;
 using System.Linq;
-using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -126,9 +125,6 @@ public sealed class ExternalAlertRungTests
             Assert.Equal("external_source:text:YES", await ScalarAsync(connection,
                 "SELECT column_name || ':' || data_type || ':' || is_nullable FROM information_schema.columns WHERE table_schema = 'config' AND table_name = 'config_mute_rules' AND column_name = 'external_source'", ct));
 
-            /* The probe sees the registry, so a fully migrated store maps to the newest rung. */
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
-
             /* The registry name shape and uniqueness, the queue's kind, severity and status checks, in the live store. */
             await Assert.ThrowsAsync<PostgresException>(() => ExecAsync(connection,
                 "INSERT INTO config.external_alert_source (source_name, role_name) VALUES ('Bad Name', 'r0')", ct));
@@ -175,9 +171,7 @@ public sealed class ExternalAlertRungTests
             await ExecAsync(connection, "DROP TABLE config.external_alert_state; DROP TABLE config.external_alert_pending; DROP TABLE config.external_alert_source; ALTER TABLE config.config_mute_rules DROP COLUMN external_source", ct);
             await ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version >= " + ExternalAlertTables.RungVersion, ct);
             await RungRewindArtifacts.DropSentinelsAboveAsync(connection, ExternalAlertTables.RungVersion, ct);
-            Assert.True(await ProbedVersionAsync(connection, ct) < ExternalAlertTables.RungVersion);
             await PgMigrations.MigrateAsync(connection, ct);
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(0L, await ScalarAsync(connection, "SELECT count(*) FROM config.external_alert_source", ct));
             Assert.Equal(1L, await ScalarAsync(connection,
                 "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'config' AND table_name = 'config_mute_rules' AND column_name = 'external_source'", ct));
@@ -193,24 +187,6 @@ public sealed class ExternalAlertRungTests
     private static Task<object?> ColumnsAsync(NpgsqlConnection connection, string table, CancellationToken ct) =>
         ScalarAsync(connection,
             "SELECT string_agg(column_name || ':' || data_type || ':' || is_nullable, ',' ORDER BY ordinal_position) FROM information_schema.columns WHERE table_schema = 'config' AND table_name = '" + table + "'", ct);
-
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-
-        var sentinels = new object[arity];
-        for (var i = 0; i < arity; i++)
-        {
-            sentinels[i] = reader.GetBoolean(i);
-        }
-
-        return (int)method.Invoke(null, sentinels)!;
-    }
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
     {

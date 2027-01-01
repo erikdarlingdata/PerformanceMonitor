@@ -33,5 +33,4 @@ public sealed class DarlingSecretsCanUnprotectTests
         Assert.ThrowsAny<FormatException>(() => DarlingSecrets.CanUnprotect("not base64 at all!"));
         Assert.Throws<ArgumentException>(() => DarlingSecrets.CanUnprotect("  "));
     }
-
 }

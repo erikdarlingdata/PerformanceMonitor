@@ -9,7 +9,6 @@
 using System;
 using System.Globalization;
 using System.Linq;
-using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -99,7 +98,6 @@ public sealed class RunnableQueueSettingsRungTests
             /* A fresh install: the three columns are there, NOT NULL, with the evaluator's defaults, and the probe maps
                the store to the newest rung. */
             Assert.Equal(Expected, await ScalarAsync(connection, ColumnsSql, ct));
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(StorageVersion.SchemaVersion, Convert.ToInt32(await ScalarAsync(connection, "SELECT max(version) FROM darling_schema_version", ct), CultureInfo.InvariantCulture));
 
             /* An upgrade: one rung behind (the columns gone, the version row gone) with a settings row that must survive
@@ -112,7 +110,6 @@ public sealed class RunnableQueueSettingsRungTests
 
             await PgMigrations.MigrateAsync(connection, ct);
 
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(Expected, await ScalarAsync(connection, ColumnsSql, ct));
             Assert.Equal("true:8:16", await ScalarAsync(connection,
                 "SELECT runnable_queue_enabled::text || ':' || runnable_queue_warning_per_scheduler || ':' || runnable_queue_critical_per_scheduler FROM config.config_alert_settings WHERE id = 1", ct));
@@ -124,7 +121,6 @@ public sealed class RunnableQueueSettingsRungTests
             Assert.Equal(Expected, await ScalarAsync(connection, ColumnsSql, ct));
             Assert.Equal("false:11:22", await ScalarAsync(connection,
                 "SELECT runnable_queue_enabled::text || ':' || runnable_queue_warning_per_scheduler || ':' || runnable_queue_critical_per_scheduler FROM config.config_alert_settings WHERE id = 1", ct));
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
             bodySucceeded = true;
         }
@@ -132,24 +128,6 @@ public sealed class RunnableQueueSettingsRungTests
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
         }
-    }
-
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-
-        var sentinels = new object[arity];
-        for (var i = 0; i < arity; i++)
-        {
-            sentinels[i] = reader.GetBoolean(i);
-        }
-
-        return (int)method.Invoke(null, sentinels)!;
     }
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)

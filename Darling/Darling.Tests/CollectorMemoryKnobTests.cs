@@ -151,21 +151,11 @@ public sealed class CollectorMemoryKnobTests
     }
 
     [Fact]
-    public void ProbeAndGate_KnowTheV59Rung()
+    public void TheGate_KnowsTheV59Rung()
     {
-        Assert.Contains("column_name = 'query_store_text_budget_mb'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
         Assert.Contains("query_store_text_budget_mb", ViewerDataService.ServiceConfigSelectSql, StringComparison.Ordinal);
         Assert.Contains("max_concurrent_sweeps", ViewerDataService.ServiceConfigSelectSql, StringComparison.Ordinal);
         Assert.Contains("query_store_text_budget_mb = $7", ViewerDataService.ServiceConfigUpdateFlagsSql, StringComparison.Ordinal);
         Assert.Contains("max_concurrent_sweeps = $8", ViewerDataService.ServiceConfigUpdateFlagsSql, StringComparison.Ordinal);
-
-        Assert.Equal(59, ViewerDataService.MapProbedSchemaVersion(
-            true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true, true, hasJobMetricsColumns: true, hasJobCadenceKnob: true,
-            hasBackfillSwitch: true, hasCollectorMemoryKnobs: true, hasDatabaseStateEdgeMemory: false));
-        /* Invariant form, no literal to go stale (the fourth such pin found in two days of version
-           bumps): the gate always requires exactly the build's schema version. */
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
     }
 }

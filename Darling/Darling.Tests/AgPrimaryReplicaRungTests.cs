@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -51,7 +50,6 @@ public sealed class AgPrimaryReplicaRungTests
         {
             /* Fresh: the generated table already carries the column (from the collector's payload) and the rung's ALTER no-ops. */
             await PgMigrations.MigrateAsync(connection, ct);
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             var freshColumns = await ColumnOrderAsync(connection, ct);
             Assert.Equal("primary_replica", freshColumns[^1]);
             Assert.Equal("group_id", freshColumns[^2]);
@@ -63,13 +61,11 @@ public sealed class AgPrimaryReplicaRungTests
             await RungRewindArtifacts.DropSentinelsAboveAsync(connection, 201, ct);
             await ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version >= 202", ct);
             Assert.DoesNotContain("primary_replica", await ColumnOrderAsync(connection, ct));
-            Assert.Equal(201, await ProbedVersionAsync(connection, ct));
             await ExecAsync(connection,
                 "INSERT INTO collect.ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, role_desc) "
                 + "VALUES (" + CollectionIdGenerator.Next() + ", timestamp '2026-10-19 10:00:00', " + TestServerId + ", 'primary-test', 'AG1', 'NODE2', 'SECONDARY')", ct);
 
             await PgMigrations.MigrateAsync(connection, ct);
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(freshColumns, await ColumnOrderAsync(connection, ct));
 
             /* The row collected before the rung reads NULL, not an empty name and not a default. */
@@ -184,24 +180,6 @@ public sealed class AgPrimaryReplicaRungTests
         definition.WritePayload(row, writer, context);
         writer.EndPayload(definition.PayloadColumns.Count);
         await importer.CompleteAsync(ct);
-    }
-
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-
-        var sentinels = new object[arity];
-        for (var i = 0; i < arity; i++)
-        {
-            sentinels[i] = reader.GetBoolean(i);
-        }
-
-        return (int)method.Invoke(null, sentinels)!;
     }
 
     private static async Task<string[]> ColumnOrderAsync(NpgsqlConnection connection, CancellationToken ct)

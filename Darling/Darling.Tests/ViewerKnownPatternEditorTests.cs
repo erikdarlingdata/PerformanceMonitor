@@ -94,15 +94,6 @@ public sealed class ViewerKnownPatternEditorTests
         Assert.True(KnownPatternMatcher.IsKnownTimeZone(zone), $"the editor's default zone '{zone}' must be accepted by the store's check");
     }
 
-    [Theory]
-    [InlineData(213, false)]
-    [InlineData(150, false)]
-    [InlineData(214, true)]
-    [InlineData(215, true)]
-    [InlineData(null, true)]
-    public void TheEditor_IsOfferedOnlyOnAStoreAtV214OrLater(int? probedVersion, bool offered) =>
-        Assert.Equal(offered, ViewerDataService.KnownPatternsAvailable(probedVersion));
-
     [Fact]
     public void AnEntryRow_ShowsTheServerByName_AndAMissingOneByIdAndNever()
     {
@@ -200,7 +191,6 @@ public sealed class ViewerKnownPatternEditorLivePostgresTests
         await using var __ = connection;
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
 
-        Assert.True(await viewer.KnownPatternsSupportedAsync(ct), "a fully migrated store carries the entries");
         Assert.Empty(await viewer.GetKnownPatternsAsync(ct));
 
         var beforeInsert = await BeaconAsync(connection, ct);
@@ -252,28 +242,5 @@ public sealed class ViewerKnownPatternEditorLivePostgresTests
         Assert.False(await viewer.DeleteKnownPatternAsync(id, ct), "deleting an entry that is gone reports false");
         Assert.Equal(KnownPatternEditResult.Gone, await viewer.UpdateKnownPatternAsync(edited, new KnownPatternInput(null, null, null, null, null, "late edit", null), ct));
         Assert.Empty(await viewer.GetKnownPatternsAsync(ct));
-    }
-
-    [Fact]
-    public async Task OnAStoreBelowV214_TheViewerOffersNoEditor_AndAWriteIsTheSchemaSkewMessage()
-    {
-        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the known pattern editor live test.");
-        var ct = TestContext.Current.CancellationToken;
-        var (scratch, connection) = await MigratedStoreAsync(ct);
-        await using var _ = scratch;
-        await using var __ = connection;
-
-        // Take V214's table away: the probe's newest sentinel goes, and the store reads as the version before it.
-        await DarlingMcpTestData.ExecAsync(connection, ct, "DROP TABLE config.config_known_patterns CASCADE");
-        // The probe answers the NEWEST sentinel present, so a real store before V214 has no V215 indexes either.
-        await RungRewindArtifacts.DropSentinelsAboveAsync(connection, 214, ct);
-        await using var viewer = new ViewerDataService(scratch.ConnectionString);
-
-        var probed = await viewer.GetStoreSchemaVersionAsync(ct);
-        Assert.True(probed < ViewerDataService.KnownPatternsStoreSchemaVersion, $"probed {probed}");
-        Assert.False(await viewer.KnownPatternsSupportedAsync(ct));
-        Assert.Contains("newer store", ViewerDataService.KnownPatternsNeedNewerStoreMessage, StringComparison.Ordinal);
-
-        await Assert.ThrowsAsync<ViewerSchemaSkewException>(() => viewer.GetKnownPatternsAsync(ct));
     }
 }

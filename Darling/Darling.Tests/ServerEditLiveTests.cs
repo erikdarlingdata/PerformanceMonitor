@@ -1075,8 +1075,6 @@ public sealed partial class ServerEditLiveTests : IDisposable
         }
     }
 
-    /* ---------------- the probe, against a real SQL Server ---------------- */
-
     [Fact]
     public async Task AgainstARealSqlServer_ACorrectSecretSaves_AndAWrongOneIsConnectionFailed_WithNoWrite()
     {

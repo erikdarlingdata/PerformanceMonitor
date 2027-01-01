@@ -655,36 +655,6 @@ public sealed class OversizedPlanBacklogPins
         }
     }
 
-    [Fact]
-    public void TheViewersStoreProbe_HasAV121Sentinel_AboveTheV120Arm()
-    {
-        /* The viewer refuses a store below RequiredStoreSchemaVersion, which is StorageVersion.SchemaVersion.
-           MapProbedSchemaVersion answers newest-arm-first from capability sentinels, so a rung that bumps the
-           version WITHOUT adding a sentinel makes a fully-migrated store map one rung low and the viewer show
-           an upgrade banner on a store that is current. StoreLogViewerGateTests asserts that invariant through
-           reflection and needs the WPF assembly to do it; this reads the three source sites instead, so the
-           same property is checkable on a machine that cannot load the viewer.
-
-           The sentinel earns its place beyond that invariant: below V121 the viewer's two stored-plan reads
-           have no backlog to fall back to and the grids' presence flags read a column that does not exist. */
-        Assert.Contains("table_name = 'oversized_plan_backlog'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-
-        /* The sentinel's position is read from the parameter's name, so a sentinel appended above it moves nothing here.
-           A store that stopped at this rung has this sentinel and every one below it, and the map answers 121. The
-           same store without the sentinel answers 120, so the arm is not an unconditional return. */
-        var method = typeof(ViewerDataService)
-            .GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var parameters = method.GetParameters();
-        var ordinal = parameters.Single(p => p.Name == "hasOversizedPlanBacklog").Position;
-
-        var atThisRung = Enumerable.Range(0, parameters.Length).Select(i => (object)(i <= ordinal)).ToArray();
-        Assert.Equal(121, (int)method.Invoke(null, atThisRung)!);
-
-        var behind = (object[])atThisRung.Clone();
-        behind[ordinal] = false;
-        Assert.Equal(120, (int)method.Invoke(null, behind)!);
-    }
-
     /* ---- helpers ------------------------------------------------------------------------------------ */
 
     private static ProcedureStatsCollector.Row MakeProcRow(long bytes) => new(

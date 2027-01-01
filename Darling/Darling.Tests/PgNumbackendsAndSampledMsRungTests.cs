@@ -151,8 +151,6 @@ public sealed class PgNumbackendsAndSampledMsRungTests
         Assert.Equal(CollectorTargetEngine.PostgreSql, PgWaitSamplingCollector.Instance.TargetEngine);
     }
 
-    /* ---- the probe (three sites, one rung behind the top) -------------------------------------------- */
-
 
 
     /* ---- the consumers, as they landed ------------------------------------------------------------- */

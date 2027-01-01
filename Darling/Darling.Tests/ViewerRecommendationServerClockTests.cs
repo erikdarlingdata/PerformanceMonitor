@@ -215,5 +215,4 @@ public sealed class ViewerRecommendationServerClockTests
     }
 
     // ── the tab asks for the clock of the server it is showing ───────────────────
-
 }

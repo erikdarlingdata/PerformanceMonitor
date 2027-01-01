@@ -626,5 +626,4 @@ public sealed class UnmeasuredMetricsAreNotHealthyTests
     }
 
     /* ─────────────────────────── one decision, both surfaces ─────────────────────────── */
-
 }

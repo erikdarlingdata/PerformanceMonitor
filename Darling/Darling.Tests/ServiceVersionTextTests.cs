@@ -81,5 +81,4 @@ public sealed class ServiceVersionTextTests
         Assert.Equal("Viewer version: 3.7.1", ServiceVersionText.ViewerLine("3.7.1"));
     }
 
-
 }

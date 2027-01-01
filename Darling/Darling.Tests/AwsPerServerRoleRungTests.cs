@@ -8,7 +8,6 @@
 
 using System;
 using System.Linq;
-using System.Reflection;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -26,13 +25,6 @@ namespace Darling.Tests;
 public sealed class AwsPerServerRoleRungTests
 {
     internal const int RungVersion = 169;
-    private const int PreviousVersion = 168;
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument: V170's sentinel (#5495) follows it.</summary>
-    internal const int ProbeOrdinal = 144;
-
-    private const string RoleColumn = "aws_role_arn";
-
     [Fact]
     public void TheRungIsRegisteredAtItsVersion()
     {
@@ -79,31 +71,6 @@ public sealed class AwsPerServerRoleRungTests
         /* PostgreSQL's regular expressions refuse a repeat count above 255 (2201B at the first use), so the lengths are
            char_length terms and the patterns carry no large count. */
         Assert.DoesNotMatch("[{][0-9]+,[0-9]*[}]", rung.Replace("{12}", string.Empty, StringComparison.Ordinal));
-    }
-
-    /* ---- the probe (three sites, top arm) ------------------------------------------------------------- */
-
-    [Fact]
-    public void TheProbeMapsAFullyMigratedStoreToThisTopRung()
-    {
-        Assert.Contains($"column_name = '{RoleColumn}'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-        Assert.Contains("table_name = 'config_monitored_servers'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* A newer rung's sentinel (V185's, #5812) is the last argument. */
-
-        var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
-
-        var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
     /* ---- the column ACL -------------------------------------------------------------------------------- */

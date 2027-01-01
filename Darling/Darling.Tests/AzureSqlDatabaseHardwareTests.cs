@@ -230,5 +230,4 @@ public sealed class AzureSqlDatabaseHardwareTests
     }
 
     // ── FinOps utilization card ──
-
 }

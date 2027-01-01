@@ -20,8 +20,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #12180: from V376 on a rung id is a unique id and rungs land in any order. The applier runs every rung the store has no stamp for, the "behind" and "newer"
-/// checks work from the SET of stamped ids, and the Viewer reads that set through <c>collect.darling_store_versions()</c> (V385) and falls back to its
-/// frozen sentinel probe where the function is missing or refused.
+/// checks work from the SET of stamped ids, and the Viewer reads that set through <c>collect.darling_store_versions()</c> (V385). A store that
+/// lacks the function is older than the Viewer, and one that refuses it has an unknown version (#14530).
 /// </summary>
 [Collection("live-postgres")]
 public sealed class OrderFreeRungsTests
@@ -122,27 +122,32 @@ public sealed class OrderFreeRungsTests
             await ExecAsync(owner, $"GRANT USAGE ON SCHEMA collect, config TO {role}", ct);
             var roleConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = role, Password = password, Pooling = false }.ConnectionString;
 
-            /* Denied first: PUBLIC has no EXECUTE, so a login without the grant gets null and the Viewer takes its sentinel probe. */
+            /* Denied first: PUBLIC has no EXECUTE, so a login without the grant learns nothing about the store's age and is not refused. */
             await using (var denied = new ViewerDataService(roleConnectionString))
             {
-                Assert.Null(await denied.TryReadStoreRungsAsync(ct));
-                /* The probe tops out at V385 and this store is at V385. Feature gates read the answer as V385 (not null, which they read as "no"),
-                   and the connect gate is told the answer is the probe's ceiling. */
-                Assert.Equal(PgStoreVersionsFunction.Version, await denied.GetStoreSchemaVersionAsync(ct));
-                var deniedRead = await denied.ReadStoreSchemaVersionAsync(ct);
-                Assert.Equal(PgStoreVersionsFunction.Version, deniedRead.Version);
-                Assert.True(deniedRead.FromProbeCeiling);
+                var deniedRead = await denied.ReadStoreVersionAsync(ct);
+                Assert.Equal(new ViewerDataService.StoreVersionRead(null, FunctionMissing: false), deniedRead);
+                Assert.Null(ViewerDataService.StoreVersionRefusal(deniedRead));
             }
 
             await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION collect.darling_store_versions() TO {role}", ct);
             await using var viewer = new ViewerDataService(roleConnectionString);
-            var read = await viewer.TryReadStoreRungsAsync(ct);
-            Assert.NotNull(read);
-            Assert.Equal(expected, read!.OrderBy(v => v).ToList());
             Assert.Equal(StorageVersion.SchemaVersion, (await viewer.ReadStoreVersionAsync(ct)).Version);
 
             await using var asRole = new NpgsqlConnection(roleConnectionString);
             await asRole.OpenAsync(ct);
+            await using (var ids = new NpgsqlCommand("SELECT * FROM collect.darling_store_versions()", asRole))
+            await using (var reader = await ids.ExecuteReaderAsync(ct))
+            {
+                var read = new List<int>();
+                while (await reader.ReadAsync(ct))
+                {
+                    read.Add(reader.GetInt32(0));
+                }
+
+                Assert.Equal(expected, read.OrderBy(v => v).ToList());
+            }
+
             var refused = await Assert.ThrowsAsync<PostgresException>(() => ScalarAsync(asRole, "SELECT max(version) FROM collect.darling_schema_version", ct));
             Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, refused.SqlState);
             bodySucceeded = true;
@@ -157,9 +162,9 @@ public sealed class OrderFreeRungsTests
         }
     }
 
-    /// <summary>On a store from before V385 the function is absent, the read says so with null, and the sentinel probe answers with the newest rung below V385 it maps.</summary>
+    /// <summary>On a store from before V385 the function is absent, so the store is older than the Viewer and is refused.</summary>
     [Fact]
-    public async Task AStoreWithoutTheFunction_FallsBackToTheSentinelProbe()
+    public async Task AStoreWithoutTheFunction_IsRefusedAsOlder()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
@@ -171,37 +176,19 @@ public sealed class OrderFreeRungsTests
         await ExecAsync(owner, "DROP FUNCTION collect.darling_store_versions()", ct);
 
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
-        Assert.Null(await viewer.TryReadStoreRungsAsync(ct));
-
-        // The probe map is frozen at V385: each rung below it adds a sentinel and none after it does, so the probe answers the newest rung below V385 the ladder
-        // holds. Read it from the ladder so the test holds on every branch that adds a rung below V385, with no per-rung edit.
-        var newestProbedRung = PgMigrations.Scripts.Where(m => m.Version < PgStoreVersionsFunction.Version).Max(m => m.Version);
-        Assert.Equal(newestProbedRung, await viewer.GetStoreSchemaVersionAsync(ct));
+        var read = await viewer.ReadStoreVersionAsync(ct);
+        Assert.Equal(new ViewerDataService.StoreVersionRead(null, FunctionMissing: true), read);
+        Assert.NotNull(ViewerDataService.StoreVersionRefusal(read));
     }
 
-    /// <summary>
-    /// A store past a later rung whose function read failed (a timeout, a transient error, or a login with SELECT but no EXECUTE) falls to the sentinel probe,
-    /// which cannot see past V385. The probe's ceiling answer stays V385 for the feature gates (a null would read as "no" for every gated feature), and is flagged
-    /// so the connect gate does not refuse a fully upgraded store. A function read of V385 against a build that needs V386 is refused, and so is a probe answer
-    /// below the ceiling.
-    /// </summary>
+    /// <summary>The gate refuses only a store it knows to be below the required version.</summary>
     [Fact]
-    public void TheSentinelProbeCeiling_StaysAVersionForFeatureGates_AndOnlyTheConnectGateLetsItPass()
+    public void TheVersionGate_RefusesAStoreBelowTheRequiredVersion_AndNoOther()
     {
-        var ceiling = ViewerDataService.ProbeAnswer(PgStoreVersionsFunction.Version);
-        Assert.Equal(PgStoreVersionsFunction.Version, ceiling.Version);
-        Assert.True(ceiling.FromProbeCeiling);
-
-        var below = ViewerDataService.ProbeAnswer(PgHostStatsTable.Version);
-        Assert.Equal(PgHostStatsTable.Version, below.Version);
-        Assert.False(below.FromProbeCeiling);
-
-        var required = PgStoreVersionsFunction.Version + 1;
-        Assert.False(ViewerDataService.StoreIsBehind(ceiling, required), "the probe ceiling cannot tell a store past a later rung from a store at V385");
-        Assert.True(ViewerDataService.StoreIsBehind(new ViewerDataService.StoreVersionRead(PgStoreVersionsFunction.Version, false), required), "a function read that says V385 is a store that lacks V386");
-        Assert.True(ViewerDataService.StoreIsBehind(below, ViewerDataService.RequiredStoreSchemaVersion), "a store the probe places below the ceiling is refused");
-        Assert.False(ViewerDataService.StoreIsBehind(new ViewerDataService.StoreVersionRead(null, false), required), "an unknown version fails open");
-        Assert.False(ViewerDataService.StoreIsBehind(ceiling, PgStoreVersionsFunction.Version), "a store at the required version is not behind");
+        var required = ViewerDataService.RequiredStoreSchemaVersion;
+        Assert.NotNull(ViewerDataService.StoreVersionRefusal(new ViewerDataService.StoreVersionRead(required - 1, FunctionMissing: false)));
+        Assert.Null(ViewerDataService.StoreVersionRefusal(new ViewerDataService.StoreVersionRead(required, FunctionMissing: false)));
+        Assert.Null(ViewerDataService.StoreVersionRefusal(new ViewerDataService.StoreVersionRead(required + 1, FunctionMissing: false)));
     }
 
     /// <summary>

@@ -131,5 +131,4 @@ public sealed class ServerIdentitySurvivesAnEditTests
 
     private static MonitoredServer Server(string name, string host) =>
         new() { Name = name, Host = host, Auth = "integrated" };
-
 }

@@ -8,7 +8,6 @@
 
 using System;
 using System.Linq;
-using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Npgsql;
@@ -27,8 +26,6 @@ namespace Darling.Tests;
 public sealed class PasswordKeyRungTests
 {
     public const string RungName = "password-key";
-
-    private const int ProbeOrdinal = 140;
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -148,30 +145,6 @@ public sealed class PasswordKeyRungTests
         Assert.Contains("ALTER TABLE config.legacy_secret_pin ENABLE ROW LEVEL SECURITY;", sql, StringComparison.Ordinal);
         Assert.Contains("ALTER TABLE config.legacy_secret_pin_marker ENABLE ROW LEVEL SECURITY;", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("CREATE POLICY", sql, StringComparison.OrdinalIgnoreCase);
-    }
-
-    [Fact]
-    public void TheProbeCarriesTheKeyTable_AndAStoreThatStoppedHereMapsToThisRung()
-    {
-        var probe = ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal);
-        var arm = "to_regclass('config.password_key') IS NOT NULL";
-        Assert.Contains(arm, probe, StringComparison.Ordinal);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var parameters = method.GetParameters();
-        Assert.True(ProbeOrdinal < parameters.Length - 1, "a newer rung's sentinel follows this one");
-        Assert.Equal("hasPasswordKey", parameters[ProbeOrdinal].Name);
-
-        var all = Enumerable.Repeat((object)true, parameters.Length).ToArray();
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var atThisRung = Enumerable.Range(0, parameters.Length).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(Rung.Version, (int)method.Invoke(null, atThisRung)!);
-
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(Rung.Version - 1, (int)method.Invoke(null, behind)!);
     }
 
     [Fact]

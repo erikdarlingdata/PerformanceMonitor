@@ -51,10 +51,6 @@ public sealed class ViewerNotificationRouteSlackBotChannelTests
     }
 
     [Fact]
-    public void TheStoreVersionThatAddsTheColumn_Is252() =>
-        Assert.Equal(252, ViewerDataService.RouteSlackBotChannelStoreSchemaVersion);
-
-    [Fact]
     public void TheDialog_OpensOnTheStoredChannel_AndANewRouteOpensBlank()
     {
         StaTestThread.Run(() =>
@@ -134,7 +130,7 @@ public sealed class ViewerNotificationRouteSlackBotChannelTests
     }
 
     [Fact]
-    public async Task Live_TheBotChannelRoundTripsThroughTheViewer_AndAStoreBelowV252StillOpensTheList()
+    public async Task Live_TheBotChannelRoundTripsThroughTheViewer()
     {
         var baseConnectionString = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the viewer's route bot channel round trip.");
@@ -153,8 +149,6 @@ public sealed class ViewerNotificationRouteSlackBotChannelTests
 
             await using (var viewer = new ViewerDataService(scratch.ConnectionString))
             {
-                Assert.True(await viewer.GetStoreSchemaVersionAsync(ct) >= 252);
-
                 var inserted = await viewer.InsertNotificationRouteAsync(
                     new NotificationRouteRow { MetricMatch = "performance", SmtpRecipients = "a@example.invalid", SlackBotChannel = "  " + Channel + " " }, ct);
                 var plain = await viewer.InsertNotificationRouteAsync(
@@ -189,29 +183,6 @@ public sealed class ViewerNotificationRouteSlackBotChannelTests
 
                 await Assert.ThrowsAsync<ArgumentException>(() => viewer.InsertNotificationRouteAsync(
                     new NotificationRouteRow { MetricMatch = "performance", SmtpRecipients = "c@example.invalid", SlackBotChannel = "#ops" }, ct));
-            }
-
-            /* A store below V252 has no column. The list reads the V238 statement, and every route reads as none. The V252 rewind drops the
-               column with the sentinel table, so a list that still asked for it would fail instead of reading the dropped value. */
-            /* The probe reads newest first, so every later sentinel goes too, or the store would still read as the newest one left on disk. */
-            await RungRewindArtifacts.DropSentinelsAboveAsync(connection, 251, ct);
-            await using (var columns = new NpgsqlCommand(
-                "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = 'config.config_notification_routes'::regclass AND attname = 'slack_bot_channel' AND NOT attisdropped)", connection))
-            {
-                Assert.False((bool)(await columns.ExecuteScalarAsync(ct))!, "the V252 rewind drops slack_bot_channel");
-            }
-            await using (var stamp = new NpgsqlCommand(
-                "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = 'config.config_notification_routes'::regclass AND attname = 'slack_bot_channel_set_at' AND NOT attisdropped)"
-                + " OR EXISTS (SELECT 1 FROM pg_catalog.pg_trigger WHERE tgrelid = 'config.config_notification_routes'::regclass AND tgname = 'trg_notification_routes_slack_bot_channel_stamp')", connection))
-            {
-                Assert.False((bool)(await stamp.ExecuteScalarAsync(ct))!, "the V252 rewind drops slack_bot_channel_set_at and its trigger");
-            }
-            await using (var older = new ViewerDataService(scratch.ConnectionString))
-            {
-                Assert.True(await older.GetStoreSchemaVersionAsync(ct) < 252);
-                var rows = await older.GetNotificationRoutesAsync(ct);
-                Assert.Equal(3, rows.Count);
-                Assert.All(rows, r => Assert.Equal("", r.SlackBotChannel));
             }
 
             bodySucceeded = true;

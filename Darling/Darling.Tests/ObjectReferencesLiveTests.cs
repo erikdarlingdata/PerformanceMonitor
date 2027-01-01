@@ -44,7 +44,7 @@ public sealed class ObjectReferencesLiveTests
     // ── The rung ────────────────────────────────────────────────────────────────────────────
 
     [Fact]
-    public void TheRungIsV297_AndTheProbeMapsItToV297()
+    public void TheRungIsV297()
     {
         var rung = PgMigrations.Scripts.Single(r => r.Version == ObjectReferencesDaily.Version);
         Assert.Equal(297, rung.Version);
@@ -53,21 +53,6 @@ public sealed class ObjectReferencesLiveTests
         Assert.Contains(ObjectReferencesDaily.Table, rung.Sql, StringComparison.Ordinal);
         Assert.Contains(ObjectReferencesDaily.BuiltTable, rung.Sql, StringComparison.Ordinal);
         Assert.Contains(ObjectReferencesDaily.DatabaseDaysTable, rung.Sql, StringComparison.Ordinal);
-        Assert.Contains("to_regclass('collect.object_dependencies')", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var parameters = method.GetParameters();
-        /* The arm is found by its name, not by its place from the end: a newer rung adds a parameter after it. */
-        var armIndex = Array.FindIndex(parameters, p => p.Name == "hasObjectReferences");
-        Assert.True(armIndex >= 0, "the probe has no hasObjectReferences parameter");
-        var all = Enumerable.Repeat((object)true, parameters.Length).ToArray();
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
-        /* Arms are newest first, so turning off this rung and every rung after it leaves a store at the rung before. */
-        for (var i = armIndex; i < all.Length; i++)
-        {
-            all[i] = false;
-        }
-        Assert.Equal(rung.Version - 1, (int)method.Invoke(null, all)!);
     }
 
     [Fact]

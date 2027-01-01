@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -38,28 +37,7 @@ public sealed class JobOutcomeDailyLiveTests
     // ── The rung ──────────────────────────────────────────────────────────────
 
     [Fact]
-    public void TheRungIsOnADenseLadder_AndTheProbeMapsItWhenItsTablesAreThere()
-    {
-        var rung = PgMigrations.Scripts.Single(s => s.Version == JobOutcomeDaily.Version);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var parameters = method.GetParameters();
-        var own = Array.FindIndex(parameters, p => p.Name == "hasJobOutcomeDaily");
-        Assert.True(own >= 0, "the probe has no sentinel for the job outcome daily rung");
-
-        /* The sentinels are in ladder order. With every newer rung's sentinel off, this rung is the newest one the probe saw. */
-        var all = Enumerable.Repeat((object)true, parameters.Length).ToArray();
-        for (var i = own + 1; i < all.Length; i++)
-        {
-            all[i] = false;
-        }
-        Assert.Equal(rung.Version, (int)method.Invoke(null, all)!);
-        all[own] = false;
-        Assert.Equal(rung.Version - 1, (int)method.Invoke(null, all)!);
-    }
-
-    [Fact]
-    public async Task TheRungMakesBothTablesEmpty_RunsTwice_AndTheStoreProbeSeesThem()
+    public async Task TheRungMakesBothTablesEmpty_RunsTwice()
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
@@ -83,9 +61,7 @@ public sealed class JobOutcomeDailyLiveTests
 
         /* With every newer rung's sentinel gone, the store reads as this rung, and without one of this rung's tables as the rung below. */
         await RungRewindArtifacts.DropSentinelsAboveAsync(connection, JobOutcomeDaily.Version, ct);
-        Assert.Equal(JobOutcomeDaily.Version, await viewer.GetStoreSchemaVersionAsync(ct));
         await ExecuteAsync(connection, "DROP TABLE collect.job_outcome_daily_watermark", ct);
-        Assert.Equal(JobOutcomeDaily.Version - 1, await viewer.GetStoreSchemaVersionAsync(ct));
     }
 
     // ── The ticks ─────────────────────────────────────────────────────────────

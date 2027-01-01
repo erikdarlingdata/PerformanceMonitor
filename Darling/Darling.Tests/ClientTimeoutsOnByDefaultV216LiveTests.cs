@@ -78,10 +78,6 @@ public sealed class ClientTimeoutsOnByDefaultV216LiveTests
         await ExecAsync(connection, "INSERT INTO config.config_alert_settings (id, client_timeouts_warning_per_minute) VALUES (1, 7)", ct);
         Assert.False(await ScalarAsync<bool>(connection, EnabledSql, ct));
         Assert.Equal("false", await ScalarAsync<string>(connection, DefaultSql, ct));
-        await using (var viewer = new ViewerDataService(scratch.ConnectionString))
-        {
-            Assert.Equal(215, await viewer.GetStoreSchemaVersionAsync(ct));
-        }
 
         var applied = await PgMigrations.MigrateAsync(connection, ct);
 

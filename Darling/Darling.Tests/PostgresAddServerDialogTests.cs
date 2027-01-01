@@ -169,5 +169,4 @@ public sealed class PostgresAddServerDialogTests
 
 
     /* ─────────────────────────────── helpers ─────────────────────────────── */
-
 }

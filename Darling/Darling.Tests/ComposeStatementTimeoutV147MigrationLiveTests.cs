@@ -40,11 +40,6 @@ public sealed class ComposeStatementTimeoutV147MigrationLiveTests
     private const int RungVersion = 147;
     private const int PreviousVersion = 146;
 
-    /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument — V148
-    /// appended its own — so the invariant that outlives the handoff is that the ordinal is FIXED: a later
-    /// rung appends after it and never shifts it.</summary>
-    private const int ProbeOrdinal = 122;
-
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     /// <summary>
@@ -56,23 +51,6 @@ public sealed class ComposeStatementTimeoutV147MigrationLiveTests
     public void TheRungIsRegisteredAtItsVersion()
     {
         Assert.Equal("compose-statement-timeout-sixty", PgMigrations.Scripts.Single(s => s.Version == RungVersion).Name);
-    }
-
-    /// <summary>
-    /// The viewer's schema map, given every sentinel up to this rung's ordinal, returns this rung's version, and with
-    /// this rung's sentinel clear, the previous rung's: a sentinel at the wrong ordinal maps a store one rung off.
-    /// </summary>
-    [Fact]
-    public void TheProbeMapsAStoreStoppedHereToThisRung()
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-        Assert.True(ProbeOrdinal < arity - 1);
-        var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
     [Fact]

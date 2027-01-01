@@ -63,10 +63,6 @@ public sealed class BlockingBarsV235LiveTests
         await ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version >= 235", ct);
         await ExecAsync(connection, "INSERT INTO config.config_alert_settings (id) VALUES (1)", ct);
         Assert.Equal("1/0/1", await BarsAsync(connection, ct));
-        await using (var viewer = new ViewerDataService(scratch.ConnectionString))
-        {
-            Assert.Equal(233, await viewer.GetStoreSchemaVersionAsync(ct));
-        }
 
         Assert.Equal(LadderCounts.Above(234), await PgMigrations.MigrateAsync(connection, ct)); /* V235 and every rung above it */
 

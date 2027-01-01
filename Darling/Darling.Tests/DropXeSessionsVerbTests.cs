@@ -1246,5 +1246,4 @@ public sealed class DropXeSessionsVerbTests
     }
 
 
-
 }

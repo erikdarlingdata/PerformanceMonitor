@@ -64,5 +64,4 @@ public sealed class ObjectInventoryCollectorTests
             select.IndexOf("answering_server_name = @@SERVERNAME", StringComparison.Ordinal) < select.IndexOf("is_memory_optimized =", StringComparison.Ordinal),
             "is_memory_optimized must follow answering_server_name in the final SELECT.");
     }
-
 }

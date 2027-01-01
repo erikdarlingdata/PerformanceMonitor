@@ -382,5 +382,4 @@ public sealed class Viewer4684RowLabelTests
 
     // ---- the plan viewer ------------------------------------------------------------------------------
 
-
 }

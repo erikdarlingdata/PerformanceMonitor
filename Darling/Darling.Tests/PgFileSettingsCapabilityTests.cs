@@ -333,5 +333,4 @@ public sealed class PgFileSettingsCapabilityTests : IDisposable
         Assert.Equal(0, connection.ExecuteCount);
     }
 
-
 }

@@ -56,5 +56,4 @@ public sealed class NoServiceObjectiveToResizeTests
         Assert.Equal("Over provisioned", new ProvisioningTrendRow { Status = ProvisioningVerdict.OverProvisioned }.StatusDisplay);
     }
 
-
 }

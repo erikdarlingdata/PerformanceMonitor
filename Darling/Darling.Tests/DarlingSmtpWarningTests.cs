@@ -62,5 +62,4 @@ public sealed class DarlingSmtpWarningTests
         Assert.Equal(0, logger.CountAtLevel(LogLevel.Warning));
     }
 
-
 }

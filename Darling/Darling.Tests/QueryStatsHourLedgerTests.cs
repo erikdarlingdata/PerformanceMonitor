@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -31,8 +30,6 @@ namespace Darling.Tests;
 public sealed class QueryStatsHourLedgerTests
 {
     public const string RungName = "query-stats-hour-ledger";
-
-    private const int ProbeOrdinal = 139;
 
     private const int ServerA = -945101;
     private const int ServerB = -945102;
@@ -167,28 +164,6 @@ public sealed class QueryStatsHourLedgerTests
         Assert.Contains("DO UPDATE SET n = EXCLUDED.n", QueryStatsHourLedger.RecountSql, StringComparison.Ordinal);
         Assert.Contains("DELETE FROM collect.query_stats_hour_ledger", QueryStatsHourLedger.RecountSql, StringComparison.Ordinal);
         Assert.DoesNotContain("query_stats_hour_ledger_state", QueryStatsHourLedger.RecountSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheProbeCarriesTheLedgerTable_AsTheTopArm_AndMapsFullyMigratedToThisRung()
-    {
-        var probe = ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal);
-        var arm = "to_regclass('collect.query_stats_hour_ledger') IS NOT NULL";
-        Assert.Contains(arm, probe, StringComparison.Ordinal);
-        /* No longer the probe's last EXISTS: V165 (the password key tables) landed above it. */
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var parameters = method.GetParameters();
-        Assert.True(ProbeOrdinal < parameters.Length - 1, "a newer rung's sentinel follows this one");
-        Assert.Equal("hasQueryStatsHourLedger", parameters[ProbeOrdinal].Name);
-
-        var all = Enumerable.Range(0, parameters.Length).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(Rung.Version, (int)method.Invoke(null, all)!);
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var behind = (object[])all.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(Rung.Version - 1, (int)method.Invoke(null, behind)!);
     }
 
     [Fact]

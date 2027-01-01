@@ -146,19 +146,6 @@ public sealed class PeopleViewerTests
         Assert.Empty(plane.Sent);
     }
 
-    [Theory]
-    [InlineData(null, true)]
-    [InlineData(236, false)]
-    [InlineData(200, false)]
-    [InlineData(237, true)]
-    [InlineData(300, true)]
-    public void AStoreBelowV237_NeedsAnUpgrade_AndAProbeThatCannotTellReadsTheTables(int? version, bool hasPeople)
-    {
-        Assert.Equal(hasPeople, PeopleText.StoreHasPeople(version));
-        Assert.Equal(237, ViewerDataService.PeopleStoreSchemaVersion);
-        Assert.True(StorageVersion.SchemaVersion >= ViewerDataService.PeopleStoreSchemaVersion);
-    }
-
     [Fact]
     public void ThePeopleRows_AreInNameOrder_WithPlainStateAndScopeText()
     {
@@ -341,7 +328,7 @@ public sealed class PeopleWindowStaTests
             var history = new TaskCompletionSource<IReadOnlySet<long>?>();
             var window = new PeopleWindow(viewer, readOnly: false, "alice")
             {
-                ReadPeople = () => Task.FromResult(new PeopleReadResult(false, people)),
+                ReadPeople = () => Task.FromResult<IReadOnlyList<PersonRow>>(people),
                 ReadPeopleWithHistory = () => history.Task,
             };
             try
@@ -430,8 +417,7 @@ public sealed class PeopleViewerLiveTests
             try
             {
                 await using var viewer = new ViewerDataService(scratch.ConnectionString);
-                Assert.False((await viewer.ReadPeopleAsync(ct)).StoreNeedsUpgrade);
-                Assert.Empty((await viewer.ReadPeopleAsync(ct)).People);
+                Assert.Empty(await viewer.ReadPeopleAsync(ct));
 
                 var added = await viewer.AddPersonAsync("Ann", "alice", ct);
                 Assert.True(added.Succeeded, added.Message);
@@ -449,7 +435,7 @@ public sealed class PeopleViewerLiveTests
                 Assert.Equal("kinds_required", noKinds.Code);
                 Assert.True((await viewer.SetPersonEnabledAsync(ann, false, "alice", ct)).Succeeded);
 
-                var people = (await viewer.ReadPeopleAsync(ct)).People;
+                var people = await viewer.ReadPeopleAsync(ct);
                 var row = Assert.Single(people, p => p.PersonId == ann);
                 Assert.Equal(("Ann Smith", false), (row.DisplayName, row.Enabled));
                 Assert.Equal(key, Assert.Single(row.Identities).ExternalId);
@@ -555,35 +541,6 @@ public sealed class PeopleViewerLiveTests
                 "SELECT count(*) FROM config.investigation_journal WHERE event = 'person_deleted' AND actor = 'person:alice' AND detail->>'surface' = 'viewer' AND detail->>'display_name' = 'Cy'", ct));
             Assert.Equal(2, await ScalarAsync(connection, "SELECT count(*) FROM config.investigation_request_askers", ct));
             Assert.Equal(0, await ScalarAsync(connection, "SELECT count(*) FROM config.config_command", ct));
-            bodySucceeded = true;
-        }
-        finally
-        {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
-        }
-    }
-
-    [Fact]
-    public async Task AStoreBelowV237_HasNoTables_AndTheViewerSaysItNeedsAnUpgradeInsteadOfFailing()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
-        var bodySucceeded = false;
-        try
-        {
-            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
-            await connection.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(connection, ct);
-            /* The probe answers with the newest sentinel left on disk (the V239 fleet table, #7146, then the V238 proposals table, #7109), so a
-               store below V237 has none of them: the ladder's own rewind removes every sentinel above V236, newest first. */
-            await RungRewindArtifacts.DropSentinelsAboveAsync(connection, 236, ct);
-
-            await using var viewer = new ViewerDataService(scratch.ConnectionString);
-            var below = await viewer.ReadPeopleAsync(ct);
-            Assert.True(below.StoreNeedsUpgrade);
-            Assert.Empty(below.People);
-            /* The route editor's nobody-can-approve read (#7109) queries the same tables, so it also answers without querying them. */
-            Assert.False(await viewer.NobodyCanApproveAnywhereAsync(ct));
             bodySucceeded = true;
         }
         finally

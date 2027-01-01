@@ -33,8 +33,6 @@ namespace Darling.Tests;
 /// </summary>
 public class DarlingFirewallCheckTests
 {
-    /* ---- the probe: read-only, and shaped so "absent" is an ANSWER, not a failure ---- */
-
     [Fact]
     public void BuildProbeCommand_ReadsOnly_AndNeverWrites()
     {

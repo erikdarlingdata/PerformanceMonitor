@@ -591,5 +591,4 @@ public sealed class ConnectionAlertFailedSendRetryTests
         await rig.AtAsync(TimeSpan.FromMinutes(1), () => rig.ReplicaAsync(connected: "DISCONNECTED"));
         Assert.Equal(2, rig.Fires);
     }
-
 }

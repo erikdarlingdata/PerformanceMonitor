@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Npgsql;
@@ -34,9 +33,6 @@ public sealed class QueryStoreTopDailyRungTests
     public const string RungName = "query-store-top-daily";
 
     private const string Daily = "query_store_top_daily";
-
-    /// <summary>This rung's sentinel; the ordinal is a fact of the probe's shape. A newer rung's sentinel follows it.</summary>
-    private const int ProbeOrdinal = 136;
 
     private const string SkipText = "Set DARLING_TEST_PG to a Postgres connection string to run the daily summary tables' live pins (each mints its own scratch database).";
 
@@ -158,28 +154,6 @@ public sealed class QueryStoreTopDailyRungTests
         Assert.Equal(wide["last_execution_time"], daily["last_execution_time_max"]);
         Assert.Equal(wide["first_execution_time"], daily["first_execution_time_min"]);
         Assert.Equal("date", daily["day"]);
-    }
-
-    [Fact]
-    public void TheProbeCarriesTheTableAsAnArm_AndMapsItsRungOnce()
-    {
-        var probe = ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal);
-        var arm = $"to_regclass('collect.{Daily}') IS NOT NULL";
-        Assert.Contains(arm, probe, StringComparison.Ordinal);
-        Assert.True(probe.IndexOf(arm, StringComparison.Ordinal) < probe.IndexOf("collect.slow_reads", StringComparison.Ordinal),
-            "the newer rung's sentinel follows this one");
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-        Assert.True(ProbeOrdinal < arity - 1, "a newer rung's sentinel follows this one");
-        Assert.Equal("hasQueryStoreTopDaily", method.GetParameters()[ProbeOrdinal].Name);
-
-        var all = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(Rung.Version, (int)method.Invoke(null, all)!);
-
-        var behind = (object[])all.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(Rung.Version - 1, (int)method.Invoke(null, behind)!);
     }
 
     private static async Task<NpgsqlConnection> MigratedAsync(ScratchPostgres scratch, System.Threading.CancellationToken ct)

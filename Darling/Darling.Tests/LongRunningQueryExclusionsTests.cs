@@ -244,5 +244,4 @@ public sealed class LongRunningQueryExclusionsTests
 
 
 
-
 }

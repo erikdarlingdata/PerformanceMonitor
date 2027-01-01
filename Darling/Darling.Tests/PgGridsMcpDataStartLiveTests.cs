@@ -326,5 +326,4 @@ VALUES ($1, $2, $3, $4, 'work_mem', $5, NULL, 'Resource Usage / Memory', 'user',
             Assert.True(root.GetProperty("window_truncated").GetBoolean());
             Assert.Equal(McpHelpers.FormatEffectiveStart(floor!.Value), root.GetProperty("effective_start").GetString());
         });
-
 }

@@ -595,27 +595,6 @@ SELECT -5571901, 'trg', 900000, 1, NULL, 900000, {0}, {0}, 'ph', 'qh', 1, 1, 1, 
         }
     }
 
-    [Fact]
-    public async Task TheViewerProbe_MapsAPartitionedStoreToTheTopRung_AndAStoreBehindItToTheOneBelow()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #5571 rung's live facts.");
-        await using var scratch = await V170Store.CloneAsync(BaseConnectionString!, ct);
-        var bodySucceeded = false;
-        try
-        {
-            await using var connection = await OpenAsync(scratch, ct);
-            Assert.Equal(170, await ProbedVersionAsync(connection, ct));
-            Assert.Equal(LadderCounts.Above(170), await PgMigrations.MigrateAsync(connection, ct));
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
-            bodySucceeded = true;
-        }
-        finally
-        {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
-        }
-    }
-
     /* ---- the arrangement ---------------------------------------------------------------------------------- */
 
     /// <summary>
@@ -758,19 +737,4 @@ SELECT string_agg(x, E'\n' ORDER BY x) FROM (
     UNION ALL SELECT 'trg:' || c.relname || ':' || t.tgname || ':' || (t.tgparentid <> 0)::text FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE c.relname LIKE 'query_store_interval_%' AND NOT t.tgisinternal
     UNION ALL SELECT 'ver:' || version FROM darling_schema_version WHERE version >= 170
 ) s", ct);
-
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-        var flags = new object[reader.FieldCount];
-        for (var i = 0; i < flags.Length; i++)
-        {
-            flags[i] = reader.GetBoolean(i);
-        }
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-        return (int)method.Invoke(null, flags)!;
-    }
 }

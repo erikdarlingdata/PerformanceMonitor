@@ -9,7 +9,6 @@
 using System;
 using System.Globalization;
 using System.Linq;
-using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Npgsql;
@@ -45,13 +44,6 @@ namespace Darling.Tests;
 public sealed class CheckpointsTimedRungTests
 {
     private const int RungVersion = 140;
-    private const int PreviousVersion = 139;
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument — V141 (#3691,
-    /// the collection-caveats table) appended its own — so this is a position within the signature rather
-    /// than its end, the handoff <see cref="PostmasterStartTimeRungTests"/> made to this file one rung ago.</summary>
-    private const int ProbeOrdinal = 115;
-
     private const string Column = "checkpoints_timed";
 
     private static PgMigrations.Migration V140 => PgMigrations.Scripts.Single(m => m.Version == RungVersion);
@@ -89,24 +81,5 @@ public sealed class CheckpointsTimedRungTests
         Assert.DoesNotContain("v_store_metrics", PgSchemaGenerator.AllPassthroughViews);
 
         Assert.DoesNotContain(CollectorCatalog.All, c => c.TargetTable == "store_metrics");
-    }
-
-    /* ---- the probe (top arm) -------------------------------------------------------------------------- */
-
-    /// <summary>
-    /// The viewer's schema map, given every sentinel up to this rung's ordinal, returns this rung's version, and with
-    /// this rung's sentinel clear, the previous rung's: a sentinel at the wrong ordinal maps a store one rung off.
-    /// </summary>
-    [Fact]
-    public void TheProbeMapsAStoreStoppedHereToThisRung()
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-        Assert.True(ProbeOrdinal < arity - 1);
-        var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 }

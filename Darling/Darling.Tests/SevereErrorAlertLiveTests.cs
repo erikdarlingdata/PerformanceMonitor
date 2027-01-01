@@ -129,7 +129,7 @@ public sealed class SevereErrorAlertLiveTests
     }
 
     [Fact]
-    public async Task AStoreUpgradedFromV327_GainsTheSwitchOff_KeepsItsOtherSettings_AndTheProbeNamesTheRung()
+    public async Task AStoreUpgradedFromV327_GainsTheSwitchOff_KeepsItsOtherSettings()
     {
         var baseConnectionString = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
@@ -157,11 +157,6 @@ public sealed class SevereErrorAlertLiveTests
                 "AND attname = '" + SevereErrorAlertSwitch.Column + "'", connection))
             {
                 Assert.Equal(0L, await check.ExecuteScalarAsync(ct));
-            }
-
-            await using (var older = new ViewerDataService(scratch.ConnectionString))
-            {
-                Assert.Equal(327, await older.GetStoreSchemaVersionAsync(ct));
             }
 
             var applied = await PgMigrations.MigrateAsync(connection, ct);

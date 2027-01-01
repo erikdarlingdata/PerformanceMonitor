@@ -467,5 +467,4 @@ public sealed class WebChartWidthBehaviourTests
     }
 
 
-
 }

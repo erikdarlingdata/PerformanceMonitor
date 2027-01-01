@@ -52,5 +52,4 @@ public sealed class LongQueryBannerSessionScopeTests
     }
 
 
-
 }

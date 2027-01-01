@@ -79,5 +79,4 @@ public sealed class StoreDiskPressureVolumeTests
         Assert.True(total > 0);
         Assert.InRange(free, 0L, total);
     }
-
 }

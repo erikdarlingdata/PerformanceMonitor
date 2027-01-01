@@ -35,11 +35,6 @@ namespace Darling.Tests;
 public sealed class ReadLatencyFlushLiveTests
 {
     private const int RungVersion = 148;
-    private const int PreviousVersion = 147;
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe \u2014 the newest, so the last argument.</summary>
-    private const int ProbeOrdinal = 123;
-
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     /// <summary>
@@ -50,34 +45,6 @@ public sealed class ReadLatencyFlushLiveTests
     public void TheRungIsRegistered_AndTheLadderIsDenseAboveTheHistoricalGap()
     {
         Assert.Equal("read-latency", PgMigrations.Scripts.Single(s => s.Version == RungVersion).Name);
-    }
-
-    /// <summary>
-    /// The viewer probe's sentinel carries this rung, and the map treats it as the TOP arm: a missing top arm
-    /// maps a fully-migrated store one rung short, permanently, because <see cref="ViewerDataService.RequiredStoreSchemaVersion"/>
-    /// is <see cref="StorageVersion.SchemaVersion"/>.
-    /// </summary>
-    [Fact]
-    public void TheProbeCarriesThisRungsSentinel_AndTheArmSitsBelowTheCurrentTop()
-    {
-        Assert.Contains(
-            "table_name = 'read_latency'",
-            ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-        Assert.Equal("hasReadLatency", method.GetParameters()[ProbeOrdinal].Name);
-
-        /* Every rung above this one (V149's hasHotLivenessTouch, V150's
-           hasCollectionLogWatermarkAndJobHistoryIndexes) must also be false, or the map finds a newer arm
-           first and this assertion is checking the wrong rung's fallthrough. */
-        var all = Enumerable.Repeat((object)true, arity).ToArray();
-        var behind = (object[])all.Clone();
-        for (var i = ProbeOrdinal; i < arity; i++)
-        {
-            behind[i] = false;
-        }
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
     [Fact]

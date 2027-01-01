@@ -172,8 +172,6 @@ public sealed class ViewerReadOnlyAlertMenuGateTests
     {
         var service = new ViewerDataService("Host=localhost;Port=1;Database=darling;Timeout=1");
         typeof(ViewerDataService).GetProperty(nameof(ViewerDataService.IsReadOnly))!.SetValue(service, readOnly);
-        /* A known schema version, so a handler that did reach the dialog would not wait on a store read first. */
-        typeof(ViewerDataService).GetField("_cachedStoreSchemaVersion", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(service, 9999);
         var tab = new AlertsHistoryTab();
         tab.Initialize(service);
         return tab;

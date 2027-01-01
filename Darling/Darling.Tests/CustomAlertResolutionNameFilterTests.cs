@@ -25,5 +25,4 @@ public sealed class CustomAlertResolutionNameFilterTests
         Assert.DoesNotContain("S3cret-canary-ssf", CustomAlertEvaluator.JudgedRuleName(StatementScrubCanary.CanaryStatement), StringComparison.Ordinal);
         Assert.Equal("Waits over budget", CustomAlertEvaluator.JudgedRuleName("Waits over budget"));
     }
-
 }

@@ -52,5 +52,4 @@ public sealed class StoreObjectHourlyStepSelectionTests
             new CapturingTestLogger(), TestContext.Current.CancellationToken, hourly: true);
         Assert.Equal(new[] { "start" }, ran);
     }
-
 }

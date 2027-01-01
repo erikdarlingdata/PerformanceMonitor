@@ -201,5 +201,4 @@ public sealed class ViewerDisabledListBoxThemeTests
         element.SetAttributeValue(XNamespace.Xmlns + "x", X.NamespaceName);
         return (ListBox)XamlReader.Parse(element.ToString());
     }
-
 }

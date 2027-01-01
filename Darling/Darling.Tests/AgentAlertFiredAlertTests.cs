@@ -715,19 +715,11 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,825,0,$2,$8,$9,$9)",
     });
 
     [Fact]
-    public Task AStoreAtV421_GainsTheSwitchOff_AndTheViewerWritesItOnlyThere() => WithStoreAsync(async rig =>
+    public Task AStoreAtV421_GainsTheSwitchOff_AndTheViewerWritesIt() => WithStoreAsync(async rig =>
     {
         await rig.Exec("INSERT INTO config.config_alert_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING");
         await rig.Exec("ALTER TABLE config.config_alert_settings DROP COLUMN agent_alert_fired_enabled");
         await rig.Exec("DELETE FROM darling_schema_version WHERE version >= 422");
-
-        await using (var old = new ViewerDataService(rig.ConnectionString))
-        {
-            Assert.False(await old.StoreHasAgentAlertFiredSwitchAsync(rig.Ct));
-            var row = await old.GetAlertSettingsAsync(rig.Ct);
-            Assert.False(row!.AgentAlertFiredEnabled);
-            await old.UpsertAlertSettingsAsync(row, rig.Ct);
-        }
 
         await using (var connection = await rig.Postgres.OpenConnectionAsync(rig.Ct))
         {

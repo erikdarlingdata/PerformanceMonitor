@@ -218,48 +218,5 @@ public sealed class PlanContentRetentionTests
         Assert.Equal("inside", await kept.ExecuteScalarAsync(ct) as string);
     }
 
-    /* ---------------- the viewer probe ---------------- */
-
-    [Fact]
-    public void TheProbeMapsAFullyMigratedStoreTo75()
-    {
-        /* #2319: no longer the top (that claim lives in QueryStoreHealthStoreTests) — this fact keeps
-           pinning that a store at exactly 75 maps to 75 and one at 74 maps to 74, forever. */
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        /* 50 positional sentinels then the V75 one by name — the map takes 51 parameters. Present => 75,
-           newest-first; absent => the previous arm still answers 74 rather than falling through. */
-        var all = Enumerable.Repeat(true, 50).Cast<object>().ToArray();
-
-        Assert.Equal(75, InvokeMap(all, hasPlanContentRetentionKnob: true));
-        Assert.Equal(74, InvokeMap(all, hasPlanContentRetentionKnob: false));
-    }
-
-    [Fact]
-    public void TheProbeAsksForTheColumn()
-    {
-        Assert.Contains("column_name = 'plan_content_retention_days'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-    }
-
     /* ---------------- helpers ---------------- */
-
-    private static int InvokeMap(object[] leading, bool hasPlanContentRetentionKnob)
-    {
-        var method = typeof(ViewerDataService)
-            .GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-
-        /* #2319 appended hasQueryStoreHealth and #2312 appended hasQueryStoreTextHash after this rung's
-           parameter — pass both FALSE so these facts keep exercising the V75/V74 arms rather than the
-           newer ones. */
-        /* Parameters appended by LATER rungs are padded FALSE, so this fact keeps exercising its own
-           arm rather than a newer one. Derived from the method's arity rather than listed by hand, so
-           a future rung does not have to edit this file -- #2357 (V78) was the fourth that would have. */
-        var args = leading.Concat(new object[] { hasPlanContentRetentionKnob }).ToArray();
-        args = args
-            .Concat(Enumerable.Repeat((object)false, method.GetParameters().Length - args.Length))
-            .ToArray();
-        Assert.Equal(method.GetParameters().Length, args.Length);
-
-        return (int)method.Invoke(null, args)!;
-    }
 }

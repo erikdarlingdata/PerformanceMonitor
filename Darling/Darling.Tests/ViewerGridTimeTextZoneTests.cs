@@ -128,5 +128,4 @@ public sealed class ViewerGridTimeTextZoneTests
         });
     }
 
-
 }

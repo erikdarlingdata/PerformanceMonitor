@@ -59,5 +59,4 @@ public sealed class ExternalSourceSurfaceTests
             Assert.Null(notebook["external_source"]);
         }
     }
-
 }

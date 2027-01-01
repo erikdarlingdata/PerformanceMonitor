@@ -165,5 +165,4 @@ public sealed class WebChartZoomBehaviourTests
     }
 
 
-
 }

@@ -214,5 +214,4 @@ public sealed class DatabaseNameParamTwinTests
 
         Assert.True(problems.Count == 0, "One tool name must keep one database_name contract on both SKUs:\n" + string.Join("\n", problems));
     }
-
 }

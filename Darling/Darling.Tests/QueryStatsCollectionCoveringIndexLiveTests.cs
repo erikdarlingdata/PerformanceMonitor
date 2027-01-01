@@ -182,34 +182,6 @@ public sealed class QueryStatsCollectionCoveringIndexLiveTests
         }
     }
 
-    /// <summary>The viewer's sentinel reads a fully migrated store as the top version, and a store that has the old index as the version below.</summary>
-    [Fact]
-    public async Task TheSentinel_MapsAFullyMigratedStoreToTheTopVersion_AndAStoreWithTheOldIndexToTheOneBelow()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, plainPostgres: true);
-        await using var c = new NpgsqlConnection(scratch.ConnectionString);
-        await c.OpenAsync(ct);
-        var bodySucceeded = false;
-        try
-        {
-            await PgMigrations.MigrateAsync(c, ct);
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(c, ct));
-            Assert.True(RungVersion <= StorageVersion.SchemaVersion, "the rung is on the ladder");
-
-            await RewindAsync(c, ct);
-            Assert.Equal(RungVersion - 1, await ProbedVersionAsync(c, ct));
-
-            Assert.Equal(RungsToRerun, await PgMigrations.MigrateAsync(c, ct));
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(c, ct));
-            bodySucceeded = true;
-        }
-        finally
-        {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
-        }
-    }
-
     /* ---- store shape ---- */
 
     /// <summary>A plain store migrated to the top, rewound to the rung below, with the hourly stand-in and the seeded summary, vacuumed. The body gets the connection and the window end.</summary>
@@ -305,23 +277,6 @@ SELECT i.indisunique::text || '|' || i.indnullsnotdistinct::text || '|' || i.ind
         JOIN pg_attribute AS a ON a.attrelid = i.indrelid AND a.attnum = k.attnum)
 FROM pg_index AS i
 WHERE i.indexrelid = to_regclass('collect.ux_query_stats_collection')", ct);
-
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection c, CancellationToken ct)
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, c);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-        Assert.Equal(arity, reader.FieldCount);
-        var sentinels = new object[arity];
-        for (var i = 0; i < arity; i++)
-        {
-            sentinels[i] = reader.GetBoolean(i);
-        }
-
-        return (int)method.Invoke(null, sentinels)!;
-    }
 
     /* ---- the reads ---- */
 

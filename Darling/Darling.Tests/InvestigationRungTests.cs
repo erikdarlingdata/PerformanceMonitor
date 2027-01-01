@@ -9,7 +9,6 @@
 using System;
 using System.Globalization;
 using System.Linq;
-using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -89,7 +88,6 @@ public sealed class InvestigationRungTests
         await ExecAsync(connection, @"
 DELETE FROM darling_schema_version WHERE version >= 184;
 INSERT INTO config.config_notification_routes (metric_match, teams_url) VALUES ('Blocking', 'https://example.invalid/hook');", ct);
-        Assert.Equal(183, await ProbedVersionAsync(connection, ct));
 
         /* V184 and the rung above it (V185, #5812) both apply. */
         Assert.Equal(LadderCounts.Above(183), await PgMigrations.MigrateAsync(connection, ct));
@@ -111,7 +109,6 @@ INSERT INTO config.investigation_journal (event, actor, once_key) VALUES ('limit
 
     private static async Task AssertMigratedAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
         Assert.Equal("1|1|20|100|15|240", await ScalarAsync(connection, @"
 SELECT count(*) || '|' || count(*) FILTER (WHERE agent_level IS NULL) || '|' || max(agent_max_per_hour) || '|' || max(agent_max_per_day)
        || '|' || max(agent_lease_minutes) || '|' || max(agent_expiry_minutes)
@@ -121,17 +118,6 @@ SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = 'config' AND c.relkind = 'r'
   AND c.relname IN ('investigation_requests', 'investigation_request_alerts', 'investigation_reports',
                     'investigation_journal', 'investigation_notes', 'agent_environment_profiles')", ct));
-    }
-
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var count = method.GetParameters().Length;
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-        var args = Enumerable.Range(0, count).Select(i => (object)reader.GetBoolean(i)).ToArray();
-        return (int)method.Invoke(null, args)!;
     }
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)

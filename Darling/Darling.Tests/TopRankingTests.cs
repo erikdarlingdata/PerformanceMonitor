@@ -210,5 +210,4 @@ public sealed class TopRankingTests
         Assert.Equal("cpu", p.Default);
         Assert.True(DarlingWebEndpoints.BuildReadDispatch().ContainsKey(read));
     }
-
 }

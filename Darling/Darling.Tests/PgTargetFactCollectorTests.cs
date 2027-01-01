@@ -331,5 +331,4 @@ VALUES ($1, $2, $3, $4, 'appdb', 1000, 10, 100, 9000, 0, 0, 0, NULL)", connectio
             $"DELETE FROM servers WHERE server_id IN ({ServerId}, {YoungServerId});", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }
-
 }

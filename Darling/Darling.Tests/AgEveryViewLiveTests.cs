@@ -104,5 +104,4 @@ FROM generate_series(1, $7) AS n",
         }
     }
 
-
 }

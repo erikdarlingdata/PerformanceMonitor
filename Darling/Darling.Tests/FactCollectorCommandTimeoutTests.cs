@@ -153,5 +153,4 @@ public sealed class FactCollectorCommandTimeoutTests
         Assert.Equal(expectedTimed, CommandDeadlineScanner.SetsAnExplicitDeadline(code, ctor.Index));
     }
 
-
 }

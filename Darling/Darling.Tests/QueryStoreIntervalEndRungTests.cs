@@ -42,10 +42,6 @@ public sealed class QueryStoreIntervalEndRungTests
     private const int RungVersion = 155;
     private const int PreviousVersion = 154;
 
-    /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument - V156 (#4834) appended its
-    /// own - so this is a position within the signature rather than its end.</summary>
-    private const int ProbeOrdinal = 130;
-
     private const string Column = "interval_end_time_utc";
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -101,23 +97,6 @@ public sealed class QueryStoreIntervalEndRungTests
         Assert.Contains($"    interval_start_time_utc timestamp,\n    {Column} timestamp\n", generated, StringComparison.Ordinal);
 
         Assert.EndsWith($", interval_start_time_utc, {Column}) FROM STDIN (FORMAT BINARY)", PgCollectorRowWriter.CopyCommandFor(QueryStoreCollector.Instance), StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The viewer's schema map, given every sentinel up to this rung's ordinal, returns this rung's version, and with
-    /// this rung's sentinel clear, the previous rung's: a sentinel at the wrong ordinal maps a store one rung off.
-    /// </summary>
-    [Fact]
-    public void TheProbeMapsAStoreStoppedHereToThisRung()
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-        Assert.True(ProbeOrdinal < arity - 1);
-        var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
     /// <summary>

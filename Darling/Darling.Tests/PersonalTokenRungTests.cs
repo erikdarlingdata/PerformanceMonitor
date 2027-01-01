@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -97,41 +96,5 @@ public sealed class PersonalTokenRungTests
 
         await using var triggers = new NpgsqlCommand("SELECT count(*) FROM pg_trigger WHERE tgrelid = 'config.mcp_personal_token'::regclass AND NOT tgisinternal", owner);
         Assert.Equal(2L, await triggers.ExecuteScalarAsync(ct));
-    }
-
-    [Fact]
-    public async Task Probe_ReportsTheRung()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
-        await using var owner = new NpgsqlConnection(scratch.ConnectionString);
-        await owner.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(owner, ct);
-
-        /* The store's own sentinel, not the ladder's top: a later rung's sentinel may be on too, so this maps the probed row with every
-           sentinel after hasPersonalTokens forced off, and asserts the rung and, with its own sentinel off, the rung below it. */
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var parameters = method.GetParameters();
-        var ordinal = Array.FindIndex(parameters, p => p.Name == "hasPersonalTokens");
-        Assert.True(ordinal >= 0);
-
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, owner);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-        var probed = new object[parameters.Length];
-        var sentinels = new object[parameters.Length];
-        for (var i = 0; i < sentinels.Length; i++)
-        {
-            probed[i] = reader.GetBoolean(i);
-            sentinels[i] = i > ordinal ? false : probed[i];
-        }
-
-        /* The unmodified probed row of the fully migrated store maps to the build's own top, whatever rung that is. */
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, probed)!);
-
-        Assert.True((bool)sentinels[ordinal]);
-        Assert.Equal(PersonalTokenSchema.Version, (int)method.Invoke(null, sentinels)!);
-        sentinels[ordinal] = false;
-        Assert.Equal(PersonalTokenSchema.Version - 1, (int)method.Invoke(null, sentinels)!);
     }
 }

@@ -151,5 +151,4 @@ public sealed class GridSortBehaviourTests
         Assert.Equal(JsonValueKind.Null, r.GetProperty("fixedTab").ValueKind);
         Assert.All(S(r, "offCls"), c => Assert.DoesNotContain("sortable", c));
     }
-
 }

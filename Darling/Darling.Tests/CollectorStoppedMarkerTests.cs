@@ -202,5 +202,4 @@ public sealed class CollectorStoppedMarkerTests : IDisposable
         Assert.Equal(1, logger.CountAtLevel(LogLevel.Warning));
         Assert.Contains(MarkerPath, logger.Lines[0], StringComparison.Ordinal);
     }
-
 }

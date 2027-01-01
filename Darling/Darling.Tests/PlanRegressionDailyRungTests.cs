@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Npgsql;
@@ -41,11 +40,6 @@ public sealed class PlanRegressionDailyRungTests
     public const string RungName = "plan-regression-daily";
 
     private const int RungVersion = 168;
-
-    private const int PreviousVersion = 167;
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe, the newest and so the last argument.</summary>
-    private const int ProbeOrdinal = 143;
 
     private const string Daily = "plan_regression_daily";
 
@@ -304,35 +298,6 @@ public sealed class PlanRegressionDailyRungTests
         /* Five parameters (#5812 added $5, the watermark), each cast where it is used, so each has one type. */
         Assert.Equal(new[] { "$1", "$2", "$3", "$4", "$5" }, Regex.Matches(sql, @"\$\d").Select(m => m.Value).Distinct().OrderBy(v => v).ToArray());
         Assert.DoesNotContain("$6", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheProbeCarriesTheBuiltTableAtItsOwnOrdinal_AndMapsItsRung()
-    {
-        var probe = ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal);
-        var arm = $"to_regclass('collect.{Built}') IS NOT NULL";
-        Assert.Contains(arm, probe, StringComparison.Ordinal);
-        Assert.True(probe.IndexOf(arm, StringComparison.Ordinal) > probe.IndexOf("legacy_secret_pin_candidate", StringComparison.Ordinal),
-            "this rung's sentinel follows V167's");
-
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var parameters = method.GetParameters();
-
-        /* A newer rung's sentinel (V185's, #5812) is the last argument. */
-        Assert.Equal("hasPlanRegressionDaily", parameters[ProbeOrdinal].Name);
-
-        /* Every sentinel true is a fully-migrated store, which maps to exactly this build's version. */
-        var all = Enumerable.Repeat((object)true, parameters.Length).ToArray();
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
-
-        /* A store that stopped at this rung answers this rung; the same store without its sentinel answers the one before. */
-        var atThisRung = Enumerable.Range(0, parameters.Length).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
     private static async Task<NpgsqlConnection> MigratedAsync(ScratchPostgres scratch, System.Threading.CancellationToken ct)

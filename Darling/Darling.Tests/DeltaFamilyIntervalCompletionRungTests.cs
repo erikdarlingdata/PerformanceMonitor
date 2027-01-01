@@ -9,7 +9,6 @@
 using System;
 using System.Globalization;
 using System.Linq;
-using System.Reflection;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -34,13 +33,6 @@ namespace Darling.Tests;
 public sealed class DeltaFamilyIntervalCompletionRungTests
 {
     private const int RungVersion = 128;
-
-    private const int PreviousVersion = 127;
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument — V129 appended
-    /// its own — so the invariant that outlives the handoff is that the ordinal is FIXED: a later rung
-    /// appends after it and never shifts it.</summary>
-    private const int ProbeOrdinal = 103;
 
     private const string IntervalColumn = "sample_interval_seconds";
 
@@ -240,47 +232,6 @@ public sealed class DeltaFamilyIntervalCompletionRungTests
         /* Two offsets × the six resolving definers (V38, V51, V54, V121, V128 and V362): a scan that skipped
            everything would pass while asserting nothing. */
         Assert.Equal(12, resolvingDefiners);
-    }
-
-    /* ---- the probe (three sites, top arm) ------------------------------------------------------------- */
-
-    /// <summary>
-    /// The viewer probe's three sites carry this rung's sentinel, and the map treats it as the TOP arm.
-    ///
-    /// <para>The probe asks the question, the caller reads the answer, the map has the parameter — three
-    /// sites, and a sentinel present at only some of them shifts every LATER ordinal onto the wrong column.
-    /// Miss all three and a fully-migrated store probes one rung short, so the connect-time gate refuses a
-    /// store that is in fact current — permanently, because no later upgrade changes the answer. The
-    /// sentinel shares V127's column NAME on a different TABLE, which is exactly why the table is in the
-    /// predicate.</para>
-    /// </summary>
-    [Fact]
-    public void TheProbeMapsAFullyMigratedStoreToThisTopRung()
-    {
-        Assert.Contains(
-            $"table_name = 'procedure_stats'\n                                                     AND   column_name = '{IntervalColumn}'",
-            ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService)
-            .GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* This rung's sentinel sits strictly BELOW the last argument now that V129 has appended its own; the
-           "is the last argument" claim moved to PgLogEventsRungTests with the top. */
-        Assert.True(ProbeOrdinal < arity - 1, "V128's sentinel is expected to sit below the top rung's now that V129 has landed");
-
-        /* This rung's own arm answers for a store that stopped here. Expressed as "false above" rather than
-           as one named ordinal, so a rung landing on top of this one does not quietly turn this case into a
-           test of that rung. */
-        var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-
-        /* One rung behind: the same store WITHOUT this rung's sentinel reports the previous rung. */
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
     private static int CountOf(string haystack, string needle)

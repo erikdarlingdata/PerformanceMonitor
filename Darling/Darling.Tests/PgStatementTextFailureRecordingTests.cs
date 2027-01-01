@@ -38,5 +38,4 @@ public sealed class PgStatementTextFailureRecordingTests
         Assert.Equal("the target refused the read", PgStatementText.DescribeFailure(new InvalidOperationException("the target refused the read")));
     }
 
-
 }

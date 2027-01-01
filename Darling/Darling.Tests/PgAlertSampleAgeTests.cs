@@ -170,5 +170,4 @@ public sealed class PgAlertSampleAgeTests
         Assert.EndsWith("Newest collection sample: 15:44:49 UTC, 4m 0s old", text, StringComparison.Ordinal);
         Assert.Equal(text, AlertDetailText.WithSampleAge(text, context));
     }
-
 }

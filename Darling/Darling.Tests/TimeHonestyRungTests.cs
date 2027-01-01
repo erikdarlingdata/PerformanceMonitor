@@ -60,12 +60,6 @@ namespace Darling.Tests;
 public sealed class TimeHonestyRungTests
 {
     private const int RungVersion = 134;
-    private const int PreviousVersion = 133;
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument — V135 appended its
-    /// own — so this is a position within the signature rather than its end.</summary>
-    private const int ProbeOrdinal = 109;
-
     private const string CpuTable = "cpu_utilization_stats";
     private const string CpuColumn = "sample_time_utc";
     private const string PropertiesTable = "server_properties";
@@ -148,41 +142,6 @@ public sealed class TimeHonestyRungTests
         Assert.Equal($"{column} {rendered}", lines[closing - 1]);
         Assert.StartsWith(expectedBefore, lines[closing - 2], StringComparison.Ordinal);
         Assert.EndsWith($", {column}) FROM STDIN (FORMAT BINARY)", PgCollectorRowWriter.CopyCommandFor(definition), StringComparison.Ordinal);
-    }
-
-    /* ---- the probe (three sites) --------------------------------------------------------------------- */
-
-    /// <summary>
-    /// The viewer probe's three sites carry this rung's sentinel, and a store that stopped here maps to it. The
-    /// probe asks the question, the caller reads the answer, the map has the parameter — a sentinel present at
-    /// only some of them shifts every LATER ordinal onto the wrong column. The top-arm claims (last argument,
-    /// returns the build's version) moved to <c>LongRunningQueryExclusionKnobRungTests</c> with V135.
-    /// </summary>
-    [Fact]
-    public void TheProbeCarriesThisRungsSentinel_AndAFullyMigratedStoreMapsToTheLaddersTop()
-    {
-        Assert.Contains(
-            $"table_name = '{CpuTable}'\n                                                     AND   column_name = '{CpuColumn}'",
-            ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* A position within the signature, not its end: `ProbeOrdinal == arity - 1` asserted this rung is the
-           NEWEST sentinel, which stopped being true the moment V135 appended its own. */
-        Assert.True(ProbeOrdinal < arity - 1);
-
-        var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
-
-        var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
     /* ---- the readers ----------------------------------------------------------------------------------- */

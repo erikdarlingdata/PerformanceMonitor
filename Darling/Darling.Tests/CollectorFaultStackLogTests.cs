@@ -185,5 +185,4 @@ public class CollectorFaultStackLogTests
 
         Assert.Equal(1, results.Count(text => text is not null));
     }
-
 }

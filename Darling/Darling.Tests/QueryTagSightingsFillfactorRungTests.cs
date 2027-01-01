@@ -8,7 +8,6 @@
 
 using System;
 using System.Linq;
-using System.Reflection;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Darling.Storage;
@@ -28,37 +27,7 @@ public sealed class QueryTagSightingsFillfactorRungTests
     private const string Skip = "Set DARLING_TEST_PG to a Postgres connection string to run the live #8716 fillfactor rung test.";
 
     [Fact]
-    public void TheProbeMapsTheFillfactorSentinelToV266_AndWithoutItToV265()
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var parameters = method.GetParameters();
-        var ordinal = SentinelOrdinal();
-
-        /* Every sentinel but the newer rungs' answers V266; without the fillfactor the store maps one rung lower. */
-        var all = Enumerable.Repeat((object)true, parameters.Length).ToArray();
-        for (var i = ordinal + 1; i < parameters.Length; i++)
-        {
-            all[i] = false;
-        }
-
-        Assert.Equal(266, (int)method.Invoke(null, all)!);
-
-        var without = (object[])all.Clone();
-        without[ordinal] = false;
-        Assert.Equal(265, (int)method.Invoke(null, without)!);
-    }
-
-    /// <summary>The fillfactor sentinel's place in the mapper's parameters, which is also its column in the probe's row.</summary>
-    private static int SentinelOrdinal()
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var ordinal = Array.FindIndex(method.GetParameters(), p => p.Name == "hasQueryTagSightingsFillfactor");
-        Assert.True(ordinal >= 0);
-        return ordinal;
-    }
-
-    [Fact]
-    public async Task TheRungSetsTheFillfactor_RunsTwice_AndTheViewerProbeSeesIt()
+    public async Task TheRungSetsTheFillfactor_RunsTwice()
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
@@ -92,13 +61,6 @@ public sealed class QueryTagSightingsFillfactorRungTests
         await using (var after = new NpgsqlCommand(reloptions, connection))
         {
             Assert.Equal("{fillfactor=80}", (string?)await after.ExecuteScalarAsync(ct));
-        }
-
-        await using (var probe = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection))
-        await using (var reader = await probe.ExecuteReaderAsync(ct))
-        {
-            Assert.True(await reader.ReadAsync(ct));
-            Assert.True(reader.GetBoolean(SentinelOrdinal()));
         }
     }
 }

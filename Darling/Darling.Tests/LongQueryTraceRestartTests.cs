@@ -160,5 +160,4 @@ public sealed class LongQueryTraceRestartTests : IAsyncDisposable
         await rig.ReconcileAsync(enabled: true);
         Assert.Empty(rig.Calls);
     }
-
 }
