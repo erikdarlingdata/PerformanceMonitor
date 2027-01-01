@@ -164,6 +164,45 @@ public sealed class StoreWideAlertKeyRestartLiveTests
     }
 
     [Fact]
+    public async Task ACostRegressionOpenAcrossARestart_ClosesOnce_AndAnotherCollectorsStaysOpen()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the cost regression live test (it mints its own scratch database).");
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, Ct);
+        await using var connection = await OpenAsync(scratch);
+        var bodySucceeded = false;
+        try
+        {
+            var start = DateTime.UtcNow;
+            DarlingCollectorCostReader.CostRegression Rising(string collector) =>
+                new(7, "COST-SRV", collector, 32_000, 8_000, start, 400, 80, 20, 20);
+            await using (var first = new Process(scratch.ConnectionString, start))
+            {
+                await first.Evaluator.ApplyCostRegressionsAsync(new[] { Rising("query_store"), Rising("wait_stats") }, Ct);
+            }
+
+            var evidence = new DarlingSelfAlertEvaluator.CostClearEvidence(new Dictionary<string, DarlingCollectorCostReader.CostPair>
+            {
+                ["cost:7:query_store"] = new(7, "COST-SRV", "query_store", 400, Scorable: true, Risen: false),
+                ["cost:7:wait_stats"] = new(7, "COST-SRV", "wait_stats", 400, Scorable: true, Risen: true),
+            });
+            foreach (var minutes in new[] { 1, 2 })
+            {
+                await using var later = new Process(scratch.ConnectionString, start.AddMinutes(minutes));
+                await later.Evaluator.ApplyCostRegressionsAsync(new[] { Rising("wait_stats") }, Ct, evidence);
+                Assert.Equal(1, await CountAsync(connection, "metric_name = 'Cost Regression Cleared' AND alert_key = 'cost:7:query_store'"));
+                Assert.Equal(1, await CountAsync(connection, "metric_name = 'Cost Regression Cleared'"));
+                Assert.Equal(2, await CountAsync(connection, "metric_name = 'Collector Cost Regression'"));
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(ConnectionString!, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
     public async Task AJobStuckBeforeARestart_IsNotReArmedOrAnnouncedAgain_AndAJobThatClearedWhileDownIsAnnouncedWhenItSticksAgain()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the V234 live restart seed test (it mints its own scratch database).");

@@ -170,7 +170,7 @@ public class AlertIncidentRenderTests
                    #7041: EmailHtmlBody and EmailSubject belong to the Daily Health Report, which carries no incidents, so no delivery filter or split copy touches it.
                    #13544: IncidentOnlyKeysAlert is read by PerEventNotification.Splits, on the deliverer's own context before any copy is made.
                    The copies deliberately leave them out. */
-                "AgReplicaIdentity", "AttachedTo", "AttachmentFileName", "AttachmentXml", "CollectorName", "CurrentValueForDelivery", "Details",
+                "AgReplicaIdentity", "AttachedTo", "AttachmentFileName", "AttachmentXml", "CollectorAddedMsPerRun", "CollectorName", "CurrentValueForDelivery", "Details",
                 "EmailHtmlBody", "EmailSubject", "EscalationBypassesCooldown", "External", "FileGrowthFiles", "IncidentOnlyKeysAlert", "Incidents", "NewestSample", "PolicyJobStep", "Route", "RouteSeverity", "Routing", "SeverityOverride", "StandingFor", "ValueUnit", "WaitType"
             },
             census);
@@ -179,6 +179,7 @@ public class AlertIncidentRenderTests
         context.SeverityOverride = AlertSeverityLevel.Critical;
         /* #5654: the external origin rides every copy, so a delivered card keeps its title mark. */
         context.External = new AlertExternalOrigin("billing", "queue-depth", 1);
+        context.CollectorAddedMsPerRun = 70;
         context.AttachmentXml = "<graph/>";
         context.AttachmentFileName = "deadlock_graph.xml";
         /* #5641: a tier escalation's cooldown bypass rides every copy (the cooldown reads it off the context it is handed). */
@@ -212,6 +213,7 @@ public class AlertIncidentRenderTests
             Assert.Equal("OrdersAG:REPLICA-A", copy.AgReplicaIdentity);
             Assert.Equal(context.External, copy.External);
             Assert.Equal(context.NewestSample, copy.NewestSample);
+            Assert.Equal(70, copy.CollectorAddedMsPerRun);
             Assert.True(copy.EscalationBypassesCooldown);
         }
 

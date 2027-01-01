@@ -1318,6 +1318,7 @@ internal static partial class AlertNotebookEndpoint
         ("Capture Down", "Capture Restored"),
         ("Capture Down", "Capture Cleared"),
         ("Collection Stopped", "Collection Resumed"),
+        (DarlingSelfAlertEvaluator.CostRegressionMetric, DarlingSelfAlertEvaluator.CostRegressionClearedTitle),
     };
 
     /// <summary>The suffix an external alert's resolution row carries after its fire's name (<see cref="ExternalAlertDrain.ResolvedMetricNameFor"/>).</summary>
