@@ -47,6 +47,7 @@ public sealed class WaitPileupSequenceTests
         new(0, 0, 0, 0, [A]),
         new(0, 0, 0, 0, [B]),
         new(0, 0, 0, 0, [A, B]),
+        new(0, 12, 0, 0, [A]),
     ];
 
     private static readonly (int Warning, int Critical)[] Limits = [(10, 20), (5, 12), (15, 30)];
@@ -70,7 +71,7 @@ public sealed class WaitPileupSequenceTests
     {
         private readonly Dictionary<(string Wait, string Db), Share> _held = [];
         private bool _open, _starting, _reached;
-        private DateTime? _fromBeforeSince;      /* an alert from before the restart that no window judged yet */
+        private DateTime? _fromBeforeSince;      /* an alert from before the restart, until one window read every database */
         private DateTime? _toldAt;               /* the last alert of this incident that was sent, kept by the store */
         private DateTime _firedOn, _nextUtc, _lastFailure;
         private int _failures;
@@ -110,22 +111,19 @@ public sealed class WaitPileupSequenceTests
             var reading = Judge(w);
             if (reading is null)
             {
-                return (_open && _held.Values.All(s => w.Now - s.JudgedAt >= OpenLimit)) || w.Now - _fromBeforeSince >= OpenLimit ? End() : null;
+                return (_open || _fromBeforeSince is not null) && !(w.Now - _fromBeforeSince < OpenLimit)
+                    && _held.Values.All(s => w.Now - s.JudgedAt >= OpenLimit) ? End() : null;
             }
 
             var over = reading.Fewest.Where(f => f.Value >= w.Limit.Warning).ToDictionary(f => f.Key, f => f.Value);
             var holds = Hold(w, reading, over.Keys.ToHashSet());
             if (over.Count == 0)
             {
-                if (_open)
-                {
-                    return holds ? null : End();
-                }
-
-                return _fromBeforeSince is { } since && (reading.Unread.Count == 0 || w.Now - since >= OpenLimit) ? End() : null;
+                holds |= reading.Unread.Count > 0 && w.Now - _fromBeforeSince < OpenLimit;
+                return (_open || _fromBeforeSince is not null) && !holds ? End() : null;
             }
 
-            (_open, _fromBeforeSince) = (true, null);
+            (_open, _fromBeforeSince) = (true, reading.Unread.Count == 0 ? null : _fromBeforeSince);
             if (w.Suppressed || reading.Newest <= _firedOn || w.Now < _nextUtc)
             {
                 return null;
@@ -292,7 +290,7 @@ public sealed class WaitPileupSequenceTests
                     steps.AddRange(Enumerable.Repeat(new Step("snap", random.Next(Shapes.Length)), Pick(1, 3, 6, 8)));
                     break;
                 case < 11: steps.AddRange(Enumerable.Repeat(new Step("snap", Pick(1, 2, 3, 4, 5)), Pick(5, 6, 8))); break;
-                case 11: steps.AddRange(Enumerable.Repeat(new Step("snap", Pick(7, 8, 9, 10, 11, 12)), Pick(12, 35))); break;
+                case 11: steps.AddRange(Enumerable.Repeat(new Step("snap", Pick(7, 8, 9, 10, 11, 12, 13)), Pick(12, 35))); break;
                 case < 15: steps.Add(new Step("pass", Pick(1, 1, 3, 6, 15, 31, 61, 120))); break;
                 case 15: steps.Add(new Step("readfails")); break;
                 case < 18: steps.Add(new Step("sendfails")); break;
@@ -469,6 +467,10 @@ public sealed class WaitPileupSequenceTests
     [InlineData("snap:1 snap:1 snap:1 restart snap:10 snap:10 snap:10 snap:10 snap:10 snap:10 snap:0 snap:0 snap:0")]
     [InlineData("snap:1 snap:1 snap:1 restart pass:15 pass:31")]
     [InlineData("snap:1 snap:1 snap:1 suppress snap:0 restart suppress snap:0")]
+    /* A second pile-up in another database starts and ends while the first database is unread, then that one is read. */
+    [InlineData("snap:1 snap:1 snap:1 pass:15 restart snap:13 snap:13 snap:13 snap:10 snap:10 snap:10 snap:10 snap:10 snap:10 snap:10")]
+    [InlineData("snap:1 snap:1 snap:1 pass:15 restart snap:13 snap:13 snap:13 snap:10 snap:10 snap:10 snap:10 snap:10 snap:10 pass:31")]
+    [InlineData("snap:1 snap:1 snap:1 pass:15 restart snap:13 snap:13 snap:13 snap:10 snap:10 snap:10 snap:10 snap:10 snap:10 snap:0 snap:0 snap:0 snap:0 snap:0 snap:0")]
     /* The first history read after the restart fails and the second one answers. */
     [InlineData("snap:1 snap:1 snap:1 pass:15 historyfails restart historyfails snap:0 snap:0 snap:0")]
     public async Task AnAlertFromBeforeARestart_IsNotSentTwice_AndStillClears(string steps)
