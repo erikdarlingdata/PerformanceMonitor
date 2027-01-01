@@ -620,6 +620,8 @@ VALUES ($1, $2, $3, $4, $5, $6, '0xCP', '0xCH', $7, 'SELECT 1', 500, 100000000, 
         Assert.Equal(RealRegression, (long)fact.Metadata["worst_query_id"]);
         Assert.Equal(1, fact.Metadata["cross_input_excluded_count"]);
         Assert.Equal([new PlanRegressionOffender(Database, RealRegression)], pass.PlanRegressionOffenders!.Select(o => o with { QueryHash = null }));
+        /* #14426: the secondary's pair says nothing about the primary's plan. */
+        Assert.Empty(pass.CheaperPlansForOtherValues!);
         var rows = await DrillDownRowsAsync(pass);
         Assert.Equal([RealRegression], rows.Select(r => r.GetProperty("query_id").GetInt64()).Distinct());
     }

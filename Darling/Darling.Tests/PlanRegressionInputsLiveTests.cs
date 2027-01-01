@@ -392,6 +392,8 @@ public sealed class PlanRegressionInputsLiveTests
             Assert.Equal(1, fact.Metadata["cross_input_excluded_count"]);
             Assert.Equal(20, pass.PlanRegressionOffenders!.Count);
             Assert.DoesNotContain(pass.PlanRegressionOffenders, o => o.QueryId == Split);
+            /* #14426: the secondary's pair says nothing about the primary's plan. */
+            Assert.Empty(pass.CheaperPlansForOtherValues!);
 
             bodySucceeded = true;
         }
