@@ -190,6 +190,7 @@ public sealed class DarlingMcpJobTools
                 var (resolved, error) = DarlingServerResolver.ResolveOrErrorForAnswer(servers, server_name);
                 if (error != null) return error;
                 scope = (resolved.ServerId, resolved.DisplayName);
+                ReadScope.NoteServer(resolved.ServerId, servers.Find(s => s.ServerId == resolved.ServerId)?.AddedUtc, resolved.DisplayName);
             }
 
             var filter = new JobHistoryFilter(

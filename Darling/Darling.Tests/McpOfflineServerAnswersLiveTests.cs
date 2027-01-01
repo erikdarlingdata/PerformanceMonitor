@@ -1,0 +1,274 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.Json.Nodes;
+using System.Threading.Tasks;
+using PerformanceMonitor.Common;
+using Xunit;
+
+namespace Darling.Tests;
+
+/* #1776 own-store: reads only the scratch database McpEveryReadStore mints. */
+/// <summary>
+/// #14514: what the MCP server answers about a server nothing has been collected from for weeks. Every call is a <c>tools/call</c>, so it
+/// passes the filters a client's call does.
+/// </summary>
+[Collection("gap-cache-serial")]
+[Trait("Covers", "AllMcpTools")]
+public sealed class McpOfflineServerAnswersLiveTests : IClassFixture<McpEveryReadStore>
+{
+    private static readonly (string Engine, string Tool)[] CollectedReads =
+    [
+        (McpEveryReadStore.SqlServer, "get_wait_stats"), (McpEveryReadStore.SqlServer, "get_memory_stats"),
+        (McpEveryReadStore.SqlServer, "get_query_store_top"), (McpEveryReadStore.SqlServer, "get_object_locking"),
+        (McpEveryReadStore.SqlServer, "get_trace_flags"), (McpEveryReadStore.SqlServer, "get_blocking"),
+        (McpEveryReadStore.Postgres, "get_pg_database_stats"),
+    ];
+
+    /// <summary>Answers <c>unavailable</c> when the store's own settings row is missing, which no server's state explains.</summary>
+    private const string StoreSettingsRead = "get_alert_settings";
+
+    private readonly McpEveryReadStore _store;
+
+    public McpOfflineServerAnswersLiveTests(McpEveryReadStore store) => _store = store;
+
+    [Fact]
+    public async Task AnOfflineServer_IsNamedOffline_ByEveryReadThatFoundNoCollectedData()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var servers = new Dictionary<string, string>();
+        foreach (var engine in new[] { McpEveryReadStore.SqlServer, McpEveryReadStore.Postgres })
+        {
+            servers[engine] = await _store.AddServerLastCollectedAsync(engine, "gone", DateTime.UtcNow.AddDays(-20), ct);
+        }
+
+        foreach (var (engine, tool) in CollectedReads)
+        {
+            var answer = await CallAsync(tool, servers[engine]);
+            Assert.True(SaysOffline(answer, servers[engine]), $"{tool}: {answer.ToJsonString()}");
+        }
+
+        var wrong = new List<string>();
+        foreach (var tool in _store.Tools.Where(t => t.Takes("server_name") && t.Name != StoreSettingsRead))
+        {
+            foreach (var server in servers.Values)
+            {
+                var answer = await _store.CallAsync(tool.Name, _store.Arguments(tool, server, 24, DateTime.UtcNow));
+                if (answer.Status == "unavailable" && !SaysOffline(JsonNode.Parse(answer.Text)!.AsObject(), server))
+                {
+                    wrong.Add($"{tool.Name}: {answer.Text[..Math.Min(300, answer.Text.Length)]}");
+                }
+            }
+        }
+
+        Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+    }
+
+    [Fact]
+    public async Task AnOfflineServer_KeepsEmpty_ForReadsOfSettingsAndTheStoresOwnRecords()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var server = await _store.AddServerLastCollectedAsync(
+            McpEveryReadStore.SqlServer, "settings", DateTime.UtcNow.AddDays(-20), TestContext.Current.CancellationToken);
+
+        foreach (var tool in new[] { "get_identity_capacity_exclusions", "get_maintenance_jobs", "get_agent_permissions", "get_agent_activity", "get_slow_reads" })
+        {
+            var answer = await CallAsync(tool, server);
+            Assert.True((string?)answer["status"] == "empty" && !answer.ToJsonString().Contains("is offline", StringComparison.Ordinal), $"{tool}: {answer.ToJsonString()}");
+        }
+    }
+
+    [Fact]
+    public async Task ARangeInsideCollectedHistory_AndAnOnlineServer_KeepTheReadsOwnAnswer()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var lastRun = DateTime.UtcNow.AddDays(-5);
+        var gone = await _store.AddServerLastCollectedAsync(McpEveryReadStore.SqlServer, "history", lastRun, ct);
+        var online = await _store.AddServerLastCollectedAsync(McpEveryReadStore.SqlServer, "online", DateTime.UtcNow, ct);
+
+        foreach (var tool in new[] { "get_wait_stats", "get_query_store_top", "get_blocking" })
+        {
+            var inside = await CallAsync(tool, gone, ("hours_back", 4), ("as_of", McpEveryReadStore.AsOfText(lastRun.AddHours(-2))));
+            Assert.True((string?)inside["status"] is "empty" or "unavailable", $"{tool}: {inside.ToJsonString()}");
+            Assert.DoesNotContain("offline", inside.ToJsonString(), StringComparison.Ordinal);
+
+            /* The same call past the last collection, so the range is what decides. */
+            var past = await CallAsync(tool, gone, ("hours_back", 4), ("as_of", McpEveryReadStore.AsOfText(lastRun.AddDays(2))));
+            Assert.True(SaysOffline(past, gone), $"{tool}: {past.ToJsonString()}");
+        }
+
+        foreach (var (_, tool) in CollectedReads.Where(r => r.Engine == McpEveryReadStore.SqlServer))
+        {
+            var answer = await CallAsync(tool, online);
+            Assert.True((string?)answer["status"] is "empty" or "unavailable", $"{tool}: {answer.ToJsonString()}");
+            Assert.DoesNotContain("offline", answer.ToJsonString(), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task AnEndTheCallNames_Decides_WhenTheReadNotesAWindowEndingNow()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var lastRun = DateTime.UtcNow.AddDays(-5);
+        var gone = await _store.AddServerLastCollectedAsync(McpEveryReadStore.SqlServer, "trend", lastRun, TestContext.Current.CancellationToken);
+
+        var inside = await CallAsync("get_pvs_stats", gone, ("trend_hours_back", 24), ("as_of", McpEveryReadStore.AsOfText(lastRun.AddHours(-2))));
+        Assert.True((string?)inside["status"] is "empty" or "unavailable", inside.ToJsonString());
+        Assert.DoesNotContain("offline", inside.ToJsonString(), StringComparison.Ordinal);
+
+        var endsNow = await CallAsync("get_pvs_stats", gone, ("trend_hours_back", 24));
+        Assert.True(SaysOffline(endsNow, gone), endsNow.ToJsonString());
+    }
+
+    [Fact]
+    public async Task APastRangeOrInstant_InTheToolsOwnSpelling_KeepsTheReadsAnswer()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var lastRun = DateTime.UtcNow.AddDays(-5);
+        var gone = await _store.AddServerLastCollectedAsync(McpEveryReadStore.SqlServer, "spelling", lastRun, TestContext.Current.CancellationToken);
+        static string Spaced(DateTime at) => McpEveryReadStore.AsOfText(at).Replace('T', ' ');
+        var instant = McpEveryReadStore.AsOfText(lastRun.AddHours(-2));
+
+        var wrong = new List<string>();
+        foreach (var (tool, also) in new (string, (string, object)[])[]
+        {
+            ("analyze_window", [("area", "tempdb"), ("start_utc", Spaced(lastRun.AddHours(-4))), ("end_utc", Spaced(lastRun.AddHours(-2)))]),
+            ("get_active_queries", [("collection_time", instant)]),
+            ("get_active_query_plan_xml", [("collection_time", instant), ("session_id", 51)]),
+        })
+        {
+            var answer = await CallAsync(tool, gone, also);
+            if ((string?)answer["status"] is not ("empty" or "unavailable") || answer.ToJsonString().Contains("offline", StringComparison.Ordinal))
+            {
+                wrong.Add($"{tool}: {answer.ToJsonString()}");
+            }
+        }
+
+        Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+    }
+
+    [Fact]
+    public async Task AConnectThatFailedAfterTheRangeEnded_DoesNotMakeTheRangeOffline()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var lastRun = DateTime.UtcNow.AddHours(-2);
+        var gone = await _store.AddServerLastCollectedAsync(
+            McpEveryReadStore.SqlServer, "connect", lastRun, TestContext.Current.CancellationToken, connectDownSinceUtc: lastRun.AddMinutes(5));
+
+        foreach (var tool in new[] { "get_wait_stats", "get_blocking", "get_ag_health" })
+        {
+            var before = await CallAsync(tool, gone, ("as_of", McpEveryReadStore.AsOfText(lastRun.AddMinutes(2))));
+            Assert.True((string?)before["status"] is "empty" or "unavailable", $"{tool}: {before.ToJsonString()}");
+            Assert.DoesNotContain("offline", before.ToJsonString(), StringComparison.Ordinal);
+
+            /* Ten minutes after the last collection its age alone is not offline, so the failed connect is what decides. */
+            var after = await CallAsync(tool, gone, ("as_of", McpEveryReadStore.AsOfText(lastRun.AddMinutes(10))));
+            Assert.True(SaysOffline(after, gone), $"{tool}: {after.ToJsonString()}");
+
+            var endsNow = await CallAsync(tool, gone);
+            Assert.True(SaysOffline(endsNow, gone), $"{tool}: {endsNow.ToJsonString()}");
+            Assert.Contains("cannot connect", (string?)endsNow["message"], StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task AnAnswerThatNamesRecordedRows_KeepsWhatItSays_BehindTheOfflineSentence()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var lastRun = DateTime.UtcNow.AddHours(-6);
+        var earlier = DateTime.SpecifyKind(lastRun.AddHours(-2), DateTimeKind.Unspecified);
+        var sql = await _store.AddServerLastCollectedAsync(McpEveryReadStore.SqlServer, "recorded", lastRun, ct);
+        var pg = await _store.AddServerLastCollectedAsync(McpEveryReadStore.Postgres, "recorded", lastRun, ct);
+        await _store.ExecuteAsync(@"
+INSERT INTO collect.procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT 14514000 + n, $2, server_id, server_name, 'AppDb', 'dbo', 'Proc' || n, 'handle' || n, 1000, 1000, 5, 3600
+FROM collect.servers CROSS JOIN generate_series(1, 3) AS n WHERE server_name = $1", ct, sql, earlier);
+        await _store.ExecuteAsync(@"
+INSERT INTO collect.pg_replication_slot_stats (collection_id, collection_time, server_id, server_name, slot_name, slot_type, plugin, database_name, is_active, is_temporary, two_phase, wal_status, safe_wal_size_bytes, retained_wal_bytes, conflicting)
+SELECT 14514010, $2, server_id, server_name, 'abandoned', 'logical', 'pgoutput', 'appdb', FALSE, FALSE, FALSE, 'reserved', -1, 50000000000, FALSE
+FROM collect.servers WHERE server_name = $1", ct, pg, earlier);
+        await _store.ExecuteAsync(@"
+INSERT INTO collect.pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks)
+SELECT 14514020 + n, $2::timestamp + n * interval '1 hour', server_id, server_name, 'appdb', 100, 0, 100, 9000, 0, 0, n * 3
+FROM collect.servers CROSS JOIN generate_series(0, 1) AS n WHERE server_name = $1", ct, pg, earlier);
+
+        var page = await CallAsync("get_top_procedures_by_cpu", sql, ("offset", 50));
+        var slots = await CallAsync("get_pg_replication_slots", pg);
+        var deadlocks = await CallAsync("get_pg_deadlocks", pg);
+        TestContext.Current.TestOutputHelper?.WriteLine(string.Join("\n", page.ToJsonString(), slots.ToJsonString(), deadlocks.ToJsonString()));
+
+        foreach (var (answer, server) in new[] { (page, sql), (slots, pg), (deadlocks, pg) })
+        {
+            Assert.True(SaysOffline(answer, server), answer.ToJsonString());
+            Assert.DoesNotContain("Nothing was recorded", answer.ToJsonString(), StringComparison.Ordinal);
+        }
+
+        Assert.EndsWith("the read answered: No procedures past offset 50: the window holds 3.", (string?)page["message"], StringComparison.Ordinal);
+        Assert.StartsWith(lastRun.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture), (string?)page["collected_through"], StringComparison.Ordinal);
+
+        Assert.Equal("abandoned", (string?)Assert.Single(slots["omitted_slots"]!.AsArray()));
+        Assert.Contains("abandoned", (string?)slots["finding"], StringComparison.Ordinal);
+        Assert.EndsWith(McpHelpers.MissingDataSentence, (string?)slots["message"], StringComparison.Ordinal);
+
+        Assert.Contains($"The server counted 3 deadlocks on {pg}", (string?)deadlocks["message"], StringComparison.Ordinal);
+        Assert.Contains("database appdb: 3; last rise seen at ", (string?)deadlocks["message"], StringComparison.Ordinal);
+
+        /* The newest trace_flags run found none: a dated zero, which is a finding and not missing data. */
+        var flags = await CallAsync("get_trace_flags", sql);
+        Assert.True(SaysOffline(flags, sql), flags.ToJsonString());
+        var own = ((string?)flags["message"])!.Split(McpHelpers.ReadAnsweredOpening);
+        Assert.True(own.Length == 2 && own[1].Contains(lastRun.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), StringComparison.Ordinal), flags.ToJsonString());
+        Assert.DoesNotContain("missing data", flags.ToJsonString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ARangeBeforeTheServerWasAdded_IsNotCalledOffline_WhenItsFirstCollectionFailed()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        var server = await _store.AddServerLastCollectedAsync(McpEveryReadStore.SqlServer, "new", now, ct);
+        await _store.ExecuteAsync("DELETE FROM collect.collection_log WHERE server_name = $1 AND collection_time < $2", ct,
+            server, DateTime.SpecifyKind(now.AddMinutes(-30), DateTimeKind.Unspecified));
+        await _store.ExecuteAsync("UPDATE collect.collection_log SET status = 'ERROR', error_message = 'login failed' WHERE server_name = $1", ct, server);
+        await _store.ExecuteAsync("UPDATE collect.servers SET created_date = $2 WHERE server_name = $1", ct,
+            server, DateTime.SpecifyKind(now.AddMinutes(-30), DateTimeKind.Unspecified));
+
+        foreach (var tool in new[] { "get_wait_stats", "get_memory_trend", "get_cpu_scheduler_pressure" })
+        {
+            var yesterday = await CallAsync(tool, server, ("hours_back", 4), ("as_of", McpEveryReadStore.AsOfText(now.AddDays(-1))));
+            Assert.True((string?)yesterday["status"] == "unavailable" && !yesterday.ToJsonString().Contains("offline", StringComparison.Ordinal), $"{tool}: {yesterday.ToJsonString()}");
+            /* get_wait_stats has its own words for a range without data, so the time the server was added decides there. */
+            Assert.True(tool == "get_wait_stats" || WatchedRange.IsAddedAfterRange((string?)yesterday["message"]), $"{tool}: {yesterday.ToJsonString()}");
+
+            var today = await CallAsync(tool, server, ("hours_back", 4));
+            Assert.True(SaysOffline(today, server), $"{tool}: {today.ToJsonString()}");
+        }
+    }
+
+    private async Task<JsonObject> CallAsync(string tool, string server, params (string Name, object Value)[] also)
+    {
+        var arguments = new Dictionary<string, object?> { ["server_name"] = server };
+        foreach (var (name, value) in also) arguments[name] = value;
+        return JsonNode.Parse((await _store.CallAsync(tool, arguments)).Text)!.AsObject();
+    }
+
+    private static bool SaysOffline(JsonObject answer, string server) =>
+        (string?)answer["status"] == "unavailable"
+        && (string?)answer["message"] is { } message
+        && message.StartsWith($"{server} is offline: ", StringComparison.Ordinal)
+        && message.Split(" is offline: ").Length == 2
+        && (bool?)answer["hints"]?["server_offline"] == true;
+}
