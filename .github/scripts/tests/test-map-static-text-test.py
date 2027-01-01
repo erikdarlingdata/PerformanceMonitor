@@ -79,6 +79,9 @@ check("a builder that a builder calls", runs(build(FIELD % "A()" + " static stri
 check("builders that call each other end", runs(build(FIELD % "A()" + " static string A() => B(); static string B() => A();")), ONE)
 check("a const string", runs(build(FIELD % '"x" + Shared.Text')), BOTH)
 check("a property initializer", runs(build("public static string Sql { get; } = Shared.Text;")), BOTH)
+check("a builder property with an arrow", runs(build(FIELD % '"a" + Part' + " private static string Part => Shared.Get();")), BOTH)
+check("a builder property with a getter", runs(build(FIELD % "Part" + " static string Part { get { return Shared.Get(); } }")), BOTH)
+check("code after a builder property", runs(build(FIELD % "Part" + " static string Part { get { return null; } } static string Other() => Shared.Get();")), ONE)
 check("an interpolation hole", runs(build(FIELD % '$"select {Shared.Text}"')), BOTH)
 check("a hole after an escaped brace and a nested string", runs(build(FIELD % '$@"{{x}} "" {(1 > 0 ? "}" : Shared.Text)}"')), BOTH)
 check("a hole of a raw string", runs(build(FIELD % '$$"""\n { "a": {{Shared.Text}} }\n """')), BOTH)
@@ -95,6 +98,8 @@ check("the method of another type in the file", runs(build(FIELD % "Build()" + "
 
 part = {PART: "namespace Proj { public static partial class Reader { static string Build() => Shared.Get(); } }\n"}
 check("a builder in a partial file", runs(build(FIELD % "Build()", part)), BOTH)
+field = {PART: "namespace Proj { public static partial class Reader { const string Part = Shared.Text; } }\n"}
+check("a field in a partial file", runs(build(FIELD % "Part", field)), BOTH)
 check("the partial file that holds the builder", runs(build(FIELD % "Build()", part, (SHARED, READER, PART)), PART), BOTH)
 twin = {"Lite/Lite.csproj": "<Project />\n", "Darling/Proj/Proj.csproj": "<Project />\n",
         "Lite/Reader.cs": "namespace Lite { static class Reader { static string Build() => Shared.Get(); } }\n"}

@@ -130,7 +130,8 @@ KEEP_DARLING_TREE = frozenset({
 # store's migration list is visited by nearly every live class, and its edges would select most of the suite.
 MAX_STATIC_TEXT_CLASSES = 300
 STATIC_STRING = re.compile(r"\bstatic\s+(?:readonly\s+)?string\??\s+\w+\s*(?:\{\s*get;\s*\}\s*)?=(?![>=])")
-STATIC_STRING_METHOD = re.compile(r"\bstatic\s+string\??\s+(\w+)\s*(?=\()")
+# A string member an initializer can use by its bare name: a method, a property or a field, up to its parameters, body or value.
+STRING_MEMBER = re.compile(r"\b(?:static(?:\s+readonly)?|const)\s+string\??\s+(\w+)\s*(?:\{\s*get;\s*\}\s*)?(?=\(|\{|=(?!=))")
 TYPE_USE = re.compile(r"\b([A-Z]\w*)(?=\s*\.\s*[A-Z])")
 NAME_USE = re.compile(r"(?<![\w.])(?:(\w+)\s*\.\s*)?([A-Za-z_]\w*)")  # a name, and the type before it
 CODE_STOP = re.compile(r"""//[^\n]*|/\*.*?(?:\*/|\Z)|'(?:[^'\\\n]|\\.[^'\n]*)'|[$@]*"+|[{}]""", re.S)
@@ -592,8 +593,9 @@ def _code(text: str, i: int = 0, hole: bool = False) -> tuple[str, int]:
 
 
 def _member_text(code: str, start: int, method: bool = False) -> str:
-    """The expression from `start` to its `;`, or, for a `method` (start at its parameter list), its parameters and body."""
-    depth, block = 0, False
+    """The expression from `start` to its `;`, the block that starts there, or, for a `method` (start at its parameter list), its
+    parameters and body."""
+    depth, block = 0, code.startswith("{", start)
     for m in BRACKET.finditer(code, start):
         c = m.group()
         if c in "({[":
@@ -629,7 +631,7 @@ def _type_spans(code: str) -> list[tuple[int, int, str]]:
 
 def static_text_files(repo: Repo) -> dict[str, set[str]]:
     """{product .cs file: the other product files whose members its static string initializers use} (#14544).
-    `static string` methods of the same type are followed, in its partial files too. Another type's file is not followed."""
+    Static string methods, properties and fields of the same type are followed, in its partial files too. Another type's file is not followed."""
     parsed: dict[str, tuple[str, list[tuple[int, int, str]], dict[tuple[str, str], list[int]]]] = {}
     projects = {f.rpartition("/")[0] for f in repo.tracked if f.endswith(".csproj")}
 
@@ -637,12 +639,12 @@ def static_text_files(repo: Repo) -> dict[str, set[str]]:
         if rel not in parsed:
             code, _ = _code(read_text(repo.root, rel))
             spans = _type_spans(code)
-            methods: dict[tuple[str, str], list[int]] = {}
-            for m in STATIC_STRING_METHOD.finditer(code):
+            members: dict[tuple[str, str], list[int]] = {}
+            for m in STRING_MEMBER.finditer(code):
                 inside = [s for s in spans if s[0] < m.start() < s[1]]
                 if inside:
-                    methods.setdefault((max(inside)[2], m.group(1)), []).append(m.end())
-            parsed[rel] = code, spans, methods
+                    members.setdefault((max(inside)[2], m.group(1)), []).append(m.end())
+            parsed[rel] = code, spans, members
         return parsed[rel]
 
     def project(rel: str) -> str:
@@ -679,10 +681,10 @@ def static_text_files(repo: Repo) -> dict[str, set[str]]:
                     if typ not in parts:
                         parts[typ] = [f for f in sorted(product.get(typ, ())) if project(f) == home]
                     for f in parts[typ]:
-                        other, _, methods = parse(f)
-                        for start in methods.get((typ, name), ()):
+                        other, _, members = parse(f)
+                        for start in members.get((typ, name), ()):
                             hits.add(f)
-                            todo.append((_member_text(other, start, True), types))
+                            todo.append((_member_text(other, start, other[start] == "("), types))
         hits.discard(rel)
         if hits:
             found[rel] = hits
