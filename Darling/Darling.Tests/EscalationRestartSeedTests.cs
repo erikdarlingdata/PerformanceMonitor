@@ -169,7 +169,7 @@ public sealed class EscalationRestartSeedTests
     }
 
     [Fact]
-    public async Task TheSeedAsksForAllSixOptedInMetrics_WithTheirResolutionTitles_AndTheCooldownWindow()
+    public async Task TheSeedAsksForAllSixOptedInMetrics_WithTheirResolutionTitles_AndEachFamilysWindow()
     {
         var h = new AlertEngineTests.Harness { Now = T0 };
         var queries = new List<EscalationSeedQuery>();

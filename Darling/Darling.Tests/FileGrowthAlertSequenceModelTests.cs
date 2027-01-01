@@ -403,23 +403,77 @@ public sealed class FileGrowthAlertSequenceModelTests
         var engine = h.Build();
         var collectedAt = h.Now;
 
-        async Task LookAsync(params DatabaseFileGrowthInfo[] files)
-        {
-            h.Adapter.Files.Clear();
-            h.Adapter.Files.AddRange(files);
-            await engine.EvaluateServerAsync(Harness.Snapshot());
-            h.Now = h.Now.AddMinutes(1);
-        }
-
-        await LookAsync(File("A", Kind.Growing, collectedAt), File("B", Kind.Growing, collectedAt));
+        await LookAsync(h, engine, File("A", Kind.Growing, collectedAt), File("B", Kind.Growing, collectedAt));
         history.Fires.AddRange(Rows(collectedAt, Assert.Single(h.Deliverer.Outcomes), "told", perEvent: false));
         engine = restart ? h.Build() : engine;
-        await LookAsync(File("B", Kind.Growing, collectedAt));
-        await LookAsync(File("B", Kind.Quiet, h.Now));
+        await LookAsync(h, engine, File("B", Kind.Growing, collectedAt));
+        await LookAsync(h, engine, File("B", Kind.Quiet, h.Now));
 
+        AssertEndsWithoutCheckingA(h);
+    }
+
+    private static async Task LookAsync(Harness h, AlertEngine engine, params DatabaseFileGrowthInfo[] files)
+    {
+        h.Adapter.Files.Clear();
+        h.Adapter.Files.AddRange(files);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        h.Now = h.Now.AddMinutes(1);
+    }
+
+    private static void AssertEndsWithoutCheckingA(Harness h)
+    {
         var end = Assert.Single(h.Resolutions);
         Assert.True(end.NotRechecked);
-        Assert.Contains("A", end.Message, StringComparison.Ordinal);
+        Assert.Contains("DbA", end.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>The process opens the alert with its own database before the history answers: the stored names join it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AStoredDatabaseWithoutSizes_StaysInTheAlert_WhenTheFirstHistoryReadFails(bool perEvent)
+    {
+        var h = NewHarness(cooldownMinutes: 30);
+        var history = new SequenceAlertHistory(lite: false);
+        var historyFails = false;
+        h.OpenFireReader = (q, _) => historyFails
+            ? Task.FromException<AlertHistoryStanding>(new InvalidOperationException("alert history read failed"))
+            : Task.FromResult(history.Answer(q));
+        var collectedAt = h.Now;
+        await LookAsync(h, h.Build(), File("A", Kind.Growing, collectedAt), File("B", Kind.Growing, collectedAt));
+        history.Fires.AddRange(Rows(collectedAt, Assert.Single(h.Deliverer.Outcomes), "told", perEvent));
+
+        var restarted = h.Build();
+        historyFails = true;
+        await LookAsync(h, restarted, File("B", Kind.Growing, collectedAt));
+        historyFails = false;
+        await LookAsync(h, restarted, File("B", Kind.Growing, collectedAt));
+        await LookAsync(h, restarted, File("B", Kind.Quiet, h.Now));
+
+        AssertEndsWithoutCheckingA(h);
+    }
+
+    /// <summary>The newest stored alert lists only B's files, and A is still open without sizes.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADatabaseWithoutSizes_StaysInTheAlert_WhenAnotherOneIsSentBeforeTheRestart(bool perEvent)
+    {
+        var h = NewHarness(cooldownMinutes: 30);
+        var history = new SequenceAlertHistory(lite: false);
+        h.OpenFireReader = (q, _) => Task.FromResult(history.Answer(q));
+        var engine = h.Build();
+        await LookAsync(h, engine, File("A", Kind.Growing, h.Now), File("B", Kind.Growing, h.Now));
+        h.Now = h.Now.AddMinutes(60);
+        var sentAgainAt = h.Now;
+        await LookAsync(h, engine, File("B", Kind.Growing, sentAgainAt));
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        history.Fires.AddRange(Rows(sentAgainAt.AddMinutes(-61), h.Deliverer.Outcomes[0], "told", perEvent));
+        history.Fires.AddRange(Rows(sentAgainAt, h.Deliverer.Outcomes[1], "told", perEvent));
+
+        await LookAsync(h, h.Build(), File("B", Kind.Quiet, h.Now));
+
+        AssertEndsWithoutCheckingA(h);
     }
 
     /// <summary>The file's database is gone from the first sizes after the restart: the alert ends as not checked again.</summary>
