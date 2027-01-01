@@ -43,7 +43,6 @@ public sealed class PgDeadlockAlertSequenceTests
         public int CountBar = 1;
         private readonly List<Report> _reports = [];
         public List<Report> Window => [.. _reports.Where(r => r.At > Now.AddMinutes(-WindowMinutes))];
-        public string SendResult => Muted ? "muted" : Failing ? "failed" : "told";
 
         /* A new pair is one that no earlier report holds. */
         public void Deadlock(bool newPair) =>
@@ -56,6 +55,7 @@ public sealed class PgDeadlockAlertSequenceTests
         private readonly HashSet<long> _stored = [], _pagedUnread = [];
         private int _countAtLastFire, _failures;
         private DateTime _nextPage, _lastFailure, _counted;
+        private readonly Dictionary<long, DateTime> _sentAt = [];
         private bool _open, _told, _handled, _restarted;
 
         /* Unclear in the docs: a restart forgets the cooldown and an alert that no page or digest row carried. */
@@ -116,7 +116,9 @@ public sealed class PgDeadlockAlertSequenceTests
                 return null;
             }
 
-            if (w.SendResult == "failed")
+            var isHeld = reports.TrueForAll(r => _sentAt.TryGetValue(r.Id, out var at) && w.Now - at < cooldown);
+            var result = w.Muted ? "muted" : isHeld ? "throttled" : w.Failing ? "failed" : "told";
+            if (result == "failed")
             {
                 /* A send that reaches nobody is tried again after 1, 2, 4 ... minutes, never later than the cooldown. */
                 _failures = w.Now - _lastFailure > 2 * cooldown ? 1 : _failures + 1;
@@ -126,6 +128,7 @@ public sealed class PgDeadlockAlertSequenceTests
             }
             else
             {
+                /* A page that the channel's cooldown held has only reports that were already sent, so it counts as announced. */
                 (_failures, _nextPage, _countAtLastFire, _handled) = (0, w.Now + cooldown, count, true);
                 _waitingPairs.Clear();
                 if (unread)
@@ -134,10 +137,14 @@ public sealed class PgDeadlockAlertSequenceTests
                     _pagedUnread.UnionWith(reports.Select(r => r.Id));
                 }
 
-                _told |= w.SendResult == "told";
+                if (result == "told")
+                {
+                    _told = true;
+                    reports.ForEach(r => _sentAt[r.Id] = w.Now);
+                }
             }
 
-            return $"{w.SendResult} {count}";
+            return $"{result} {count}";
         }
 
         private string? End(World w)
@@ -235,16 +242,27 @@ public sealed class PgDeadlockAlertSequenceTests
             return Task.CompletedTask;
         }
 
+        var cooldown = TimeSpan.FromMinutes(cooldownMinutes);
+        /* The channel's cooldown is saved, so a restart does not end it. It holds a send when every incident was sent inside it. */
+        var sentAt = new Dictionary<string, DateTime>();
         PgDeadlockAlert Build() => new(
             (o, _) =>
             {
-                var answer = w.Failing && !o.Muted && o.Hold is null ? Failed : null;
-                got.Add($"{(o.Muted ? "muted" : o.Hold is not null ? "held" : answer is null ? "told" : "failed")} {o.NumericCurrentValue}");
+                var sends = !o.Muted && o.Hold is null;
+                var incidents = o.Context!.Incidents!.Select(incident => incident.DedupKey).ToList();
+                var isHeld = incidents.TrueForAll(id => sentAt.TryGetValue(id, out var at) && w.Now - at < cooldown);
+                var answer = !sends ? null : isHeld ? Throttled : w.Failing ? Failed : null;
+                var result = o.Muted ? "muted" : !sends ? "held" : answer is null ? "told" : answer == Failed ? "failed" : "throttled";
+                if (result == "told")
+                {
+                    incidents.ForEach(id => sentAt[id] = w.Now);
+                }
+
+                got.Add($"{result} {o.NumericCurrentValue}");
                 return Task.FromResult<AlertDelivery?>(answer);
             },
             ResolveAsync, _ => new MuteJudgment(w.Muted, null), new FailedSendBackoff(), NullLogger.Instance);
 
-        var cooldown = TimeSpan.FromMinutes(cooldownMinutes);
         var (alert, model, store) = (Build(), new Model(cooldown), new AlertEngineTests.FakeStateStore());
         var pairs = new PairStore();
         var snapshot = new AlertServerSnapshot(Key, "seq", true, null, null, false, false, null);
@@ -324,6 +342,12 @@ public sealed class PgDeadlockAlertSequenceTests
             WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
         muted: false, trayChannelPresent: false);
 
+    private static readonly AlertDelivery Throttled = AlertDelivery.FromFanout(
+        new EmailFanoutResult(
+            EmailOutcome: AlertChannelOutcome.Throttled, SendError: null,
+            WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
+        muted: false, trayChannelPresent: false);
+
     private static async Task<string> ShrinkAsync(List<Step> steps, int cooldownMinutes)
     {
         for (var size = steps.Count / 2; size > 0;)
@@ -378,6 +402,16 @@ public sealed class PgDeadlockAlertSequenceTests
     [Fact]
     public async Task AReportPagedWhileTheSignatureStoreFails_IsNotPagedAgainWhenTheStoreAnswers() =>
         Assert.Null(await RunAsync([new("storefails"), new("newpair"), new("storefails"), new("pass", 6), new("pass", 6)], 5));
+
+    /// <summary>The channel's cooldown outlives a restart. It is kept for each report, so it does not hold the new pair.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ANewPairAfterARestartInsideTheChannelCooldown_IsPagedAtOnce(bool storeFails)
+    {
+        Step[] steps = [new("newpair"), new("restart"), new("newpair"), new("pass", 6)];
+        Assert.Null(await RunAsync(storeFails ? [new("storefails"), .. steps] : steps, 5));
+    }
 
     /// <summary>The new pair comes inside the cooldown, and an older report leaves the hour before the cooldown ends.</summary>
     [Fact]
