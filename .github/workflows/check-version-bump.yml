@@ -90,6 +90,17 @@ jobs:
             echo "::error::Version in Directory.Build.props ($PR_VERSION) has not changed from main. Bump the version before merging to main."
             exit 1
           fi
+          for v in "$PR_VERSION" "$MAIN_VERSION"; do
+            if [[ ! "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Version '$v' in Directory.Build.props is not in the form 1.2.3, so the two versions cannot be compared."
+              exit 1
+            fi
+          done
+          # sort -V compares each part as a number, so 3.10.0 is higher than 3.9.0.
+          if [ "$(printf '%s\n' "$PR_VERSION" "$MAIN_VERSION" | sort -V | tail -n 1)" != "$PR_VERSION" ]; then
+            echo "::error::Version in Directory.Build.props ($PR_VERSION) is lower than main's ($MAIN_VERSION). Set a higher version before merging to main."
+            exit 1
+          fi
           echo "✅ Version bumped: $MAIN_VERSION → $PR_VERSION"
 
       - name: Skip notice
