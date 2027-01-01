@@ -283,7 +283,7 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// #14559: plans the next trend read of this file with hash joins and hash grouping. The groups are few (ranked files times chart buckets),
-    /// but the planner overestimates them and sorts every row to disk. JIT is off because PostgreSQL 16 and 17 add a huge cost to a sort the
+    /// but the planner misjudges their number and sorts every row to disk. JIT is off because PostgreSQL 16 and 17 add a huge cost to a sort the
     /// statement still needs, which would start a full JIT compile. SET LOCAL ends with the transaction.
     /// </summary>
     private static async Task SetFileIoTrendPlanAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken)

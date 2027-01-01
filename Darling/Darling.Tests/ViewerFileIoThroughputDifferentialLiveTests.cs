@@ -13,6 +13,8 @@ using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
+/* #1776 own-store: the test mints its own scratch database through ScratchPostgres and never touches the shared store. */
+
 namespace Darling.Tests;
 
 /// <summary>
