@@ -2484,7 +2484,7 @@ public static class FactAdvice
         "The baseline it is compared with is built from snapshot rows too.";
 
     /// <summary>#14422: a standard fact for the same problem is in this run at a severity that makes it a finding.</summary>
-    private static bool StandardFactFired(IReadOnlyDictionary<string, Fact> facts, string anomalyKey)
+    internal static bool StandardFactFired(IReadOnlyDictionary<string, Fact> facts, string anomalyKey)
     {
         return AnomalyIncidentReconciler.StandardFactsOf(anomalyKey).Any(Fired)
             || (anomalyKey == "ANOMALY_BLOCKING_SPIKE" && Fired("BLOCKING_CHAIN"));
@@ -2494,7 +2494,7 @@ public static class FactAdvice
     }
 
     /// <summary>#14422: severity includes amplifiers, so this names no threshold. Mutes are applied after the advice is written.</summary>
-    private const string SameRunFindingText =
+    internal const string SameRunFindingText =
         "A standard finding for the same problem is already in this analysis run, unless it is muted. It has the detail to act on.";
 
     /// <summary>

@@ -43,7 +43,10 @@ public static class AnomalyIncidentReconciler
 
     /// <summary>The regular fact keys that describe the same event as this anomaly; none when it has no counterpart.</summary>
     internal static IReadOnlyList<string> StandardFactsOf(string anomalyKey)
-        => AnomalyToFamilies.TryGetValue(anomalyKey, out var families) ? families : [];
+        => AnomalyToFamilies.TryGetValue(anomalyKey, out var families)
+            || PgTargetFactKeys.AnomalyToFamilies.TryGetValue(anomalyKey, out families)
+                ? families
+                : [];
 
     /// <summary>
     /// #3704: the three regular symptom keys whose graph edge points at <c>RUNNING_JOBS</c>

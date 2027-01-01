@@ -34,10 +34,13 @@ public static partial class PgTargetAdvice
         "sustained problem: check whether it lines up with a workload change, a deploy, or a one-off job before " +
         "treating it as chronic.";
 
-    private static readonly string s_anomalyRemediation =
+    private static readonly string s_anomalyLaterWindow =
         "If it was a one-time event (a report run, a backfill, a deploy), no action beyond awareness. If it " +
         "recurs or sustains, it will cross the standard thresholds and get its own recommendation with its " +
-        "own detail on a later window; treat it then with the matching PostgreSQL advice. The hour-of-week " +
+        "own detail on a later window; treat it then with the matching PostgreSQL advice.";
+
+    private static readonly string s_anomalyRemediation =
+        s_anomalyLaterWindow + " The hour-of-week " +
         "baseline is this server's own 30 days of one-minute history, so a server whose workload changed for " +
         "good will re-baseline itself over the following weeks.";
 
@@ -113,6 +116,16 @@ public static partial class PgTargetAdvice
     /// Null for an uncomposed key. The shared <c>ANOMALY_PG_</c> prefix routing sends every v2 anomaly here, so each
     /// adds one delegating arm to its family's composer.</summary>
     private static partial AdviceBlock? ComposeAnomaly(string key, IReadOnlyDictionary<string, Fact> factsByKey)
+    {
+        var block = ComposeAnomalyBlock(key, factsByKey);
+
+        /* #14422. The plan regression fact can name another statement than the anomaly does. */
+        return block is null || key == PgTargetFactKeys.AnomalyPlanRegression || !FactAdvice.StandardFactFired(factsByKey, key)
+            ? block
+            : block with { Remediation = block.Remediation.Replace(s_anomalyLaterWindow, FactAdvice.SameRunFindingText, StringComparison.Ordinal) };
+    }
+
+    private static AdviceBlock? ComposeAnomalyBlock(string key, IReadOnlyDictionary<string, Fact> factsByKey)
     {
         switch (key)
         {

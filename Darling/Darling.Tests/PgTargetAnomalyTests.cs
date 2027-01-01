@@ -1093,6 +1093,28 @@ FROM generate_series(5, $5, 5) AS k",
 
     /* ───────────────────────── helpers ───────────────────────── */
 
+    /// <summary>#14422: a standard finding of the same run is there to read now. One under the finding bar is not.</summary>
+    [Theory]
+    [InlineData(PgTargetFactKeys.AnomalySessionSpike, PgTargetFactKeys.ConnectionSaturation)]
+    [InlineData(PgTargetFactKeys.AnomalyCpuSpike, PgTargetFactKeys.CpuPercent)]
+    [InlineData(PgTargetFactKeys.AnomalyIoLatency, PgTargetFactKeys.IoReadLatencyMs)]
+    [InlineData(PgTargetFactKeys.AnomalyReplicationLag, PgTargetFactKeys.ReplicationLag)]
+    [InlineData(PgTargetFactKeys.AnomalyBlocking, PgTargetFactKeys.BlockingChain)]
+    public void Spike_DoesNotSendTheReaderToALaterWindow_WhenTheStandardFactFiredInTheSameRun(string spikeKey, string standardKey)
+    {
+        var spike = Anomaly(spikeKey, ("deviation_sigma", 8), ("baseline_mean", 10), ("baseline_samples", 30));
+
+        string Remediation(params Fact[] others) => FactAdvice.Compose(spikeKey, Lookup([spike, .. others]))!.Remediation;
+        Fact Standard(double severity) => new() { Source = "standard", Key = standardKey, Value = 90, ServerId = 1, Severity = severity };
+
+        var alone = Remediation();
+        Assert.Equal(alone, Remediation(Standard(severity: 0.3)));
+
+        var fired = Remediation(Standard(severity: 1.0));
+        Assert.NotEqual(alone, fired);
+        Assert.DoesNotContain("later window", fired, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static Fact Anomaly(string key, params (string Name, double Value)[] metadata)
     {
         var fact = new Fact { Source = PgTargetAnomalyDetector.AnomalySource, Key = key, Value = 1, ServerId = 1 };
