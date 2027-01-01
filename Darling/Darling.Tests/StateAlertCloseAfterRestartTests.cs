@@ -16,6 +16,7 @@ using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Notifications;
 using Xunit;
@@ -41,9 +42,10 @@ public sealed class StateAlertCloseAfterRestartTests
             CheckDbOverdueEnabled = true,
             IdentityCapacityEnabled = true,
         };
-        /* Every alert sent is an open fire in the history, whatever closed it later: only the evaluator's own memory stops a second close. */
+        /* Every alert sent is an open fire in the history, whatever closed it later: only the evaluator's own memory stops a second close.
+           A held row is not one: the store's standing read leaves digest rows out. */
         h.History.StandingFor = (server, metric) => new AlertHistoryStanding(
-            h.Deliverer.Outcomes.Where(o => o.ServerKey == server && o.MetricName == metric)
+            h.Deliverer.Outcomes.Where(o => o.ServerKey == server && o.MetricName == metric && o.Hold is null)
                 .Select(o => new AlertHistoryFire(T0, 1, o.Context is { } context ? AlertContextSerializer.Serialize(context) : null)).ToList(),
             Array.Empty<AlertHistoryClear>());
         return h;
@@ -106,8 +108,64 @@ public sealed class StateAlertCloseAfterRestartTests
             broken ? new[] { new MuteRule { Id = "old", Enabled = true, MetricName = "High CPU", CreatedAtUtc = T0.AddDays(-30) } } : Array.Empty<MuteRule>(), Ct),
         DarlingSelfAlertEvaluator.WebTlsCertExpiryMetric => e.ApplyWebTlsCertificateAsync(Certificate(now, expiring: broken), Ct),
         DarlingSelfAlertEvaluator.McpTlsCertExpiryMetric => e.ApplyMcpTlsCertificateAsync(Certificate(now, expiring: broken), Ct),
+        DarlingSelfAlertEvaluator.StoreGrowthMetric => e.ApplyStoreGrowthAsync(Growth(broken ? 60 : 1), null, Ct),
+        DarlingSelfAlertEvaluator.AutovacuumBehindMetric => TwiceWhenBrokenAsync(broken, () => e.ApplyAutovacuumBehindAsync(Autovacuum(broken), true, Ct)),
+        DarlingSelfAlertEvaluator.VacuumStalledMetric => TwiceWhenBrokenAsync(broken, () => e.ApplyVacuumStalledAsync(Vacuum(broken), true, Ct)),
+        DarlingSelfAlertEvaluator.CheckpointerPressureMetric => CheckpointerLookAsync(e, now, now.AddHours(1), requested: broken ? 2 : 0),
         _ => throw new ArgumentOutOfRangeException(nameof(metric), metric, null),
     };
+
+    /// <summary>These two alerts are sent on the second broken read in a row.</summary>
+    private static async Task TwiceWhenBrokenAsync(bool broken, Func<Task> look)
+    {
+        await look();
+        if (broken)
+        {
+            await look();
+        }
+    }
+
+    private static StoreAutovacuumReading Autovacuum(bool behind) =>
+        behind ? new(3, "public.big", 20, 3, 3, 60, "public.big", 170000) : new(0, null, null, 0, 3, null, null, 170000);
+
+    private static StoreVacuumStalledReading Vacuum(bool stalled) =>
+        stalled ? new(2, 1, 1, "collect.a", 30, false, "collect.b", 5, T0) : new(0, 0, 0);
+
+    /// <summary>One checkpointer interval, judged for harm at its end unless <paramref name="judged"/> is false.</summary>
+    private static Task CheckpointerLookAsync(
+        DarlingSelfAlertEvaluator e, DateTime from, DateTime to, long requested, bool judged = true) =>
+        e.ApplyCheckpointerPressureAsync(
+            DarlingStoreMetricsReader.CheckpointerReading.From(
+                new(to, 12_500, 501_000, 40 + requested, null, Timed: 101), new(from, 10_000, 500_000, 40, null, Timed: 100)),
+            Ct,
+            judged ? new CheckpointHarmVerdict(to, Array.Empty<CheckpointSync>(), Array.Empty<CheckpointHarmFinding>()) : null);
+
+    private const long Gb = 1024L * 1024 * 1024;
+
+    /// <summary>A store on 1 GB a day whose last day grew by <paramref name="lastDayGb"/>, with the days <paramref name="missing"/> names left out.</summary>
+    private static StoreGrowthReading Growth(long lastDayGb, Func<int, bool>? missing = null)
+    {
+        var sizes = new long?[StoreGrowthJudge.BaselineDays + 2];
+        for (var day = 0; day < sizes.Length; day++)
+        {
+            sizes[day] = missing?.Invoke(day) == true ? null : (day == 0 ? 499 + lastDayGb : 500 - day) * Gb;
+        }
+
+        return new(new[] { new StoreGrowthSeries("store", true, sizes, lastDayGb * Gb) });
+    }
+
+    /// <summary>A store below an older high that grew 60 GB on each of the last two days. Its newest hours rose by
+    /// <paramref name="riseGb"/>: 0 is a climb that paused, null is not known.</summary>
+    private static StoreGrowthReading GrowthTwoDaysRunning(long? riseGb)
+    {
+        var sizes = new long?[StoreGrowthJudge.BaselineDays + 2];
+        for (var day = 0; day < sizes.Length; day++)
+        {
+            sizes[day] = (day switch { 0 => 320, 1 => 260, > 11 => 900 - day, _ => 202 - day }) * Gb;
+        }
+
+        return new(new[] { new StoreGrowthSeries("store", true, sizes, riseGb * Gb) });
+    }
 
     private static DarlingSelfAlertEvaluator.WebTlsCertReport Certificate(DateTime now, bool expiring, string? loadRefusal = null) =>
         loadRefusal is null
@@ -127,6 +185,10 @@ public sealed class StateAlertCloseAfterRestartTests
     [InlineData(DarlingSelfAlertEvaluator.StaleMuteMetric, DarlingSelfAlertEvaluator.StaleMuteResolvedMetric)]
     [InlineData(DarlingSelfAlertEvaluator.WebTlsCertExpiryMetric, DarlingSelfAlertEvaluator.WebTlsCertRenewedMetric)]
     [InlineData(DarlingSelfAlertEvaluator.McpTlsCertExpiryMetric, DarlingSelfAlertEvaluator.McpTlsCertRenewedMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.StoreGrowthMetric, DarlingSelfAlertEvaluator.StoreGrowthResolvedMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.AutovacuumBehindMetric, DarlingSelfAlertEvaluator.AutovacuumBehindResolvedMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.VacuumStalledMetric, DarlingSelfAlertEvaluator.VacuumStalledResolvedMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.CheckpointerPressureMetric, DarlingSelfAlertEvaluator.CheckpointerPressureRecoveredMetric)]
     public async Task AnAlertThatEndedWhileTheServiceWasDown_IsClosedOnce_AndOnlyWhenOneIsOpen(string metric, string closing)
     {
         var h = NewHarness();
@@ -165,6 +227,101 @@ public sealed class StateAlertCloseAfterRestartTests
         h.Now = T0.AddDays(1).AddMinutes(1);
         await LookAsync(restarted, metric, h.Now, broken: true);
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Empty(h.History.Records);
+    }
+
+    [Theory]
+    [InlineData(DarlingSelfAlertEvaluator.StoreGrowthMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.AutovacuumBehindMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.VacuumStalledMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.CheckpointerPressureMetric)]
+    public async Task AStoreAlertStillBrokenAfterARestart_IsNotSentAgainWithinTheCooldown_AndClosesOnce(string metric)
+    {
+        /* The hold is on for the restarted service: an alert that was already sent is not held a second time. */
+        var h = NewHarness();
+        await LookAsync(h.Build(), metric, h.Now, broken: true);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = T0.AddMinutes(h.Settings.CooldownMinutes - 1);
+        h.HoldSelfHealth = true;
+        var restarted = h.Build();
+        await LookAsync(restarted, metric, h.Now, broken: true);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = T0.AddMinutes(h.Settings.CooldownMinutes + 1);
+        await LookAsync(restarted, metric, h.Now, broken: true);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Null(h.Deliverer.Outcomes[1].Hold);
+
+        await LookAsync(restarted, metric, h.Now, broken: false);
+        await LookAsync(restarted, metric, h.Now, broken: false);
+        Assert.Single(h.History.Records);
+    }
+
+    [Theory]
+    [InlineData("no size for the last day", false)]
+    [InlineData("no typical day", false)]
+    [InlineData("growing two days running, rise unknown", false)]
+    [InlineData("growing two days running, climb paused", false)]
+    [InlineData("growing two days running, climb paused", true)]
+    public async Task AStoreGrowthAlertLeftOpen_StaysOpenAfterARestart_UntilTheGrowthIsProvenUsual(string look, bool brokenFirst)
+    {
+        var h = NewHarness();
+        await LookAsync(h.Build(), DarlingSelfAlertEvaluator.StoreGrowthMetric, h.Now, broken: true);
+        h.Now = T0.AddMinutes(1);
+        var restarted = h.Build();
+        if (brokenFirst)
+        {
+            await LookAsync(restarted, DarlingSelfAlertEvaluator.StoreGrowthMetric, h.Now, broken: true);
+        }
+
+        await restarted.ApplyStoreGrowthAsync(look switch
+        {
+            "no size for the last day" => Growth(1, day => day == 0),
+            "no typical day" => Growth(1, day => day > 2),
+            "growing two days running, rise unknown" => GrowthTwoDaysRunning(null),
+            _ => GrowthTwoDaysRunning(0),
+        }, null, Ct);
+        Assert.Empty(h.History.Records);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        await LookAsync(restarted, DarlingSelfAlertEvaluator.StoreGrowthMetric, h.Now, broken: false);
+        Assert.Equal(DarlingSelfAlertEvaluator.StoreGrowthResolvedMetric, Assert.Single(h.History.Records).MetricName);
+    }
+
+    [Fact]
+    public async Task AStoreAlertLeftOpen_StaysOpenAfterARestart_OnALookThatProvesNothing()
+    {
+        var h = NewHarness();
+        var before = h.Build();
+        await LookAsync(before, DarlingSelfAlertEvaluator.AutovacuumBehindMetric, h.Now, broken: true);
+        await LookAsync(before, DarlingSelfAlertEvaluator.VacuumStalledMetric, h.Now, broken: true);
+        await LookAsync(before, DarlingSelfAlertEvaluator.CheckpointerPressureMetric, h.Now, broken: true);
+        Assert.Equal(3, h.Deliverer.Outcomes.Count);
+
+        h.Now = T0.AddHours(1);
+        var restarted = h.Build();
+        await restarted.ApplyAutovacuumBehindAsync(null, true, Ct);
+        await restarted.ApplyVacuumStalledAsync(null, true, Ct);
+        /* The harm record is in memory: an interval from before the start is only partly in it, and an unjudged one not at all. */
+        await CheckpointerLookAsync(restarted, h.Now.AddMinutes(-30), h.Now.AddMinutes(30), requested: 0);
+        await CheckpointerLookAsync(restarted, h.Now.AddMinutes(30), h.Now.AddMinutes(90), requested: 0, judged: false);
+        Assert.Empty(h.History.Records);
+
+        await CheckpointerLookAsync(restarted, h.Now.AddMinutes(90), h.Now.AddMinutes(150), requested: 0);
+        Assert.Equal(DarlingSelfAlertEvaluator.CheckpointerPressureRecoveredMetric, Assert.Single(h.History.Records).MetricName);
+    }
+
+    [Fact]
+    public async Task ACheckpointerBreachThatWasOnlyHeld_ClosesNothingAfterARestart()
+    {
+        var h = NewHarness();
+        h.HoldSelfHealth = true;
+        await LookAsync(h.Build(), DarlingSelfAlertEvaluator.CheckpointerPressureMetric, h.Now, broken: true);
+        Assert.NotNull(Assert.Single(h.Deliverer.Outcomes).Hold);
+
+        h.Now = T0.AddHours(1);
+        await LookAsync(h.Build(), DarlingSelfAlertEvaluator.CheckpointerPressureMetric, h.Now, broken: false);
         Assert.Empty(h.History.Records);
     }
 
@@ -249,9 +406,10 @@ public sealed class StateAlertCloseAfterRestartTests
             Assert.Empty(h.History.Records);
         }
 
-        /* A rejected setting that comes and goes says nothing about what the earlier alert was sent for. */
+        /* A rejected setting is news, and when it goes it says nothing about what the earlier alert was sent for. */
         var adopted = h.Build();
         await adopted.ApplyStoreSettingsAsync(Report(null, "work_mem"), Ct);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
         await adopted.ApplyStoreSettingsAsync(Report(null), Ct);
         Assert.Empty(h.History.Records);
 
@@ -259,7 +417,7 @@ public sealed class StateAlertCloseAfterRestartTests
         await restarted.ApplyStoreSettingsAsync(Report(ManagedConfVerificationStatus.Verified), Ct);
         await restarted.ApplyStoreSettingsAsync(Report(ManagedConfVerificationStatus.Verified), Ct);
         Assert.Equal(DarlingSelfAlertEvaluator.StoreSettingsResolvedMetric, Assert.Single(h.History.Records).MetricName);
-        Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
     }
 
     [Fact]
@@ -450,6 +608,28 @@ public sealed class StateAlertCloseAfterRestartTests
 
         await restarted.ApplyCustomRuleHealthAsync(Broken(2), Ct);
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Empty(h.History.Records);
+    }
+
+    [Fact]
+    public async Task AStoreSettingsConditionTheOpenAlertDidNotName_IsSentAfterARestart()
+    {
+        static DarlingSelfAlertEvaluator.StoreSettingsReport Look(bool lastGood, params string[] rejected) =>
+            new(true, lastGood, HandEdited: true, rejected);
+
+        var h = NewHarness();
+        await h.Build().ApplyStoreSettingsAsync(Look(lastGood: false, "work_mem"), Ct);
+        h.Now = h.Now.AddHours(1);
+        await h.Build().ApplyStoreSettingsAsync(Look(lastGood: false, "work_mem"), Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        var restarted = h.Build();
+        await restarted.ApplyStoreSettingsAsync(Look(lastGood: true, "work_mem"), Ct);
+        await restarted.ApplyStoreSettingsAsync(Look(lastGood: true, "work_mem"), Ct);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+
+        await h.Build().ApplyStoreSettingsAsync(Look(lastGood: true, "work_mem", "jit"), Ct);
+        Assert.Equal(3, h.Deliverer.Outcomes.Count);
         Assert.Empty(h.History.Records);
     }
 
