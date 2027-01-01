@@ -32,7 +32,7 @@ public sealed class HeadlessRunTests
         var warnings = new List<string>();
         var deliverer = new LiteAlertDeliverer(
             (_, _, _, _, _) => toast(),
-            (_, _, _, _, _, _, _, _, _, _, _, trayShown, _) =>
+            (_, _, _, _, _, _, _, _, _, _, _, trayShown, _, _) =>
             {
                 sends.Add(trayShown);
                 return Task.FromResult(answer);
