@@ -1,11 +1,19 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
 using System;
 using System.Windows;
 
-namespace PerformanceMonitorLite.Controls;
+namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// #8219: whether the window a control sits in is short, so the control can use a compact layout (the time slicer's 70 instead of
-/// 130, Current Waits' smaller chart minimum). Lite's smallest window is 900x600, which leaves a tab only about 400 of height.
+/// #8219: whether the window a control sits in is short, so the control can use a compact layout. The smallest window of Lite and of
+/// the Viewer is 900x600, which leaves a tab only about 400 of height.
 /// </summary>
 internal static class ShortWindow
 {

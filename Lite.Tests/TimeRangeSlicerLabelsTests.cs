@@ -8,7 +8,7 @@
 
 using System;
 using System.Linq;
-using PerformanceMonitorLite.Controls;
+using PerformanceMonitor.Ui;
 using Xunit;
 
 namespace PerformanceMonitorLite.Tests;
