@@ -411,10 +411,11 @@ public sealed class LongRunningQuerySequenceTests
         /* No later run: the repeat goes out. */
         Assert.Equal((2, 0), await CheckAsync(h, w, engine, 3));
 
+        /* While no repeat is due, nothing extra is read. */
+        var reads = h.Adapter.LongRunningLastCaptureReads;
         w.Snaps.Add(NextSnap(w, 0));
         Assert.Equal((2, 0), await CheckAsync(h, w, engine, 1));
-        /* No repeat is due there, so nothing extra is read. */
-        Assert.Equal(1, h.Adapter.LongRunningLastCaptureReads);
+        Assert.Equal(reads, h.Adapter.LongRunningLastCaptureReads);
 
         /* The repeat is due and the alert read still returns the query. */
         Assert.Equal((2, 1), await CheckAsync(h, w, engine, 2));
