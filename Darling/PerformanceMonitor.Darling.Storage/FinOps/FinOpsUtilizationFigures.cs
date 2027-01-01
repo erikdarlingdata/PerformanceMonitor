@@ -53,13 +53,8 @@ public static class FinOpsUtilizationFigures
 
     /// <summary>The health score for these figures, field by field. A window with no CPU sample leaves the CPU term
     /// out: its p95 is a 0 that came from nothing, and scoring that 0 would hand the server a full 100.</summary>
-    public static int HealthScore(bool hasCpuSample, decimal p95CpuPct, int physicalMemoryMb, int bufferPoolMb, decimal freeSpacePct)
-    {
-        var bpRatio = physicalMemoryMb > 0 ? (decimal)bufferPoolMb / physicalMemoryMb : 0m;
-        int? cpuScore = hasCpuSample ? FinOpsHealthCalculator.CpuScore(p95CpuPct) : null;
-        return FinOpsHealthCalculator.Overall(
-            cpuScore, FinOpsHealthCalculator.MemoryScore(bpRatio), FinOpsHealthCalculator.StorageScore(freeSpacePct));
-    }
+    public static int HealthScore(bool hasCpuSample, decimal p95CpuPct, int physicalMemoryMb, int bufferPoolMb, decimal freeSpacePct) =>
+        FinOpsHealthCalculator.Score(hasCpuSample, p95CpuPct, physicalMemoryMb, bufferPoolMb, freeSpacePct);
 
     /// <summary>
     /// The score the Utilization card shows: <see cref="HealthScore(UtilizationEfficiencyDto, decimal)"/>, or null (a dash) when the window held no CPU sample or no memory sample.

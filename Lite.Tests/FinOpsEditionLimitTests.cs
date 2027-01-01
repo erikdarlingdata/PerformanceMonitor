@@ -10,6 +10,7 @@ using System;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis.PerfCast;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Services;
 using Xunit;
 

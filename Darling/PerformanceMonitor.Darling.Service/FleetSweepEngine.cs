@@ -894,7 +894,7 @@ public static class FleetSweepEngine
             var previousRun = await FleetSweepStore.GetLatestSweepAsync(postgres, cancellationToken).ConfigureAwait(false);
             var previousVerdicts = previousRun is null
                 ? new List<FleetSweepServerVerdict>()
-                : await FleetSweepStore.GetServerVerdictsForEngineAsync(postgres, previousRun.SweepId, cancellationToken).ConfigureAwait(false);
+                : await FleetSweepStore.GetServerVerdictsAsync(postgres, previousRun.SweepId, cancellationToken).ConfigureAwait(false);
             var activeItems = await FleetSweepStore.GetActiveWatchItemsAsync(postgres, cancellationToken).ConfigureAwait(false);
 
             /* #3525: the deadlock-rate tiers, read once per sweep off the fleet reader's own published SQL

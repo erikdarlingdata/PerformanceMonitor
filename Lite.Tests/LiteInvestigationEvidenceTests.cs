@@ -14,6 +14,7 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using PerformanceMonitor.Common.Investigations;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
 using PerformanceMonitor.TestsShared;
@@ -880,12 +881,12 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', {queryId}, {plan}, 'Regula
         var from = T0 - LiteInvestigationEvidenceCapture.BreachLeadIn;
         var to = T0 + LiteInvestigationEvidenceCapture.BreachTail;
 
-        var probe = JsonNode.Parse(LiteInvestigationEvidenceCapture.FitReportXml(from, to, Rows(), new[] { huge, huge }))!["rows"]!.AsArray();
+        var probe = JsonNode.Parse(EvidenceSectionFit.FitReportXml(from, to, Rows(), new[] { huge, huge }))!["rows"]!.AsArray();
         var longest = probe[0]!["report_xml"]!.GetValue<string>().Length;
         Assert.InRange(longest, 1_000, huge.Length - 1);
         var first = huge[..(longest - 10)];
 
-        var kept = JsonNode.Parse(LiteInvestigationEvidenceCapture.FitReportXml(from, to, Rows(), new[] { first, huge }))!["rows"]!.AsArray();
+        var kept = JsonNode.Parse(EvidenceSectionFit.FitReportXml(from, to, Rows(), new[] { first, huge }))!["rows"]!.AsArray();
         Assert.Equal(2, kept.Count);
         Assert.Equal(first, kept[0]!["report_xml"]!.GetValue<string>());
         Assert.Null(kept[0]!["report_xml_truncated"]);
@@ -935,7 +936,7 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', {queryId}, {plan}, 'Regula
         var evidence = await _store.ReadEvidenceAsync(requestId, Ct);
         var tempdbSection = Assert.Single(evidence, e => e.Section == "tempdb");
         Assert.Equal("ready", tempdbSection.State);
-        Assert.True(LiteInvestigationEvidenceCapture.StoredBytes(tempdbSection.ContentJson!) <= LiteInvestigationEvidenceCapture.MaxSectionBytes);
+        Assert.True(EvidenceSectionFit.StoredBytes(tempdbSection.ContentJson!) <= EvidenceSectionFit.MaxSectionBytes);
 
         var row = Assert.Single(JsonNode.Parse(tempdbSection.ContentJson!)!["rows"]!.AsArray())!.AsObject();
         Assert.Equal(2, row["timeline"]!.AsArray().Count);
@@ -975,8 +976,8 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', {queryId}, {plan}, 'Regula
     /// assert on the row <c>FitTempDbRow</c> returns would pass whether the row survived the fit or was dropped whole.</summary>
     private static JsonObject StoredTempDbRow(JsonObject fitted)
     {
-        var stored = LiteInvestigationEvidenceCapture.Fit(TempDbFrom, TempDbTo, new List<JsonObject> { fitted });
-        Assert.True(LiteInvestigationEvidenceCapture.StoredBytes(stored) <= LiteInvestigationEvidenceCapture.MaxSectionBytes);
+        var stored = EvidenceSectionFit.Fit(TempDbFrom, TempDbTo, new List<JsonObject> { fitted });
+        Assert.True(EvidenceSectionFit.StoredBytes(stored) <= EvidenceSectionFit.MaxSectionBytes);
         var content = JsonNode.Parse(stored)!.AsObject();
         Assert.Null(content["rows_dropped"]);
         Assert.Null(content["status"]);
@@ -993,7 +994,7 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', {queryId}, {plan}, 'Regula
         var holders = TempDbHolderRows();
         for (var textChars = 3600; textChars < 4000; textChars++)
         {
-            var fitted = LiteInvestigationEvidenceCapture.FitTempDbRow(
+            var fitted = EvidenceSectionFit.FitTempDbRow(
                 TempDbFrom, TempDbTo, timeline, holders, TempDbQueryRows(10, textChars));
             var row = StoredTempDbRow(fitted);
 
@@ -1012,7 +1013,7 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', {queryId}, {plan}, 'Regula
     public void TempDbEvidence_WhenTheTimelineMustShrinkToo_KeepsTheRowAndCountsBothCuts()
     {
         var holders = TempDbHolderRows();
-        var fitted = LiteInvestigationEvidenceCapture.FitTempDbRow(
+        var fitted = EvidenceSectionFit.FitTempDbRow(
             TempDbFrom, TempDbTo, TempDbTimelineRows(20, 2000), holders, TempDbQueryRows(10, 500));
         var row = StoredTempDbRow(fitted);
 
@@ -1028,7 +1029,7 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', {queryId}, {plan}, 'Regula
     [Fact]
     public void TempDbEvidence_WhenItFits_CarriesNoDropCounts()
     {
-        var fitted = LiteInvestigationEvidenceCapture.FitTempDbRow(
+        var fitted = EvidenceSectionFit.FitTempDbRow(
             TempDbFrom, TempDbTo, TempDbTimelineRows(20, 0), TempDbHolderRows(), TempDbQueryRows(10, 500));
         var row = StoredTempDbRow(fitted);
 
@@ -1048,21 +1049,21 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', {queryId}, {plan}, 'Regula
         var notRun = new List<string> { "query_snapshots" };
         var timeline = TempDbTimelineRows(20, 0);
         var holders = TempDbHolderRows();
-        var keyBytes = LiteInvestigationEvidenceCapture.StoredBytes(LiteInvestigationEvidenceCapture.Fit(TempDbFrom, TempDbTo, new List<JsonObject>(), null, notRun))
-            - LiteInvestigationEvidenceCapture.StoredBytes(LiteInvestigationEvidenceCapture.Fit(TempDbFrom, TempDbTo, new List<JsonObject>()));
+        var keyBytes = EvidenceSectionFit.StoredBytes(EvidenceSectionFit.Fit(TempDbFrom, TempDbTo, new List<JsonObject>(), null, notRun))
+            - EvidenceSectionFit.StoredBytes(EvidenceSectionFit.Fit(TempDbFrom, TempDbTo, new List<JsonObject>()));
         var nearCap = 0;
         for (var textChars = 3600; textChars < 4000; textChars++)
         {
             var queries = TempDbQueryRows(10, textChars);
-            var withoutKey = LiteInvestigationEvidenceCapture.FitTempDbRow(TempDbFrom, TempDbTo, timeline, holders, queries);
-            var withoutKeyBytes = LiteInvestigationEvidenceCapture.StoredBytes(
-                LiteInvestigationEvidenceCapture.Fit(TempDbFrom, TempDbTo, new List<JsonObject> { withoutKey }));
-            if (withoutKeyBytes > LiteInvestigationEvidenceCapture.MaxSectionBytes - keyBytes)
+            var withoutKey = EvidenceSectionFit.FitTempDbRow(TempDbFrom, TempDbTo, timeline, holders, queries);
+            var withoutKeyBytes = EvidenceSectionFit.StoredBytes(
+                EvidenceSectionFit.Fit(TempDbFrom, TempDbTo, new List<JsonObject> { withoutKey }));
+            if (withoutKeyBytes > EvidenceSectionFit.MaxSectionBytes - keyBytes)
                 nearCap++;
 
-            var fitted = LiteInvestigationEvidenceCapture.FitTempDbRow(TempDbFrom, TempDbTo, timeline, holders, queries, notRun);
-            var stored = LiteInvestigationEvidenceCapture.Fit(TempDbFrom, TempDbTo, new List<JsonObject> { fitted }, null, notRun);
-            Assert.True(LiteInvestigationEvidenceCapture.StoredBytes(stored) <= LiteInvestigationEvidenceCapture.MaxSectionBytes);
+            var fitted = EvidenceSectionFit.FitTempDbRow(TempDbFrom, TempDbTo, timeline, holders, queries, notRun);
+            var stored = EvidenceSectionFit.Fit(TempDbFrom, TempDbTo, new List<JsonObject> { fitted }, null, notRun);
+            Assert.True(EvidenceSectionFit.StoredBytes(stored) <= EvidenceSectionFit.MaxSectionBytes);
             var content = JsonNode.Parse(stored)!.AsObject();
             Assert.Single(content["rows"]!.AsArray());
             Assert.Null(content["rows_dropped"]);
@@ -1209,7 +1210,7 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', {queryId}, {plan}, 'Regula
 
         var section = Assert.Single(await _store.ReadEvidenceAsync(requestId, Ct), e => e.Section == "tempdb");
         Assert.Equal("ready", section.State);
-        Assert.True(LiteInvestigationEvidenceCapture.StoredBytes(section.ContentJson!) <= LiteInvestigationEvidenceCapture.MaxSectionBytes);
+        Assert.True(EvidenceSectionFit.StoredBytes(section.ContentJson!) <= EvidenceSectionFit.MaxSectionBytes);
         var content = JsonNode.Parse(section.ContentJson!)!.AsObject();
         Assert.Null(content["rows_dropped"]);
         var row = Assert.Single(content["rows"]!.AsArray())!.AsObject();
@@ -1282,7 +1283,7 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', {queryId}, {plan}, 'Regula
             ["log_holders"] = new JsonArray(holders.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
             ["active_queries"] = new JsonArray(queries.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
         };
-        return LiteInvestigationEvidenceCapture.StoredBytes(new JsonObject
+        return EvidenceSectionFit.StoredBytes(new JsonObject
         {
             ["window_start"] = TempDbFrom.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
             ["window_end"] = TempDbTo.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
@@ -1323,7 +1324,7 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', {queryId}, {plan}, 'Regula
             : Enumerable.Range(0, 10).Select(i => MimicHolderRow(i == 0 ? firstLogin : GrowsToPlaceholder, GrowsToPlaceholder)).ToList();
 
         var baseline = TempDbRowBytes(timeline, HoldersWith(""), queries);
-        var paddingChars = LiteInvestigationEvidenceCapture.MaxSectionBytes + rawOverCap - baseline;
+        var paddingChars = EvidenceSectionFit.MaxSectionBytes + rawOverCap - baseline;
         Assert.True(paddingChars > 0, "the padding must be a positive length");
         var paddedLogin = new string('a', paddingChars);
 
@@ -1370,7 +1371,7 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', {queryId}, {plan}, 'Regula
 
         var section = Assert.Single(await _store.ReadEvidenceAsync(requestId, Ct), e => e.Section == "tempdb");
         Assert.Equal("ready", section.State);
-        Assert.True(LiteInvestigationEvidenceCapture.StoredBytes(section.ContentJson!) <= LiteInvestigationEvidenceCapture.MaxSectionBytes);
+        Assert.True(EvidenceSectionFit.StoredBytes(section.ContentJson!) <= EvidenceSectionFit.MaxSectionBytes);
         var content = JsonNode.Parse(section.ContentJson!)!.AsObject();
         Assert.Null(content["rows_dropped"]);
         var row = Assert.Single(content["rows"]!.AsArray())!.AsObject();

@@ -12,62 +12,6 @@ using System.Linq;
 
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
-/// <summary>Pure health-score math (Utilization + Server Inventory). Copied verbatim from Lite.</summary>
-public static class FinOpsHealthCalculator
-{
-    public static int CpuScore(decimal p95Pct)
-    {
-        if (p95Pct <= 70) return (int)(100 - p95Pct * 50 / 70);
-        return (int)Math.Max(0, 50 - (p95Pct - 70) * 50 / 30);
-    }
-
-    public static int MemoryScore(decimal bufferPoolRatio)
-    {
-        if (bufferPoolRatio <= 0.30m) return 60;
-        if (bufferPoolRatio <= 0.85m) return 100;
-        if (bufferPoolRatio <= 0.95m) return (int)(100 - (bufferPoolRatio - 0.85m) * 800);
-        return (int)Math.Max(0, 20 - (bufferPoolRatio - 0.95m) * 400);
-    }
-
-    public static int StorageScore(decimal freeSpacePct)
-    {
-        if (freeSpacePct >= 30) return 100;
-        if (freeSpacePct >= 10) return (int)(50 + (freeSpacePct - 10) * 2.5m);
-        return (int)(freeSpacePct * 5);
-    }
-
-    /// <summary>
-    /// The overall score: CPU 40%, memory 30%, storage 30%. A null <paramref name="cpu"/> means the window held no CPU sample, and scoring the 0 it reads as would give a
-    /// full 100 made from nothing. The term is left out and memory and storage keep their weights over their own total (30:30 over 60).
-    /// </summary>
-    public static int Overall(int? cpu, int memory, int storage)
-    {
-        if (cpu is int cpuScore)
-            return (cpuScore * 40 + memory * 30 + storage * 30) / 100;
-
-        /* integer weights, so no floating-point error can truncate 100 to 99 */
-        return (memory * 30 + storage * 30) / 60;
-    }
-
-    /// <summary>The badge color of a health score that does not exist (no CPU sample in the window).</summary>
-    public const string NoScoreColor = "#7F8C8D";
-
-    /// <summary>The tooltip on the dash shown in place of a health score when the last 24 hours hold no CPU sample.</summary>
-    public const string NoScoreNote = "No health score: the last 24 hours hold no CPU sample.";
-    /// <summary>The note on an MCP Server Inventory row with no health score. That score is null for two reasons: the last 24 hours hold no
-    /// CPU sample, or no memory sample (memory_stats off in the schedule, or not yet run on a new server), and the note
-    /// names both. The Viewer's grid names the one that applies (<see cref="PerformanceMonitor.Common.ProvisioningVerdict.NoHealthScoreNote"/>).
-    /// The Utilization view names the one that applies.</summary>
-    public const string NoInventoryScoreNote = "No health score: the last 24 hours hold no CPU sample, or no memory sample.";
-
-    public static string ScoreColor(int score) => score switch
-    {
-        >= 80 => "#27AE60",
-        >= 60 => "#F39C12",
-        _ => "#E74C3C"
-    };
-}
-
 /// <summary>The window's totals over every query hash, the denominators of the High Impact shares (#13749).</summary>
 public sealed record HighImpactTotals(decimal? Cpu, decimal? Duration, decimal? Reads, decimal? Writes, decimal? Memory, decimal? Executions);
 

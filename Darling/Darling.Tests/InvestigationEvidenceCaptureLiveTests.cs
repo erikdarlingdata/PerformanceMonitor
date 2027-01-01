@@ -16,6 +16,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common.Investigations;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Investigations;
 using PerformanceMonitor.Darling.Storage;
@@ -602,7 +603,7 @@ public sealed class InvestigationEvidenceCaptureLiveTests
                 ["note"] = new string('x', 300),
             }).ToList();
 
-            var fitted = InvestigationEvidenceCapture.Fit(AlertAt.AddMinutes(-15), AlertAt, rows);
+            var fitted = EvidenceSectionFit.Fit(AlertAt.AddMinutes(-15), AlertAt, rows);
 
             Assert.True(Encoding.UTF8.GetByteCount(fitted) <= InvestigationToolCore.MaxEvidenceBytes);
             Assert.True(JsonNode.Parse(fitted)!["rows_dropped"]!.GetValue<int>() > 0);
