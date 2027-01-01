@@ -324,19 +324,19 @@ public sealed class InstanceEventSequenceTests
         }
     }
 
-    /// <summary>A second dump that the notification cooldown holds is sent when that cooldown has ended.</summary>
+    /// <summary>A second dump that the notification cooldown holds is tried again after a minute, because that cooldown can end soon.</summary>
     [Fact]
     public async Task ADumpThatTheNotificationCooldownHolds_IsSentLater()
     {
         var h = new Harness();
-        h.Settings.CooldownMinutes = 5;
+        h.Settings.CooldownMinutes = 30;
         h.Adapter.InstanceEvents = new InstanceEventInfo(null, new MemoryDumpInfo(h.Now, 1, 1, 1, h.Now));
         h.Deliverer.Report = _ => Throttled;
         var engine = h.Build();
         await engine.EvaluateServerAsync(Harness.Snapshot());
 
         h.Deliverer.Report = _ => null;
-        foreach (var (minutes, sends) in new[] { (1, 1), (5, 2), (6, 2) })
+        foreach (var (minutes, sends) in new[] { (1, 2), (1, 2) })
         {
             h.Now = h.Now.AddMinutes(minutes);
             await engine.EvaluateServerAsync(Harness.Snapshot());

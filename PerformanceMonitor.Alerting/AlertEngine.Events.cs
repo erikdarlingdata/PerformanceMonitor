@@ -725,7 +725,7 @@ public sealed partial class AlertEngine
                 && InstanceEventRetryDue((key, InstanceRestartedMetric, mark), now, alertCooldown))
             {
                 var delivery = await FireInstanceRestartedAsync(key, serverName, serverId, restart, now, ct);
-                if (InstanceEventTold((key, InstanceRestartedMetric, mark), now, alertCooldown, delivery))
+                if (!AfterFire(InstanceRestartedMetric, _instanceEventRetries, (key, InstanceRestartedMetric, mark), now, alertCooldown, delivery, retryHeld: true))
                 {
                     fired.RestartMark = mark;
                     await SaveInstanceEventMarkAsync(key, InstanceRestartedFiredMetric, mark, ct);
@@ -741,7 +741,7 @@ public sealed partial class AlertEngine
                 && InstanceEventRetryDue((key, MemoryDumpsMetric, mark), now, alertCooldown))
             {
                 var delivery = await FireMemoryDumpsAsync(key, serverName, serverId, dumps, now, ct);
-                if (InstanceEventTold((key, MemoryDumpsMetric, mark), now, alertCooldown, delivery))
+                if (!AfterFire(MemoryDumpsMetric, _instanceEventRetries, (key, MemoryDumpsMetric, mark), now, alertCooldown, delivery, retryHeld: true))
                 {
                     fired.DumpMark = mark;
                     await SaveInstanceEventMarkAsync(key, MemoryDumpsFiredMetric, mark, ct);
@@ -759,19 +759,6 @@ public sealed partial class AlertEngine
         }
 
         return CooldownElapsed(_instanceEventRetries, id, now, alertCooldown);
-    }
-
-    /// <summary>Whether the event is done with. One that reached nobody, or that the notification cooldown held, is tried again while its record is fresh.</summary>
-    private bool InstanceEventTold((string ServerKey, string Metric, int Mark) id, DateTime now, TimeSpan alertCooldown, AlertDelivery? delivery)
-    {
-        AfterFire(id.Metric, _instanceEventRetries, id, now, alertCooldown, delivery);
-        if (FailedSendBackoff.HeldByCooldown(delivery))
-        {
-            _instanceEventRetries[id] = now;
-            return false;
-        }
-
-        return !EveryChannelFailed(delivery);
     }
 
     /// <summary>Saves what an instance-event alert fired for. A failed save is logged and does not undo the alert: the in-memory mark still stops a repeat in this process,
@@ -1092,8 +1079,7 @@ public sealed partial class AlertEngine
 
             var delivery = await FireSevereErrorAsync(key, serverName, serverId, fingerprintServer, number, group, now, ct);
             _lastSevereErrorAlert[cooldownKey] = now;
-            AfterFire(SevereErrorMetric, _lastSevereErrorAlert, cooldownKey, now, alertCooldown, delivery);
-            if (EveryChannelFailed(delivery) || FailedSendBackoff.HeldByCooldown(delivery))
+            if (AfterFire(SevereErrorMetric, _lastSevereErrorAlert, cooldownKey, now, alertCooldown, delivery, retryHeld: true))
             {
                 /* #10179: nothing reached an operator, so the errors stay held for the retry and the saved mark stays below them. After a
                    restart the notification cooldown can hold a send that this engine's empty cooldown let through. */

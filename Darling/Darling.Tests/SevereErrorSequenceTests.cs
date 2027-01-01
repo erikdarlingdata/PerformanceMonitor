@@ -255,7 +255,7 @@ public sealed class SevereErrorSequenceTests
         Assert.Equal(["823", "824", "823"], h.Deliverer.Outcomes.Where(o => o.MetricName == AlertEngine.SevereErrorMetric).Select(NumberOf));
     }
 
-    /// <summary>After a restart the notification cooldown can still hold the channels. The waiting error goes out when it ends.</summary>
+    /// <summary>After a restart the notification cooldown can still hold the channels. That cooldown can end soon, so the waiting error is tried again after a minute.</summary>
     [Fact]
     public async Task AnErrorThatTheNotificationCooldownHolds_IsSentLater()
     {
@@ -276,10 +276,11 @@ public sealed class SevereErrorSequenceTests
         await engine.EvaluateServerAsync(Harness.Snapshot());
 
         h.Deliverer.Report = _ => null;
-        h.Now = h.Now.AddMinutes(11);
-        await engine.EvaluateServerAsync(Harness.Snapshot());
-        h.Now = h.Now.AddMinutes(11);
-        await engine.EvaluateServerAsync(Harness.Snapshot());
+        for (var i = 0; i < 2; i++)
+        {
+            h.Now = h.Now.AddMinutes(1);
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+        }
 
         Assert.Equal(3, h.Deliverer.Outcomes.Count(o => o.MetricName == AlertEngine.SevereErrorMetric));
     }
