@@ -109,16 +109,17 @@ public sealed class CollectorSchedulePresetOffTests : IDisposable
     [Fact]
     public void A_collector_that_a_new_build_adds_is_off_where_every_collector_is_off()
     {
-        var off = MixedSchedule();
-        ScheduleManager.ApplyPreset(off, ScheduleManager.PresetOff);
         var manager = new ScheduleManager(_configDir);
-        foreach (var s in off)
+        foreach (var name in manager.GetDefaultSchedule().Select(s => s.Name).ToList())
         {
-            manager.UpdateSchedule(s.Name, enabled: false);
+            manager.UpdateSchedule(name, enabled: false);
         }
 
-        manager.SetScheduleForServer("off", off);
-        manager.SetScheduleForServer("on", MixedSchedule().Select(s => { s.Enabled = true; return s; }).ToList());
+        List<CollectorSchedule> Every(bool enabled) => manager.GetDefaultSchedule()
+            .Select(s => new CollectorSchedule { Name = s.Name, Enabled = enabled, FrequencyMinutes = s.FrequencyMinutes, RetentionDays = s.RetentionDays })
+            .ToList();
+        manager.SetScheduleForServer("off", Every(false));
+        manager.SetScheduleForServer("on", Every(true));
 
         /* The file of a build that does not have the collector. */
         var path = Path.Combine(_configDir, "collection_schedule.json");
