@@ -29,7 +29,7 @@ public sealed class McpOfflineServerAnswersLiveTests : IClassFixture<McpEveryRea
         (McpEveryReadStore.SqlServer, "get_wait_stats"), (McpEveryReadStore.SqlServer, "get_memory_stats"),
         (McpEveryReadStore.SqlServer, "get_query_store_top"), (McpEveryReadStore.SqlServer, "get_object_locking"),
         (McpEveryReadStore.SqlServer, "get_trace_flags"), (McpEveryReadStore.SqlServer, "get_blocking"),
-        (McpEveryReadStore.Postgres, "get_pg_wait_stats"),
+        (McpEveryReadStore.Postgres, "get_pg_database_stats"),
     ];
 
     private readonly McpEveryReadStore _store;
@@ -65,7 +65,7 @@ public sealed class McpOfflineServerAnswersLiveTests : IClassFixture<McpEveryRea
                 }
                 else if (answer.Status == "empty")
                 {
-                    TestContext.Current.TestOutputHelper?.WriteLine($"empty {tool.Name}: {answer.Text[..Math.Min(200, answer.Text.Length)]}");
+                    wrong.Add($"EMPTY {tool.Name}: {answer.Text[..Math.Min(200, answer.Text.Length)]}");
                 }
             }
         }
