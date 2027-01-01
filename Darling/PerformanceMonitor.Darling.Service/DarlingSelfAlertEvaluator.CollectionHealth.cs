@@ -403,9 +403,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
                    this process already saw the condition clear. */
                 _activeCaptureDown[key] = true;
                 _standingCaptureDown[key] = CaptureDownFromBeforeRestart(leftOpen);
-                /* The episode has not ended: after a Forget the history is read again. */
+                /* The episode has not ended, so neither history read is marked as done: a look after a Forget reads again. */
                 _endedEpisodeChecked.TryRemove(StateRetryKey(CaptureDownMetric, key), out _);
-                if (_standingSeedDone.TryAdd(StateRetryKey(CaptureDownMetric, key), true))
+                if (!_standingSeedDone.ContainsKey(StateRetryKey(CaptureDownMetric, key)))
                 {
                     _lastCaptureDownAlert.TryAdd(key, leftOpen.FireAtUtc);
                 }
@@ -1132,19 +1132,20 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 /* An alert from before the restart stands while a database it named is not judged. It counts as sent, unless this
                    process already saw the condition clear. */
                 var named = NamedAndUnread(leftOpen, unread.Contains).ToHashSet(StringComparer.Ordinal);
-                var firstLook = _standingSeedDone.TryAdd(StateRetryKey(metric, stateKey), true);
                 if (named.Count > 0)
                 {
                     _activeDatabaseProtection[stateKey] = named;
-                    /* The episode has not ended: after a Forget the history is read again. */
+                    /* The episode has not ended, so neither history read is marked as done: a look after a Forget reads again. */
                     _endedEpisodeChecked.TryRemove(stateKey, out _);
-                    if (firstLook)
+                    if (!_standingSeedDone.ContainsKey(StateRetryKey(metric, stateKey)))
                     {
                         _lastDatabaseProtectionAlert.TryAdd(stateKey, leftOpen.FireAtUtc);
                     }
 
                     return;
                 }
+
+                _standingSeedDone.TryAdd(StateRetryKey(metric, stateKey), true);
             }
 
             EndStateAlert(_lastDatabaseProtectionAlert, stateKey, metric, key);

@@ -756,6 +756,26 @@ public sealed class StateAlertCloseAfterRestartTests
         Assert.Single(h.Deliverer.Outcomes);
     }
 
+    [Fact]
+    public async Task AnOverdueAlertHeldAfterARestart_KeepsItsDatabase_WhenAnotherOneIsOverdueRightAfterADisableAndEnable()
+    {
+        var h = NewHarness();
+        Task LookAsync(DarlingSelfAlertEvaluator e, string sales, string hr) =>
+            e.ApplyDatabaseProtectionAsync(ServerId, Name, CheckDbs(h.Now, ("Sales", sales), ("Hr", hr)), Ct);
+
+        await LookAsync(h.Build(), "overdue", "good");
+        h.Now = h.Now.AddHours(1);
+        var restarted = h.Build();
+        await LookAsync(restarted, "unread", "good");
+        restarted.Forget(ServerId);
+        await LookAsync(restarted, "unread", "overdue");
+        await LookAsync(restarted, "unread", "good");
+        Assert.Empty(h.History.Records);
+
+        await LookAsync(restarted, "good", "good");
+        Assert.Single(h.History.Records);
+    }
+
     /// <summary>The held alert is not sent again at the same severity, and a warning that became critical is.</summary>
     [Theory]
     [InlineData(99, 1)]
