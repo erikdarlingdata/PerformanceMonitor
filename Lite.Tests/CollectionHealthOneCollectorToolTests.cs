@@ -56,7 +56,7 @@ public sealed class CollectionHealthOneCollectorToolTests : IClassFixture<Shared
 
     private static string[] Collectors() =>
         CollectorCatalog.All
-            .Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer && !CollectorAddresses.IsNeededBy(d.Name))
+            .Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer)
             .Select(d => d.Name)
             .ToArray();
 
