@@ -736,10 +736,12 @@ public sealed partial class AlertEngine
                 if (standing is not null)
                 {
                     var told = ToldVolumeLevels(standing, breached, fingerprintServer);
+                    var allTold = told.Count == breached.Count;
+                    AddUnreadVolumes(told, standing, Unread);
                     if (told.Count > 0)
                     {
                         _lastAlertedLowDisk[key] = told;
-                        if (told.Count == breached.Count)
+                        if (allTold)
                         {
                             _lastLowDiskAlert[key] = standing.FireAtUtc;
                         }
@@ -754,7 +756,11 @@ public sealed partial class AlertEngine
                    page again. One that was not read keeps it, because nothing says that it recovered (#13309). */
                 var lastLevels = _lastAlertedLowDisk.TryGetValue(key, out var heldVolumes)
                     ? new Dictionary<string, (double Percent, double FreeGb)>(
-                        heldVolumes.Where(h => Unread(h.Key) || breached.Any(v => string.Equals(v.MountPoint, h.Key, StringComparison.OrdinalIgnoreCase))),
+                        heldVolumes
+                            .Select(h => (h.Key, h.Value, Read: breached.Find(v => string.Equals(v.MountPoint, h.Key, StringComparison.OrdinalIgnoreCase))))
+                            .Where(h => h.Read is not null || Unread(h.Key))
+                            .Select(h => KeyValuePair.Create(
+                                h.Key, h.Read is { } read && double.IsNaN(h.Value.FreeGb) ? (read.FreePercent, read.FreeGb) : h.Value)),
                         StringComparer.OrdinalIgnoreCase)
                     : new Dictionary<string, (double Percent, double FreeGb)>(StringComparer.OrdinalIgnoreCase);
                 _lastAlertedLowDisk[key] = lastLevels;
@@ -798,6 +804,7 @@ public sealed partial class AlertEngine
                         }
 
                         lowDiskContext.EscalationBypassesCooldown = escalation;
+                        lowDiskContext.StandingFor = _lastAlertedLowDisk[key].Keys.ToList();
                         lowDiskContext.ValueUnit = worst.SizeUnknown ? AlertContext.GigabytesUnit : null;
                     }
                     lowDiskContext = AlertSampleAge.Stamp(lowDiskContext, "volume", AlertSampleAge.Newest(breached.Select(v => v.NewestSampleUtc)), now);
@@ -844,7 +851,8 @@ public sealed partial class AlertEngine
                 /* #13309: a told volume that the newest readings lack did not recover, as far as anyone knows. */
                 var toldMounts = standing is null
                     ? toldVolumes?.Keys ?? Enumerable.Empty<string>()
-                    : AlertContextBuilders.ReadHeadingVolumes(AlertContextSerializer.ReadDetailHeadings(standing.ContextJson));
+                    : AlertContextSerializer.TryReadStandingFor(standing.ContextJson)
+                        ?? AlertContextBuilders.ReadHeadingVolumes(AlertContextSerializer.ReadDetailHeadings(standing.ContextJson));
                 var unread = toldMounts
                     .Where(Unread).Order(StringComparer.OrdinalIgnoreCase).ToList();
                 await ClearAsync(new AlertResolution(
@@ -904,6 +912,21 @@ public sealed partial class AlertEngine
         return levels;
     }
 
+    /// <summary>Adds the volumes of the open alert that the newest reading lacks, at the level their card shows. One without a level
+    /// gets NaN, and counts as told at the first level that a check reads.</summary>
+    private static void AddUnreadVolumes(
+        Dictionary<string, (double Percent, double FreeGb)> told, AlertHistoryFire fire, Func<string, bool> unread)
+    {
+        var headings = AlertContextSerializer.ReadDetailHeadings(fire.ContextJson);
+        var details = AlertContextSerializer.ReadDetails(fire.ContextJson);
+        foreach (var mount in (AlertContextSerializer.TryReadStandingFor(fire.ContextJson) ?? []).Where(unread))
+        {
+            told[mount] = (
+                AlertContextBuilders.TryReadHeadingPercent(headings, mount, out var percent) ? percent : double.NaN,
+                AlertContextBuilders.TryReadFreeGb(details, mount, out var freeGb) ? freeGb : double.NaN);
+        }
+    }
+
     /// <summary>The card lists a capped number of items. Past the cap, the ones that made this alert fire are listed first.</summary>
     private static List<T> ListFirst<T>(List<T> breached, List<T> newOrWorse) =>
         breached.Count <= AlertContextBuilders.CapacityCardItems
@@ -911,9 +934,9 @@ public sealed partial class AlertEngine
             : newOrWorse.Concat(breached.Except(newOrWorse)).ToList();
 
     /// <summary>
-    /// The level each breached item was told at by an open fire row, from the percent in its card heading. An item the row
-    /// does not name is new, unless the card was full: then it may have been past the cap, and counts as told at its
-    /// current level. The heading is rounded to a whole percent, so a level within that rounding is the current one.
+    /// The level each breached item was told at by an open fire row, from the percent in its card heading. An item that
+    /// <see cref="AlertContext.StandingFor"/> names and the card does not counts as told at its current level, as does any item
+    /// past a full card when the row has no such list. Every other item is new. The heading is rounded to a whole percent, so a level within that rounding is the current one.
     /// </summary>
     private static Dictionary<string, double> ToldLevels<T>(
         AlertHistoryFire fire, List<T> breached, Func<T, string> name, Func<T, double> percent,
@@ -935,9 +958,10 @@ public sealed partial class AlertEngine
                     : current;
         }
 
-        if (levels.Count > 0 && AlertContextBuilders.CapacityCardWasFull(headings))
+        var all = AlertContextSerializer.TryReadStandingFor(fire.ContextJson);
+        if (all is not null || (levels.Count > 0 && AlertContextBuilders.CapacityCardWasFull(headings)))
         {
-            foreach (var item in breached)
+            foreach (var item in breached.Where(i => all is null || all.Contains(name(i), comparer)))
             {
                 levels.TryAdd(name(item), percent(item));
             }
@@ -954,18 +978,46 @@ public sealed partial class AlertEngine
     /// <param name="Row">Its last breaching row.</param>
     /// <param name="SeenAt">When that row was collected, or read when it has no stamp (naive UTC).</param>
     /// <param name="AbsentSince">The first check in a row whose read had no row for it, or null when the newest check had one.</param>
-    private sealed record OpenPvsDatabase(PvsPressureInfo Row, DateTime SeenAt, DateTime? AbsentSince = null);
+    /// <param name="FromHistory">Known only by name, from the alert row before a restart, so no threshold can judge it.</param>
+    private sealed record OpenPvsDatabase(PvsPressureInfo Row, DateTime SeenAt, DateTime? AbsentSince = null, bool FromHistory = false);
+
+    /// <summary>Takes over the databases and the told levels of the alert that was open before the restart. A database whose
+    /// level the card does not show gets the level NaN, and counts as told at the first level that a check reads.</summary>
+    private void ResumePvsAlert(string key, AlertHistoryFire standing)
+    {
+        var headings = AlertContextSerializer.ReadDetailHeadings(standing.ContextJson);
+        var all = AlertContextSerializer.TryReadStandingFor(standing.ContextJson);
+        var names = (all ?? AlertContextBuilders.ReadHeadingDatabases(headings)).Distinct(StringComparer.Ordinal).ToList();
+        _openPvsDatabases[key] = names.ConvertAll(n => new OpenPvsDatabase(
+            new PvsPressureInfo { DatabaseName = n }, DateTime.SpecifyKind(standing.FireAtUtc, DateTimeKind.Unspecified), FromHistory: true));
+        var levels = new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach (var name in names)
+        {
+            if (AlertContextBuilders.TryReadHeadingPercent(headings, name, out var shown))
+            {
+                levels[name] = shown;
+            }
+            else if (all is not null)
+            {
+                levels[name] = double.NaN;
+            }
+        }
+
+        _lastAlertedPvsPercent[key] = levels;
+    }
 
     /// <summary>
     /// The databases of the open alert after a check (#13785): the breached ones, and those that the newest collection has no row for because
     /// no run has read them since. <paramref name="stillBreached"/> judges a remembered row by the thresholds as they are now.
+    /// A database that is not one of them any more loses its told level, so it can page again.
     /// </summary>
     private List<OpenPvsDatabase> TrackOpenPvsDatabases(
         string key, List<PvsPressureInfo> databases, List<PvsPressureInfo> breached, Func<PvsPressureInfo, bool> stillBreached, DateTime now)
     {
         var open = breached.ConvertAll(d => new OpenPvsDatabase(d, DateTime.SpecifyKind(d.NewestSampleUtc ?? now, DateTimeKind.Unspecified)));
         var absent = _openPvsDatabases.GetValueOrDefault(key, [])
-            .Where(o => !databases.Any(d => string.Equals(d.DatabaseName, o.Row.DatabaseName, StringComparison.Ordinal)) && stillBreached(o.Row))
+            .Where(o => !databases.Any(d => string.Equals(d.DatabaseName, o.Row.DatabaseName, StringComparison.Ordinal))
+                && (o.FromHistory || stillBreached(o.Row)))
             .ToList();
         if (absent.Count > 0)
         {
@@ -976,6 +1028,18 @@ public sealed partial class AlertEngine
         }
 
         _openPvsDatabases[key] = open;
+        if (_lastAlertedPvsPercent.TryGetValue(key, out var levels))
+        {
+            _lastAlertedPvsPercent[key] = levels
+                .Where(l => open.Any(o => string.Equals(o.Row.DatabaseName, l.Key, StringComparison.Ordinal)))
+                .ToDictionary(
+                    l => l.Key,
+                    l => double.IsNaN(l.Value) && breached.Find(d => string.Equals(d.DatabaseName, l.Key, StringComparison.Ordinal)) is { } read
+                        ? read.PvsPercent
+                        : l.Value,
+                    StringComparer.Ordinal);
+        }
+
         return open;
     }
 
@@ -1012,6 +1076,20 @@ public sealed partial class AlertEngine
             List<PvsPressureInfo> Breached(List<PvsPressureInfo> rows) => AlertContextBuilders.GetBreachedPvsDatabases(
                 rows, d => (Threshold(AlertThresholdKey.PvsThresholdPercent, key, d.DatabaseName), Threshold(AlertThresholdKey.PvsFloorGb, key, d.DatabaseName)));
             var breached = Breached(databases);
+            /* The first sweep of this process: an open fire row in the history is an alert from before the restart. */
+            AlertHistoryFire? standing = null;
+            var historyRead = true;
+            if (!_activePvsAlert.TryGetValue(key, out var wasPvs) && !EndedBeforeThisSweep(key, "Version Store (PVS)"))
+            {
+                (historyRead, standing) = await ReadStandingFireAsync(key, "Version Store (PVS)", EscalationSeed.PvsResolvedTitle, ct);
+                readClock.Restart();
+                if (standing is not null)
+                {
+                    wasPvs = true;
+                    ResumePvsAlert(key, standing);
+                }
+            }
+
             var open = TrackOpenPvsDatabases(key, databases, breached, row => Breached([row]).Count > 0, now);
 
             /* #2362: observe every sweep, OUTSIDE the fire branch — the #2216 reasoning, which applies
@@ -1024,34 +1102,25 @@ public sealed partial class AlertEngine
             if (breached.Count > 0)
             {
                 var worst = breached[0];
-                /* #7068: as the low-disk twin: the first sweep of this process that finds the condition seeds the levels of
-                   the databases an open fire row lists, and the cooldown stamp when none is new to it. */
-                if (!_activePvsAlert.ContainsKey(key))
+                /* #7068: a heading holds whole percents, so ToldLevels sets the exact level where nothing moved. The cooldown
+                   stamp is seeded only when no breached database is new to the row, so a new one is not held back. */
+                if (standing is not null)
                 {
-                    var (_, standing) = await ReadStandingFireAsync(key, "Version Store (PVS)", EscalationSeed.PvsResolvedTitle, ct);
-                    readClock.Restart();
-                    if (standing is not null)
+                    var told = ToldLevels(standing, breached, d => d.DatabaseName, d => d.PvsPercent,
+                        d => AlertContextBuilders.PvsPressureIncidents(fingerprintServer, new[] { d }), StringComparer.Ordinal);
+                    foreach (var (database, percent) in told)
                     {
-                        var told = ToldLevels(standing, breached, d => d.DatabaseName, d => d.PvsPercent,
-                            d => AlertContextBuilders.PvsPressureIncidents(fingerprintServer, new[] { d }), StringComparer.Ordinal);
-                        if (told.Count > 0)
-                        {
-                            _lastAlertedPvsPercent[key] = told;
-                            if (told.Count == breached.Count)
-                            {
-                                _lastPvsAlert[key] = standing.FireAtUtc;
-                            }
-                        }
+                        _lastAlertedPvsPercent[key][database] = percent;
+                    }
+
+                    if (told.Count == breached.Count)
+                    {
+                        _lastPvsAlert[key] = standing.FireAtUtc;
                     }
                 }
 
                 _activePvsAlert[key] = true;
-                var lastLevels = _lastAlertedPvsPercent.TryGetValue(key, out var heldDatabases)
-                    ? new Dictionary<string, double>(
-                        heldDatabases.Where(h => open.Any(o => string.Equals(o.Row.DatabaseName, h.Key, StringComparison.Ordinal))),
-                        StringComparer.Ordinal)
-                    : new Dictionary<string, double>(StringComparer.Ordinal);
-                _lastAlertedPvsPercent[key] = lastLevels;
+                var lastLevels = _lastAlertedPvsPercent.GetValueOrDefault(key) ?? new Dictionary<string, double>(StringComparer.Ordinal);
                 var newOrWorse = breached
                     .Where(d => PvsAlertGate.ShouldAlert(d.PvsPercent, lastLevels.TryGetValue(d.DatabaseName, out var told) ? told : null))
                     .ToList();
@@ -1072,6 +1141,12 @@ public sealed partial class AlertEngine
                     _lastAlertedPvsPercent[key] = toldLevels;
 
                     var pvsContext = AlertContextBuilders.BuildPvsPressureContext(fingerprintServer, ListFirst(breached, newOrWorse), pvsOccurrences.Decorate);
+                    if (pvsContext is not null)
+                    {
+                        /* Read back after a restart as "these were told", so a database that no message named yet stays out. */
+                        pvsContext.StandingFor = open.Select(o => o.Row.DatabaseName).Where(toldLevels.ContainsKey).ToList();
+                    }
+
                     pvsContext = AlertSampleAge.Stamp(pvsContext, "PVS", AlertSampleAge.Newest(breached.Select(v => v.NewestSampleUtc)), now);
                     var detailText = AlertContextBuilders.ContextToDetailText(pvsContext);
 
@@ -1098,12 +1173,15 @@ public sealed partial class AlertEngine
                     readClock.Restart();
                 }
             }
-            else if (!_activePvsAlert.ContainsKey(key))
+            else if (!wasPvs)
             {
-                _activePvsAlert[key] = false;                                       /* #7068: see the low-disk twin */
+                /* After a failed history read an alert from before the restart can still be open: the next check reads again. */
+                if (historyRead)
+                {
+                    _activePvsAlert[key] = false;
+                }
             }
-            else if (_activePvsAlert.TryGetValue(key, out var wasPvs) && wasPvs
-                && JudgePvsClear(key, open, now) is { StaysOpen: false } clear)
+            else if (JudgePvsClear(key, open, now) is { StaysOpen: false } clear)
             {
                 _activePvsAlert[key] = false;
                 _openPvsDatabases.TryRemove(key, out _);
@@ -1115,6 +1193,10 @@ public sealed partial class AlertEngine
                     "Version Store (PVS) Resolved",
                     clear.Reason is null ? $"{serverName}: All version stores back below threshold" : $"{serverName}: {clear.Reason}",
                     NotRechecked: clear.Reason is not null), suppressed, now, ct);
+            }
+            else
+            {
+                _activePvsAlert[key] = true;
             }
             _checkFailures.Succeeded((key, "PVS pressure"));
         }
@@ -1172,11 +1254,28 @@ public sealed partial class AlertEngine
                 AlertContextBuilders.FileGrowthIncidents(fingerprintServer, breached), now);
             readClock.Restart();
 
+            /* #7068: the first sizes this process reads decide about the incident the history shows open. A read
+               without rows decides nothing, and neither does a failed history read. */
+            var standing = files.Count == 0 || HistoryIsOfAnEndedIncident(key, FileGrowthWatermarkMetric)
+                ? null
+                : await ReadFirstAnsweredStandingAsync(key, FileGrowthWatermarkMetric, FileGrowthResolvedTitle, ct);
+            readClock.Restart();
+            if (standing?.NewestOpen() is { } openFire)
+            {
+                _activeFileGrowthAlert[key] = true;
+                /* After a failed history read this process can hold the alert open already, with its own databases. */
+                _breachedFileGrowthDatabases.TryAdd(key, AlertContextSerializer.ReadFileGrowthDatabases(openFire.ContextJson));
+            }
+
             if (breached.Count > 0)
             {
                 var worst = breached[0];
                 _activeFileGrowthAlert[key] = true;
-                _breachedFileGrowthDatabases[key] = breached.Select(f => f.DatabaseName).Distinct(StringComparer.Ordinal).ToList();
+                /* A database of the open alert that this read has no sizes for stays in it, so its clear does not call that one fine. */
+                var measured = files.Select(f => f.DatabaseName).ToHashSet(StringComparer.Ordinal);
+                _breachedFileGrowthDatabases[key] = breached.Select(f => f.DatabaseName)
+                    .Concat(_breachedFileGrowthDatabases.GetValueOrDefault(key, []).Where(d => !measured.Contains(d)))
+                    .Distinct(StringComparer.Ordinal).ToList();
 
                 /* #3636: the observation guard, per file. A file that leaves the breached set loses its memory
                    here (a later re-entry is a new episode, like a forced plan that recovers and fails again); a
@@ -1191,9 +1290,7 @@ public sealed partial class AlertEngine
                 /* #7068: a fire left open in the history from before this process is the same incident: the files it names
                    count as already reported at its time, and its time is the cooldown stamp, so only a rise observed after it
                    (or a file it does not name) is news. */
-                var standingRead = await ReadFirstStandingAsync(key, FileGrowthWatermarkMetric, "Database File Growth Resolved", ct);
-                readClock.Restart();
-                if (standingRead is { } standing)
+                if (standing is not null)
                 {
                     /* Each file is judged by the newest open row that names it, not by the newest row alone: two files standing
                        on one server were written by different rows. The resolution ends the whole alert (it names no file). */
@@ -1307,7 +1404,7 @@ public sealed partial class AlertEngine
                     readClock.Restart();
                 }
             }
-            else if (NoteObservationClear(key, FileGrowthWatermarkMetric) && _activeFileGrowthAlert.TryGetValue(key, out var wasGrowing) && wasGrowing)
+            else if (_activeFileGrowthAlert.TryGetValue(key, out var wasGrowing) && wasGrowing)
             {
                 _activeFileGrowthAlert[key] = false;
                 /* #3636: the recovery drops the server's observation memory with it, deliberately — a file
@@ -1321,7 +1418,7 @@ public sealed partial class AlertEngine
                 var unread = FileGrowthWindow.UnreadReason(breachedDatabases, files, fileGrowthLookback);
                 await ClearAsync(new AlertResolution(
                     key, serverName, "Database File Growth",
-                    "Database File Growth Resolved",
+                    FileGrowthResolvedTitle,
                     $"{serverName}: {unread ?? "no file is growing past the threshold or filling its volume"}",
                     NotRechecked: unread is not null), suppressed, now, ct);
             }

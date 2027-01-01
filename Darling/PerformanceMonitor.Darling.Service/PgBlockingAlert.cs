@@ -222,8 +222,9 @@ internal sealed class PgBlockingAlert
 
             /* #4795: the deadlock arm explains it — the stamp is back-dated and the count watermark put
                back to its pre-fire value (in memory and saved) when no channel delivered, so the retry
-               sweep fires again at the same count. */
-            if (DarlingWorker.AfterPgFireCore(_failedSends, _logger, metricName, _lastPgBlockingAlert, key, now, cooldown, delivery))
+               sweep fires again at the same count. A page that the channel cooldown held keeps its stamp. */
+            if (DarlingWorker.AfterPgFireCore(_failedSends, _logger, metricName, _lastPgBlockingAlert, key, now, cooldown, delivery)
+                || FailedSendBackoff.HeldByCooldown(delivery))
             {
                 var unannouncedWatermark = DarlingWorker.PgUnannouncedWatermark(watermark, count);
                 _lastAlertedPgBlockingCount[key] = unannouncedWatermark;

@@ -50,7 +50,6 @@ public sealed class PgBlockingAlertSequenceTests
         public Root? Standing;
         private long _nextId = 1;
         public List<Root> Window => [.. Roots.Where(r => r.CapturedAt >= Now.AddMinutes(-WindowMinutes))];
-        public string SendResult => Muted ? "muted" : Failing ? "failed" : "told";
 
         public void Capture(int newRoots, int waitSeconds)
         {
@@ -77,6 +76,7 @@ public sealed class PgBlockingAlertSequenceTests
         private readonly HashSet<long> _pagedForCount = [], _pagedForWait = [];
         private int _countAtLastPage, _failures;
         private DateTime _nextSend, _lastFailure, _counted, _heldAt, _heldCapture;
+        private readonly Dictionary<long, DateTime> _sentAt = [];
         private bool _open, _told, _handled, _restarted;
 
         /* Unclear in the docs: a restart forgets the cooldown, the last held row and an alert that no page carried. */
@@ -136,7 +136,16 @@ public sealed class PgBlockingAlertSequenceTests
                 return null;
             }
 
-            if (w.SendResult == "failed")
+            /* The message names the first ten roots, and the channel's cooldown is kept for those. */
+            var shown = roots.Take(10).ToList();
+            var isHeld = shown.TrueForAll(r => _sentAt.TryGetValue(r.Id, out var at) && w.Now - at < cooldown);
+            var result = w.Muted ? "muted" : isHeld ? "throttled" : w.Failing ? "failed" : "told";
+            if (result == "throttled")
+            {
+                /* A page that the channel's cooldown held told nobody. It is tried again after a full cooldown. */
+                (_failures, _nextSend) = (0, w.Now + cooldown);
+            }
+            else if (result == "failed")
             {
                 /* A send that reaches nobody is tried again after 1, 2, 4 ... minutes, never later than the cooldown. */
                 _failures = w.Now - _lastFailure > 2 * cooldown ? 1 : _failures + 1;
@@ -151,10 +160,14 @@ public sealed class PgBlockingAlertSequenceTests
                 /* Unclear in the docs: a page for a long wait covers every wait that began before it, also when the wait bar is lowered later. */
                 var newestLongStart = roots.Where(r => longWaits.Contains(r.Id)).Select(r => r.Start).DefaultIfEmpty().Max();
                 _pagedForWait.UnionWith(roots.Where(r => r.Start <= newestLongStart).Select(r => r.Id));
-                _told |= w.SendResult == "told";
+                if (result == "told")
+                {
+                    _told = true;
+                    shown.ForEach(r => _sentAt[r.Id] = w.Now);
+                }
             }
 
-            return $"{w.SendResult} {count}";
+            return $"{result} {count}";
         }
 
         /* A count at the bar with every wait under 15 seconds ends nothing and pages no one. */
@@ -235,16 +248,27 @@ public sealed class PgBlockingAlertSequenceTests
             return Task.CompletedTask;
         }
 
+        var cooldown = TimeSpan.FromMinutes(cooldownMinutes);
+        /* The channel's cooldown is saved, so a restart does not end it. It holds a send when every incident was sent inside it. */
+        var sentAt = new Dictionary<string, DateTime>();
         PgBlockingAlert Build() => new(
             (o, _) =>
             {
-                var answer = w.Failing && !o.Muted && o.Hold is null ? Failed : null;
-                got.Add($"{(o.Muted ? "muted" : o.Hold is not null ? "held" : answer is null ? "told" : "failed")} {o.NumericCurrentValue}");
+                var sends = !o.Muted && o.Hold is null;
+                var incidents = o.Context!.Incidents!.Select(incident => incident.DedupKey).ToList();
+                var isHeld = incidents.TrueForAll(id => sentAt.TryGetValue(id, out var at) && w.Now - at < cooldown);
+                var answer = !sends ? null : isHeld ? Throttled : w.Failing ? Failed : null;
+                var result = o.Muted ? "muted" : !sends ? "held" : answer is null ? "told" : answer == Failed ? "failed" : "throttled";
+                if (result == "told")
+                {
+                    incidents.ForEach(id => sentAt[id] = w.Now);
+                }
+
+                got.Add($"{result} {o.NumericCurrentValue}");
                 return Task.FromResult<AlertDelivery?>(answer);
             },
             ResolveAsync, _ => new MuteJudgment(w.Muted, null), new FailedSendBackoff(), NullLogger.Instance);
 
-        var cooldown = TimeSpan.FromMinutes(cooldownMinutes);
         var (alert, model, store) = (Build(), new Model(cooldown), new AlertEngineTests.FakeStateStore());
         var snapshot = new AlertServerSnapshot("seq", "seq", true, null, null, false, false, null);
         for (var i = 0; i < steps.Count; i++)
@@ -305,6 +329,12 @@ public sealed class PgBlockingAlertSequenceTests
             WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
         muted: false, trayChannelPresent: false);
 
+    private static readonly AlertDelivery Throttled = AlertDelivery.FromFanout(
+        new EmailFanoutResult(
+            EmailOutcome: AlertChannelOutcome.Throttled, SendError: null,
+            WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
+        muted: false, trayChannelPresent: false);
+
     private static async Task<string> ShrinkAsync(List<Step> steps, int cooldownMinutes)
     {
         for (var size = steps.Count / 2; size > 0;)
@@ -354,6 +384,12 @@ public sealed class PgBlockingAlertSequenceTests
             : [new("blocked", 1, 70), new("restart"), new("pass", 61), new("clean")];
         Assert.Null(await RunAsync(steps, 5));
     }
+
+    /// <summary>Paged for the count, then the same root reaches the wait bar after a restart, inside the channel's cooldown.</summary>
+    [Fact]
+    public async Task ALongWaitWhosePageTheChannelCooldownHeld_IsPagedAfterTheCooldown() =>
+        Assert.Null(await RunAsync(
+            [new("blocked", 3, 20), new("restart"), new("goeson"), new("goeson"), new("goeson"), new("goeson")], 5));
 
     [Fact]
     public async Task AClearThatWaitsForACollectorRun_IsSentAfterARestart() =>
