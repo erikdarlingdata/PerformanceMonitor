@@ -43,14 +43,15 @@ public static class PlanRegressionRanking
     public const string LostCpuFloorSql =
         "(lost_cpu_us >= " + MinimumLostCpuMicrosecondsSql + " OR latest_cpu / NULLIF(best_cpu, 0) < 2)";
 
-    /// <summary>How many days before the analysed window's start a query's latest plan may have last run. An older one stopped running.</summary>
-    public const int LatestRunGraceDays = 1;
+    /// <summary>The condition that a query's latest plan ran in the analysed window, over the <c>latest_last_exec</c> column of the reads.
+    /// <paramref name="windowStart"/> is the SQL timestamp the analysed window starts at.</summary>
+    public static string LatestStillRunsSql(string windowStart) => $"latest_last_exec >= {windowStart}";
 
-    /// <summary>The condition that a query still runs, over the <c>latest_last_exec</c> column of all four reads.
-    /// <paramref name="comparisonStart"/> is the SQL timestamp the comparison starts at, <paramref name="comparisonDays"/> days before the analysed window.</summary>
+    /// <summary>The same condition for a read that binds only <paramref name="comparisonStart"/>, the SQL timestamp
+    /// <paramref name="comparisonDays"/> days before the analysed window's start.</summary>
     public static string LatestStillRunsSql(string comparisonStart, int comparisonDays) =>
-        string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $"latest_last_exec >= {comparisonStart} + INTERVAL '{comparisonDays - LatestRunGraceDays} days'");
+        LatestStillRunsSql(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"{comparisonStart} + INTERVAL '{comparisonDays} days'"));
 
     /// <summary>The ORDER BY of all four reads: the CPU lost first, the factor to break ties. The first row leads the card
     /// and the first force target.</summary>
