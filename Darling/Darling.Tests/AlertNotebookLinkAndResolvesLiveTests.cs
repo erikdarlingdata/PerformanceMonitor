@@ -633,6 +633,41 @@ FROM generate_series(1, 201) AS n",
             await StatusOfAsync(store, "my-box", clearTitle, cleared, ct));
     }
 
+    /// <summary>#14412: the rows are written by the store under the alert's own key, as the service writes them.</summary>
+    [Fact]
+    public async Task ACostAlert_IsFoundByItsServer_AndReadsResolved_WhileAnotherCollectorsAlertIsNotItsRefire()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        const string metric = DarlingSelfAlertEvaluator.CostRegressionMetric;
+        var history = new PgAlertHistoryStore(store.Postgres, 30);
+        var key = "cost:" + Mine.ToString(CultureInfo.InvariantCulture) + ":query_store";
+        var otherKey = "cost:" + Mine.ToString(CultureInfo.InvariantCulture) + ":wait_stats";
+        Task Fire(string alertKey, DateTime at) => history.RecordAlertAsync(new AlertHistoryRecord(
+            alertKey, "my-box", metric, "80", "20", 80, 20, AlertDelivery.NoChannelApplies, false, null, null)
+            { AlertKey = alertKey, AlertTimeUtc = at });
+        var fired = HoursAgo(5);
+        var cleared = fired.AddHours(2);
+        await RegisterAsync(store, Mine, "my-box", "my-box", true, ct);
+        await Fire(key, fired);
+        await Fire(otherKey, fired.AddHours(1));
+
+        using (var page = await OpenNotebookAsync(store, "my-box", metric, fired, ct))
+        {
+            Assert.Equal(fired, AlertTimeOf(page.RootElement.GetProperty("alert")));
+            Assert.DoesNotContain(Stamp(fired.AddHours(1)), page.RootElement.GetProperty("status").GetString(), StringComparison.Ordinal);
+        }
+
+        await history.RecordAlertAsync(DarlingSelfAlertEvaluator.BuildResolutionRecord(new AlertResolution(
+            key, "my-box", metric, DarlingSelfAlertEvaluator.CostRegressionClearedTitle, "cleared")) with { AlertTimeUtc = cleared });
+
+        Assert.Contains(Stamp(cleared), await StatusOfAsync(store, "my-box", metric, fired, ct), StringComparison.Ordinal);
+        Assert.DoesNotContain(Stamp(cleared), await StatusOfAsync(store, "my-box", metric, fired.AddHours(1), ct), StringComparison.Ordinal);
+        var rows = await DarlingAlertReader.GetAlertHistoryPageAsync(
+            store.Postgres, fired.AddHours(-1), DateTime.UtcNow, Mine, 50, includeDismissed: false, cancellationToken: ct);
+        Assert.Equal(3, rows.Count);
+    }
+
     [Fact]
     public async Task ClearRowStoredWithoutTheMember_StillResolvesByItsName()
     {

@@ -43,7 +43,8 @@ public sealed class AlertHistoryServerIdentityTests
     /// passes. All write into the 0 bucket and none may read out of it.
     /// </summary>
     [Theory]
-    [InlineData("cost:12:wait_stats")]
+    [InlineData("cost:x:y")]
+    [InlineData("cost:12")]
     [InlineData("ag:5:replica")]
     [InlineData("disk")]
     [InlineData("")]
@@ -53,6 +54,20 @@ public sealed class AlertHistoryServerIdentityTests
     {
         Assert.Equal(0, AlertHistoryServerIdentity.StorageId(key));
         Assert.Null(AlertHistoryServerIdentity.SeedScope(key));
+    }
+
+    /// <summary>
+    /// A cost alert's row carries its server's id, so a read limited to that server finds it. The seed still declines: one id
+    /// covers every collector of the server.
+    /// </summary>
+    [Theory]
+    [InlineData("cost:12:wait_stats", 12)]
+    [InlineData("cost:-2026:query_store", -2026)]
+    public void ACostKey_WritesItsServersId_AndTheSeedDeclines(string key, int expected)
+    {
+        Assert.Equal(expected, AlertHistoryServerIdentity.StorageId(key));
+        Assert.Null(AlertHistoryServerIdentity.SeedScope(key));
+        Assert.Null(AlertHistoryServerIdentity.OpenFireScope(key, "Collector Cost Regression"));
     }
 
     /// <summary>

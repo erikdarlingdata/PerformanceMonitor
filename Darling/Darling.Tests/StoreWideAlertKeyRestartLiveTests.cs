@@ -55,9 +55,9 @@ public sealed class StoreWideAlertKeyRestartLiveTests
         public ValueTask DisposeAsync() => _source.DisposeAsync();
     }
 
-    private static async Task<long> CountAsync(NpgsqlConnection connection, string where)
+    private static async Task<long> CountAsync(NpgsqlConnection connection, string where, int serverId = 0)
     {
-        await using var command = new NpgsqlCommand($"SELECT count(*) FROM config_alert_log WHERE server_id = 0 AND {where}", connection);
+        await using var command = new NpgsqlCommand($"SELECT count(*) FROM config_alert_log WHERE server_id = {serverId} AND {where}", connection);
         return Convert.ToInt64(await command.ExecuteScalarAsync(Ct), System.Globalization.CultureInfo.InvariantCulture);
     }
 
@@ -189,11 +189,50 @@ public sealed class StoreWideAlertKeyRestartLiveTests
             {
                 await using var later = new Process(scratch.ConnectionString, start.AddMinutes(minutes));
                 await later.Evaluator.ApplyCostRegressionsAsync(new[] { Rising("wait_stats") }, Ct, evidence);
-                Assert.Equal(1, await CountAsync(connection, "metric_name = 'Cost Regression Cleared' AND alert_key = 'cost:7:query_store'"));
-                Assert.Equal(1, await CountAsync(connection, "metric_name = 'Cost Regression Cleared'"));
-                Assert.Equal(2, await CountAsync(connection, "metric_name = 'Collector Cost Regression'"));
+                Assert.Equal(1, await CountAsync(connection, "metric_name = 'Cost Regression Cleared' AND alert_key = 'cost:7:query_store'", serverId: 7));
+                Assert.Equal(1, await CountAsync(connection, "metric_name = 'Cost Regression Cleared'", serverId: 7));
+                Assert.Equal(2, await CountAsync(connection, "metric_name = 'Collector Cost Regression'", serverId: 7));
             }
 
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(ConnectionString!, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public async Task ACostAlertsDeliveredFires_AreReadUnderItsServer_AndEndAtItsOwnClear()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the cost alert delivered-fire live test (it mints its own scratch database).");
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, Ct);
+        await using var connection = await OpenAsync(scratch);
+        var bodySucceeded = false;
+        try
+        {
+            const string metric = DarlingSelfAlertEvaluator.CostRegressionMetric;
+            const string title = DarlingSelfAlertEvaluator.CostRegressionClearedTitle;
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var store = new PgAlertHistoryStore(source, 10);
+            var delivered = AlertDelivery.FromFanout(
+                new EmailFanoutResult(AlertChannelOutcome.NotAttempted, null, AlertChannelOutcome.Delivered, null, true),
+                muted: false, trayChannelPresent: false);
+            var fired = DateTime.UtcNow.AddHours(-3);
+            foreach (var key in new[] { "cost:7:query_store", "cost:7:wait_stats", "cost:8:query_store" })
+            {
+                await store.RecordAlertAsync(new AlertHistoryRecord(
+                    key, "COST-SRV", metric, "80", "20", 80, 20, delivered, false, null, null) { AlertKey = key, AlertTimeUtc = fired });
+            }
+
+            await store.RecordAlertAsync(DarlingSelfAlertEvaluator.BuildResolutionRecord(
+                new AlertResolution("cost:7:wait_stats", "COST-SRV", metric, title, "cleared")) with { AlertTimeUtc = fired.AddHours(1) });
+
+            Assert.Single((await store.GetOpenDeliveredFiresAsync("cost:7:query_store", metric, title, cancellationToken: Ct))!.Rows);
+            Assert.Null(await store.GetOpenDeliveredFiresAsync("cost:7:wait_stats", metric, title, cancellationToken: Ct));
+            Assert.Equal(
+                new[] { "cost:7:query_store", "cost:8:query_store" },
+                (await store.GetOpenAlertKeysAsync("cost:", metric, new[] { title }, DateTime.UtcNow)).Order(StringComparer.Ordinal));
             bodySucceeded = true;
         }
         finally
