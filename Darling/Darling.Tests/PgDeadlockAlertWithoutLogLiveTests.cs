@@ -155,6 +155,7 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
 
         /* The run is older than the hour by now, and the counter goes on rising. */
         await life.AgeAsync(50);
+        await life.SampleAsync(40, ("appdb", 9));
         await life.SampleAsync(25, ("appdb", 10));
         await life.SampleAsync(1, ("appdb", 10));
         await life.PassAsync();
