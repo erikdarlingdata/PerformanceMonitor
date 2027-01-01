@@ -134,7 +134,8 @@ WHERE server_id = $1 AND outcome = 'succeeded' AND action_time > $2 AND action_t
        #6234: the captures are a GROUP BY and not a SELECT DISTINCT. On TimescaleDB 2.30 the planner turns the DISTINCT over idx_query_store_forced_plans_markers into a
        Custom Scan (SkipScan) (skip qual database_name > NULL), and when the mark is old or the markers are few next to the plan rows it fails at run time with XX000
        "ScanKey for skip qual not found", so no plan change was read on a SQL Server fleet. SkipScan only rewrites DISTINCT; the GROUP BY keeps the same index scan. */
-    internal const string PlanSnapshotChangesSql = @"
+    /* A capture at the collector's row cap does not list every forced plan, so a plan it lacks is not known to be unforced. */
+    internal static readonly string PlanSnapshotChangesSql = $@"
 WITH fresh AS (
     SELECT m.t, m.database_name, p.prev_t
     FROM (SELECT collection_time AS t, database_name
@@ -155,6 +156,8 @@ LEFT JOIN LATERAL (SELECT 1 AS hit FROM collect.query_store_forced_plans AS p
                    WHERE p.server_id = $1 AND p.collection_time = n.prev_t AND p.database_name = n.database_name
                      AND p.query_id = f.query_id AND p.plan_id = f.plan_id LIMIT 1) AS before ON true
 WHERE before.hit IS NULL
+  AND (SELECT count(*) FROM collect.query_store_forced_plans AS c
+       WHERE c.server_id = $1 AND c.collection_time = n.prev_t AND c.database_name = n.database_name AND c.plan_id IS NOT NULL) < {QueryStoreForcedPlansCollector.MaxRowsPerDatabase}
   AND NOT EXISTS (SELECT 1 FROM collect.plan_force_actions AS a
                   WHERE a.server_id = $1 AND a.database_name = f.database_name AND a.query_id = f.query_id AND a.plan_id = f.plan_id
                     AND a.outcome = 'succeeded' AND a.action_time > n.prev_t AND a.action_time <= n.t)
@@ -167,6 +170,8 @@ LEFT JOIN LATERAL (SELECT 1 AS hit FROM collect.query_store_forced_plans AS f
                    WHERE f.server_id = $1 AND f.collection_time = n.t AND f.database_name = n.database_name
                      AND f.query_id = p.query_id AND f.plan_id = p.plan_id LIMIT 1) AS after ON true
 WHERE after.hit IS NULL
+  AND (SELECT count(*) FROM collect.query_store_forced_plans AS c
+       WHERE c.server_id = $1 AND c.collection_time = n.t AND c.database_name = n.database_name AND c.plan_id IS NOT NULL) < {QueryStoreForcedPlansCollector.MaxRowsPerDatabase}
   AND NOT EXISTS (SELECT 1 FROM collect.plan_force_actions AS a
                   WHERE a.server_id = $1 AND a.database_name = p.database_name AND a.query_id = p.query_id AND a.plan_id = p.plan_id
                     AND a.outcome = 'succeeded' AND a.action_time > n.prev_t AND a.action_time <= n.t)";

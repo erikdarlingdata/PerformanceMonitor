@@ -237,13 +237,19 @@ internal sealed class PgDeadlockAlert
         SaveWatermarkAsync(
             stateStore, key, Math.Min(_lastAlertedPgDeadlockCount.GetValueOrDefault(key), CountsFromCounter(key) ? counter.Count : 0), restartReadClock);
 
+    /// <summary>A count at the threshold clears only when no run of the log collector looked for the reports of the counted deadlocks.</summary>
+    private static string ClearedText(string serverName, int count, int threshold) =>
+        count >= threshold
+            ? $"{serverName}: No deadlock report in the last hour, but the deadlock counter rose by {count} and no run of the log collector looked for the reports"
+            : AlertEngine.DeadlocksClearedText(serverName, count, threshold);
+
     /// <summary>
     /// Judges one answered read: the distinct reports of the rolling window and the statement pairs they hold, or
-    /// <paramref name="counter"/> with no reports.
+    /// <paramref name="counter"/> with no reports. <paramref name="risesOfHour"/> only goes into the text of the clear.
     /// </summary>
     public async Task ApplyAsync(
         AlertServerSnapshot snapshot, int serverId, IReadOnlyList<DarlingPgDeadlockReader.PgDeadlockRow> rows,
-        DarlingWorker.PgDeadlockPatterns patterns, PgDeadlockCounter? counter, int threshold, DeadlockRateThresholds rateTiers, TimeSpan cooldown, DateTime now,
+        DarlingWorker.PgDeadlockPatterns patterns, PgDeadlockCounter? counter, int? risesOfHour, int threshold, DeadlockRateThresholds rateTiers, TimeSpan cooldown, DateTime now,
         IAlertStateStore stateStore, Func<string, IReadOnlyCollection<string>, Task> replaceSavedPairs, Action restartReadClock, CancellationToken cancellationToken)
     {
         var key = snapshot.ServerKey;
@@ -323,7 +329,7 @@ internal sealed class PgDeadlockAlert
         {
             await (counter is null ? _resolveWhenRechecked : _resolveWhenCounterRechecked)(
                 _activePgDeadlockAlert, _newestPgDeadlockReading, snapshot, serverId,
-                AlertEngine.DeadlocksClearedText(snapshot.ServerName, count, threshold), now, cancellationToken);
+                ClearedText(snapshot.ServerName, risesOfHour ?? count, threshold), now, cancellationToken);
             restartReadClock();
             if (!_activePgDeadlockAlert[key])
             {
