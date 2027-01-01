@@ -87,10 +87,10 @@ public sealed class BlockingCountsPerDatabaseLiveTests
             "INSERT INTO blocked_process_reports (blocked_report_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms, lock_mode, blocking_status) VALUES ($1, $2, $3, $4, $2, $5, 82, 90, 6000, 'S', 'sleeping')",
             CollectionIdGenerator.Next(), at, id, Name(id), database);
 
-    private static Task SnapshotAsync(NpgsqlConnection connection, int id, DateTime at, string database, int waitMs, CancellationToken ct) =>
+    private static Task SnapshotAsync(NpgsqlConnection connection, int id, DateTime at, string database, int waitMs, CancellationToken ct, int? blocked = 82, int blocker = 90) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
-            "INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms, lock_mode, blocking_status) VALUES ($1, $2, $3, $4, $2, $5, 82, 90, $6, 'S', 'sleeping')",
-            CollectionIdGenerator.Next(), at, id, Name(id), database, waitMs);
+            "INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms, lock_mode, blocking_status) VALUES ($1, $2, $3, $4, $2, $5, $7, $8, $6, 'S', 'sleeping')",
+            CollectionIdGenerator.Next(), at, id, Name(id), database, waitMs, (object?)blocked ?? DBNull.Value, blocker);
 
     /// <summary>The first minute of the chart rows, inside the window the tests read.</summary>
     internal static DateTime ChartMinute(DateTime at) => at.AddTicks(-(at.Ticks % TimeSpan.TicksPerMinute)).AddMinutes(-5);
@@ -99,7 +99,10 @@ public sealed class BlockingCountsPerDatabaseLiveTests
     /// alpha has reports (two in minute 1, one in minute 2) and a snapshot row in minute 3. beta has snapshot rows only (minutes 0 and 1),
     /// and so has a row that names no database (minute 0). All rows carry the same two session ids.
     /// </summary>
-    internal static async Task WithChartsAsync(int edition, Func<string, DateTime, CancellationToken, Task> body) => await WithStoreAsync(edition, async (cs, at, ct) =>
+    internal static Task WithChartsAsync(int edition, Func<string, DateTime, CancellationToken, Task> body) => WithChartsAsync(edition, SeedChartsAsync, body);
+
+    private static async Task WithChartsAsync(
+        int edition, Func<NpgsqlConnection, DateTime, CancellationToken, Task> seed, Func<string, DateTime, CancellationToken, Task> body) => await WithStoreAsync(edition, async (cs, at, ct) =>
     {
         await using (var connection = new NpgsqlConnection(cs))
         {
@@ -107,7 +110,7 @@ public sealed class BlockingCountsPerDatabaseLiveTests
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 "INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_engine_edition, sql_major_version, created_date, modified_date) VALUES ($1, $2, $2, TRUE, $3, 16, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC')",
                 Charts, Name(Charts), edition);
-            await SeedChartsAsync(connection, ChartMinute(at), ct);
+            await seed(connection, ChartMinute(at), ct);
         }
 
         await body(cs, at, ct);
@@ -125,6 +128,35 @@ public sealed class BlockingCountsPerDatabaseLiveTests
         await ReportAsync(connection, Charts, minute.AddMinutes(2).AddSeconds(1), "alpha", ct);
         await SnapshotAsync(connection, Charts, minute.AddMinutes(3).AddSeconds(3), "alpha", 9000, ct);
     }
+
+    /// <summary>
+    /// Snapshots only. Minute 0: two samples of session 82 behind three blockers, and session 83 behind one in the first. Minute 1: one
+    /// sample of session 82 in two databases. Minute 2: rows that name no blocked session, each id with two blockers.
+    /// </summary>
+    internal static Task WithSharedWaitsAsync(int edition, Func<string, DateTime, CancellationToken, Task> body) => WithChartsAsync(edition, async (connection, minute, ct) =>
+    {
+        foreach (var blocker in new[] { 90, 91, 92 })
+        {
+            await SnapshotAsync(connection, Charts, minute.AddSeconds(3), "beta", 4000, ct, 82, blocker);
+            await SnapshotAsync(connection, Charts, minute.AddSeconds(33), "beta", 34000, ct, 82, blocker);
+        }
+
+        await SnapshotAsync(connection, Charts, minute.AddSeconds(3), "beta", 1000, ct, 83, 93);
+        await SnapshotAsync(connection, Charts, minute.AddSeconds(63), "alpha", 2000, ct);
+        await SnapshotAsync(connection, Charts, minute.AddSeconds(63), "beta", 2000, ct);
+        foreach (var blocker in new[] { 90, 91 })
+        {
+            await SnapshotAsync(connection, Charts, minute.AddSeconds(123), "beta", 500, ct, 0, blocker);
+            await SnapshotAsync(connection, Charts, minute.AddSeconds(123), "beta", 500, ct, null, blocker);
+        }
+    }, body);
+
+    /// <summary>minute | sessions.</summary>
+    internal static string[] ExpectedSharedTrend(int edition) => ["0|3", edition == 5 ? "1|2" : "1|1", "2|4"];
+
+    /// <summary>minute | sessions | total | longest | average.</summary>
+    internal static string[] ExpectedSharedStats(int edition) =>
+        ["0|3|39000|34000|13000", edition == 5 ? "1|2|4000|2000|2000" : "1|1|2000|2000|2000", "2|4|2000|500|500"];
 
     private const string Report = "blocked-process-report";
     private const string Snapshot = "DMV snapshot";
@@ -167,6 +199,24 @@ public sealed class BlockingCountsPerDatabaseLiveTests
             using var answer = JsonDocument.Parse(json);
             Assert.Equal(answerSource, answer.RootElement.GetProperty("source").GetString());
         }
+    });
+
+    /// <summary>A session that waits for several blockers counts once in each snapshot, with its wait once.</summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(3)]
+    public async Task TheServiceCharts_CountAWaitingSessionOncePerSnapshot(int edition) => await WithSharedWaitsAsync(edition, async (cs, at, ct) =>
+    {
+        await using var postgres = NpgsqlDataSource.Create(cs);
+        var minute = ChartMinute(at);
+
+        var trend = await DarlingBlockingTrendReader.GetBlockingTrendAsync(postgres, Charts, at.AddMinutes(-20), at.AddMinutes(5), DatabaseFilter.All, ct);
+        var stats = await DarlingDataReader.GetBlockingDurationStatsAsync(postgres, Charts, at.AddMinutes(-20), at.AddMinutes(5), ct);
+
+        Assert.Multiple(
+            () => Assert.Equal(ExpectedSharedTrend(edition), trend.Select(p => $"{(p.Time - minute).TotalMinutes:0}|{p.Count}")),
+            () => Assert.Equal(ExpectedSharedStats(edition), stats.Select(p =>
+                $"{(p.Time - minute).TotalMinutes:0}|{p.EventCount}|{p.TotalDurationMs}|{p.MaxDurationMs}|{p.AvgDurationMs:0.##}")));
     });
 
     /// <summary>The reports answer the first minute and the snapshots a later one, so both collectors watch the trend.</summary>
