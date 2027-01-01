@@ -700,7 +700,7 @@ AS $stub$
     FROM (VALUES (1::bigint, 0.1::double precision), (2::bigint, 0.10000000000000002::double precision)) AS v (queryid, mean_exec_ms)
 $stub$", ct);
         ids = ["1", "2"];
-        Assert.Equal(["1|30|3|0.1|SELECT 1", "2|30|3|0.1|SELECT 1", "hidden 0"], await ReadAsync("mean_time", false));
+        Assert.Equal(["1|30|3|0.1|SELECT ?", "2|30|3|0.1|SELECT ?", "hidden 0"], await ReadAsync("mean_time", false));
     }
 
     private static Task<bool> CanExecuteAsync(NpgsqlConnection connection, string role, string function, CancellationToken ct) =>
