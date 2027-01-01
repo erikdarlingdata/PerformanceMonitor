@@ -137,8 +137,8 @@ public sealed partial class PlanForceToolLiveTests
             }
 
             Assert.Equal(0, await JournalActionRowsAsync(c));
-            /* The journal keeps one refusal per reason on a request, so the dry run and the write leave one row. */
-            Assert.Equal("1", await PgScalarAsync(c.Connection, "SELECT count(*) FROM config.investigation_journal WHERE event = 'refused' AND reason = 'session_not_collected'", c.Ct));
+            /* The journal keeps one refusal per reason and hour on a request, so the dry run and the write leave one row an hour. */
+            await AssertOneRefusalAnHourAsync(c.Connection, "event = 'refused' AND reason = 'session_not_collected'", c.Ct);
 
             /* A head blocker row that stored another login time is not this session. */
             await PgExecAsync(c.Connection,
@@ -301,7 +301,7 @@ public sealed partial class PlanForceToolLiveTests
             }
 
             Assert.Equal(0, await JournalActionRowsAsync(c));
-            Assert.Equal("1", await RefusalRowsAsync(c, DarlingMcpPlanForceTools.AzureDatabaseExcluded));
+            await AssertOneRefusalAnHourAsync(c.Connection, $"event = 'refused' AND reason = '{DarlingMcpPlanForceTools.AzureDatabaseExcluded}'", c.Ct);
             Assert.Equal("0", await RefusalRowsAsync(c, DarlingMcpPlanForceTools.SessionNotCollected));
         }, storeOnly: true);
     }
@@ -325,7 +325,7 @@ public sealed partial class PlanForceToolLiveTests
             }
 
             Assert.Equal(0, await JournalActionRowsAsync(c));
-            Assert.Equal("1", await RefusalRowsAsync(c, DarlingMcpPlanForceTools.AzureDatabaseUnknown));
+            await AssertOneRefusalAnHourAsync(c.Connection, $"event = 'refused' AND reason = '{DarlingMcpPlanForceTools.AzureDatabaseUnknown}'", c.Ct);
             Assert.Equal("0", await RefusalRowsAsync(c, DarlingMcpPlanForceTools.SessionNotCollected));
         }, storeOnly: true);
     }
@@ -357,7 +357,7 @@ public sealed partial class PlanForceToolLiveTests
             }
 
             Assert.Equal(0, await JournalActionRowsAsync(c));
-            Assert.Equal("1", await RefusalRowsAsync(c, DarlingMcpPlanForceTools.SessionNotCollected));
+            await AssertOneRefusalAnHourAsync(c.Connection, $"event = 'refused' AND reason = '{DarlingMcpPlanForceTools.SessionNotCollected}'", c.Ct);
             Assert.Equal("0", await RefusalRowsAsync(c, DarlingMcpPlanForceTools.AzureDatabaseExcluded));
             Assert.Equal("0", await RefusalRowsAsync(c, DarlingMcpPlanForceTools.AzureDatabaseUnknown));
         }, storeOnly: true);
@@ -388,7 +388,7 @@ public sealed partial class PlanForceToolLiveTests
             }
 
             Assert.Equal(0, await JournalActionRowsAsync(c));
-            Assert.Equal("1", await PgScalarAsync(c.Connection, "SELECT count(*) FROM config.investigation_journal WHERE event = 'refused' AND reason = 'session_not_collected'", c.Ct));
+            await AssertOneRefusalAnHourAsync(c.Connection, "event = 'refused' AND reason = 'session_not_collected'", c.Ct);
 
             /* A session-state row collected before the backend started, and one for another start second of the same pid, are not this backend. */
             await PgExecAsync(c.Connection,
@@ -597,8 +597,8 @@ public sealed partial class PlanForceToolLiveTests
             Assert.True(await SessionAliveAsync(c, victim));
             Assert.Equal(1, await ScalarAsync(victim.Connection, "SELECT 1;", c.Ct) is int one ? one : 0);
             Assert.Equal(0, await JournalActionRowsAsync(c));
-            /* A refusal is journaled once per request, tool, code and hour, so two refused calls leave one row. */
-            Assert.Equal("1", await PgScalarAsync(c.Connection, "SELECT count(*) FROM config.investigation_journal WHERE event = 'refused' AND reason = 'session_reused'", c.Ct));
+            /* A refusal is journaled once per request, tool, code and hour, so two refused calls leave one row an hour. */
+            await AssertOneRefusalAnHourAsync(c.Connection, "event = 'refused' AND reason = 'session_reused'", c.Ct);
         });
     }
 
@@ -776,7 +776,7 @@ public sealed partial class PlanForceToolLiveTests
 
             Assert.True(await SessionAliveAsync(c, victim));
             Assert.Equal(0, await JournalActionRowsAsync(c));
-            Assert.Equal("1", await PgScalarAsync(c.Connection, "SELECT count(*) FROM config.investigation_journal WHERE event = 'refused' AND reason = 'bad_backend_id'", c.Ct));
+            await AssertOneRefusalAnHourAsync(c.Connection, "event = 'refused' AND reason = 'bad_backend_id'", c.Ct);
         });
     }
 
@@ -1019,7 +1019,7 @@ public sealed partial class PlanForceToolLiveTests
             }
 
             Assert.Equal(0, await JournalActionRowsAsync(c));
-            Assert.Equal("1", await PgScalarAsync(c.Connection, "SELECT count(*) FROM config.investigation_journal WHERE event = 'refused' AND reason = 'database_excluded'", c.Ct));
+            await AssertOneRefusalAnHourAsync(c.Connection, "event = 'refused' AND reason = 'database_excluded'", c.Ct);
 
             var store = new InvestigationRequestStore(c.Source, 30, agentActionSource: c.Source);
             var decision = await ServerActionGate.AuthorizeAsync(store, c.Source, c.Log, DarlingMcpPlanForceTools.KillToolName, ServerActionNames.KillSession, c.Arg,
@@ -1082,7 +1082,7 @@ public sealed partial class PlanForceToolLiveTests
             }
 
             Assert.Equal(0, await JournalActionRowsAsync(c));
-            Assert.Equal("1", await PgScalarAsync(c.Connection, "SELECT count(*) FROM config.investigation_journal WHERE event = 'refused' AND reason = 'session_database_unknown'", c.Ct));
+            await AssertOneRefusalAnHourAsync(c.Connection, "event = 'refused' AND reason = 'session_database_unknown'", c.Ct);
 
             /* No exclusions: there is nothing the unnamed database could be on, so the session is still killable, with no database name among its facts. */
             await PgExecAsync(c.Connection, "UPDATE config.config_monitored_servers SET excluded_databases = ARRAY[]::text[] WHERE server_id = 7", c.Ct);

@@ -434,8 +434,8 @@ public sealed partial class PlanForceToolLiveTests
             Assert.Equal(PlanQueryChanged, confirmed.Code);
             Assert.Equal(planA, await c.Sql.ForcedPlanAsync(query, c.Ct));
             Assert.Empty(await RowsAsync(c, "action_undone"));
-            /* A person's refusal is journaled once per call, code and hour, so the two attempts leave one row. */
-            Assert.Equal("1", await RefusedRowsAsync(c, PlanQueryChanged));
+            /* A person's refusal is journaled once per call, code and hour, so the two attempts leave one row an hour. */
+            await AssertOneRefusalAnHourAsync(c.Connection, $"event = 'refused' AND reason = '{PlanQueryChanged}'", c.Ct);
         });
     }
 
@@ -487,7 +487,7 @@ public sealed partial class PlanForceToolLiveTests
             Assert.Equal(PlanHashChanged, confirmed.Code);
             Assert.Null(await c.Sql.ForcedPlanAsync(query, c.Ct));
             Assert.Empty(await RowsAsync(c, "action_undone"));
-            Assert.Equal("1", await RefusedRowsAsync(c, PlanHashChanged));
+            await AssertOneRefusalAnHourAsync(c.Connection, $"event = 'refused' AND reason = '{PlanHashChanged}'", c.Ct);
         });
     }
 

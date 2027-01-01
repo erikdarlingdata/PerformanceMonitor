@@ -229,7 +229,7 @@ VALUES ($1, $2, 7, 'srv-7', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
             }
 
             Assert.Equal(0, await JournalActionRowsAsync(c));
-            Assert.Equal("1", await PgScalarAsync(c.Connection, "SELECT count(*) FROM config.investigation_journal WHERE event = 'refused' AND reason = 'plan_not_cached'", c.Ct));
+            await AssertOneRefusalAnHourAsync(c.Connection, "event = 'refused' AND reason = 'plan_not_cached'", c.Ct);
         });
     }
 
@@ -310,7 +310,7 @@ VALUES ($1, $2, 7, 'srv-7', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
 
             Assert.False(trimmed, "The plan cache was trimmed under the test twice in a row (both the marker plan and the control plan were gone).");
             Assert.Equal(0, await JournalActionRowsAsync(c));
-            Assert.Equal("1", await PgScalarAsync(c.Connection, $"SELECT count(*) FROM config.investigation_journal WHERE event = 'refused' AND reason = '{reason}'", c.Ct));
+            await AssertOneRefusalAnHourAsync(c.Connection, $"event = 'refused' AND reason = '{reason}'", c.Ct);
         });
     }
 
