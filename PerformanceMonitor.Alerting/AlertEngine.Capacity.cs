@@ -377,7 +377,9 @@ public sealed partial class AlertEngine
 
             if (incidentOpen && breaching)
             {
-                if (!suppressed && CooldownElapsed(_lastTempDbSpaceAlert, key, now, alertCooldown)) /* :423 */
+                bool newCollection = await IsNewTempDbCollectionAsync(key, TempDbSpacePersistenceMetric, TempDbSpaceResolvedTitle, tempDb.CollectionTimeUtc, ct);
+                readClock.Restart();
+                if (!suppressed && newCollection && CooldownElapsed(_lastTempDbSpaceAlert, key, now, alertCooldown)) /* :423 */
                 {
                     var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = "tempdb Space" }; /* :425 */
                     var mute = JudgeMute(muteCtx);                          /* :426 */
@@ -406,6 +408,7 @@ public sealed partial class AlertEngine
                     AlertSampleAge.Stamp(tempDbContext, "tempdb", tempDb.CollectionTimeUtc, now);
                     var detailText = AlertContextBuilders.ContextToDetailText(tempDbContext); /* :441 */
 
+                    var priorCollection = NoteReportedTempDbCollection(key, TempDbSpacePersistenceMetric, tempDb.CollectionTimeUtc);
                     /* :443-453. ShortMessage = the toast body of :435. */
                     var delivery = await FireAsync(new AlertOutcome(
                         key, serverName, "tempdb Space",
@@ -417,6 +420,7 @@ public sealed partial class AlertEngine
                         Muted: mute.Muted, Hold: mute.Hold, Severity: tempDbContext.SeverityOverride,
                         ShortMessage: $"tempdb {tempDb.ReservedPercent:F0}% reserved"), ct);
                     AfterFire("tempdb Space", _lastTempDbSpaceAlert, key, now, alertCooldown, delivery);
+                    RestoreTempDbCollectionIfUnsent(key, TempDbSpacePersistenceMetric, priorCollection, delivery);
                     readClock.Restart();
                 }
             }
@@ -426,6 +430,7 @@ public sealed partial class AlertEngine
                    an open incident (TempDbSpaceClearSamples).
                    The "N/A" arm of the old message is gone with the null-resolve above — tempDb is non-null
                    here by construction, so the percentage is always the one that was measured. */
+                _reportedTempDbCollections.TryRemove((key, TempDbSpacePersistenceMetric), out _);
                 await ClearAsync(new AlertResolution(
                     key, serverName, "tempdb Space",
                     TempDbSpaceResolvedTitle,                                   /* :463 */
@@ -441,6 +446,56 @@ public sealed partial class AlertEngine
         {
             LogCheckFailure(key, "TempDB space", ex, "Failed to check TempDB space for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message); /* :471 */
             _readFailures?.RecordReadFailure(key, "TempDB space", readClock.ElapsedMilliseconds);
+        }
+    }
+
+    /* ---------------- which tempdb collection an alert reported ---------------- */
+
+    /// <summary>
+    /// True when no alert of this metric reported this collection or a newer one. A collection without a time is always new.
+    /// The first history read that answers counts an open fire as the report of every collection up to its time.
+    /// </summary>
+    private async Task<bool> IsNewTempDbCollectionAsync(
+        string key, string metric, string resolvedTitle, DateTime? collectedAtUtc, CancellationToken ct)
+    {
+        var standing = await ReadFirstAnsweredStandingAsync(key, metric, resolvedTitle, ct);
+        if (standing?.NewestOpen() is { } openFire)
+        {
+            _reportedTempDbCollections.TryAdd((key, metric), openFire.FireAtUtc);
+        }
+
+        return collectedAtUtc is not { } collectedAt
+            || !_reportedTempDbCollections.TryGetValue((key, metric), out var reported)
+            || collectedAt > reported;
+    }
+
+    /// <summary>Notes the collection a send reports, and returns the one noted before it.</summary>
+    private DateTime? NoteReportedTempDbCollection(string key, string metric, DateTime? collectedAtUtc)
+    {
+        DateTime? prior = _reportedTempDbCollections.TryGetValue((key, metric), out var before) ? before : null;
+        if (collectedAtUtc is { } collectedAt)
+        {
+            _reportedTempDbCollections[(key, metric)] = collectedAt;
+        }
+
+        return prior;
+    }
+
+    /// <summary>A send that failed on every channel or that a cooldown held told nobody, so its collection stays new.</summary>
+    private void RestoreTempDbCollectionIfUnsent(string key, string metric, DateTime? prior, AlertDelivery? delivery)
+    {
+        if (!EveryChannelFailed(delivery) && !FailedSendBackoff.HeldByCooldown(delivery))
+        {
+            return;
+        }
+
+        if (prior is { } told)
+        {
+            _reportedTempDbCollections[(key, metric)] = told;
+        }
+        else
+        {
+            _reportedTempDbCollections.TryRemove((key, metric), out _);
         }
     }
 
@@ -499,7 +554,9 @@ public sealed partial class AlertEngine
 
             if (incidentOpen && breaching)
             {
-                if (!suppressed && CooldownElapsed(_lastTempDbLogSpaceAlert, key, now, alertCooldown))
+                bool newCollection = await IsNewTempDbCollectionAsync(key, TempDbLogSpacePersistenceMetric, TempDbLogSpaceResolvedTitle, tempDb.CollectionTimeUtc, ct);
+                readClock.Restart();
+                if (!suppressed && newCollection && CooldownElapsed(_lastTempDbLogSpaceAlert, key, now, alertCooldown))
                 {
                     var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = TempDbLogSpacePersistenceMetric };
                     var mute = JudgeMute(muteCtx);
@@ -512,6 +569,7 @@ public sealed partial class AlertEngine
                     AlertSampleAge.Stamp(logContext, "tempdb", tempDb.CollectionTimeUtc, now);
                     var detailText = AlertContextBuilders.ContextToDetailText(logContext);
 
+                    var priorCollection = NoteReportedTempDbCollection(key, TempDbLogSpacePersistenceMetric, tempDb.CollectionTimeUtc);
                     var delivery = await FireAsync(new AlertOutcome(
                         key, serverName, TempDbLogSpacePersistenceMetric,
                         AlertContextBuilders.TempDbLogSpaceMessage(tempDb, now),
@@ -522,11 +580,13 @@ public sealed partial class AlertEngine
                         Muted: mute.Muted, Hold: mute.Hold, Severity: logContext.SeverityOverride,
                         ShortMessage: $"tempdb log at {usedPercent:F0}% of its size"), ct);
                     AfterFire(TempDbLogSpacePersistenceMetric, _lastTempDbLogSpaceAlert, key, now, alertCooldown, delivery);
+                    RestoreTempDbCollectionIfUnsent(key, TempDbLogSpacePersistenceMetric, priorCollection, delivery);
                     readClock.Restart();
                 }
             }
             else if (outcome == PersistenceOutcome.Resolve)
             {
+                _reportedTempDbCollections.TryRemove((key, TempDbLogSpacePersistenceMetric), out _);
                 await ClearAsync(new AlertResolution(
                     key, serverName, TempDbLogSpacePersistenceMetric,
                     TempDbLogSpaceResolvedTitle,
@@ -598,31 +658,13 @@ public sealed partial class AlertEngine
 
             if (incidentOpen && breaching)
             {
-                /* The first history read that answers while the incident is open: a fire the history shows open is a standing one, and
-                   the collection it was told on counts as reported (its fire time is at or after that collection's time). */
-                var standingRead = await ReadFirstAnsweredStandingAsync(key, TempDbGrowthFitPersistenceMetric, TempDbGrowthFitResolvedTitle, ct);
+                bool newCollection = await IsNewTempDbCollectionAsync(key, TempDbGrowthFitPersistenceMetric, TempDbGrowthFitResolvedTitle, fit.CollectionTimeUtc, ct);
                 readClock.Restart();
-                if (standingRead?.NewestOpen() is { } standingFire)
-                {
-                    _lastAlertedTempDbGrowthFitCollection.TryAdd(key, standingFire.FireAtUtc);
-                }
-
-                /* "Not newer" rather than "equal", and a stampless collection never matches, so it keeps the cooldown repeat. */
-                bool newCollection = !(fit.CollectionTimeUtc is { } collectedAt
-                    && _lastAlertedTempDbGrowthFitCollection.TryGetValue(key, out var lastAlertedCollection)
-                    && collectedAt <= lastAlertedCollection);
-
                 if (!suppressed && newCollection && CooldownElapsed(_lastTempDbGrowthFitAlert, key, now, alertCooldown))
                 {
                     var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = TempDbGrowthFitPersistenceMetric };
                     var mute = JudgeMute(muteCtx);
                     _lastTempDbGrowthFitAlert[key] = now;
-                    DateTime? priorCollection = _lastAlertedTempDbGrowthFitCollection.TryGetValue(key, out var before) ? before : null;
-                    if (fit.CollectionTimeUtc is { } reportedCollection)
-                    {
-                        _lastAlertedTempDbGrowthFitCollection[key] = reportedCollection;
-                    }
-
                     var worst = fit.Shortfalls[0];
                     var fitContext = AlertContextBuilders.BuildTempDbGrowthFitContext(fit) ?? new AlertContext();
                     /* Warning only: the growth has not failed, it is configured to fail when it is next needed. */
@@ -630,6 +672,7 @@ public sealed partial class AlertEngine
                     AlertSampleAge.Stamp(fitContext, "tempdb files", fit.CollectionTimeUtc, now);
                     var detailText = AlertContextBuilders.ContextToDetailText(fitContext);
 
+                    var priorCollection = NoteReportedTempDbCollection(key, TempDbGrowthFitPersistenceMetric, fit.CollectionTimeUtc);
                     var delivery = await FireAsync(new AlertOutcome(
                         key, serverName, TempDbGrowthFitPersistenceMetric,
                         AlertContextBuilders.TempDbGrowthFitMessage(fit),
@@ -640,25 +683,13 @@ public sealed partial class AlertEngine
                         Muted: mute.Muted, Hold: mute.Hold, Severity: fitContext.SeverityOverride,
                         ShortMessage: $"tempdb next growth of {worst.NeededMb:F0} MB won't fit on {worst.Volume}"), ct);
                     AfterFire(TempDbGrowthFitPersistenceMetric, _lastTempDbGrowthFitAlert, key, now, alertCooldown, delivery);
-                    /* A fire no channel received puts the memory back, so the retry sweep still reads the collection as news. */
-                    if (EveryChannelFailed(delivery))
-                    {
-                        if (priorCollection is { } told)
-                        {
-                            _lastAlertedTempDbGrowthFitCollection[key] = told;
-                        }
-                        else
-                        {
-                            _lastAlertedTempDbGrowthFitCollection.TryRemove(key, out _);
-                        }
-                    }
+                    RestoreTempDbCollectionIfUnsent(key, TempDbGrowthFitPersistenceMetric, priorCollection, delivery);
                     readClock.Restart();
                 }
             }
             else if (outcome == PersistenceOutcome.Resolve)
             {
-                /* The incident ended: the next breach is a new episode with no memory, as the cooldown clock's does. */
-                _lastAlertedTempDbGrowthFitCollection.TryRemove(key, out _);
+                _reportedTempDbCollections.TryRemove((key, TempDbGrowthFitPersistenceMetric), out _);
                 await ClearAsync(new AlertResolution(
                     key, serverName, TempDbGrowthFitPersistenceMetric,
                     TempDbGrowthFitResolvedTitle,
