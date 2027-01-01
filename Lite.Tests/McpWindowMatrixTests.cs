@@ -13,6 +13,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Collectors;
@@ -256,6 +257,71 @@ public sealed class McpWindowMatrixTests : IClassFixture<SharedDuckDbFixture>, I
 
         Assert.True(calls > 100, $"only {calls} calls were made; reflection likely under-enumerated the tools");
         Assert.True(violations.Count == 0, $"{violations.Count} of {calls} calls were not refused by parameter name:" + Environment.NewLine + string.Join(Environment.NewLine, violations));
+    }
+
+    /// <summary>
+    /// #14513: the served <c>hours_back</c> description states one range, the read takes its largest value, and it refuses one hour
+    /// more by naming that limit. A read that states no range says it has no upper bound and takes 10,000 hours, more than any stated limit.
+    /// </summary>
+    [Fact]
+    public async Task EveryServedHoursBack_StatesTheRangeTheReadAccepts()
+    {
+        var analysisService = new AnalysisService(_duckDb) { MinimumDataHours = 0 };
+        var catalog = new McpToolGuideCatalog();
+        var methods = McpReadToolBudgetTests.AllToolMethods().ToDictionary(t => t.Item1, t => t.Item2, StringComparer.Ordinal);
+
+        async Task<string> MessageAsync(string name, int hours)
+        {
+            var overrides = new Dictionary<string, object?>();
+            foreach (var (argName, argValue) in ArgumentsBeforeTheBound(name)) overrides[argName] = argValue;
+            overrides["hours_back"] = hours;
+            try
+            {
+                var args = McpReadToolBudgetTests.BindArgs(methods[name], _dataService, _serverManager, analysisService, catalog, new List<string>(), name, overrides);
+                var answer = await McpReadToolBudgetTests.InvokeAsync(methods[name], args);
+                return McpHelpers.IsRefusalEnvelope(answer) ? McpHelpers.ErrorMessageOf(answer) : string.Empty;
+            }
+            catch (Exception ex)
+            {
+                return "threw " + ((ex as TargetInvocationException)?.InnerException ?? ex).Message;
+            }
+        }
+
+        var violations = new List<string>();
+        var checkedReads = 0;
+        foreach (var tool in global::Lite.Tests.McpToolsListBudgetTests.BuildServedTools().Tools.Select(t => t.ProtocolTool))
+        {
+            if (!tool.InputSchema.TryGetProperty("properties", out var properties) || !properties.TryGetProperty("hours_back", out var hoursBack))
+            {
+                continue;
+            }
+
+            checkedReads++;
+            var description = hoursBack.GetProperty("description").GetString()!;
+            var ranges = Regex.Matches(description, @"\b1(?:-| to )(\d+)\b");
+            if (ranges.Count == 0 && description.Contains("No upper bound", StringComparison.Ordinal))
+            {
+                if (await MessageAsync(tool.Name, 10_000) is { Length: > 0 } refused) violations.Add($"{tool.Name}: says no upper bound, but: {refused}");
+                continue;
+            }
+
+            if (ranges.Count != 1)
+            {
+                violations.Add($"{tool.Name}: states {ranges.Count} ranges: {description}");
+                continue;
+            }
+
+            var max = int.Parse(ranges[0].Groups[1].Value, CultureInfo.InvariantCulture);
+            if (await MessageAsync(tool.Name, max) is { Length: > 0 } atMax) violations.Add($"{tool.Name}: states {max}, but {max} gives: {atMax}");
+            var past = await MessageAsync(tool.Name, max + 1);
+            if (!past.Contains("hours_back", StringComparison.Ordinal) || !Regex.IsMatch(past, $@"\b{max}\b"))
+            {
+                violations.Add($"{tool.Name}: states {max}, but {max + 1} gives: '{past}'");
+            }
+        }
+
+        Assert.True(checkedReads > 50, $"only {checkedReads} served tools take hours_back");
+        Assert.True(violations.Count == 0, $"{violations.Count} of {checkedReads} reads:" + Environment.NewLine + string.Join(Environment.NewLine, violations));
     }
 
     /// <summary>The contract for one answer, null when it holds. <paramref name="requestedStart"/> is null for a tool

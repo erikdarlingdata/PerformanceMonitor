@@ -46,7 +46,7 @@ public sealed class DarlingMcpStoreCheckpointTools
         + "message names the setting; not_collected means the store log has not been read in the window. truncated is true when limit or the response budget left checkpoints off the end of the window: checkpoints_returned is how many this answer holds and checkpoints_in_window how many the window holds. Page with offset when truncated is true. The rollup counts against the response budget first. When no checkpoint row fits beside it, budget_note names no offset and says to narrow hours_back.")]
     public static Task<string> GetStoreCheckpoints(
         NpgsqlDataSource postgres,
-        [Description("Hours of history. Default 24; max 168.")] int hours_back = 24,
+        [Description("Hours of history. Default 24.")] int hours_back = 24,
         [Description("Maximum checkpoint rows to return. Default 100; max 500.")] int limit = DefaultLimit,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Checkpoint rows to skip before the page, newest first. Default 0.")] int offset = 0,

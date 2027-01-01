@@ -343,7 +343,7 @@ public sealed class McpHealthTools
         [Description("Every field on every row. One server: default compacts a HEALTHY collector with nothing to report; failing, stale, stopped, erroring, denied or regressed ones stay full. Fleet: see its note.")] bool full_detail = false,
         McpCollectorRunTimes? runTimes = null,
         [Description("With server_name \"*\": the one collector to report on every server (e.g. query_store, wait_stats). Required then; ignored for one server.")] string? collector_name = null,
-        [Description("With server_name \"*\": hours of history, 1 to 168. Default 24. Ignored for one server (always 7 days).")] int? hours_back = null)
+        [Description("With server_name \"*\": hours of history. Default 24. Ignored for one server (always 7 days).")] int? hours_back = null)
     {
         /* #6074: server_name "*" is the fleet form, one collector's liveness on every enabled server (omitted still means the lone server). */
         if (server_name is not null && server_name.Trim() == "*")
@@ -1175,7 +1175,7 @@ public sealed class McpHealthTools
         LocalDataService dataService,
         ServerManager serverManager,
         [Description("Server name or display name. Omit or pass \"*\" for the WHOLE FLEET (every enabled server's runs, merged; see tool guide).")] string? server_name = null,
-        [Description("Hours of history. Default 24. No upper bound (this read exists to look further back than the 168-hour reads allow); a negative or zero value is refused rather than read as its absolute value.")] int hours_back = 24,
+        [Description("Hours of history. Default 24. No upper bound (this read exists to look further back than the 168-hour reads allow); a negative or zero value is refused rather than read as its absolute value.")] [HoursBackLimit(HoursBackLimitAttribute.None)] int hours_back = 24,
         [Description("Maximum rows to return, applied after the filters. Default 58 for one server; the fleet-wide form (server_name omitted or \"*\") defaults lower: see tool guide.")] int? limit = null,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         /*
@@ -1599,7 +1599,7 @@ public sealed class McpHealthTools
         LocalDataService dataService,
         ServerManager serverManager,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Hours of history. Default 4. No upper bound (this read exists to look further back than the 168-hour reads allow); a negative or zero value is refused rather than read as its absolute value.")] int hours_back = 4,
+        [Description("Hours of history. Default 4. No upper bound (this read exists to look further back than the 168-hour reads allow); a negative or zero value is refused rather than read as its absolute value.")] [HoursBackLimit(HoursBackLimitAttribute.None)] int hours_back = 4,
         [Description("Limit the blocked-session series to one database. Omit for all databases. Sessions listed as (unknown database) have no name to filter on.")] string? database_name = null,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description(TrendBuckets.BucketMinutesDescription)] int? bucket_minutes = null)
@@ -1752,7 +1752,7 @@ public sealed class McpHealthTools
         LocalDataService dataService,
         ServerManager serverManager,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Hours of history. Default 24. No upper bound (this read exists to look further back than the 168-hour reads allow); a negative or zero value is refused rather than read as its absolute value.")] int hours_back = 24,
+        [Description("Hours of history. Default 24. No upper bound (this read exists to look further back than the 168-hour reads allow); a negative or zero value is refused rather than read as its absolute value.")] [HoursBackLimit(HoursBackLimitAttribute.None)] int hours_back = 24,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Limit the blocking series to one database. Omit for all databases.")] string? database_name = null)
     {

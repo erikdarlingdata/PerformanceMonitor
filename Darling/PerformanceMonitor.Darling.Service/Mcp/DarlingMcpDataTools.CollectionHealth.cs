@@ -40,7 +40,7 @@ public sealed partial class DarlingMcpDataTools
         [Description("Every field on every row. One server: default compacts a HEALTHY collector with nothing to report; failing, stale, stopped, erroring, denied or regressed ones stay full. Fleet: see its note.")] bool full_detail = false,
         Microsoft.Extensions.Logging.ILogger? logger = null,
         [Description("With server_name \"*\": the one collector to report on every server (e.g. query_store, wait_stats). Required then; ignored for one server.")] string? collector_name = null,
-        [Description("With server_name \"*\": hours of history, 1 to 168. Default 24. Ignored for one server (always 7 days).")] int? hours_back = null,
+        [Description("With server_name \"*\": hours of history. Default 24. Ignored for one server (always 7 days).")] int? hours_back = null,
         CancellationToken cancellationToken = default) =>
         GetCollectionHealth(postgres, server_name, full_detail, logger, collector_name, hours_back, McpResponseBudget.DefaultBytes, cancellationToken);
 

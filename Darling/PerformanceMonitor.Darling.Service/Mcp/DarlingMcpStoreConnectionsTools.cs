@@ -143,7 +143,7 @@ public sealed class DarlingMcpStoreConnectionsTools
         + "An out-of-range window, limit or group_by is refused, never clamped.")]
     public static Task<string> GetStoreConnections(
         NpgsqlDataSource postgres,
-        [Description("Hours of history. Default 1; max 168.")] int hours_back = DefaultHoursBack,
+        [Description("Hours of history. Default 1.")] int hours_back = DefaultHoursBack,
         [Description("Maximum minutes to return, newest first. Default 60; max 1000. The response budget can cut the page further (budget_truncated).")] int limit = DefaultLimit,
         [Description("Only minutes with backends of this role, and only that role's groups. Exact match. Omit for all.")] string? role = null,
         [Description("Only minutes with backends of this application name, and only its groups. Exact match. Omit for all.")] string? application = null,

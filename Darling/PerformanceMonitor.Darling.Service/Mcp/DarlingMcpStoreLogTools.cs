@@ -45,7 +45,7 @@ public sealed class DarlingMcpStoreLogTools
         + "While bytes are unread, log_backlog says the newest hours are not read yet.")]
     public static Task<string> GetStoreLog(
         NpgsqlDataSource postgres,
-        [Description("Hours of history. Default 24; max 168.")] int hours_back = 24,
+        [Description("Hours of history. Default 24.")] int hours_back = 24,
         [Description("Maximum retained-message rows to return. Default 50.")] int limit = DefaultRetainedLimit,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Return each row's whole sample_line instead of a 400-character preview. Default false.")] bool full_text = false,

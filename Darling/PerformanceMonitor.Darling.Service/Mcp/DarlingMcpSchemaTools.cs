@@ -440,7 +440,7 @@ public sealed class DarlingMcpSchemaTools
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Limit to one database. Omit for every database of the server (and of its availability groups).")] string? database_name = null,
         [Description("Limit to one object: 'schema.name', or a bare name. SQL Server: a table or view. PostgreSQL: any listed object; a table also finds its indexes, constraints and triggers, a function needs no arguments.")] string? object_name = null,
-        [Description("Hours of history, 1 to 168. Default 24.")] int hours_back = 24,
+        [Description("Hours of history. Default 24.")] int hours_back = 24,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("List the baseline versions too (the first read of each object). Default false.")] bool include_baseline = false,
         [Description("Maximum changes per page, 1 to 100. Default 50.")] int limit = DefaultChangesLimit,

@@ -52,7 +52,7 @@ public sealed class DarlingMcpPgStandbyStatsTools
     public static async Task<string> GetPgStandbyStats(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Hours of samples ending at as_of (default 24, most 720).")] int hours_back = DefaultHoursBack,
+        [Description("Hours of samples ending at as_of (default 24).")] [HoursBackLimit(MaxHoursBack)] int hours_back = DefaultHoursBack,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         CancellationToken cancellationToken = default)
     {

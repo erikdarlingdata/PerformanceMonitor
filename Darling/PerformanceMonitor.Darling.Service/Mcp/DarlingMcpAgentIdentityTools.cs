@@ -210,7 +210,7 @@ public sealed class DarlingMcpAgentIdentityTools
     public static Task<string> SuggestAgentIdentities(
         [Description("The server's full name, as list_servers shows it.")] string server_name,
         StoreOwnerSource ownerSource,
-        [Description("How many hours of samples to read, 1 to 168. Default 24.")] int hours_back = 24,
+        [Description("How many hours of samples to read. Default 24.")] [HoursBackLimit(MaxSuggestHours)] int hours_back = 24,
         CancellationToken cancellationToken = default) =>
         SuggestAsync(ownerSource?.Read(), server_name, hours_back, cancellationToken);
 

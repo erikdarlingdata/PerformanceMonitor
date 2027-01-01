@@ -51,7 +51,7 @@ public sealed class McpSlowCallTools
     public static async Task<string> GetSlowReads(
         LocalDataService dataService,
         McpCallTimingRecorder recorder,
-        [Description("Hours of history for slow_calls. Default 24; max 168.")] int hours_back = DefaultHours,
+        [Description("Hours of history for slow_calls. Default 24.")] int hours_back = DefaultHours,
         [Description("Optional: only this tool's slow_calls rows and per_tool entry.")] string? tool = null,
         [Description("Maximum slow_calls rows to return, newest first. Default 20. This bounds the page: read truncated to know whether the window held more. A reply can carry fewer rows for size: read budget_truncated.")] int limit = DefaultLimit)
     {
