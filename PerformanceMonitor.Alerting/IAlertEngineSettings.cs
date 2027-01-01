@@ -111,7 +111,7 @@ public interface IAlertEngineSettings
     /// <summary>Fire when the selected CPU metric (see <see cref="CpuAlertMode"/>) is at/above this %.</summary>
     int CpuThresholdPercent { get; }
 
-    /// <summary>Fire when the rolling-window blocking-WAIT count (one per blocked session, blocker and wait start, not one per blocked-process report; #5644) reaches this value AND the worst wait among them is 15 s or more (#7083, <see cref="BlockingPageRule"/>). Default 3.</summary>
+    /// <summary>Fire when the rolling-window blocking-WAIT count (one per blocked session and wait start, whatever its number of blockers or blocked-process reports; #5644) reaches this value AND the worst wait among them is 15 s or more (#7083, <see cref="BlockingPageRule"/>). Default 3.</summary>
     int BlockingCountThreshold { get; }
 
     /// <summary>

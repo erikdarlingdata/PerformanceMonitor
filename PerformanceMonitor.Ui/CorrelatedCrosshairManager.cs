@@ -169,7 +169,7 @@ internal sealed class CorrelatedCrosshairManager : IDisposable
 
     /// <summary>
     /// Changes the unit printed after a lane's value, for a lane whose unit depends on the data drawn (#7219: the blocking lane
-    /// counts blocked-process reports, or DMV snapshot rows when the window holds no reports).
+    /// counts blocked-process reports, or the blocked sessions of each DMV snapshot when the window holds no reports).
     /// </summary>
     public void SetLaneUnit(ScottPlot.WPF.WpfPlot chart, string unit)
     {

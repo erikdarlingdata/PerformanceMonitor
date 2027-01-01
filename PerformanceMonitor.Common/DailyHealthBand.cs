@@ -105,13 +105,13 @@ namespace PerformanceMonitor.Common
         /// rate — see <see cref="DailyHealthThresholds.HighCpuCriticalSamplesFor"/>.</summary>
         public long HighCpuEvents { get; init; }
 
-        /// <summary>Blocking events in the window, counted as WAITS (#5644): one per blocked session, blocker and wait
+        /// <summary>Blocking events in the window, counted as WAITS (#5644): one per blocked session and wait
         /// start, from blocked-process reports and falling back to DMV blocking snapshots. The figure every surface
         /// DISPLAYS. Darling bands on it (#7028): its producers leave <see cref="BlockingReports"/> unset. The band
         /// does not read it when <see cref="BlockingReports"/> is set (Lite).</summary>
         public long BlockingEvents { get; init; }
 
-        /// <summary>The blocked-process REPORT rows (DMV snapshot rows on the fallback) behind
+        /// <summary>The blocked-process REPORTS (DMV snapshots on the fallback), each once per blocked session, behind
         /// <see cref="BlockingEvents"/> (#5644), or <c>null</c> when the producer does not carry the report count, in which case
         /// <see cref="BlockingEvents"/> is banded. SQL Server writes about eleven reports for one one-minute wait, and
         /// <see cref="ServerHealthThresholds.BlockingWarnPerHour"/> and <see cref="ServerHealthThresholds.BlockingCriticalPerHour"/>

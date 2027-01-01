@@ -2974,7 +2974,7 @@ public sealed class FleetServerCard
     [JsonPropertyName("has_memory_pressure")] public bool? HasMemoryPressure { get; init; }
     [JsonPropertyName("memory_severity")] public HealthSeverity MemorySeverity { get; init; }
 
-    /// <summary>Blocking WAITS in the window (#5644 W1: a blocked session, its blocker and the wait's start): what the
+    /// <summary>Blocking WAITS in the window (#5644 W1: a blocked session and the wait's start): what the
     /// card, the totals and the MCP counts show, and what <c>blocking_severity</c> bands on (#7028). In each hour of the
     /// window (on Azure SQL Database in each database and hour) the waits are the XE blocked-process waits when the hour has any, else the DMV snapshot waits, as the
     /// blocking alerts choose for their rolling hour; the count is the sum over the hours.</summary>
