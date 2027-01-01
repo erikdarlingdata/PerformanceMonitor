@@ -194,7 +194,9 @@ public sealed class EscalationRestartSeedTests
         foreach (var q in queries)
         {
             Assert.Equal(expected[q.MetricName], q.ResolutionTitle);
-            Assert.Equal(T0 - TimeSpan.FromMinutes(h.Settings.CooldownMinutes), q.SinceUtc);
+            /* A Deadlocks episode pages once, so its page can be much older than the cooldown. */
+            var cooldownStart = T0 - TimeSpan.FromMinutes(h.Settings.CooldownMinutes);
+            Assert.True(q.MetricName == "Deadlocks Detected" ? q.SinceUtc < cooldownStart.AddDays(-1) : q.SinceUtc == cooldownStart, q.MetricName);
             /* Round 1: the engine was built at T0, and only rows before that instant are history. */
             Assert.Equal(T0, q.UntilUtc);
             /* Round 1: only Volume Free Space's Warning rows are tierless by design. */

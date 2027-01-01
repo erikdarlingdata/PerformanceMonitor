@@ -343,12 +343,16 @@ public sealed partial class AlertEngine
         }
     }
 
+    /* A Deadlocks episode pages once and can stay open far longer than a cooldown, and only its tier lets the rise to Critical out. */
+    private static readonly TimeSpan s_deadlockTierSeedWindow = TimeSpan.FromDays(30);
+
     /// <summary>
     /// Seeds the <see cref="TierEscalation"/> instances from the alert history, once per server key per process (#5715 part B).
     /// Without it a restart mid-incident forgets a delivered Warning, and seeded cooldowns hold the first Critical for the rest of
     /// the Warning's window.
-    /// <para>The window is the family's cooldown, and only a Warning row older than <c>_engineStartUtc</c> seeds. It ends when a read
-    /// succeeds, the process touches the key (<see cref="TierEscalation.IsTouched"/>) or one cooldown passes. A failed read is
+    /// <para>The window is the family's cooldown (<see cref="s_deadlockTierSeedWindow"/> for Deadlocks), and only a Warning row older
+    /// than <c>_engineStartUtc</c> seeds. It ends when a read succeeds, the process touches the key
+    /// (<see cref="TierEscalation.IsTouched"/>) or the window holds no row from before the start. A failed read is
     /// logged, counted and retried next sweep. Only cancellation propagates.</para>
     /// </summary>
     private async Task EnsureEscalationSeededAsync(string key, DateTime now, TimeSpan alertCooldown, CancellationToken ct)
@@ -358,19 +362,19 @@ public sealed partial class AlertEngine
             return;
         }
 
-        var sinceUtc = now - alertCooldown;
         foreach (var (metric, resolutionTitle, countMuted, tierlessRowIsWarning, escalation) in _escalationSeedFamilies)
         {
+            var sinceUtc = now - (metric == DeadlockWatermarkMetric ? s_deadlockTierSeedWindow : alertCooldown);
             if (_escalationSeeded.ContainsKey((key, metric)))
             {
                 continue;
             }
 
             /* The seed for (key, family) ends at the first of: a read succeeds; this process Recorded or Closed the key
-               (an incident it already ran or finished, which a late success must not reach into); one cooldown since the
+               (an incident it already ran or finished, which a late success must not reach into); one window since the
                engine started (every row from before it is now outside the window, so a read could only return nothing).
                That also bounds the retry when the store is unreachable. */
-            if (escalation.IsTouched(key) || now - _engineStartUtc >= alertCooldown)
+            if (escalation.IsTouched(key) || _engineStartUtc <= sinceUtc)
             {
                 _escalationSeeded[(key, metric)] = true;
                 continue;
