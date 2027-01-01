@@ -188,25 +188,6 @@ public sealed class CollectionHealthDagLinkZeroLiveTests
         }
     }
 
-    private static async Task InsertOneRunAMinuteAsync(NpgsqlConnection connection, string collectorName, CancellationToken ct)
-    {
-        var ids = new long[SevenDayMinuteRuns];
-        for (var i = 0; i < ids.Length; i++)
-        {
-            ids[i] = CollectionIdGenerator.Next();
-        }
-
-        using var command = new NpgsqlCommand(@"
-INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected, error_message)
-SELECT t.id, (now() AT TIME ZONE 'UTC') - ((t.ord - 1) * interval '1 minute') - interval '5 seconds', $2, $3, $4, 'SUCCESS', 40, 0, NULL
-FROM unnest($1) WITH ORDINALITY AS t(id, ord)", connection);
-        command.Parameters.AddWithValue(ids);
-        command.Parameters.AddWithValue(ServerId);
-        command.Parameters.AddWithValue(ServerName);
-        command.Parameters.AddWithValue(collectorName);
-        await command.ExecuteNonQueryAsync(ct);
-    }
-
     private static async Task RegisterServerAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         using var command = new NpgsqlCommand(@"
