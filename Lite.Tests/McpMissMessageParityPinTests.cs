@@ -56,9 +56,6 @@ public sealed class McpMissMessageParityPinTests
         "A server that is up and idle looks exactly like this, and so does a database_name filter matching nothing collected.",
         "This says nothing about the window as a whole: the filters were applied, so unfiltered runs may well exist.",
 
-        /* #4966: the server-instructions sentence naming the three window keys (both apps' instructions carry it). */
-        "`window_truncated` true: the window starts before the store's data, not a cut page (`effective_start`, `truncation_note`).",
-
         /* get_memory_clerks */
         "This read returns the LATEST snapshot rather than a window, so an empty result is never a quiet period: a live SQL Server always has memory clerks.",
 
@@ -122,39 +119,20 @@ public sealed class McpMissMessageParityPinTests
         ". A day with ANY collection appears here even when every signal was quiet, so this range is outside what the store holds for this server rather than a stretch of quiet days: widen days_back, or move as_of.",
         ", so the calendar is empty because nothing has been collected, not because those days were quiet. Check that the service is running and that the server is enabled for collection.",
 
-        /* The instructions' miss-vocabulary paragraph (#2511). The engine-gap MESSAGE itself is built by
-           CollectorEngineCapability and is byte-identical by construction rather than by pinning; what lives
-           twice, and therefore belongs here, is the paragraph that teaches a caller how to read it. */
-        "`not_collected` means this server does not collect that at all, and when the reason is the engine, the gap is permanent",
-
-        /* The PostgreSQL half of the same paragraph (#2532). An agent over MCP has no tabs: it asks a
-           read by name, so the instructions are the only place it can be told which family answers on
-           this engine. */
-        "a PostgreSQL target collects none of the SQL Server signals, and the `get_pg_*` reads answer there",
-
-        /* The FOURTH word (#2546). The precondition MESSAGES themselves are built by
-           CollectorRuntimePrecondition and are byte-identical by construction; what lives twice, and
-           therefore belongs here, is the paragraph teaching a caller that this one is the one they can act
-           on — and specifically that it is re-derived per read, so doing what it asks is enough. An agent
-           told to restart the monitoring service instead would be back at the defect the word exists to
-           close. */
-        "`precondition` is the one worth acting on: the collector is running and a setup step on the monitored server is in the way",
-        "It is re-derived on every read, so once somebody does it the next call answers with data",
-
-        /* #2559. The paragraph above USED to end "there is nothing to restart on the monitoring side" as a
-           flat promise, and for connect-scoped preconditions that is false — the fact that gates them is read
-           once at connect and cached for the connection's life, so an agent following the general case sends
-           the user round a loop that never terminates. The correction has to be identical on both SKUs or one
-           of them keeps teaching the wrong rule, which is exactly what this pin is for. */
-        "A few preconditions are the exception and say so in their own message: the gating fact is read once when the service connects and cached for the connection's life",
-        "telling somebody to retry a connect-scoped one without reconnecting sends them round a loop that never terminates",
+        /* The server instructions teach each status word once per app (#2511, #14474), so both apps must say the same. */
+        "- `empty`: we looked and found nothing. A true negative.",
+        "- `unavailable`: no data now, or nothing watched the range. Check collection health.",
+        "- `not_collected`: not collected here. When the reason is the engine, that is permanent: nothing to enable or fix.",
+        "- `precondition`: the one to act on. A setup step on the monitored server is missing, and the message gives the fix.",
+        "- `error`: the read failed. Retry or report it, never read it as an all-clear.",
+        "- `invalid`: the request was refused. Correct `hints.parameter` before you resend.",
 
         /* The confidence DEFINITION (#3538 A6). The confidence_basis STRING itself is built by the shared
            StoryConfidence.DescribeBasis and is byte-identical by construction, so it does not belong here;
            what lives twice is the tool-description sentence teaching a caller what the number is — and
            that is exactly the text that would drift into one SKU saying "evidence score" while the other
            still implied a probability. analyze_server, get_analysis_findings (the legacy-row warning) and
-           get_analysis_facts (the baseline_confidence disambiguation), plus the instructions rows. */
+           get_analysis_facts (the baseline_confidence disambiguation). */
         "confidence is an EVIDENCE score, not a probability: 0.20 for the fired symptom alone, plus up to 0.48 for the share of the root fact's amplifier checks (its expected companions) that matched and up to 0.32 for the depth of the evidence chain",
         "Rank by severity for impact and by confidence for how much of the engine's own corroboration showed up; do not multiply them.",
         "Rows persisted before this definition carried a PATH-LENGTH statistic under the same name, with a lone symptom at 1.0: confidence_basis labels those rows path-shape and they must not be read as corroborated.",
@@ -165,8 +143,6 @@ public sealed class McpMissMessageParityPinTests
            get_analysis_facts description. A SKU whose description dropped it would send its callers back to
            analyze_server for gate metadata the facts read now carries. */
         "The anomaly detector runs on this read too, so the ANOMALY_* facts the full pass would score are here with the gate metadata the pass scored them on (deviation_sigma against fire_threshold, baseline_samples, baseline_tier, baseline_low_quality), including the ones that fired but stayed under the finding floor; the cost is the detector's baseline reads on top of the collector's.",
-        "Each finding's `confidence` is an evidence score (0.20 for a lone uncorroborated symptom, never 1.0, rising as the root fact's amplifier checks match and the chain deepens) and `confidence_basis` says in words what it rests on",
-        "(an ANOMALY_* fact's `baseline_confidence` is the baseline's trustworthiness, not a finding's `confidence`)",
 
         /* #3541 A9 / A13. The purged-day refusal (get_daily_summary), the filtered-miss sentences
            (get_top_queries_by_cpu under parallel_only / min_dop; get_active_queries under database_name /
@@ -198,29 +174,6 @@ public sealed class McpMissMessageParityPinTests
         "database_data_size_mb is 0, so the share has no denominator: the share is unknown, not zero.",
         " rather than re-measured over a shorter span under the same name. Read growth_over_available_history_*: it spans exactly growth_window_days.",
         "the store holds a single day of snapshots for this server, so no growth is knowable yet: every growth figure is null, not 0",
-
-        /* #3653 Q11 — errors one shape. The instructions paragraph that teaches a caller the FIFTH status
-           word: every tool's caught exception is McpHelpers.FormatError's {status:"error", message, hints}
-           envelope on both SKUs (a WIRE CHANGE for the 214 tools that answered with a bare sentence until
-           then). The envelope itself is built once in Common and is identical by construction; what lives
-           twice is the sentence teaching an agent to branch on `status` rather than on prose, and a SKU that
-           reworded it alone would teach one client to read a failure as text again. The example envelope is
-           pinned byte-for-byte because it is the one place the shape is spelled out for a reader. */
-        "Every tool failure (an exception the tool caught while reading) is the same envelope with `status` = `error`: `{\"status\":\"error\",\"message\":\"Error during <tool_name>: <what went wrong>\",\"hints\":{\"operation\":\"<tool_name>\"}}`.",
-        "It is the fifth `status` word: the four above say what kind of nothing the store holds, `error` says the read did not complete, so retry or report it, never read it as an all-clear. Branch on `status`, not on the message text. Data results never carry a top-level `message`, which is how the envelope is told apart from data.",
-
-        /* #3739 — refusals one shape. The sentences that teach a caller the SIXTH status word: a refusal (a
-           parameter the tool cannot honor, a server name that resolves to nothing, a required parameter not
-           sent) is McpHelpers.Refusal's {status:"invalid", message, hints.parameter} envelope on both SKUs —
-           a WIRE CHANGE for the ~400 validation bails that answered with the validator's bare sentence until
-           then. Until #3739 each SKU carried its own trailing sentence here (Lite: "not this envelope";
-           Darling: "a handful of the PostgreSQL reads wrap that sentence in the same `error` envelope") because
-           the two said different true things; now they say the same true thing and the whole paragraph is
-           shared. The example envelope is pinned byte-for-byte for the reason the failure's is. The count of status words
-           that follows is not shared since #5506 part 3: Darling adds a seventh, busy (a long read refused at its queue),
-           which Lite does not have. */
-        "A refusal (a `server_name` that does not resolve, an `hours_back` outside its range, a `limit` past its ceiling, a missing required parameter) is neither a failure nor a miss and has its own word: the same envelope with `status` = `invalid`: `{\"status\":\"invalid\",\"message\":\"<what was refused, and what is accepted>\",\"hints\":{\"parameter\":\"<parameter_name>\"}}`.",
-        "The request as given cannot be served. `hints.parameter` names the knob to change and the message says what it accepts, so fix that: retrying unchanged answers the same way. The write tools use it for a body that will not parse.",
     };
 
     [Theory]
