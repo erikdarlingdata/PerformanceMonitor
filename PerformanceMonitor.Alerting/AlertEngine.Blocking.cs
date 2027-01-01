@@ -291,7 +291,8 @@ public sealed partial class AlertEngine
             EventAlertStands(key, BlockingWatermarkMetric, blockingEvents
                 .GroupBy(e => (Database: e.DatabaseName, FromSnapshot: e.Source == BlockedProcessAlertRow.DmvSnapshotSource))
                 .Select(g => new AlertEventSource(
-                    string.IsNullOrEmpty(g.Key.Database) ? [] : [g.Key.Database], g.Count(), g.Max(e => e.EventTime ?? DateTime.MinValue), blockingCountedAt,
+                    string.IsNullOrEmpty(g.Key.Database) ? [] : [g.Key.Database], AlertContextBuilders.BlockingWaitCount(g.ToList()),
+                    g.Max(e => e.EventTime ?? DateTime.MinValue), blockingCountedAt,
                     WorstWaitMs: g.Max(e => e.WaitTimeMs), FromSnapshot: g.Key.FromSnapshot)), now);
         }
         else
