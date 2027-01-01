@@ -21,16 +21,19 @@ public sealed partial class PgTargetFactCollector
     /// #12130: the increase of <c>checksum_failures</c> per database over the window. <c>$1</c> server_id, <c>$2</c>/<c>$3</c>
     /// window (naive UTC). Differences like <see cref="PgTargetDatabaseCountersSql"/> but, as a failure count not a rate, no gap
     /// drop. A reset interval is dropped, not clamped (a restarted counter that climbed past its old value would read as that many
-    /// failures). NULL (before PostgreSQL 12, or checksums off) or negative is excluded by <c>raw_failures &gt; 0</c>.
+    /// failures), and so is a step to another node (#14506). NULL (before PostgreSQL 12, or checksums off) or negative is excluded by <c>raw_failures &gt; 0</c>.
     /// <c>stats_reset_count</c> counts resets so the advice can say the figure may be low.
     /// </summary>
     public const string PgTargetChecksumFailuresSql = @"
-WITH differenced AS (
+WITH " + PostmasterRestart.NodeChangesCte + @",
+differenced AS (
     SELECT
         database_name,
         checksum_failures - LAG(checksum_failures) OVER series AS raw_failures,
         (ROW_NUMBER() OVER series > 1
-         AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series) AS reset_here
+         AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series)
+        OR " + PostmasterRestart.OtherNodeDatabaseSql + @"
+        OR " + PostmasterRestart.AcrossNodesSql + @" AS reset_here
     FROM pg_database_stats
     WHERE server_id = $1
     AND   collection_time >= $2

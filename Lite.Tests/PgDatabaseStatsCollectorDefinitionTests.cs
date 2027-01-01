@@ -215,7 +215,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
     {
         var columns = PgDatabaseStatsCollector.Instance.PayloadColumns;
 
-        Assert.Equal(30, columns.Count);
+        Assert.Equal(31, columns.Count);
         Assert.Equal(
             new[]
             {
@@ -225,7 +225,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
                 "tup_updated", "tup_deleted", "session_time", "active_time", "idle_in_transaction_time",
                 "sessions", "sessions_abandoned", "sessions_fatal", "sessions_killed",
                 "lock_table_entries", "background_worker_count", "prepared_xact_count", "oldest_prepared_xact_seconds",
-                "parallel_workers_to_launch", "parallel_workers_launched",
+                "parallel_workers_to_launch", "parallel_workers_launched", "postmaster_start_time",
             },
             columns.Select(c => c.Name).ToArray());
 
@@ -241,8 +241,8 @@ public class PgDatabaseStatsCollectorDefinitionTests
         Assert.Equal(CollectorColumnType.BigInt, columns[23].Type);     // sessions_killed
         Assert.Equal("sessions_killed", columns[23].Name);
         Assert.Equal(CollectorColumnType.Integer, columns[24].Type);    // lock_table_entries (V382, #12134)
-        Assert.Equal(CollectorColumnType.BigInt, columns[^1].Type);     // parallel_workers_launched (V386, #12134), LAST
-        Assert.Equal("parallel_workers_launched", columns[^1].Name);
+        Assert.Equal(CollectorColumnType.BigInt, columns[29].Type);     // parallel_workers_launched (V386, #12134)
+        Assert.Equal(CollectorColumnType.Timestamp, columns[^1].Type);  // postmaster_start_time (V424, #14506), LAST
         var select = PgDatabaseStatsCollector.Instance.BuildQuery(MakeContext()).Text;
         Assert.True(select.IndexOf("AS numbackends", StringComparison.Ordinal) > select.IndexOf("AS stats_reset", StringComparison.Ordinal),
             "numbackends must be selected after stats_reset so the positional reader and the appended column agree");
@@ -272,6 +272,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
                 1_204L, 7L, 3L, 1L,                         // sessions, abandoned, fatal, killed
                 DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, // lock_table_entries, background_worker_count, prepared_xact_count, oldest_prepared_xact_seconds (V382)
                 120L, 90L,                                  // parallel_workers_to_launch, parallel_workers_launched (V386)
+                new DateTime(2026, 5, 1, 6, 0, 0, DateTimeKind.Unspecified), // postmaster_start_time (V424)
             });
 
         var rows = await new PgDatabaseStatsCollector().ReadAsync(reader, MakeContext(), CancellationToken.None);
@@ -279,6 +280,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
         var row = Assert.Single(rows);
         Assert.Equal("appdb", row.DatabaseName);
         Assert.Equal(37, row.Numbackends);
+        Assert.Equal(new DateTime(2026, 5, 1, 6, 0, 0), row.PostmasterStartTime);
         Assert.Equal(214L, row.TempFiles);
         Assert.Equal(9_663_676_416L, row.TempBytes);
         Assert.Equal(3L, row.Deadlocks);
@@ -327,6 +329,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
                     1_204L, 7L, 3L, 1L,
                     DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, // lock_table_entries, background_worker_count, prepared_xact_count, oldest_prepared_xact_seconds (V382)
                     12L, 9L,
+                    new DateTime(2026, 8, 1, 6, 0, 0),      // postmaster_start_time (V424)
                 });
             var rows = await collector.ReadAsync(reader, MakeContext(17, null, at, serverId), CancellationToken.None);
             return Assert.Single(rows);
@@ -341,6 +344,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
             var between = await CaptureAsync(start.AddMinutes(minutes), 42);
             Assert.Equal(10L, between.XactCommit);
             Assert.Equal(4, between.Numbackends);
+            Assert.NotNull(between.PostmasterStartTime);
             Assert.Null(between.TupReturned);
             Assert.Null(between.Conflicts);
             Assert.Null(between.ChecksumFailures);
@@ -378,6 +382,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
                 DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
                 DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, // lock_table_entries, background_worker_count, prepared_xact_count, oldest_prepared_xact_seconds (V382)
                 DBNull.Value, DBNull.Value,
+                DBNull.Value,                               // postmaster_start_time (V424)
             });
 
         var rows = await new PgDatabaseStatsCollector().ReadAsync(reader, MakeContext(13), CancellationToken.None);
@@ -418,6 +423,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
                 DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
                 DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, // lock_table_entries, background_worker_count, prepared_xact_count, oldest_prepared_xact_seconds (V382)
                 DBNull.Value, DBNull.Value,
+                DBNull.Value,                               // postmaster_start_time (V424)
             });
 
         var rows = await new PgDatabaseStatsCollector().ReadAsync(reader, MakeContext(), CancellationToken.None);
@@ -474,9 +480,10 @@ public class PgDatabaseStatsCollectorDefinitionTests
     {
         var writer = new RecordingCollectorRowWriter();
         var reset = new DateTime(2026, 5, 18, 7, 4, 22);
+        var started = new DateTime(2026, 5, 1, 6, 0, 0);
 
         PgDatabaseStatsCollector.Instance.WritePayload(
-            new PgDatabaseStatsCollector.Row(null, 10, 1, 20, 30, 4, 5_000, 2, reset, 41, 5, 6, 70, 71, 72, 73, 74, 8.5, 9.5, 10.5, 110, 12, 13, 14, ParallelWorkersToLaunch: 150, ParallelWorkersLaunched: 140),
+            new PgDatabaseStatsCollector.Row(null, 10, 1, 20, 30, 4, 5_000, 2, reset, 41, 5, 6, 70, 71, 72, 73, 74, 8.5, 9.5, 10.5, 110, 12, 13, 14, ParallelWorkersToLaunch: 150, ParallelWorkersLaunched: 140, PostmasterStartTime: started),
             writer,
             MakeContext());
 
@@ -494,7 +501,8 @@ public class PgDatabaseStatsCollectorDefinitionTests
         Assert.Equal(110L, writer.Values[20]);  // sessions
         Assert.Equal(14L, writer.Values[23]);   // sessions_killed
         Assert.Equal(150L, writer.Values[28]);  // parallel_workers_to_launch (V386)
-        Assert.Equal(140L, writer.Values[29]);  // parallel_workers_launched, LAST
+        Assert.Equal(140L, writer.Values[29]);  // parallel_workers_launched
+        Assert.Equal(started, writer.Values[30]); // postmaster_start_time, LAST
     }
 
     /// <summary>
@@ -511,7 +519,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
             writer,
             MakeContext());
 
-        Assert.Equal(30, writer.Values.Count);
+        Assert.Equal(31, writer.Values.Count);
         Assert.Null(writer.Values[9]);
         Assert.All(writer.Values.Skip(10), Assert.Null);
     }

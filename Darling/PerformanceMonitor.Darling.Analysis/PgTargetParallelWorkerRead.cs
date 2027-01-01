@@ -23,17 +23,20 @@ public sealed partial class PgTargetFactCollector
     /// <c>LAG</c> over filled rows only (<c>tup_returned IS NOT NULL</c>, as the V367 and V386 counters fill on only some
     /// captures), reset detected by <c>stats_reset</c>. An interval counts only when not a reset and both differences are present
     /// and non-negative. A reset (or crash restart) or fallen counter is dropped whole, never clamped, or a restarted pair that
-    /// passed its old value reads as that many workers. There is no <c>postmaster_start_time</c> and PostgreSQL 18 keeps
+    /// passed its old value reads as that many workers. A step to another node is dropped like a reset (#14506). PostgreSQL 18 keeps
     /// counters over a clean restart. A NULL pair (before PostgreSQL 18 or V386) is not counted.
     /// </summary>
     public const string PgTargetParallelWorkersSql = @"
-WITH differenced AS (
+WITH " + PostmasterRestart.NodeChangesCte + @",
+differenced AS (
     SELECT
         database_name,
         parallel_workers_to_launch - LAG(parallel_workers_to_launch) OVER series AS raw_to_launch,
         parallel_workers_launched  - LAG(parallel_workers_launched)  OVER series AS raw_launched,
         (ROW_NUMBER() OVER series > 1
-         AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series) AS reset_here
+         AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series)
+        OR " + PostmasterRestart.OtherNodeDatabaseSql + @"
+        OR " + PostmasterRestart.AcrossNodesSql + @" AS reset_here
     FROM pg_database_stats
     WHERE server_id = $1
     AND   collection_time >= $2

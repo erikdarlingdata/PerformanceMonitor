@@ -36,7 +36,7 @@ WITH differenced AS (
         temp_files    - LAG(temp_files)    OVER series AS raw_temp_files,
         temp_bytes    - LAG(temp_bytes)    OVER series AS raw_temp_bytes,
         deadlocks     - LAG(deadlocks)     OVER series AS raw_deadlocks,
-        CASE WHEN NOT " + PostmasterRestart.OtherNodeByStatsResetSql + @"
+        CASE WHEN NOT " + PostmasterRestart.OtherNodeDatabaseSql + @"
              THEN extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) END AS interval_sec,
         (ROW_NUMBER() OVER series > 1
          AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series) AS reset_here

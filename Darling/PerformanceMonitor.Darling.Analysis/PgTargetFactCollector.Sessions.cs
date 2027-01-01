@@ -482,7 +482,7 @@ WITH stepped AS (
                           temp_files - LAG(temp_files) OVER series, temp_bytes - LAG(temp_bytes) OVER series,
                           deadlocks - LAG(deadlocks) OVER series) < 0, false) AS fell,
            " + DarlingPgTrendReader.StampHeldSql + @" AS stamp_held,
-           " + PostmasterRestart.OtherNodeByStatsResetSql + @" AS other_node,
+           " + PostmasterRestart.OtherNodeDatabaseSql + @" AS other_node,
            COUNT(tup_returned) OVER series - CASE WHEN tup_returned IS NULL THEN 0 ELSE 1 END AS segment
     FROM pg_database_stats
     WHERE server_id = $1
