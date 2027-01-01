@@ -68,7 +68,7 @@ function svg(tag, attrs) {
 
 /**
  * A unit caption on its axis (#7856). The caption is anchored beside its axis: "end" at the left axis, "start" at a right axis, "end" at the
- * plot's right edge. A caption wider than the room on its growing side ran off the chart ("snapshot rows" lost its first 20 px at the 58 px
+ * plot's right edge. A caption wider than the room on its growing side ran off the chart ("blocked sessions" at the 58 px
  * margin), so it is moved to the chart's edge instead: the plot keeps its size, and a short caption keeps the placement it always had.
  * `rightPx` is the room kept clear at the chart's right edge: UNIT_CAPTION_EDGE_PX by default, MENU_BTN_CLEAR_PX for the right-axis caption of a chart
  * that draws the menu button over that corner (#7863).

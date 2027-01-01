@@ -57,7 +57,7 @@ public sealed class ServerTabChartCardsTests
             Expect(found, "duration subtitle", Subtitle(tab.BlockingDurationChart), "Source: DMV snapshot");
             Expect(found, "total duration subtitle", Subtitle(tab.BlockingTotalDurationChart), "Source: blocked process report");
             Expect(found, "duration axis", AxisOf(tab.BlockingDurationChart), "ms");
-            Expect(found, "snapshot trend axis", AxisOf(tab.BlockingTrendChart), "snapshots/min");
+            Expect(found, "snapshot trend axis", AxisOf(tab.BlockingTrendChart), "blocked/min");
 
             tab.UpdateBlockingTrendChart(new List<TrendPoint> { new() { Time = t0, Count = 2, Source = "blocked-process-report" } }, 24, null, null);
             Expect(found, "report trend axis", AxisOf(tab.BlockingTrendChart), "reports/min");

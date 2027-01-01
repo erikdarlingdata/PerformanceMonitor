@@ -59,9 +59,9 @@ public sealed class BlockingCountsPerDatabaseTests : IClassFixture<SharedDuckDbF
         "INSERT INTO blocked_process_reports (blocked_report_id, collection_time, event_time, server_id, server_name, database_name, wait_time_ms, blocked_spid, blocking_spid, lock_mode) VALUES ($1, $2, $2, $3, 'TestServer', $4, $7, $5, $6, 'S')",
         _nextId--, at ?? EventTime, serverId, database, Blocked, Blocker, waitMs);
 
-    private Task SnapshotAsync(string? database, DateTime? at = null, long waitMs = 10000) => ExecAsync(
+    private Task SnapshotAsync(string? database, DateTime? at = null, long waitMs = 10000, int? blocked = Blocked, int blocker = Blocker) => ExecAsync(
         "INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, event_time, server_id, server_name, database_name, monitor_loop, wait_time_ms, blocked_spid, blocking_spid, lock_mode) VALUES ($1, $2, $2, $3, 'TestServer', $4, 1, $7, $5, $6, 'S')",
-        _nextId--, at ?? EventTime, ServerId, (object?)database ?? DBNull.Value, Blocked, Blocker, waitMs);
+        _nextId--, at ?? EventTime, ServerId, (object?)database ?? DBNull.Value, (object?)blocked ?? DBNull.Value, blocker, waitMs);
 
     private AnalysisContext Context() => new()
     {
@@ -193,6 +193,50 @@ public sealed class BlockingCountsPerDatabaseTests : IClassFixture<SharedDuckDbF
             azure ? ["0|2|8|2|2|1", "1|3|24|2|2|2", "2|1|6|1|1|1"] : new[] { "1|2|12|1|1|1", "2|1|6|1|1|1" },
             slicer.Select(b => $"{(b.BucketTime - minute).TotalMinutes:0}|{b.SessionCount}|{b.TotalCpu:0.##}|{b.TotalElapsed}|{b.TotalReads}|{b.TotalLogicalReads}"));
         Assert.Equal(azure, slicer.Exists(b => b.FromSnapshots));
+    }
+
+    /// <summary>A session that waits for several blockers counts once in each snapshot. Every blocker stays in the slicer's count.</summary>
+    [Theory]
+    [InlineData(AzureSqlDatabase)]
+    [InlineData(Enterprise)]
+    public async Task TheCharts_CountAWaitingSessionOncePerSnapshot(int edition)
+    {
+        var minute = EventTime.AddTicks(-(EventTime.Ticks % TimeSpan.TicksPerMinute));
+        await EditionAsync(edition);
+        foreach (var blocker in new[] { 90, 91, 92 })
+        {
+            await SnapshotAsync("DbB", minute.AddSeconds(3), 4000, 82, blocker);
+            await SnapshotAsync("DbB", minute.AddSeconds(33), 34000, 82, blocker);
+        }
+
+        await SnapshotAsync("DbB", minute.AddSeconds(3), 1000, 83, 93);
+        /* One sample of one session id in two databases, then rows that name no blocked session. */
+        await SnapshotAsync("DbA", minute.AddSeconds(63), 2000);
+        await SnapshotAsync("DbB", minute.AddSeconds(63), 2000);
+        foreach (var blocker in new[] { 90, 91 })
+        {
+            await SnapshotAsync("DbB", minute.AddSeconds(123), 500, 0, blocker);
+            await SnapshotAsync("DbB", minute.AddSeconds(123), 500, null, blocker);
+        }
+
+        var service = new LocalDataService(_duckDb);
+        var azure = edition == AzureSqlDatabase;
+
+        var trend = await service.GetBlockingTrendAsync(ServerId, hoursBack: 2);
+        var stats = await service.GetBlockingDurationStatsAsync(ServerId, hoursBack: 2);
+        var slicer = await service.GetBlockingSlicerDataAsync(ServerId, hoursBack: 1, fromDate: minute.AddMinutes(-5), toDate: minute.AddMinutes(10));
+
+        Assert.Multiple(
+            /* minute | sessions */
+            () => Assert.Equal(["0|3", azure ? "1|2" : "1|1", "2|4"], trend.Select(p => $"{(p.Time - minute).TotalMinutes:0}|{p.Count}")),
+            /* minute | sessions | total | longest | average */
+            () => Assert.Equal(
+                ["0|3|39000|34000|13000", azure ? "1|2|4000|2000|2000" : "1|1|2000|2000|2000", "2|4|2000|500|500"],
+                stats.Select(p => $"{(p.Time - minute).TotalMinutes:0}|{p.EventCount}|{p.TotalDurationMs}|{p.MaxDurationMs}|{p.AvgDurationMs:0.##}")),
+            /* minute | sessions | seconds | blockers | blocked | databases */
+            () => Assert.Equal(
+                ["0|3|39|4|2|1", azure ? "1|2|4|2|2|2" : "1|1|2|1|1|2", "2|4|2|2|1|1"],
+                slicer.Select(b => $"{(b.BucketTime - minute).TotalMinutes:0}|{b.SessionCount}|{b.TotalCpu:0.##}|{b.TotalElapsed}|{b.TotalReads}|{b.TotalLogicalReads}")));
     }
 
     [Theory]

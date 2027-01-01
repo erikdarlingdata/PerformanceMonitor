@@ -46,7 +46,7 @@ public partial class LocalDataService
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc);
         var dbClause = BuildDbInClause(databaseNames, "database_name", 4, out var dbValues);
 
-        /* The same source rule as the count trend, so the severity chart and the count chart draw from the same rows. */
+        /* The same source rule as the count trend, so the severity chart and the count chart draw from the same rows. A session counts once in each snapshot. */
         command.CommandText = ApplySessionScope(@"
 WITH bpr AS (
     SELECT
@@ -63,14 +63,19 @@ WITH bpr AS (
 dmv AS (
     SELECT
         DATE_TRUNC('minute', event_time) AS bucket,
-        /*SCOPE:*/ AS session_scope,
+        session_scope,
         COUNT(*) AS event_count,
         CAST(COALESCE(SUM(wait_time_ms), 0) AS BIGINT) AS total_duration_ms,
         CAST(COALESCE(MAX(wait_time_ms), 0) AS BIGINT) AS max_duration_ms,
         COUNT(wait_time_ms) AS timed_count,
         '" + BlockingWaits.SnapshotSource + @"' AS source
-    FROM v_dmv_blocking_snapshots
-    WHERE server_id = $1 AND event_time > $2 AND event_time <= $3 AND " + BlockingWaits.NotSelfWaitSql + dbClause + @"
+    FROM (
+        SELECT event_time, wait_time_ms, /*SCOPE:*/ AS session_scope,
+            " + BlockingWaits.SnapshotSessionRowSql("event_time", "/*SCOPE:*/") + @" AS session_row
+        FROM v_dmv_blocking_snapshots
+        WHERE server_id = $1 AND event_time > $2 AND event_time <= $3 AND " + BlockingWaits.NotSelfWaitSql + dbClause + @"
+    ) AS session_rows
+    WHERE session_row = 1
     GROUP BY 1, 2
 )
 SELECT

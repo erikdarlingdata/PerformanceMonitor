@@ -540,7 +540,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
         var deadValues = deadlockData.Select(d => d.Value).ToArray();
 
         // First series clears any previous data
-        /* #7219: the blocking lane counts blocked-process reports, or DMV snapshot rows when the window holds no reports. */
+        /* #7219: the blocking lane counts blocked-process reports, or the blocked sessions of each DMV snapshot when the window holds no reports. */
         _crosshairManager?.SetLaneUnit(BlockingChart, blockingUnit);
         _crosshairManager?.SetLaneData(BlockingChart, blockTimes, blockValues, isEventBased: true,
             hoverToleranceDays: EventLaneGeometry.HoverToleranceDays(windowSpanDays));

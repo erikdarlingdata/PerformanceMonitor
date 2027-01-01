@@ -54,4 +54,30 @@ public sealed class ViewerBlockingSourcePerDatabaseLiveTests
         Assert.Equal(edition == 5, ViewerServerTab.BlockingSourceNote(sources).Contains("DMV", System.StringComparison.Ordinal));
         Assert.Contains("report", ViewerServerTab.BlockingSourceNote(sources), System.StringComparison.Ordinal);
     });
+
+    /// <summary>A session that waits for several blockers counts once in each snapshot. Every blocker stays in the slicer's count.</summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(3)]
+    public async Task TheViewerCharts_CountAWaitingSessionOncePerSnapshot(int edition) => await BlockingCountsPerDatabaseLiveTests.WithSharedWaitsAsync(edition, async (cs, at, ct) =>
+    {
+        await using var viewer = new ViewerDataService(cs);
+        const int Charts = BlockingCountsPerDatabaseLiveTests.Charts;
+        var start = at.AddMinutes(-20);
+        var end = at.AddMinutes(5);
+        var minute = BlockingCountsPerDatabaseLiveTests.ChartMinute(at);
+
+        var trend = await viewer.GetBlockingTrendAsync(Charts, start, end, cancellationToken: ct);
+        var stats = await viewer.GetBlockingDurationStatsAsync(Charts, start, end, cancellationToken: ct);
+        var slicer = await viewer.GetBlockingSlicerDataAsync(Charts, start, end, cancellationToken: ct);
+
+        Assert.Multiple(
+            () => Assert.Equal(BlockingCountsPerDatabaseLiveTests.ExpectedSharedTrend(edition), trend.Select(p => $"{(p.Time - minute).TotalMinutes:0}|{p.Count}")),
+            () => Assert.Equal(BlockingCountsPerDatabaseLiveTests.ExpectedSharedStats(edition), stats.Select(p =>
+                $"{(p.Time - minute).TotalMinutes:0}|{p.EventCount}|{p.TotalDurationMs}|{p.MaxDurationMs}|{p.AvgDurationMs:0.##}")),
+            /* minute | sessions | seconds | blockers | blocked | databases */
+            () => Assert.Equal(
+                ["0|3|39|4|2|1", edition == 5 ? "1|2|4|2|2|2" : "1|1|2|1|1|2", "2|4|2|2|1|1"],
+                slicer.Select(b => $"{(b.BucketTime - minute).TotalMinutes:0}|{b.SessionCount}|{b.TotalCpu:0.##}|{b.TotalElapsed}|{b.TotalReads}|{b.TotalLogicalReads}")));
+    });
 }

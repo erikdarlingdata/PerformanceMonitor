@@ -233,8 +233,8 @@ export function readPinStrip(desc, res) {
 }
 
 /**
- * A panel whose wording depends on which collector answered (#5644 W16, the blocking trend: blocked process reports, or the DMV
- * snapshot rows it falls back to). `desc.bySource` maps the answer's `desc.sourceKey` value to `{ title, label, unit }`; the
+ * A panel whose wording depends on which collector answered (#5644 W16, the blocking trend: blocked process reports, or the
+ * blocked sessions of the DMV snapshot it falls back to). `desc.bySource` maps the answer's `desc.sourceKey` value to `{ title, label, unit }`; the
  * returned descriptor carries the series label and axis unit, and the heading's title text is replaced in place. A descriptor
  * without `bySource`, or an answer whose source has no entry, comes back as given.
  */

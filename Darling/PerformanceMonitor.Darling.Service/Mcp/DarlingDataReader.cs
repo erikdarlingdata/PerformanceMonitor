@@ -1045,6 +1045,7 @@ internal static partial class DarlingDataReader
     /// <summary>
     /// Blocking-duration aggregate per minute. XE blocked-process reports are primary. DMV snapshot rows count only for a scope
     /// (<see cref="SnapshotSessionScope"/>) with no report for the chosen databases, so one incident is not counted twice (#13667). Parallel self-waits are excluded (#6645, #6705).
+    /// A session counts once in each snapshot, with its wait once (<see cref="BlockingWaits.SnapshotSessionRowSql"/>).
     /// $1 server_id, $2/$3 window, $4 <see cref="EventWindowFloor"/> for $2 so chunks can be excluded (#4229), $5 databases.
     /// </summary>
     public static readonly string BlockingDurationStatsSql = $$"""
@@ -1067,18 +1068,23 @@ internal static partial class DarlingDataReader
         dmv AS (
             SELECT
                 DATE_TRUNC('minute', event_time) AS bucket,
-                {{SnapshotSessionScope.OfRowUnqualified}} AS session_scope,
+                session_scope,
                 COUNT(*) AS event_count,
                 CAST(SUM(wait_time_ms) AS bigint) AS total_duration_ms,
                 MAX(wait_time_ms) AS max_duration_ms,
                 COUNT(wait_time_ms) AS timed_count,
                 '{{BlockingWaits.SnapshotSource}}' AS source
-            FROM v_dmv_blocking_snapshots
-            WHERE server_id = $1 AND event_time > $2 AND event_time <= $3
-            AND   collection_time >= $4
-            {{DatabaseFilter.All.Clause("database_name", 5)}}
-            AND   {{BlockingWaits.NotSelfWaitSql}}
-            AND   (NOT EXISTS (SELECT 1 FROM bpr) OR {{SnapshotSessionScope.IsPerDatabaseServer}})
+            FROM (
+                SELECT event_time, wait_time_ms, {{SnapshotSessionScope.OfRowUnqualified}} AS session_scope,
+                    {{BlockingWaits.SnapshotSessionRowSql("event_time", SnapshotSessionScope.OfRowUnqualified)}} AS session_row
+                FROM v_dmv_blocking_snapshots
+                WHERE server_id = $1 AND event_time > $2 AND event_time <= $3
+                AND   collection_time >= $4
+                {{DatabaseFilter.All.Clause("database_name", 5)}}
+                AND   {{BlockingWaits.NotSelfWaitSql}}
+                AND   (NOT EXISTS (SELECT 1 FROM bpr) OR {{SnapshotSessionScope.IsPerDatabaseServer}})
+            ) AS session_rows
+            WHERE session_row = 1
             GROUP BY 1, 2
         )
         SELECT

@@ -182,17 +182,17 @@ export const DASHBOARD_TEMPLATES = [
         panels: [
           {
             /* #5644 W16: a Custom View panel has no collector tag, and get_blocking_trend falls back from blocked process
-               reports to DMV snapshot rows, so the title, legend and axis caption are true for both. */
-            title: "Blocking trend (reports or snapshot rows)",
+               reports to the blocked sessions of each DMV snapshot, so the title, legend and axis caption are true for both. */
+            title: "Blocking trend (reports or blocked sessions)",
             read: "get_blocking_trend",
             params: { server, hours: 24 },
             viz: "line",
             rowsKey: "trend",
             xKey: "time",
             emptyText: "No blocked process reports were recorded in this window.",
-            series: [{ key: "count", label: "Reports or snapshot rows" }],
+            series: [{ key: "count", label: "Reports or blocked sessions" }],
             format: "int",
-            unit: "reports or snapshot rows",
+            unit: "reports or blocked sessions",
           },
           {
             title: "Deadlocks",

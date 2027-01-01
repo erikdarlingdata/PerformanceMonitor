@@ -445,7 +445,7 @@ public sealed class WebChartAxisBehaviourTests
             .Select(e => (e.GetProperty("text").GetString()!, e.GetProperty("x").GetDouble(), e.GetProperty("anchor").GetString()!, e.GetProperty("left").GetDouble(), e.GetProperty("right").GetDouble()))
             .ToArray();
 
-    /// <summary>#7856: a unit caption wider than the room beside its axis ("snapshot rows" at the 58 px left margin) lost its first letters
+    /// <summary>#7856: a unit caption wider than the room beside its axis ("blocked sessions" at the 58 px left margin) lost its first letters
     /// off the chart's left edge. Every caption now sits inside the chart, on the left axis, the right axis and the scatter's two captions.</summary>
     [Fact]
     public void ALongUnitCaption_StaysInsideTheChart_OnEveryCaptionSite()

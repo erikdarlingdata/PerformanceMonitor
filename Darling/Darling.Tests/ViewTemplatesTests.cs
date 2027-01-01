@@ -295,7 +295,7 @@ public sealed class ViewTemplatesTests
         /* The two reads whose EMPTY ARRAY means "it did not happen" say exactly that, rather than inheriting a
            sentence about collection. Absence and non-occurrence are the distinction this whole codebase keeps
            closing, and a starter dashboard is the worst place to blur it. */
-        /* The blocking trend counts blocked process REPORTS (or DMV snapshot rows), so its sentence says "recorded" (#5644 W16);
+        /* The blocking trend counts blocked process REPORTS (or blocked sessions), so its sentence says "recorded" (#5644 W16);
            the deadlock trend panel spreads READ_FIELDS and keeps "happened". */
         Assert.Contains("No blocked process reports were recorded in this window.", js, StringComparison.Ordinal);
         Assert.Contains("No deadlocks happened in this window.",
