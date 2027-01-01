@@ -349,9 +349,9 @@ public sealed class GridTimeColumnSortMemberTests : IDisposable
         + @"next run|last (run|success|successful|seen|access|refresh|update|connect))\b",
         RegexOptions.Compiled);
 
-    /// <summary>Every public instance property of every plain class in Lite and in the notification library its Mute Rules grid binds.</summary>
+    /// <summary>Every public instance property of every plain class in Lite, in the notification library (Mute Rules grid) and in Common (System Events grids).</summary>
     private static readonly Lazy<List<(Type Row, PropertyInfo Property)>> RowProperties = new(() =>
-        new[] { typeof(ApplicationConnectionRow).Assembly, typeof(MuteRule).Assembly }
+        new[] { typeof(ApplicationConnectionRow).Assembly, typeof(MuteRule).Assembly, typeof(SystemHealthEntryRow).Assembly }
             .SelectMany(LoadableTypes)
             .Where(t => t.IsClass && !t.Name.StartsWith('<') && !typeof(DependencyObject).IsAssignableFrom(t))
             .SelectMany(t => t.GetProperties(BindingFlags.Public | BindingFlags.Instance), (t, p) => (Row: t, Property: p))
