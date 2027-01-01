@@ -2684,10 +2684,14 @@ function Lock-DarlingInstallTree([string]$root, [string]$serviceAccount, [string
     # commands. /inheritance:d stops inheriting and keeps what the volume root gave as explicit ACEs, so SYSTEM
     # and Administrators keep full control. SIDs, not names, so an account name with a space needs no quoting.
     # /L acts on a link itself, never on what it points to.
-    # One call, because each call passes the root's entries down to every object in the tree (#14524).
-    $step = @('/inheritance:d', '/remove:g') + @($broad | ForEach-Object { "*$($_.Value)" }) + $grants
-    $output = & icacls.exe $root @step 2>&1
-    if ($LASTEXITCODE -ne 0) { return @("$root (icacls $($step -join ' ') failed: $($output -join ' '))") }
+    $steps = @(
+        @('/inheritance:d'),
+        (@('/remove:g') + @($broad | ForEach-Object { "*$($_.Value)" })),
+        $grants)
+    foreach ($step in $steps) {
+        $output = & icacls.exe $root @step 2>&1
+        if ($LASTEXITCODE -ne 0) { return @("$root (icacls $($step -join ' ') failed: $($output -join ' '))") }
+    }
     # The owner step (#5677). The tree is walked here and the owner of each object is set one at a time, in this process, on the
     # handle its name count is read from (see Initialize-DarlingNativeOwner). The root is opened once, without sharing delete or
     # rename, and kept open for the whole walk; each object's real path is read from its own handle and an object that is not
