@@ -358,6 +358,65 @@ VALUES ($1, $2, $3, $4, 'appdb', 'public', $5, 8192000, 1000, 0, 0, 1000, 0, TRU
         Assert.Contains("up to 25 GB", capped.Investigation, StringComparison.Ordinal);
     }
 
+    /// <summary>Both cache cards open with a fully read 1 GB table that is too large to stay in the cache, and keep their own text after it.</summary>
+    [Theory]
+    [InlineData(PgTargetFactKeys.BufferCachePressure, 128, false, true)]
+    [InlineData(PgTargetFactKeys.BufferCachePressure, 4000, false, true)]
+    [InlineData(PgTargetFactKeys.BufferCachePressure, 4096, false, false)]
+    [InlineData(PgTargetFactKeys.BufferCachePressure, 128, true, false)]
+    [InlineData(PgTargetFactKeys.ConfigSharedBuffers, 128, false, true)]
+    public void TheCacheCard_NamesTheScannedTableFirst_OnlyWhenTheScansFired(string card, double sharedBuffersMb, bool aurora, bool named)
+    {
+        var without = CacheRemediation(card, sharedBuffersMb, aurora, null);
+        var quiet = CacheRemediation(card, sharedBuffersMb, aurora, Scans(2));
+        var fired = CacheRemediation(card, sharedBuffersMb, aurora, Scans(30));
+
+        Assert.DoesNotContain(PgTargetFactKeys.TableScans, without, StringComparison.Ordinal);
+        Assert.Equal(without, quiet);
+        if (!named)
+        {
+            Assert.Equal(without, fired);
+            return;
+        }
+
+        Assert.EndsWith(without, fired, StringComparison.Ordinal);
+        var opening = fired[..^without.Length];
+        Assert.Contains("public.orders", opening, StringComparison.Ordinal);
+        Assert.Contains("appdb", opening, StringComparison.Ordinal);
+        Assert.Contains(PgTargetFactKeys.TableScans, opening, StringComparison.Ordinal);
+        Assert.Contains("30 GB", opening, StringComparison.Ordinal);
+    }
+
+    private static string CacheRemediation(string card, double sharedBuffersMb, bool aurora, Fact? scans)
+    {
+        var knob = new Fact { Source = PgTargetSources.ConfigSource, Key = PgTargetFactKeys.ConfigSharedBuffers, Value = sharedBuffersMb, ServerId = 1 };
+        if (aurora)
+        {
+            knob.Metadata["not_applicable"] = 1;
+            knob.Metadata["not_applicable_on_aurora"] = 1;
+        }
+
+        var pressure = new Fact
+        {
+            Source = PgTargetSources.BufferSource,
+            Key = PgTargetFactKeys.BufferCachePressure,
+            Value = 0.3,
+            ServerId = 1,
+            Metadata =
+            {
+                ["hit_ratio_suppressed"] = aurora ? 1 : 0,
+                ["block_requests_per_sec"] = 500,
+                ["miss_share"] = 0.3,
+                ["evictions_tracked"] = aurora ? 1 : 0,
+                ["cache_turnovers_per_hour"] = 5,
+                ["bgwriter_tracked"] = 0,
+            },
+        };
+        List<Fact> facts = scans is null ? [knob, pressure] : [knob, pressure, scans];
+        new FactScorer().ScoreAll(facts);
+        return PgTargetAdvice.Compose(card, facts.ToFactLookup())!.Remediation;
+    }
+
     /// <summary>orders is the subject, events the second table, quiet is under the bars. The last two have 1 GB and no index counter.</summary>
     private static Fact Scans(double perHour, long heapBytes = GiB, double eventsPerHour = 25)
     {

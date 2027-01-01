@@ -85,8 +85,9 @@ public sealed class PackedFindings
 /// <summary>
 /// #8081, #8569: the one packer and sentence both products' <c>analyze_server</c> use when findings exceed
 /// <see cref="McpResponseBudget.DefaultBytes"/>. Severity-first, and it keeps going past one that does not fit. A finding is trimmed
-/// before it is dropped, because an as_of run persists nothing: drill-down rows and side cards first, then remediation commands with
-/// their risk text, with <c>trimmed</c> naming the cuts. One that still does not fit is listed in <c>findings_left_out</c>.
+/// before it is dropped, because an as_of run persists nothing: its own drill-down rows, side cards and next-tool hints first, then those
+/// of the findings already kept (never their remediation), then its remediation commands with their risk text. <c>trimmed</c> names the
+/// cuts. One that no cut makes fit is listed in <c>findings_left_out</c>.
 /// </summary>
 public static class AnalysisFindingsBudget
 {
@@ -128,7 +129,7 @@ public static class AnalysisFindingsBudget
 
         bool Fits(PackedFindings candidate) => Encoding.UTF8.GetByteCount(build(candidate)) <= budgetBytes;
 
-        PackedFindings Candidate(IReadOnlyList<JsonNode> nodes, ISet<int> keptSet, int trimmed)
+        PackedFindings Candidate(IReadOnlyList<JsonNode> nodes, HashSet<int> keptSet)
         {
             var left = new List<FindingLabel>();
             for (var j = 0; j < labels.Count; j++)
@@ -139,7 +140,7 @@ public static class AnalysisFindingsBudget
                 }
             }
 
-            return new PackedFindings(nodes, left, trimmed);
+            return new PackedFindings(nodes, left, nodes.Count(n => n is JsonObject finding && finding["trimmed"] is not null));
         }
 
         var whole = new PackedFindings(findings, [], 0);
@@ -149,46 +150,76 @@ public static class AnalysisFindingsBudget
             return (whole, wholeJson);
         }
 
+        /* The findings in beside plus finding i, whole or else trimmed to the room left. Null when neither fits. */
+        List<JsonNode>? WithFinding(IReadOnlyList<JsonNode> beside, int i, HashSet<int> indexes, bool cutRemediation)
+        {
+            List<JsonNode> withWhole = [.. beside, findings[i]];
+            if (Fits(Candidate(withWhole, indexes)))
+            {
+                return withWhole;
+            }
+
+            var trimmed = TrimToFit(findings[i], node => Fits(Candidate([.. beside, node], indexes)), cutRemediation);
+            return trimmed is null ? null : [.. beside, trimmed];
+        }
+
+        /* Cuts the kept findings' independent fields, largest first, until finding i fits. Works on copies, so null leaves kept as it is. */
+        List<JsonNode>? WithRoomMade(List<JsonNode> kept, int i, HashSet<int> indexes, bool cutRemediation)
+        {
+            var steps = new List<List<JsonNode>>();
+            List<JsonNode> nodes = kept;
+            var cuts = kept
+                .SelectMany((node, at) => node is JsonObject finding
+                    ? Present(finding, IndependentTrimmableFields).Select(cut => (At: at, Cut: cut))
+                    : [])
+                .OrderByDescending(c => c.Cut.Bytes);
+            foreach (var (at, cut) in cuts)
+            {
+                var copy = (JsonObject)nodes[at].DeepClone();
+                Cut(copy, [cut]);
+
+                /* Naming the cut costs bytes too, so cutting a very small field makes the finding larger. */
+                if (JsonBytes(copy) < JsonBytes(nodes[at]))
+                {
+                    nodes = [.. nodes];
+                    nodes[at] = copy;
+                    steps.Add(nodes);
+                }
+            }
+
+            /* Measured with every cut first: a finding that fits beside none of them costs one try, not one per cut. */
+            return steps.Count == 0 || WithFinding(steps[^1], i, indexes, cutRemediation) is null
+                ? null
+                : steps.Select(step => WithFinding(step, i, indexes, cutRemediation)).First(fitting => fitting is not null);
+        }
+
         var kept = new List<JsonNode>();
         var keptIndexes = new HashSet<int>();
-        var trimmedCount = 0;
 
         for (var i = 0; i < findings.Count; i++)
         {
-            var withThis = new List<JsonNode>(kept) { findings[i] };
+            /* An as_of run persists nothing, so a finding left out cannot be read anywhere. What to do about a finding is worth more
+               than another one's rows: every finding's details are cut before this one's remediation, and only then is it left out. */
             var withIndexes = new HashSet<int>(keptIndexes) { i };
-            if (Fits(Candidate(withThis, withIndexes, trimmedCount)))
+            if ((WithFinding(kept, i, withIndexes, cutRemediation: false)
+                    ?? WithRoomMade(kept, i, withIndexes, cutRemediation: false)
+                    ?? WithFinding(kept, i, withIndexes, cutRemediation: true)
+                    ?? WithRoomMade(kept, i, withIndexes, cutRemediation: true)) is { } next)
             {
-                kept = withThis;
+                kept = next;
                 keptIndexes = withIndexes;
-                continue;
-            }
-
-            /* Does not fit beside what is already kept: trim it to the room left, whether or not it would fit a reply of its
-               own (a run anchored with as_of persisted nothing, so a headline alone leaves no way to read it). It is left out
-               and listed only when even the fully trimmed form does not fit. The smaller findings behind it are tried next. */
-            var trimmed = TrimToFit(findings[i], node =>
-            {
-                var attempt = new List<JsonNode>(kept) { node };
-                return Fits(Candidate(attempt, withIndexes, trimmedCount + 1));
-            });
-            if (trimmed is not null)
-            {
-                kept.Add(trimmed);
-                keptIndexes = withIndexes;
-                trimmedCount++;
             }
         }
 
-        var packed = Candidate(kept, keptIndexes, trimmedCount);
+        var packed = Candidate(kept, keptIndexes);
         return (packed, build(packed));
     }
 
     /// <summary>Cuts the finding's bulky fields until <paramref name="fits"/> says the reply holds, and returns null when even
     /// every cut does not make it fit. The independent fields (drill-down rows, side cards, next-tool hints) go largest first.
-    /// If that is not enough, the remediation fields and the risk disclosure go together as one unit. Works on a copy and flags
-    /// the copy with <c>trimmed</c>.</summary>
-    private static JsonObject? TrimToFit(JsonNode finding, Func<JsonNode, bool> fits)
+    /// If that is not enough and <paramref name="cutRemediation"/> allows it, the remediation fields and the risk disclosure go
+    /// together as one unit. Works on a copy and flags the copy with <c>trimmed</c>.</summary>
+    private static JsonObject? TrimToFit(JsonNode finding, Func<JsonNode, bool> fits, bool cutRemediation)
     {
         if (finding is not JsonObject original)
         {
@@ -196,51 +227,50 @@ public static class AnalysisFindingsBudget
         }
 
         var copy = (JsonObject)original.DeepClone();
-        var cut = new List<(string Field, int Bytes)>();
-
-        bool CutAndCheck(IEnumerable<(string Field, int Bytes)> fields)
+        foreach (var candidate in Present(copy, IndependentTrimmableFields).OrderByDescending(c => c.Bytes))
         {
-            foreach (var (field, bytes) in fields)
-            {
-                copy[field] = null;
-                cut.Add((field, bytes));
-            }
-
-            Flag(copy, cut);
-            return fits(copy);
-        }
-
-        List<(string Field, int Bytes)> Present(string[] names) =>
-            names.Where(n => copy[n] is not null)
-                .Select(n => (n, Encoding.UTF8.GetByteCount(copy[n]!.ToJsonString())))
-                .ToList();
-
-        foreach (var candidate in Present(IndependentTrimmableFields).OrderByDescending(c => c.Bytes))
-        {
-            if (CutAndCheck([candidate]))
+            Cut(copy, [candidate]);
+            if (fits(copy))
             {
                 return copy;
             }
         }
 
-        var unit = Present(RemediationUnitFields);
-        return unit.Count > 0 && CutAndCheck(unit) ? copy : null;
-    }
-
-    private static void Flag(JsonObject finding, List<(string Field, int Bytes)> cut)
-    {
-        var fields = new JsonArray();
-        foreach (var (field, bytes) in cut)
+        var unit = Present(copy, RemediationUnitFields);
+        if (!cutRemediation || unit.Count == 0)
         {
-            fields.Add(new JsonObject { ["field"] = field, ["bytes"] = bytes });
+            return null;
         }
 
-        finding["trimmed"] = new JsonObject
+        Cut(copy, unit);
+        return fits(copy) ? copy : null;
+    }
+
+    private static int JsonBytes(JsonNode node) => Encoding.UTF8.GetByteCount(node.ToJsonString());
+
+    private static List<(string Field, int Bytes)> Present(JsonObject finding, string[] names) =>
+        names.Where(n => finding[n] is not null).Select(n => (n, JsonBytes(finding[n]!))).ToList();
+
+    /// <summary>Sets the fields to null and adds them to the finding's <c>trimmed</c> list, which keeps its earlier cuts.</summary>
+    private static void Cut(JsonObject finding, List<(string Field, int Bytes)> cuts)
+    {
+        if (finding["trimmed"] is not JsonObject trimmed)
         {
-            ["fields"] = fields,
-            ["note"] = "This finding did not fit in the room left under the " + McpResponseBudget.DefaultBytes.ToString("#,0", CultureInfo.InvariantCulture)
-                + "-byte response budget, so the listed fields (with the bytes each held) were set to null. Everything else on it is as analyzed.",
-        };
+            trimmed = new JsonObject
+            {
+                ["fields"] = new JsonArray(),
+                ["note"] = "The findings did not all fit in full under the " + McpResponseBudget.DefaultBytes.ToString("#,0", CultureInfo.InvariantCulture)
+                    + "-byte response budget, so the listed fields of this one (with the bytes each held) were set to null. Everything else on it is as analyzed.",
+            };
+            finding["trimmed"] = trimmed;
+        }
+
+        var fields = trimmed["fields"]!.AsArray();
+        foreach (var (field, bytes) in cuts)
+        {
+            finding[field] = null;
+            fields.Add(new JsonObject { ["field"] = field, ["bytes"] = bytes });
+        }
     }
 
     /// <summary>Null when every finding rides whole (<paramref name="packed"/> left none out and trimmed none).
@@ -265,7 +295,7 @@ public static class AnalysisFindingsBudget
 
         if (packed.TrimmedCount > 0)
         {
-            note.Append(CultureInfo.InvariantCulture, $"; {packed.TrimmedCount} did not fit in full and {(packed.TrimmedCount == 1 ? "was" : "were")} trimmed to fit the room left (the finding's trimmed field names what was cut)");
+            note.Append(CultureInfo.InvariantCulture, $"; {packed.TrimmedCount} {(packed.TrimmedCount == 1 ? "was" : "were")} trimmed so that more findings fit (the finding's trimmed field names what was cut)");
         }
 
         note.Append(". A smaller finding behind a larger one is still returned. finding_count counts every finding.");

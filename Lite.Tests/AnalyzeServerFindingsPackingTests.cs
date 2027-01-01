@@ -55,6 +55,9 @@ public sealed class AnalyzeServerFindingsPackingTests
     private static string[] Headlines(JsonObject root) =>
         root["findings"]!.AsArray().Select(f => f!["advice"]!["headline"]!.GetValue<string>()).ToArray();
 
+    private static string[] CutFields(JsonObject finding) =>
+        finding["trimmed"]!["fields"]!.AsArray().Select(c => c!["field"]!.GetValue<string>()).ToArray();
+
     [Fact]
     public void ALargeSecondFinding_IsTrimmedToTheRoomLeft_AndTheSmallThirdStillRides()
     {
@@ -84,7 +87,8 @@ public sealed class AnalyzeServerFindingsPackingTests
         Assert.Null(root["findings"]![2]!["trimmed"]);
 
         var note = root["truncation_note"]!.GetValue<string>();
-        Assert.Contains("1 did not fit in full and was trimmed", note, StringComparison.Ordinal);
+        Assert.Contains("; 1 ", note, StringComparison.Ordinal);
+        Assert.Contains("trimmed", note, StringComparison.Ordinal);
         Assert.DoesNotContain("only", note, StringComparison.Ordinal);
         Assert.Contains("get_analysis_findings", note, StringComparison.Ordinal);
     }
@@ -145,6 +149,9 @@ public sealed class AnalyzeServerFindingsPackingTests
         Assert.True(Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes);
         Assert.Equal(["first", "third"], Headlines(root));
         Assert.Equal(0, packed.TrimmedCount);
+        var first = root["findings"]![0]!.AsObject();
+        Assert.Equal(6_000, first["drill_down"]!.GetValue<string>().Length);
+        Assert.Null(first["trimmed"]);
         var entry = Assert.Single(root["findings_left_out"]!.AsArray());
         Assert.Equal("plan", entry!["category"]!.GetValue<string>());
         Assert.Equal("untrimmable", entry["headline"]!.GetValue<string>());
@@ -156,12 +163,65 @@ public sealed class AnalyzeServerFindingsPackingTests
     }
 
     [Fact]
+    public void ASecondFindingThatDoesNotFitEvenTrimmed_RidesOnceTheDrillDownOfTheKeptFirstIsCut()
+    {
+        var (packed, json, root) = Pack(
+            Finding(0.9, "plan", "first", drillDownBytes: 14_000, remediationBytes: 12_000, disclosureBytes: 500),
+            Finding(0.8, "waits", "second", drillDownBytes: 0, storyBytes: 8_000));
+
+        Assert.True(Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes);
+        Assert.Equal(["first", "second"], Headlines(root));
+        Assert.Empty(packed.LeftOut);
+        Assert.Equal(1, packed.TrimmedCount);
+
+        var first = root["findings"]![0]!.AsObject();
+        Assert.Null(first["drill_down"]);
+        Assert.Equal(12_000, first["remediation_command"]!.GetValue<string>().Length);
+        Assert.Equal(500, first["destructive_risk_disclosure"]!.GetValue<string>().Length);
+        Assert.Equal(["drill_down"], CutFields(first));
+        Assert.Null(root["findings"]![1]!["trimmed"]);
+    }
+
+    [Fact]
+    public void ASecondFinding_KeepsItsRemediation_AndTheKeptFirstLosesItsDrillDownForIt()
+    {
+        var (packed, _, root) = Pack(
+            Finding(0.9, "plan", "first", drillDownBytes: 24_000),
+            Finding(0.8, "queries", "second", drillDownBytes: 6_000, remediationBytes: 9_000));
+
+        Assert.Empty(packed.LeftOut);
+        Assert.Equal(["drill_down"], CutFields(root["findings"]![0]!.AsObject()));
+        Assert.Equal(9_000, root["findings"]![1]!["remediation_command"]!.GetValue<string>().Length);
+    }
+
+    [Fact]
+    public void AKeptFindingCutAgainForAThird_IsCountedOnce_AndNamesBothCuts()
+    {
+        var large = Finding(0.9, "plan", "first", drillDownBytes: 10_000, remediationBytes: 6_000);
+        large["side_leaves"] = new string('l', 8_000);
+        var (packed, json, root) = Pack(
+            large,
+            Finding(0.8, "waits", "second", drillDownBytes: 0, storyBytes: 10_000),
+            Finding(0.7, "config", "third", drillDownBytes: 0, storyBytes: 9_000));
+
+        Assert.True(Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes);
+        Assert.Equal(["first", "second", "third"], Headlines(root));
+        Assert.Empty(packed.LeftOut);
+        Assert.Equal(1, packed.TrimmedCount);
+
+        var first = root["findings"]![0]!.AsObject();
+        Assert.Equal(["drill_down", "side_leaves"], CutFields(first));
+        Assert.Equal(6_000, first["remediation_command"]!.GetValue<string>().Length);
+    }
+
+    [Fact]
     public void ARemediationCommand_NeverRidesWithoutItsRiskDisclosure_WhenTheRemediationUnitIsTrimmed()
     {
         /* The second finding's disclosure (14 KB) is larger than its command (1.5 KB) and it has no drill-down rows, so only
-           the remediation unit can be cut. Cutting the largest field first would drop the disclosure and keep the command. */
+           the remediation unit can be cut. Cutting the largest field first would drop the disclosure and keep the command.
+           The first has nothing to cut, so it cannot make room. */
         var (packed, json, root) = Pack(
-            Finding(0.9, "waits", "first", 20_000, disclosureBytes: 50),
+            Finding(0.9, "waits", "first", drillDownBytes: 0, storyBytes: 20_000, disclosureBytes: 50),
             Finding(0.8, "config", "second", drillDownBytes: 0, remediationBytes: 1_500, disclosureBytes: 14_000),
             Finding(0.7, "memory", "third", 1_000, disclosureBytes: 50));
 

@@ -226,13 +226,13 @@ public static partial class PgTargetAdvice
                     "page limit with dirty buffers still ahead of the clock sweep (pg_stat_bgwriter maxwritten_clean). This " +
                     "finding is ONE fact over those components so the condition is counted once. The measured components were " +
                     "not frozen into this finding; get_pg_database_stats, get_pg_io_stats and get_pg_write_stats carry them.",
-                Remediation: SharedBuffersRemediation(knob, pressure, SizingSentence(facts, PgTargetFactKeys.ConfigSharedBuffers), NoMemorySentence(facts, PgTargetFactKeys.ConfigSharedBuffers)));
+                Remediation: SharedBuffersRemediation(knob, pressure, SizingSentence(facts, PgTargetFactKeys.ConfigSharedBuffers), NoMemorySentence(facts, PgTargetFactKeys.ConfigSharedBuffers), ScansFirstSentence(facts)));
         }
 
         return new AdviceBlock(
             Headline: BufferHeadline(pressure),
             Investigation: BufferEvidence(pressure).ToString().TrimEnd(),
-            Remediation: SharedBuffersRemediation(knob, pressure, SizingSentence(facts, PgTargetFactKeys.ConfigSharedBuffers), NoMemorySentence(facts, PgTargetFactKeys.ConfigSharedBuffers)));
+            Remediation: SharedBuffersRemediation(knob, pressure, SizingSentence(facts, PgTargetFactKeys.ConfigSharedBuffers), NoMemorySentence(facts, PgTargetFactKeys.ConfigSharedBuffers), ScansFirstSentence(facts)));
     }
 
     private static AdviceBlock ComposeSharedBuffers(IReadOnlyDictionary<string, Fact> facts)
@@ -284,7 +284,7 @@ public static partial class PgTargetAdvice
         return new AdviceBlock(
             Headline: $"shared_buffers is {stated}",
             Investigation: sb.ToString().TrimEnd(),
-            Remediation: SharedBuffersRemediation(knob, pressure, SizingSentence(facts, PgTargetFactKeys.ConfigSharedBuffers), NoMemorySentence(facts, PgTargetFactKeys.ConfigSharedBuffers)));
+            Remediation: SharedBuffersRemediation(knob, pressure, SizingSentence(facts, PgTargetFactKeys.ConfigSharedBuffers), NoMemorySentence(facts, PgTargetFactKeys.ConfigSharedBuffers), ScansFirstSentence(facts)));
     }
 
     private static string BufferHeadline(Fact pressure)
@@ -377,9 +377,33 @@ public static partial class PgTargetAdvice
         return sb;
     }
 
-    private static string SharedBuffersRemediation(Fact? knob, Fact? pressure, string? sizing, string? noMemory)
+    /// <summary>
+    /// The table whose full reads fired in the same window and cannot stay in shared_buffers, or null. PostgreSQL reads a table larger
+    /// than a quarter of shared_buffers through a small ring (initscan, NBuffers / 4). A smaller one can be all cache hits. Aurora has
+    /// its own storage layer, so it is left out.
+    /// </summary>
+    private static string? ScansFirstSentence(IReadOnlyDictionary<string, Fact> facts)
+    {
+        if (KnobFact(facts, PgTargetFactKeys.TableScans) is not { BaseSeverity: > 0 } scans || string.IsNullOrEmpty(scans.ObjectName))
+            return null;
+
+        var knob = KnobFact(facts, PgTargetFactKeys.ConfigSharedBuffers);
+        var heapMb = scans.Metadata.GetValueOrDefault(PgTargetScorer.TableScansHeapBytesKey) / (1024.0 * 1024.0);
+        if (knob is null || (KnobMeta(knob, "not_applicable_on_aurora") ?? 0) > 0 || heapMb <= knob.Value / 4)
+            return null;
+
+        var database = string.IsNullOrEmpty(scans.DatabaseName) ? string.Empty : $" in {scans.DatabaseName}";
+        var bytes = FmtBytes(scans.Metadata.GetValueOrDefault(PgTargetScorer.TableScansBytesPerHourKey));
+        return $"Look at the full reads of {scans.ObjectName}{database} first: {PgTargetFactKeys.TableScans} fired in the same window with " +
+               $"{(TableScansAreCapped(scans.Metadata) ? "up to" : "about")} {bytes} an hour. The table is {KnobMb(heapMb)}, and PostgreSQL does not keep a " +
+               "full read of a table larger than a quarter of shared_buffers in the cache, so those reads count as misses again and " +
+               "again. Fix them, then judge this finding again on the next pass. ";
+    }
+
+    private static string SharedBuffersRemediation(Fact? knob, Fact? pressure, string? sizing, string? noMemory, string? scansFirst)
     {
         var sb = new StringBuilder(720);
+        sb.Append(scansFirst);
         var current = knob is null ? "128 MB (assumed: no config snapshot)" : KnobMb(knob.Value);
         var atDefault = knob is null || knob.Value <= PgTargetScorer.SharedBuffersInitdbDefaultMb;
         var fired = pressure is not null && pressure.BaseSeverity > 0;
@@ -401,6 +425,7 @@ public static partial class PgTargetAdvice
 
         if (atDefault)
         {
+            if (scansFirst is not null) sb.Append("If it still fires then: ");
             sb.Append("shared_buffers is ").Append(current)
               .Append(". ")
               .Append(sizing ?? "Raise it toward a quarter of the host's RAM, the community starting point, and a judgment.")

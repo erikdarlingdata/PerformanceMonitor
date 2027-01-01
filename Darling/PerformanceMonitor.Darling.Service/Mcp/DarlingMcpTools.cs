@@ -410,8 +410,8 @@ public sealed class DarlingMcpTools
             var findingLabels = findings.Select(AnalysisFindingsBudget.LabelFor).ToList();
 
             /* #8081, #8569: the findings ride severity-first, and the reply is packed to the shared response budget in that
-               order. A finding that does not fit the room left is trimmed to it and flagged (left out and listed only when even
-               the trimmed form does not fit), and the smaller findings behind it are still tried. truncated / findings_returned / findings_left_out /
+               order. A finding that does not fit the room left is trimmed to it and flagged, then details of the kept ones are cut
+               for it (it is left out and listed only when no cut makes it fit), and the smaller findings behind it are still tried. truncated / findings_returned / findings_left_out /
                truncation_note say what was left off and where it is read. finding_count still counts every finding, and an
                unanchored run that left nothing out for time persisted them all before this cut. */
             var reply = AnalysisFindingsBudget.Pack(findingNodes, findingLabels, packed => JsonSerializer.Serialize(packed.Annotate(JsonSerializer.SerializeToNode(StageTimeBudget.Attach(FamilyTimeBudget.Attach(collection.Attach(new

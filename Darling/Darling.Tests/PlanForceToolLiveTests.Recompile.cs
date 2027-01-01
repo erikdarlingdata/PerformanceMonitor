@@ -148,7 +148,7 @@ public sealed partial class PlanForceToolLiveTests
             }
 
             Assert.Equal(0, await JournalActionRowsAsync(c));
-            Assert.Equal("1", await PgScalarAsync(c.Connection, "SELECT count(*) FROM config.investigation_journal WHERE event = 'refused' AND reason = 'not_a_module'", c.Ct));
+            await AssertOneRefusalAnHourAsync(c.Connection, "event = 'refused' AND reason = 'not_a_module'", c.Ct);
         });
     }
 
