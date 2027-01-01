@@ -220,10 +220,7 @@ public sealed partial class AlertEngine
 
         _activeLongRunningJobAlert[key] = false;
 
-        /* An alert that ended while the server was silenced has no clear row from before the start. */
-        var alreadyEnded = _clearedSinceStart.ContainsKey((key, "Long-Running Job", null))
-            || (_owedClears.TryGetValue(key, out var owed) && owed.Any(o => o.MetricName == "Long-Running Job"));
-        return !alreadyEnded && standing.NewestOpen() is not null;
+        return !EndedBeforeThisSweep(key, "Long-Running Job") && standing.NewestOpen() is not null;
     }
 
     private static AlertMuteContext LongRunningJobMuteContext(string serverName, int? serverId, AnomalousJobInfo job) /* :585 */
