@@ -119,8 +119,10 @@ public sealed class PgWalDirectoryGrowthFindingTests
     [InlineData(0.2, 3, 2.8, false, PgTargetScorer.WalStatusLost, false)]
     [InlineData(8, 14, 13, false, PgTargetScorer.WalStatusExtended, true)]
     [InlineData(8, 14, 4, false, PgTargetScorer.WalStatusExtended, false)]
+    [InlineData(8, 14, 13, false, PgTargetScorer.WalStatusUnreserved, false)]
+    [InlineData(8, 14, 13, false, PgTargetScorer.WalStatusExtended, true, true)]
     public void TheSlotThatHoldsTheGrowth_IsNamed_AndASmallGoneOrLostOneIsNot(
-        double firstGib, double latestGib, double retainedGib, bool gone, int walStatus, bool named)
+        double firstGib, double latestGib, double retainedGib, bool gone, int walStatus, bool named, bool active = false)
     {
         const string SlotName = "abandoned_cdc";
         var facts = Lookup(PgTargetWalDirectoryGrowthFinding.ToFact(
@@ -133,7 +135,7 @@ public sealed class PgWalDirectoryGrowthFindingTests
             Metadata = new Dictionary<string, double>
             {
                 [PgTargetScorer.SlotRetainedBytesKey] = retainedGib * Gib,
-                [PgTargetScorer.SlotActiveKey] = 0,
+                [PgTargetScorer.SlotActiveKey] = active ? 1 : 0,
                 [PgTargetScorer.SlotGoneKey] = gone ? 1 : 0,
                 [PgTargetScorer.SlotWalStatusKey] = walStatus,
             },
@@ -145,6 +147,7 @@ public sealed class PgWalDirectoryGrowthFindingTests
         Assert.Equal(named, advice.Investigation.Contains(SlotName, StringComparison.Ordinal));
         var inRemediation = advice.Remediation.IndexOf(SlotName, StringComparison.Ordinal);
         Assert.Equal(named, inRemediation >= 0);
+        Assert.Equal(named && !active, advice.Remediation.Contains("pg_drop_replication_slot", StringComparison.Ordinal));
         Assert.True(inRemediation < advice.Remediation.IndexOf("get_pg_disk_usage", StringComparison.Ordinal));
     }
 }

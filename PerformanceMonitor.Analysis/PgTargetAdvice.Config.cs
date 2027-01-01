@@ -517,7 +517,7 @@ public static partial class PgTargetAdvice
                 " Counter-objective: lowering max_wal_size or wal_keep_size to cap the directory makes checkpoints more frequent and leaves a standby less room to catch up.");
     }
 
-    /// <summary>The headline, cause and fix text for the slot that holds most of the growth. All empty when no slot does: a dropped or lost slot holds no WAL,
+    /// <summary>The headline, cause and fix text for the slot that holds most of the growth. All empty when no slot does: a dropped, lost or unreserved slot keeps no WAL,
     /// and WAL that fits in the directory's first size did not make it grow.</summary>
     private static (string Headline, string Cause, string Fix) WalGrowthSlotText(IReadOnlyDictionary<string, Fact> facts, double growth, double latest)
     {
@@ -528,7 +528,7 @@ public static partial class PgTargetAdvice
         var m = slot.Metadata;
         var retained = m.GetValueOrDefault(PgTargetScorer.SlotRetainedBytesKey, slot.Value);
         if (m.GetValueOrDefault(PgTargetScorer.SlotGoneKey) >= 1
-            || PgTargetScorer.WalStatusName(m.GetValueOrDefault(PgTargetScorer.SlotWalStatusKey)) == "lost"
+            || PgTargetScorer.WalStatusName(m.GetValueOrDefault(PgTargetScorer.SlotWalStatusKey)) is "lost" or "unreserved"
             || retained - (latest - growth) < growth * WalGrowthSlotMinShare)
             return none;
 
