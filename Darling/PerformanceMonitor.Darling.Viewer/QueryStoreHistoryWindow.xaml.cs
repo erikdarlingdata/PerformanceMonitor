@@ -46,7 +46,7 @@ public partial class QueryStoreHistoryWindow : Window
     private BackgroundCancelSource? _actualPlanCts;
 
     /// <summary>View Plan's read of one stored plan, the store's unless a test sets it.</summary>
-    internal Func<long, Task<string?>> ReadPlanText { get; set; }
+    internal Func<ViewerQueryStoreHistoryRow?, Task<string?>> ReadPlanText { get; set; }
 
     public QueryStoreHistoryWindow(
         ViewerDataService dataService, int serverId, string serverName, string databaseName, long queryId, long planId,
@@ -62,7 +62,7 @@ public partial class QueryStoreHistoryWindow : Window
         _serverName = serverName;
         _databaseName = databaseName;
         _queryId = queryId;
-        ReadPlanText = id => _dataService.GetQueryStorePlanTextAsync(_serverId, _databaseName, _queryId, id);
+        ReadPlanText = row => _dataService.GetQueryStorePlanTextAsync(_serverId, _databaseName, _queryId, row?.PlanId ?? _planId, row?.QueryPlanHash);
         _planId = planId;
         _queryText = queryText;
         if (queryText == QueryStoreTextStore.TextNotKept)
@@ -232,14 +232,15 @@ public partial class QueryStoreHistoryWindow : Window
     {
         if (sender is not Button btn) return;
         // Rows can span multiple plans — download the plan for THIS row, not the launching one.
-        var rowPlanId = (btn.DataContext as ViewerQueryStoreHistoryRow)?.PlanId ?? _planId;
+        var row = btn.DataContext as ViewerQueryStoreHistoryRow;
+        var rowPlanId = row?.PlanId ?? _planId;
         if (string.IsNullOrEmpty(_databaseName) || rowPlanId == 0) return;
 
         btn.IsEnabled = false;
         btn.Content = "...";
         try
         {
-            var plan = await _dataService.GetQueryStorePlanTextAsync(_serverId, _databaseName, _queryId, rowPlanId);
+            var plan = await _dataService.GetQueryStorePlanTextAsync(_serverId, _databaseName, _queryId, rowPlanId, row?.QueryPlanHash);
             /* A closed window shows no dialog (#13503, #13834). */
             if (this.IsGone()) return;
 
@@ -267,18 +268,19 @@ public partial class QueryStoreHistoryWindow : Window
         }
     }
 
-    private long SelectedPlanId =>
-        ((HistoryDataGrid.CurrentItem ?? HistoryDataGrid.SelectedItem) as ViewerQueryStoreHistoryRow)?.PlanId ?? _planId;
+    private ViewerQueryStoreHistoryRow? SelectedRow =>
+        (HistoryDataGrid.CurrentItem ?? HistoryDataGrid.SelectedItem) as ViewerQueryStoreHistoryRow;
 
     /// <summary>"View Plan" — shows the selected row's stored Query Store plan in a shared
     /// <see cref="PlanViewerControl"/> floated above this window. No live "Get Actual Plan".</summary>
     private async void ViewPlan_Click(object sender, RoutedEventArgs e)
     {
-        var planId = SelectedPlanId;
+        var row = SelectedRow;
+        var planId = row?.PlanId ?? _planId;
         string? planXml;
         try
         {
-            planXml = await ReadPlanText(planId);
+            planXml = await ReadPlanText(row);
         }
         catch (Exception ex)
         {
@@ -334,7 +336,7 @@ public partial class QueryStoreHistoryWindow : Window
     {
         if (_queryId == 0) return;
 
-        var planId = SelectedPlanId;
+        var planId = SelectedRow?.PlanId ?? _planId;
         var label = $"Actual Plan - QS {_queryId}/{planId}";
 
         _actualPlanCts?.Dispose();

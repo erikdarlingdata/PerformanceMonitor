@@ -152,7 +152,7 @@ public sealed class QueryStorePlanViaMapLiveTests
             await InsertMapAsync(connection, 81, Stale, ct);
 
             /* ---- Service reader (plan_id optional). */
-            Task<string?> Svc(long q, long? p) => DarlingStoredPlanReader.GetQueryStorePlanTextAsync(postgres, ServerId, Db, q, planId: p, asOf: asOf, cancellationToken: ct);
+            async Task<string?> Svc(long q, long? p) => (await SvcRead(q, p))?.PlanXml;
             Task<QueryStorePlanRead?> SvcRead(long q, long? p) => DarlingStoredPlanReader.ResolveQueryStorePlanAsync(postgres, ServerId, Db, q, planId: p, asOf: asOf, cancellationToken: ct);
             Assert.Equal(TextPlan, await Svc(1, null));
             Assert.Equal(TextPlan, await Svc(1, 11));

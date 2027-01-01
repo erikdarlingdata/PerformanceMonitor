@@ -225,10 +225,10 @@ internal static class DarlingStoredPlanReader
     /// <summary>
     /// One Query Store plan by plan_id through <c>collect.query_store_plan_map</c> and <c>query_plan_dim</c> (#2210).
     /// <para>The LEFT join separates no row (unmapped, fall back to the inline column) from a row with NULLs (mapped, plan
-    /// absent). $1 server_id, $2 database_name, $3 plan_id.</para>
+    /// absent). <c>plan_hash</c> tells whose plan the row holds (#14494). $1 server_id, $2 database_name, $3 plan_id.</para>
     /// </summary>
     public static readonly string QueryStorePlanViaMapSql = $"""
-        SELECT d.query_plan_xml, d.query_plan_gz
+        SELECT d.query_plan_xml, d.query_plan_gz, m.plan_hash
         FROM collect.query_store_plan_map AS m{PayloadDimensions.RoutedPlanContentLateral("ds", "m.digest", "d")}
         WHERE m.server_id = $1
         AND   m.database_name = $2
@@ -265,14 +265,15 @@ internal static class DarlingStoredPlanReader
 
     /// <summary>
     /// The stored content of a page's recent plans in one statement (#10842, #14284). $1 server_id, $2 database names, $3 query ids,
-    /// $4 plan ids (the three paired by position), $5 window start, $6 window end, $7 the inline text bound.
+    /// $4 plan ids (the three paired by position), $5 window start, $6 window end, $7 the inline text bound, $8 the collected plan hashes
+    /// paired like the ids (a NULL array or element is an unknown hash).
     /// <para>The content comes through the plan map. A plan the map does not hold reads its inline text, one set-based read
-    /// bounded by $7 (#11220, #11333).</para>
+    /// bounded by $7 (#11220, #11333). A map row of another plan gives no content (#14494).</para>
     /// </summary>
     public static readonly string QueryStoreRecentPlansSql = $$"""
         WITH picked AS
         (
-            SELECT DISTINCT * FROM unnest($2::text[], $3::bigint[], $4::bigint[]) AS p(database_name, query_id, plan_id)
+            SELECT DISTINCT * FROM unnest($2::text[], $3::bigint[], $4::bigint[], $8::text[]) AS p(database_name, query_id, plan_id, plan_hash)
         ),
         unmapped AS
         (
@@ -318,11 +319,33 @@ internal static class DarlingStoredPlanReader
           ON  m.server_id = $1
           AND m.database_name = p.database_name
           AND m.plan_id = p.plan_id
+          AND {{QueryStorePlanMap.IsPlanOfSql("m.plan_hash", "p.plan_hash")}}
         {{PayloadDimensions.RoutedPlanContentLateral("ds", "m.digest", "d")}}
         LEFT JOIN inline_text AS it
           ON  it.database_name = p.database_name
           AND it.query_id = p.query_id
           AND it.plan_id = p.plan_id
+        """;
+
+    /// <summary>
+    /// The newest known plan hash collected for each of a page's recent plans (#14494). $1 server_id, $2 database names, $3 query ids,
+    /// $4 plan ids (the three paired by position), $5 lower and $6 upper bound on collection_time.
+    /// </summary>
+    public const string QueryStoreRecentPlanHashesSql = """
+        SELECT DISTINCT ON (t.database_name, t.query_id, t.plan_id)
+            t.database_name, t.query_id, t.plan_id, t.query_plan_hash
+        FROM query_store_stats AS t
+        JOIN (SELECT DISTINCT * FROM unnest($2::text[], $3::bigint[], $4::bigint[]) AS u(database_name, query_id, plan_id)) AS p
+          ON  p.database_name = t.database_name
+          AND p.query_id = t.query_id
+          AND p.plan_id = t.plan_id
+        WHERE t.server_id = $1
+        AND   t.collection_time >= $5
+        AND   t.collection_time <= $6
+        AND   t.query_plan_hash IS NOT NULL
+        AND   t.query_id = ANY($3::bigint[])
+        AND   t.database_name = ANY($2::text[])
+        ORDER BY t.database_name, t.query_id, t.plan_id, t.collection_time DESC
         """;
 
     /// <summary>
@@ -438,14 +461,14 @@ internal static class DarlingStoredPlanReader
     /// <summary>
     /// How far back the unpinned Query Store plan read looks before it gives up on the newest chunks.
     /// </summary>
-    public const int UnpinnedLookbackDays = 7;
+    public const int UnpinnedLookbackDays = QueryStorePlanMap.CollectedHashLookbackDays;
 
     /// <summary>
     /// The newest stretch the unpinned Query Store plan read looks at first (#11556). Rows younger than this are on uncompressed chunks,
     /// so the candidate read is answered from the index. The <see cref="UnpinnedLookbackDays"/> read follows only when no plan in the
     /// stretch has content.
     /// </summary>
-    public static readonly TimeSpan UnpinnedNewestSlice = TimeSpan.FromHours(24);
+    public static readonly TimeSpan UnpinnedNewestSlice = QueryStorePlanMap.CollectedHashNewestSlice;
 
     /// <summary>
     /// The stored execution plan XML for a query (query_stats), or null when none was captured. No length cap here, the MCP tool
@@ -629,41 +652,12 @@ internal static class DarlingStoredPlanReader
     /// #11919: the collected query_hash of a Query Store plan (<see cref="QueryStoreQueryHashSql"/>), null when no row inside the bound
     /// carries one. The bound counts back from <paramref name="asOf"/> (default now) in the same two tiers as the unpinned plan read.
     /// </summary>
-    public static async Task<string?> ReadQueryStoreQueryHashAsync(
+    public static Task<string?> ReadQueryStoreQueryHashAsync(
         NpgsqlDataSource postgres, int serverId, string databaseName, long queryId, long planId,
-        DateTime? asOf = null, CancellationToken cancellationToken = default)
-    {
-        var now = asOf ?? DateTime.UtcNow;
-        foreach (var floor in new[] { now - UnpinnedNewestSlice, now.AddDays(-UnpinnedLookbackDays) })
-        {
-            await using var command = postgres.CreateCommand(QueryStoreQueryHashSql);
-            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-            command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = databaseName ?? "" });
-            command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = queryId });
-            command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = planId });
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(floor, DateTimeKind.Unspecified) });
-            var hash = await command.ExecuteScalarAsync(cancellationToken);
-            if (hash is string s && !string.IsNullOrWhiteSpace(s))
-            {
-                return s;
-            }
-        }
-
-        return null;
-    }
-
-    /// <summary>
-    /// The stored Query Store execution plan for a query, or null when none was captured for the key. See
-    /// <see cref="ResolveQueryStorePlanAsync"/> for how the plan is found; this keeps only the text.
-    /// </summary>
-    public static async Task<string?> GetQueryStorePlanTextAsync(
-        NpgsqlDataSource postgres, int serverId, string databaseName, long queryId, long? planId,
-        DateTime? asOf = null, int maxOutputChars = int.MaxValue, CancellationToken cancellationToken = default)
-    {
-        var read = await ResolveQueryStorePlanAsync(postgres, serverId, databaseName, queryId, planId, asOf, maxOutputChars, cancellationToken);
-        return read?.PlanXml;
-    }
+        DateTime? asOf = null, CancellationToken cancellationToken = default) =>
+        QueryStorePlanMap.ReadCollectedHashAsync(
+            postgres, QueryStoreQueryHashSql, serverId, databaseName, queryId, planId,
+            asOf ?? DateTime.UtcNow, McpCommandDeadlines.ReadSeconds, cancellationToken);
 
     /// <summary>
     /// The stored Query Store plan for a query and plan_id, or null. Plans are in <c>query_plan_dim</c> (#2210), older rows
@@ -671,6 +665,8 @@ internal static class DarlingStoredPlanReader
     /// <para>With a plan_id the map is read, and inline only when the map has no row. Without one, plan_ids from
     /// <see cref="UnpinnedLookbackDays"/> days back from <paramref name="asOf"/> are tried newest first, the newest
     /// <see cref="UnpinnedNewestSlice"/> before the rest, then one unbounded pass.</para>
+    /// <para>A plan_id that Query Store gave to another plan is passed over (#14494). When that leaves no plan, the answer has
+    /// <see cref="QueryStorePlanRead.PlanIdReused"/> set and no text.</para>
     /// </summary>
     public static async Task<QueryStorePlanRead?> ResolveQueryStorePlanAsync(
         NpgsqlDataSource postgres, int serverId, string databaseName, long queryId, long? planId,
@@ -685,54 +681,50 @@ internal static class DarlingStoredPlanReader
         DateTime? asOf, CancellationToken cancellationToken)
     {
         databaseName ??= "";
+        var now = asOf ?? DateTime.UtcNow;
 
         if (planId is long pinned)
         {
-            var plan = await ReadQueryStorePlanByIdRawAsync(postgres, serverId, databaseName, queryId, pinned, cancellationToken);
-            return plan is null ? null : new QueryStorePlanRead(plan, pinned);
+            return await ReadQueryStorePlanByIdRawAsync(postgres, serverId, databaseName, queryId, pinned, now, cancellationToken);
         }
 
-        /* #11556: the bounded candidate read runs twice, first over the newest UnpinnedNewestSlice and then over the whole
-           UnpinnedLookbackDays. A plan with any row in the slice has the same MAX(collection_time) in both reads, and a plan with none
-           has a MAX below every slice plan's, so the slice's list is a prefix of the full list in the same order. Walking the slice,
-           then the rest of the full list, then the unbounded list visits the candidates in the order one 7-day read gives and stops
-           on the same plan. The slice sits on the uncompressed chunks, where the read is answered from the index; the 7-day read
-           (decompressing the older chunks) runs only when nothing in the slice has content. */
-        var now = asOf ?? DateTime.UtcNow;
+        /* #11556: the slice's candidate list is a prefix of the full lookback's list, so reading the slice first visits the plans in the
+           order one full read gives. The slice is answered from the index. The full lookback decompresses the older chunks, so it runs
+           only when nothing in the slice has content, and the unbounded list only after that. */
         var tried = new HashSet<long>();
-        foreach (var floor in new[] { now - UnpinnedNewestSlice, now.AddDays(-UnpinnedLookbackDays) })
+        QueryStorePlanRead? reused = null;
+        var reusedCount = 0;
+        foreach (var (sql, floor) in new (string Sql, DateTime? Floor)[]
         {
-            var since = DateTime.SpecifyKind(floor, DateTimeKind.Unspecified);
-            foreach (var candidate in await ReadCandidatePlanIdsAsync(postgres, QueryStorePlanCandidatesSql, serverId, databaseName, queryId, since, cancellationToken))
+            (QueryStorePlanCandidatesSql, now - UnpinnedNewestSlice),
+            (QueryStorePlanCandidatesSql, now.AddDays(-UnpinnedLookbackDays)),
+            (QueryStorePlanCandidatesUnboundedSql, null),
+        })
+        {
+            DateTime? since = floor is { } f ? DateTime.SpecifyKind(f, DateTimeKind.Unspecified) : null;
+            foreach (var candidate in await ReadCandidatePlanIdsAsync(postgres, sql, serverId, databaseName, queryId, since, cancellationToken))
             {
                 if (!tried.Add(candidate))
                 {
                     continue;
                 }
 
-                var plan = await ReadQueryStorePlanByIdRawAsync(postgres, serverId, databaseName, queryId, candidate, cancellationToken);
-                if (plan is not null)
+                var read = await ReadQueryStorePlanByIdRawAsync(postgres, serverId, databaseName, queryId, candidate, now, cancellationToken);
+                if (read is { PlanIdReused: false })
                 {
-                    return new QueryStorePlanRead(plan, candidate);
+                    return read;
+                }
+
+                if (read is not null)
+                {
+                    reused ??= read;
+                    reusedCount++;
                 }
             }
         }
 
-        foreach (var candidate in await ReadCandidatePlanIdsAsync(postgres, QueryStorePlanCandidatesUnboundedSql, serverId, databaseName, queryId, since: null, cancellationToken))
-        {
-            if (!tried.Add(candidate))
-            {
-                continue;
-            }
-
-            var plan = await ReadQueryStorePlanByIdRawAsync(postgres, serverId, databaseName, queryId, candidate, cancellationToken);
-            if (plan is not null)
-            {
-                return new QueryStorePlanRead(plan, candidate);
-            }
-        }
-
-        return null;
+        /* A candidate that was never stored has its own reason, so the reused answer needs every candidate to be one. */
+        return reusedCount == tried.Count ? reused : null;
     }
 
     /// <summary>
@@ -752,6 +744,8 @@ internal static class DarlingStoredPlanReader
         }
 
         var inlineTextBound = await ReadInlineTextBoundAsync(postgres, cancellationToken);
+        var planHashes = await ReadRecentPlanHashesAsync(
+            postgres, serverId, plans.Select(r => (r.DatabaseName ?? "", r.QueryId, r.PlanId!.Value)).ToList(), windowStartUtc, windowEndUtc, cancellationToken);
         await using var command = postgres.CreateCommand(QueryStoreRecentPlansSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
@@ -761,6 +755,7 @@ internal static class DarlingStoredPlanReader
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(windowEndUtc, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = inlineTextBound is { } b ? DateTime.SpecifyKind(b, DateTimeKind.Unspecified) : (object)DBNull.Value });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = planHashes });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
@@ -776,19 +771,72 @@ internal static class DarlingStoredPlanReader
     }
 
     /// <summary>
-    /// One plan_id's plan: the map by its primary key, then (only when the map has no row) the inline column.
+    /// The collected plan hash of each plan (<see cref="QueryStoreRecentPlanHashesSql"/>), by position, null where none is in reach. The
+    /// newest slice of the window is read first, then the rest of the lookback for the plans still without one. A read that fails leaves
+    /// the remaining hashes unknown.
+    /// </summary>
+    private static async Task<string?[]> ReadRecentPlanHashesAsync(
+        NpgsqlDataSource postgres, int serverId, List<(string DatabaseName, long QueryId, long PlanId)> plans,
+        DateTime windowStartUtc, DateTime windowEndUtc, CancellationToken cancellationToken)
+    {
+        var found = new Dictionary<(string, long, long), string>();
+        try
+        {
+            foreach (var floor in new[] { windowEndUtc - UnpinnedNewestSlice, windowEndUtc.AddDays(-UnpinnedLookbackDays) })
+            {
+                var missing = plans.Where(p => !found.ContainsKey(p)).ToList();
+                if (missing.Count == 0)
+                {
+                    break;
+                }
+
+                var since = floor > windowStartUtc ? floor : windowStartUtc;
+                await using var command = postgres.CreateCommand(QueryStoreRecentPlanHashesSql);
+                command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+                command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = missing.Select(p => p.DatabaseName).ToArray() });
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = missing.Select(p => p.QueryId).ToArray() });
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = missing.Select(p => p.PlanId).ToArray() });
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(since, DateTimeKind.Unspecified) });
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(windowEndUtc, DateTimeKind.Unspecified) });
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    found[(reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2))] = reader.GetString(3);
+                }
+
+                if (floor <= windowStartUtc)
+                {
+                    break;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            /* An unknown hash keeps the stored plan. */
+        }
+
+        return plans.Select(p => found.GetValueOrDefault(p)).ToArray();
+    }
+
+    /// <summary>
+    /// One plan_id's plan: the map by its primary key, then (only when the map has no row) the inline column. Null too when the map
+    /// holds another plan under the id (#14494).
     /// </summary>
     public static async Task<string?> ReadQueryStorePlanByIdAsync(
         NpgsqlDataSource postgres, int serverId, string databaseName, long queryId, long planId,
         int maxOutputChars = int.MaxValue, CancellationToken cancellationToken = default) =>
         SensitiveStatements.Xml(
-            await ReadQueryStorePlanByIdRawAsync(postgres, serverId, databaseName, queryId, planId, cancellationToken),
+            (await ReadQueryStorePlanByIdRawAsync(postgres, serverId, databaseName, queryId, planId, DateTime.UtcNow, cancellationToken))?.PlanXml,
             maxOutputChars);
 
-    private static async Task<string?> ReadQueryStorePlanByIdRawAsync(
+    private static async Task<QueryStorePlanRead?> ReadQueryStorePlanByIdRawAsync(
         NpgsqlDataSource postgres, int serverId, string databaseName, long queryId, long planId,
-        CancellationToken cancellationToken)
+        DateTime asOf, CancellationToken cancellationToken)
     {
+        string? mapped = null;
+        string? mapHash = null;
+        var inMap = false;
         await using (var viaMap = postgres.CreateCommand(QueryStorePlanViaMapSql))
         {
             viaMap.CommandTimeout = McpCommandDeadlines.ReadSeconds;
@@ -798,11 +846,27 @@ internal static class DarlingStoredPlanReader
             await using var reader = await viaMap.ExecuteReaderAsync(cancellationToken);
             if (await reader.ReadAsync(cancellationToken))
             {
-                /* The map knows this plan_id: whatever it holds is the answer, including nothing. */
-                return PayloadDimensions.ResolveContent(
+                inMap = true;
+                mapped = PayloadDimensions.ResolveContent(
                     reader.IsDBNull(0) ? null : reader.GetString(0),
                     reader.IsDBNull(1) ? null : reader.GetFieldValue<byte[]>(1));
+                mapHash = reader.IsDBNull(2) ? null : reader.GetString(2);
             }
+        }
+
+        /* The map knows this plan_id, so the inline column is not asked: a row with no content is absent, and a row of another plan is
+           a reused id. */
+        if (inMap)
+        {
+            if (mapped is null)
+            {
+                return null;
+            }
+
+            return await QueryStorePlanMap.HoldsPlanOfAsync(
+                postgres, mapHash, serverId, databaseName, queryId, planId, asOf, McpCommandDeadlines.ReadSeconds, cancellationToken)
+                ? new QueryStorePlanRead(mapped, planId)
+                : new QueryStorePlanRead(null, planId, PlanIdReused: true);
         }
 
         await using var command = postgres.CreateCommand(QueryStorePlanTextSql);
@@ -812,7 +876,7 @@ internal static class DarlingStoredPlanReader
         command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = queryId });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = planId });
         var result = await command.ExecuteScalarAsync(cancellationToken);
-        return result is string s ? s : null;
+        return result is string s ? new QueryStorePlanRead(s, planId) : null;
     }
 
     private static async Task<List<long>> ReadCandidatePlanIdsAsync(
@@ -1031,8 +1095,9 @@ internal static class DarlingStoredPlanReader
     }
 }
 
-/// <summary>A Query Store plan and the plan_id it was stored under.</summary>
-internal sealed record QueryStorePlanRead(string PlanXml, long PlanId);
+/// <summary>A Query Store plan and the plan_id it was stored under. <see cref="PlanIdReused"/> is true, with no plan, when the store
+/// holds another plan under the id.</summary>
+internal sealed record QueryStorePlanRead(string? PlanXml, long PlanId, bool PlanIdReused = false);
 
 /// <summary>#10842: the plan a (database, query_id) group ran under last in a window: its plan_id and its stored, statement-filtered text (null when none is stored).</summary>
 internal sealed record RecentQueryStorePlan(long PlanId, string? PlanXml);

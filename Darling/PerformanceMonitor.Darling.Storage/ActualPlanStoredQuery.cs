@@ -35,7 +35,7 @@ LIMIT 1";
     /// statement of a reused id are left out (#14224), and rows with a plan sort first because most rows hold none (#1556).
     /// </summary>
     /* The filter tests the resolved text: a row holds no text of its own when query_store_text has it (#2150). The inline plan
-       answers only for a plan_id that the map does not have (#5257). OFFSET 0 keeps the plan lookup per row: PostgreSQL expects far
+       answers only for a plan_id that the map does not have (#5257), and a map row of another plan gives no content (#14494). OFFSET 0 keeps the plan lookup per row: PostgreSQL expects far
        more rows of one id than there are, and a plain join then hashes every plan of the database. */
     public static readonly string QueryStoreResolveSql = $@"
 SELECT r.query_text,
@@ -48,6 +48,7 @@ FROM
         COALESCE(x.query_sql_text, s.query_text) AS query_text,
         s.query_plan_text,
         s.plan_id,
+        first_value(s.query_plan_hash) OVER (PARTITION BY s.plan_id ORDER BY (s.query_plan_hash IS NULL), s.collection_time DESC) AS query_plan_hash,
         s.collection_time
     FROM query_store_stats AS s
     LEFT JOIN query_store_text AS x
@@ -62,7 +63,7 @@ FROM
 LEFT JOIN LATERAL
 (
     SELECT pm.plan_id, c.query_plan_xml, c.query_plan_gz
-    FROM collect.query_store_plan_map AS pm{PayloadDimensions.RoutedPlanContentLateral("ds", "pm.digest", "c")}
+    FROM collect.query_store_plan_map AS pm{PayloadDimensions.RoutedPlanContentLateral("ds", $"CASE WHEN {QueryStorePlanMap.IsPlanOfSql("pm.plan_hash", "r.query_plan_hash")} THEN pm.digest END", "c")}
     WHERE pm.server_id = $1
     AND   pm.database_name = $2
     AND   pm.plan_id = r.plan_id

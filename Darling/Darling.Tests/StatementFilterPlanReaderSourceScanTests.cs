@@ -31,13 +31,11 @@ namespace Darling.Tests;
 [Trait("Stage", "Guard")] // #5798: walks the repo tree, so the guard stage runs it
 public sealed class StatementFilterPlanReaderSourceScanTests
 {
-    /// <summary>Each public read, and how many times its own body calls <c>SensitiveStatements.Xml</c> (a method that only
-    /// delegates to another listed read has none).</summary>
+    /// <summary>Each public read, and how many times its own body calls <c>SensitiveStatements.Xml</c>.</summary>
     private static readonly Dictionary<string, int> PublicReads = new(StringComparer.Ordinal)
     {
         ["GetQueryStatsPlanXmlByHashAsync"] = 1,
         ["GetProcedurePlanXmlBySqlHandleAsync"] = 1,
-        ["GetQueryStorePlanTextAsync"] = 0,
         ["ResolveQueryStorePlanAsync"] = 1,
         ["ReadQueryStorePlanByIdAsync"] = 1,
         ["GetQuerySnapshotPlanXmlAsync"] = 1,
@@ -54,15 +52,12 @@ public sealed class StatementFilterPlanReaderSourceScanTests
         {
             string body = MemberSource(source, name);
             Assert.Equal(expected, Regex.Matches(body, @"\bSensitiveStatements\s*\.\s*Xml\s*\(").Count);
-            if (expected == 0)
-                Assert.Matches(@"\bResolveQueryStorePlanAsync\s*\(", body);
-            else
-                Assert.Contains("maxOutputChars", body, StringComparison.Ordinal);
+            Assert.Contains("maxOutputChars", body, StringComparison.Ordinal);
         }
 
         // The unfiltered twins are private, so nothing outside the file can reach a raw plan.
         MatchCollection twins = Regex.Matches(source, @"^    (?<access>\w+) static [^\n]*?\b\w+RawAsync\(", RegexOptions.Multiline);
-        Assert.Equal(PublicReads.Count - 1, twins.Count);
+        Assert.Equal(PublicReads.Count, twins.Count);
         foreach (Match twin in twins)
             Assert.Equal("private", twin.Groups["access"].Value);
     }

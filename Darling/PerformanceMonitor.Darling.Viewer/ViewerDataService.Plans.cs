@@ -142,7 +142,7 @@ public sealed partial class ViewerDataService
     /// $1 server_id, $2 database_name, $3 plan_id.
     /// </summary>
     public static readonly string QueryStorePlanViaMapSql = $"""
-        SELECT d.query_plan_xml, d.query_plan_gz
+        SELECT d.query_plan_xml, d.query_plan_gz, m.plan_hash
         FROM collect.query_store_plan_map AS m{PayloadDimensions.RoutedPlanContentLateral("ds", "m.digest", "d")}
         WHERE m.server_id = $1
         AND   m.database_name = $2
@@ -152,11 +152,16 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// The stored Query Store plan for a grid row, or null when none was captured. Read through
     /// <see cref="QueryStorePlanViaMapSql"/> (#2210). The inline column (<see cref="QueryStorePlanTextSql"/>) is read ONLY when the map
-    /// has no row for the plan_id: a map row without content is absent, with no second look.
+    /// has no row for the plan_id: a map row without content is absent, with no second look, and so is a map row that holds another
+    /// plan under a reused plan_id (#14494). <paramref name="planHash"/> is the row's own plan hash, which decides that. Null or empty
+    /// means the newest collected one.
     /// </summary>
     public async Task<string?> GetQueryStorePlanTextAsync(
-        int serverId, string databaseName, long queryId, long planId, CancellationToken cancellationToken = default)
+        int serverId, string databaseName, long queryId, long planId, string? planHash = null, CancellationToken cancellationToken = default)
     {
+        string? mapped = null;
+        string? mapHash = null;
+        var inMap = false;
         await using (var viaMap = _dataSource.CreateCommand(QueryStorePlanViaMapSql))
         {
             viaMap.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
@@ -166,11 +171,27 @@ public sealed partial class ViewerDataService
             await using var reader = await viaMap.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
             if (await reader.ReadAsync(cancellationToken))
             {
-                /* The map knows this plan_id: whatever it holds is the answer, including nothing. */
-                return PayloadDimensions.ResolveContent(
+                inMap = true;
+                mapped = PayloadDimensions.ResolveContent(
                     reader.IsDBNull(0) ? null : reader.GetString(0),
                     reader.IsDBNull(1) ? null : reader.GetFieldValue<byte[]>(1));
+                mapHash = reader.IsDBNull(2) ? null : reader.GetString(2);
             }
+        }
+
+        if (inMap)
+        {
+            if (mapped is null)
+            {
+                return null;
+            }
+
+            var holdsPlan = string.IsNullOrEmpty(planHash)
+                ? await QueryStorePlanMap.HoldsPlanOfAsync(
+                    _dataSource, mapHash, serverId, databaseName, queryId, planId, DateTime.UtcNow,
+                    ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken))
+                : QueryStorePlanMap.IsPlanOf(mapHash, planHash);
+            return holdsPlan ? mapped : null;
         }
 
         await using var command = _dataSource.CreateCommand(QueryStorePlanTextSql);

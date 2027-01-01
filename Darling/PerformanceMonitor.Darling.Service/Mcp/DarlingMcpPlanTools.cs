@@ -149,6 +149,8 @@ public sealed class DarlingMcpPlanTools
         {
             var read = await DarlingStoredPlanReader.ResolveQueryStorePlanAsync(
                 postgres, resolved.ServerId, database_name, query_id, plan_id, cancellationToken: cancellationToken);
+            if (read is { PlanIdReused: true })
+                return ReusedPlanIdStatus(read.PlanId, database_name, query_id);
             var xml = read?.PlanXml;
             if (string.IsNullOrEmpty(xml))
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken)
@@ -287,8 +289,11 @@ public sealed class DarlingMcpPlanTools
 
         try
         {
-            var xml = await DarlingStoredPlanReader.GetQueryStorePlanTextAsync(
+            var read = await DarlingStoredPlanReader.ResolveQueryStorePlanAsync(
                 postgres, resolved.ServerId, database_name, query_id, plan_id, maxOutputChars: OutputChars, cancellationToken: cancellationToken);
+            if (read is { PlanIdReused: true })
+                return ReusedPlanIdStatus(read.PlanId, database_name, query_id);
+            var xml = read?.PlanXml;
             if (string.IsNullOrEmpty(xml))
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken)
                     ?? await QueryStoreNotCollectedAsync(postgres, resolved.ServerId, database_name, query_id, plan_id, cancellationToken)
@@ -534,7 +539,7 @@ public sealed class DarlingMcpPlanTools
                     var storedPlan = text == null ? null : await DarlingStoredPlanReader.ResolveQueryStorePlanAsync(
                         postgres, resolved.ServerId, database_name!, query_id.Value, plan_id, cancellationToken: cancellationToken);
                     /* Without a plan_id the plan found can be of an earlier statement of the id. */
-                    if (plan_id is null && storedPlan is not null
+                    if (plan_id is null && storedPlan?.PlanXml is not null
                         && await DarlingReproScript.ReadQueryStoreTextAsync(
                             postgres, resolved.ServerId, database_name!, query_id.Value, storedPlan.PlanId, cancellationToken) == QueryStoreTextStore.TextNotKept)
                     {
@@ -711,6 +716,12 @@ public sealed class DarlingMcpPlanTools
         string.IsNullOrEmpty(databaseName) ? "" : $" in database '{databaseName}'";
 
     /// <summary>" (plan_id N)" when a plan_id was supplied, else empty.</summary>
+    /// <summary>The answer for a plan_id that Query Store gave to another plan (#14494).</summary>
+    private static string ReusedPlanIdStatus(long planId, string databaseName, long queryId) =>
+        McpHelpers.Status(
+            "unavailable",
+            $"plan_id {planId} in database '{databaseName}' now belongs to another plan (the database was created again or its Query Store was cleared), so the plan query_id {queryId} ran is not stored any more.");
+
     private static string PlanSuffix(long? planId) =>
         planId is null ? "" : $" (plan_id {planId})";
 }

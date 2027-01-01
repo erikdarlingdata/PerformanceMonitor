@@ -158,7 +158,7 @@ public partial class ViewerServerTab
             case ViewerQueryStoreRow qs:
                 label = $"Stored Plan - QS {qs.QueryId}";
                 queryText = qs.QueryText;
-                fetch = ct => _dataService.GetQueryStorePlanTextAsync(_server.ServerId, qs.DatabaseName, qs.QueryId, qs.PlanId, ct);
+                fetch = ct => _dataService.GetQueryStorePlanTextAsync(_server.ServerId, qs.DatabaseName, qs.QueryId, qs.PlanId, qs.QueryPlanHash, ct);
                 break;
             case ViewerProcedureStatsRow proc:
                 if (string.IsNullOrEmpty(proc.ObjectName)) return;
@@ -260,7 +260,7 @@ public partial class ViewerServerTab
         btn.Content = "...";
         try
         {
-            var plan = await _dataService.GetQueryStorePlanTextAsync(_server.ServerId, row.DatabaseName, row.QueryId, row.PlanId);
+            var plan = await _dataService.GetQueryStorePlanTextAsync(_server.ServerId, row.DatabaseName, row.QueryId, row.PlanId, row.QueryPlanHash);
             if (string.IsNullOrEmpty(plan))
             {
                 MessageBox.Show(
