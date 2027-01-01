@@ -409,7 +409,7 @@ public sealed partial class DarlingWorker
             if (await reader.ReadAsync(cancellationToken))
             {
                 /* By the SQL's own aliases, not by position (#12330): PgTableCountersSql is shared with the table pages, and a column added to it
-                   would shift every ordinal here without a failure. NULL when no sample in the window carried the counter. */
+                   would shift every ordinal here without a failure. NULL when no step between two samples counted. */
                 var counters = new[] { "n_tup_ins", "n_tup_upd", "n_tup_del", "n_tup_hot_upd" };
                 for (var i = 0; i < counters.Length; i++)
                 {
@@ -428,7 +428,7 @@ public sealed partial class DarlingWorker
                     deletes = (long?)null,
                     hot_updates = (long?)null,
                     note = (string?)null,
-                    reason = "The store holds no table write counters for this table in the window (the table is not in the stored table samples, or no sample in the window carried the counters).",
+                    reason = "The store holds no table write counters for this table in the window (the table is not in the stored table samples, or no two samples in a row from one server node carried the counters).",
                 });
                 continue;
             }

@@ -1000,23 +1000,7 @@ LIMIT $5";
     /// </summary>
     public const string PgTargetTableScansSql = @"
 WITH " + PgCurrentCapture.TableBloatCte + @",
-/* The extra day finds the sample before the window. */
-node_changes AS MATERIALIZED (
-    SELECT previous_sample, changed_by
-    FROM (
-        SELECT
-            collection_time AS changed_by,
-            LAG(collection_time) OVER series AS previous_sample,
-            " + PostmasterRestart.OtherNodeSql + @" AS other_node
-        FROM pg_write_stats
-        WHERE server_id = $1
-        AND   collection_time >= $2::timestamp - interval '1 day'
-        AND   collection_time <= $3
-        AND   postmaster_start_time IS NOT NULL
-        WINDOW series AS (ORDER BY collection_time)
-    ) AS samples
-    WHERE other_node
-),
+" + PostmasterRestart.NodeChangesCte + @",
 sampled AS (
     SELECT
         database_name, schema_name, table_name, collection_time, heap_bytes, live_tuples,
@@ -1036,7 +1020,7 @@ steps AS (
     SELECT
         s.*,
         previous_time IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM node_changes AS n WHERE s.collection_time > n.previous_sample AND s.previous_time < n.changed_by) AS counts
+        AND " + PostmasterRestart.NotAcrossNodesSql + @" AS counts
     FROM sampled AS s
 ),
 per_table AS (
