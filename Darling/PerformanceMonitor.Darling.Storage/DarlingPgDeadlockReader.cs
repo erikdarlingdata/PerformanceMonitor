@@ -146,7 +146,7 @@ public static class DarlingPgDeadlockReader
         return rises;
     }
 
-    /// <summary>The first and last sample of the deadlock counter in a window, and whether the counter broke between two of them.</summary>
+    /// <summary>The first and last sample of the deadlock counter in a window, and whether its counts cannot be compared over the window.</summary>
     public readonly record struct CounterCoverage(DateTime? FirstUtc, DateTime? LastUtc, bool Broken);
 
     /// <summary>What the server's own deadlock counter says about a window that holds no report (#14503).</summary>
@@ -158,7 +158,7 @@ public static class DarlingPgDeadlockReader
         /// <summary>The counter covers the window and did not rise.</summary>
         None,
 
-        /// <summary>The counter rose, so the server had deadlocks.</summary>
+        /// <summary>The counter rose and did not break, so the server had deadlocks.</summary>
         Counted,
     }
 
@@ -189,13 +189,16 @@ public static class DarlingPgDeadlockReader
     public static readonly TimeSpan CounterSlack = TimeSpan.FromMinutes(10);
 
     /// <summary>
-    /// The samples of the deadlock counter in a window: $1 server_id, $2 start, $3 end. A counter that fell, a missing value or another
-    /// <c>stats_reset</c> than the sample before breaks it, because deadlocks between those two samples can be lost.
+    /// The samples of the deadlock counter in a window: $1 server_id, $2 start, $3 end. A counter that fell, a missing value, another
+    /// <c>stats_reset</c> than the sample before or a step to another node breaks it. So does a database whose samples end before the
+    /// newest one, or start later than the first with a count above 0: its deadlocks can be lost.
     /// </summary>
-    public const string CounterCoverageSql = """
-        WITH steps AS (
+    public const string CounterCoverageSql = "WITH " + PostmasterRestart.NodeChangesCte + """
+        , steps AS (
             SELECT
+                s.database_name,
                 s.collection_time,
+                LAG(s.collection_time) OVER series IS NULL AND s.deadlocks > 0 AS starts_with_count,
                 s.deadlocks IS NULL
                 OR (LAG(s.collection_time) OVER series IS NOT NULL
                     AND (coalesce(s.deadlocks < LAG(s.deadlocks) OVER series, false)
@@ -208,12 +211,25 @@ public static class DarlingPgDeadlockReader
                 PARTITION BY s.database_name
                 ORDER BY s.collection_time
             )
+        ),
+        databases AS (
+            SELECT
+                MIN(collection_time)       AS first_sample,
+                MAX(collection_time)       AS last_sample,
+                bool_or(starts_with_count) AS starts_with_count,
+                bool_or(broken)            AS broken
+            FROM steps
+            GROUP BY database_name
         )
         SELECT
-            MIN(collection_time)             AS first_sample,
-            MAX(collection_time)             AS last_sample,
-            coalesce(bool_or(broken), false) AS broken
-        FROM steps
+            MIN(first_sample) AS first_sample,
+            MAX(last_sample)  AS last_sample,
+            coalesce(bool_or(broken), false)
+            OR coalesce(MIN(last_sample) < MAX(last_sample), false)
+            OR coalesce(MAX(first_sample) FILTER (WHERE starts_with_count) > MIN(first_sample), false)
+            /* greatest: a window that starts in the future ends before it starts, which tsrange refuses. */
+            OR coalesce((SELECT spans FROM node_changes) && tsrange($2, greatest($2, $3)), false) AS broken
+        FROM databases
         """;
 
     /// <summary>What the samples of the deadlock counter cover in the window.</summary>
@@ -234,13 +250,14 @@ public static class DarlingPgDeadlockReader
     }
 
     /// <summary>
-    /// The verdict on a window. A rise is a fact however much of the window was sampled. No rise proves something only when two or more
-    /// samples reach from start to end (<see cref="CounterSlack"/>) and the counter did not break.
+    /// The verdict on a window. A counter that broke settles nothing, not even with a rise: the count can be another node's or miss a part.
+    /// Otherwise a rise is a fact however much of the window was sampled, and no rise proves something only when two or more samples reach
+    /// from start to end (<see cref="CounterSlack"/>).
     /// </summary>
     public static CounterVerdict Judge(CounterCoverage coverage, IReadOnlyList<CounterRise> rises, DateTime startUtc, DateTime endUtc) =>
-        rises.Count > 0 ? CounterVerdict.Counted
-        : coverage is { FirstUtc: { } first, LastUtc: { } last, Broken: false }
-            && first < last && first - startUtc <= CounterSlack && endUtc - last <= CounterSlack ? CounterVerdict.None
+        coverage is not { FirstUtc: { } first, LastUtc: { } last, Broken: false } ? CounterVerdict.Unknown
+        : rises.Count > 0 ? CounterVerdict.Counted
+        : first < last && first - startUtc <= CounterSlack && endUtc - last <= CounterSlack ? CounterVerdict.None
         : CounterVerdict.Unknown;
 
     /// <summary>What the deadlock counter says about the window. An end in the future counts as now.</summary>
