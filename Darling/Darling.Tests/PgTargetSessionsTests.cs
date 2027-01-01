@@ -1338,6 +1338,9 @@ public sealed class PgTargetSessionsTests
             {
                 await PgTargetFactCollectorTests.RegisterServerAsync(connection, serverId, serverName, "postgres", 18, ct);
                 await PgTargetFactCollectorTests.PlantDatabaseStatsAsync(connection, serverId, serverName, windowEnd.AddHours(-25), ct);
+                /* The session family runs only when the window has observed time, and that is read from these rows. */
+                for (var minute = 0; minute <= 10; minute++)
+                    await PgTargetFactCollectorTests.PlantDatabaseStatsAsync(connection, serverId, serverName, windowEnd.AddMinutes(-minute), ct);
             }
 
             /* One pool: a reader open for 4 hours that holds nothing, and a writer that holds for 90 seconds. */
