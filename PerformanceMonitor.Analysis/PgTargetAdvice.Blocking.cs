@@ -127,9 +127,21 @@ public static partial class PgTargetAdvice
         return Math.Min(summed, chain.Metadata.GetValueOrDefault(PgTargetScorer.BlockingPeakBlockedSessionsKey, summed));
     }
 
+    /// <summary>The longest wait behind the chain's head. A stored fact without the key gets the longest of all when the window
+    /// had one head, and null when another head can own that wait.</summary>
+    private static double? HeadMaxBlockedQueryMs(Fact chain)
+    {
+        if (chain.Metadata.TryGetValue(PgTargetScorer.BlockingHeadMaxBlockedQueryMsKey, out var own))
+            return own;
+        return chain.Metadata.GetValueOrDefault("distinct_heads") == 1
+            ? chain.Metadata.GetValueOrDefault(PgTargetScorer.BlockingMaxBlockedQueryMsKey)
+            : null;
+    }
+
     private static AdviceBlock ComposeBlockingChain(Fact fact, IReadOnlyDictionary<string, Fact> factsByKey)
     {
         var blockedMs = fact.Metadata.GetValueOrDefault(PgTargetScorer.BlockingMaxBlockedQueryMsKey);
+        var headBlockedMs = HeadMaxBlockedQueryMs(fact);
         var blockedXactMs = fact.Metadata.GetValueOrDefault(PgTargetScorer.BlockingMaxBlockedXactMsKey);
         var headIdle = fact.Metadata.GetValueOrDefault(PgTargetScorer.BlockingHeadIsIdleInTransactionKey) > 0;
         var headPid = fact.Metadata.GetValueOrDefault(PgTargetScorer.BlockingHeadPidKey);
@@ -163,6 +175,9 @@ public static partial class PgTargetAdvice
             $"The head blocker with the most sessions behind it: {head}{database}, pid {headPid:0}, {state}, had {(headPeak == 1 ? "1 blocked session behind it" : $"up to {headPeak:0} blocked sessions behind it at once")}, {headBlocked:0} summed over the {headCaptures:0} {(headCaptures == 1 ? "capture" : "captures")} it headed{(hasLastSeen ? $", last seen {FormatAge(lastSeenSeconds)} before the window's end" : string.Empty)}; its chain reached {headDepth:0} deep.");
         inv.Append(CultureInfo.InvariantCulture,
             $" The longest any blocked statement had been waiting when sampled was {FormatDuration(blockedMs)} (its transaction {FormatDuration(blockedXactMs)} old): the number this finding is graded on, read from the blocked session's own clock, never from captures × cadence.");
+        if (headBlockedMs < blockedMs)
+            inv.Append(CultureInfo.InvariantCulture,
+                $" The longest wait behind the named head was {FormatDuration(headBlockedMs.Value)}, so another blocker caused the longest one.");
         inv.Append(CultureInfo.InvariantCulture,
             $" Blocking was caught in {capturesWithBlocking:0} of {(capturesTotal > 0 ? $"the {capturesTotal:0} pg_blocking {(capturesTotal == 1 ? "capture" : "captures")} in the window" : "the window's captures (the collection log recorded no run count)")}; at the peak{(hasPeakAge ? $", {FormatAge(peakAgeSeconds)} before the window's end" : string.Empty)}, {peakBlocked:0} {(peakBlocked == 1 ? "session was" : "sessions were")} blocked at once, the deepest chain was {longestDepth:0} deep, and {distinctHeads:0} distinct {(distinctHeads == 1 ? "head was" : "heads were")} seen.");
         if (cycles > 0)
@@ -227,10 +242,10 @@ public static partial class PgTargetAdvice
         return s_blockingChainStatic with
         {
             Headline = string.Format(CultureInfo.InvariantCulture,
-                "{0} headed a blocking chain {1}: {2}, the longest blocked for {3}",
+                "{0} headed a blocking chain {1}: {2}{3}",
                 head, headPrepared ? "until someone finishes it" : headIdle ? "while idle in transaction" : "while running a statement",
                 headPeak == 1 ? "1 session queued behind it" : string.Create(CultureInfo.InvariantCulture, $"up to {headPeak:0} sessions queued behind it at once"),
-                FormatDuration(blockedMs)),
+                headBlockedMs is { } ownMs ? $", the longest blocked for {FormatDuration(ownMs)}" : string.Empty),
             Investigation = inv.ToString(),
             Remediation = rem.ToString(),
         };

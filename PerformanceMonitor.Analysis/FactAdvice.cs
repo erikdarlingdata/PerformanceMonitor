@@ -3324,6 +3324,10 @@ public static class FactAdvice
         var cap = FactValue(facts, "CONFIG_MAX_MEMORY_MB");
         var capAboveRam = cap is { } mb && mb != FactRemediation.UnconfiguredMaxMemoryMb
             && ConfigAuditGuidance.CapLimitsNothing(mb, total.Value);
+        /* SQL Server refuses a max below the min, so the suggested command fails until the min is lowered (#14465). */
+        var minFirst = FactValue(facts, "CONFIG_MIN_MEMORY_MB") is { } min && min > suggested
+            ? $"`min server memory (MB)` is set to {min:N0} MB, above that value, and SQL Server refuses a max server memory below min server memory (error 5831): lower min server memory below {suggested:N0} MB first. "
+            : string.Empty;
         return fallback with
         {
             Headline = capAboveRam
@@ -3333,7 +3337,7 @@ public static class FactAdvice
                 ? $"`max server memory (MB)` is set to {cap:N0} MB and this server has {total.Value:N0} MB of physical RAM, so the setting limits nothing. SQL Server will grow its buffer pool until the OS is under memory pressure, which can page out SQL's own working set and destabilize the whole host (and any other instances)."
                 : $"`max server memory (MB)` is at its ~2 PB default, so SQL Server will grow its buffer pool until the OS is under memory pressure, which can page out SQL's own working set and destabilize the whole host (and any other instances). This server has {total.Value:N0} MB of physical RAM.",
             Remediation =
-                $"Cap max server memory below total RAM, leaving headroom for the OS and the SQL Server thread stacks: a sensible starting point here is ~{suggested:N0} MB ({total.Value:N0} MB total minus {osReserve:N0} MB for the OS), then adjust for anything else on the box. This is intentionally NOT auto-applied: the correct value is workload- and host-specific. Run `sp_configure 'max server memory (MB)', {suggested}` + RECONFIGURE once you've settled on a number." +
+                $"Cap max server memory below total RAM, leaving headroom for the OS and the SQL Server thread stacks: a sensible starting point here is ~{suggested:N0} MB ({total.Value:N0} MB total minus {osReserve:N0} MB for the OS), then adjust for anything else on the box. This is intentionally NOT auto-applied: the correct value is workload- and host-specific. {minFirst}Run `sp_configure 'max server memory (MB)', {suggested}` + RECONFIGURE once you've settled on a number." +
                 (FactRemediation.MaxdopBasisFrom(facts).FromVcores ? string.Empty : $" {ManagedServiceSettingNote}")
         };
     }

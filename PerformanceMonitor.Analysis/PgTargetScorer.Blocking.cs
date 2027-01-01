@@ -28,6 +28,8 @@ public static partial class PgTargetScorer
     /// <summary>Metadata key: the longest lock wait (<c>blocked_wait_ms</c>, else <c>blocked_query_duration_ms</c>) of any blocked edge in the window — the
     /// number the chain fact is GRADED on (<see cref="Fact.Value"/> carries the same figure in seconds).</summary>
     public const string BlockingMaxBlockedQueryMsKey = "max_blocked_query_ms";
+    /// <summary>Metadata key: the longest lock wait behind the NAMED head, stated and not graded. Absent when no wait behind it was measured.</summary>
+    public const string BlockingHeadMaxBlockedQueryMsKey = "head_max_blocked_query_ms";
     /// <summary>Metadata key: the longest <c>blocked_xact_duration_ms</c> of any blocked edge in the window — stated,
     /// not graded (a transaction can be old for reasons other than this wait).</summary>
     public const string BlockingMaxBlockedXactMsKey = "max_blocked_xact_ms";
