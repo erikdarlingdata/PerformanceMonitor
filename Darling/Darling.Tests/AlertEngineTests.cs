@@ -6477,6 +6477,33 @@ public sealed class AlertEngineTests
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
     }
 
+    /// <summary>A failure dated months ahead, from a server clock that was wrong or a history written by hand, is reported once and hides no later one.</summary>
+    [Fact]
+    public async Task FailedJobs_AFailureDatedInTheFuture_IsReportedOnce_AndHidesNoLaterFailure()
+    {
+        var h = new Harness();
+        h.Settings.FailedJobEnabled = true;
+        h.Settings.CooldownMinutes = 5;
+        var ahead = new DateTime(2027, 5, 1, 1, 30, 0);
+        h.StateStore.FailedJobWatermarks[Key] = ahead;
+        h.FailedJobs.Add(new FailedJobInfo { JobName = "Dated.Ahead", JobId = "j1", RunDateTime = ahead, InstanceId = 5, UtcOffsetMinutes = -300 });
+        var engine = h.Build(withFailedJobsFetcher: true);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Contains("Dated.Ahead", Assert.Single(h.Deliverer.Outcomes).CurrentValue, StringComparison.Ordinal);
+
+        h.Now = h.Now.AddMinutes(20);
+        h.FailedJobs.Add(new FailedJobInfo { JobName = "Real.Failure", JobId = "j2", RunDateTime = h.Now.AddMinutes(-302), InstanceId = 6, UtcOffsetMinutes = -300 });
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.StartsWith("1 job failure:", h.Deliverer.Outcomes[1].ShortMessage, StringComparison.Ordinal);
+        Assert.Contains("Real.Failure", h.Deliverer.Outcomes[1].CurrentValue, StringComparison.Ordinal);
+
+        h.Now = h.Now.AddMinutes(20);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        await h.Build(withFailedJobsFetcher: true).EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+    }
+
     /// <summary>#14340: which failure counts as new against a saved end of 01:50. Minutes are relative to that end.</summary>
     [Theory]
     [InlineData(10, 11, -40, true)]    /* the repeated hour */
