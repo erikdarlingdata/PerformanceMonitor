@@ -108,8 +108,8 @@ public sealed class ThemeLeftoversRenderTests
     {
         var (detail, category, expected, dark) = Themed(app =>
         {
-            var darkHeader = ColorOf(((Setter)((Style)app.FindResource(typeof(DataGridColumnHeader))).Setters
-                .OfType<Setter>().First(s => s.Property == Control.BackgroundProperty)).Value as Brush);
+            var darkHeader = ColorOf((Brush)app.FindResource(((DynamicResourceExtension)((Setter)((Style)app.FindResource(typeof(DataGridColumnHeader))).Setters
+                .OfType<Setter>().First(s => s.Property == Control.BackgroundProperty)).Value).ResourceKey));
             var tab = new FinOpsTab();
             var window = new Window { Content = tab, Width = 1280, Height = 800 };
             StaTestThread.ShowOffScreen(window);
@@ -120,8 +120,8 @@ public sealed class ThemeLeftoversRenderTests
                 Settle(window);
                 ThemeManager.Apply(theme);
                 Settle(window);
-                var want = ColorOf(((Setter)((Style)app.FindResource(typeof(DataGridColumnHeader))).Setters
-                    .OfType<Setter>().First(s => s.Property == Control.BackgroundProperty)).Value as Brush);
+                var want = ColorOf((Brush)app.FindResource(((DynamicResourceExtension)((Setter)((Style)app.FindResource(typeof(DataGridColumnHeader))).Setters
+                    .OfType<Setter>().First(s => s.Property == Control.BackgroundProperty)).Value).ResourceKey));
                 return (ColorOf(HeaderOf(grid, 4).Background), ColorOf(HeaderOf(grid, 0).Background), want, darkHeader);
             }
             finally
