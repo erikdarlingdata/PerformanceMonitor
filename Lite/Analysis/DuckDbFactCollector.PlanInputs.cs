@@ -49,8 +49,6 @@ public partial class DuckDbFactCollector
     internal sealed record PlanRegressionCandidate(
         long QueryId,
         double LatestCpu,
-        int LatestIsForced,
-        long ForceFailureCount,
         double BestCpu,
         double RegressionFactor,
         string DatabaseName,

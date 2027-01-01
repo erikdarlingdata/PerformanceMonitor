@@ -99,6 +99,54 @@ public class PlanRegressionRankingAndReplyTextTests : IClassFixture<SharedDuckDb
         return (fact, FactRemediation.ExtractPlanRegressionTargets(finding));
     }
 
+    /// <summary>One forced-plan capture as the collector stores it: the database's marker row, then query 1's forced plan when it is listed.</summary>
+    private async Task SeedForcedPlanCaptureAsync(DateTime at, string? forcedHash)
+    {
+        const string insert = @"INSERT INTO query_store_forced_plans (collection_id, collection_time, server_id, server_name, database_name,
+            plan_id, query_id, query_plan_hash, plan_forcing_type, force_failure_count, last_force_failure_reason) ";
+        await ExecAsync(insert + "VALUES ($1, $2, $3, 'TestServer', 'AppDb', NULL, NULL, NULL, NULL, NULL, NULL)", _nextId--, at, ServerId);
+        if (forcedHash is not null)
+            await ExecAsync(insert + "VALUES ($1, $2, $3, 'TestServer', 'AppDb', 916, 1, $4, 'MANUAL', 334, 'NO_INDEX')", _nextId--, at, ServerId, forcedHash);
+    }
+
+    /// <summary>#14460: a failing force is on the forced plan's own row, because the plan that runs instead is not forced and has no failures.</summary>
+    [Theory]
+    [InlineData("A1", true, true)]   // the forced plan fails and another plan runs
+    [InlineData("B1", true, false)]  // the forced plan is the running plan, with old failures
+    [InlineData("A1", false, false)] // the newest capture does not list the forced plan
+    public async Task TheFactSaysWhetherTheLeadQuerysForceFails(string forcedHash, bool inNewestCapture, bool fails)
+    {
+        var now = DateTime.UtcNow;
+        await SeedPlanAsync(1, 11, "A1", 30, 74_000, now.AddDays(-5));
+        await SeedPlanAsync(1, 12, "B1", 30, 1_200_000, now.AddMinutes(-20));
+        await SeedForcedPlanCaptureAsync(now.AddMinutes(-10), forcedHash);
+        await SeedForcedPlanCaptureAsync(now.AddMinutes(-5), inNewestCapture ? forcedHash : null);
+
+        var (fact, _) = await RunPassAsync(now.AddHours(-4), now);
+
+        Assert.Equal(1.0, fact.Metadata["worst_query_id"]);
+        Assert.Equal(fails ? 1.0 : 0.0, fact.Metadata["lead_force_failing"]);
+        Assert.Equal(fails ? 334.0 : 0.0, fact.Metadata["force_failure_count"]);
+        Assert.Equal(fails ? "NO_INDEX" : null, fact.ForceFailureReason);
+    }
+
+    [Theory]
+    [InlineData("Primary", true)]
+    [InlineData("Secondary", false)]
+    public async Task AFailingForceIsNotBlamedForAPlanASecondaryRan(string role, bool said)
+    {
+        var now = DateTime.UtcNow;
+        await SeedPlanAsync(1, 11, "A1", 30, 74_000, now.AddDays(-5));
+        await SeedPlanAsync(1, 12, "B1", 30, 1_200_000, now.AddMinutes(-20));
+        await ExecAsync("UPDATE query_store_stats SET replica_role = $1", role);
+        await SeedForcedPlanCaptureAsync(now.AddMinutes(-5), "A1");
+
+        var (fact, _) = await RunPassAsync(now.AddHours(-4), now);
+
+        Assert.Equal(1.0, fact.Metadata["worst_query_id"]);
+        Assert.Equal(said, fact.Metadata.ContainsKey("lead_force_failing"));
+    }
+
     [Fact]
     public async Task TheForceTargetsLeadWithTheQueryThatLostTheMostCpu_NotTheHighestFactor()
     {
