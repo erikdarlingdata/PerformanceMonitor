@@ -178,6 +178,19 @@ public class DarlingPgTableBloatReaderTests
         Assert.Contains("pg_read_all_data", reason, StringComparison.Ordinal);
     }
 
+    /// <summary>A recorded last ANALYZE rules out a table that was never analyzed, so only the login is named. Without one, both are.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheMissingColumnStatisticsReason_AgreesWithTheLastAnalyzeBesideIt(bool analyzed)
+    {
+        var reason = DarlingMcpPgTableBloatTools.EstimateSuppressionReason(Row(estimateUnavailable: true, analyzed: analyzed))!;
+
+        Assert.Equal(!analyzed, reason.Contains("never been", StringComparison.Ordinal));
+        Assert.Contains("monitoring login", reason, StringComparison.Ordinal);
+        Assert.Contains("pg_read_all_data", reason, StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// A never-analyzed table suppresses the estimate. PostgreSQL 14+ reports <c>reltuples = -1</c> as an
     /// explicit "unknown" distinct from "empty", and the reader preserves the -1 rather than flooring it to
