@@ -23,6 +23,9 @@ public sealed class PoisonWaitAlertSequenceModelTests
     /* The accumulated wait of a window that is under the bars, at the Warning bar and at the Critical bar. */
     private static readonly long[] Accumulated = [5_000, 600_000, 6_000_000];
 
+    /// <summary>How long after its collection a window is read, so that a send can be newer than the next collection.</summary>
+    private static readonly TimeSpan ReadLag = TimeSpan.FromSeconds(90);
+
     private sealed class World
     {
         public DateTime Now;
@@ -35,7 +38,7 @@ public sealed class PoisonWaitAlertSequenceModelTests
     {
         private int _failures, _tier, _handledTier;
         private bool _open, _told, _restarted, _clearedOnce;
-        private DateTime _next, _lastFailure, _handled;
+        private DateTime _next, _lastFailure, _handled, _handledRow;
         private DateTime? _handledAt;
 
         /// <summary>What is due for this check. The tier is 0 under the bars, 1 for Warning and 2 for Critical. Null is a window
@@ -97,7 +100,7 @@ public sealed class PoisonWaitAlertSequenceModelTests
             Sent(w.Now, failed);
             if (!failed)
             {
-                (_handled, _handledAt, _handledTier, _tier) = (collectedAt, w.Now, tier, Math.Max(tier, _tier));
+                (_handled, _handledRow, _handledAt, _handledTier, _tier) = (collectedAt, collectedAt, w.Now, tier, Math.Max(tier, _tier));
             }
 
             /* Lite shows a toast beside a failed send. */
@@ -127,7 +130,7 @@ public sealed class PoisonWaitAlertSequenceModelTests
             (_restarted, _clearedOnce, _failures) = (true, false, 0);
             _open |= _handledAt is not null;
             _next = _handledAt + cooldown ?? default;
-            _handled = _handledAt ?? default;
+            _handled = _handledAt is null ? default : _handledRow;
             _tier = _handledAt is not null && _handledTier == 1 ? 1 : 0;
         }
     }
@@ -239,14 +242,15 @@ public sealed class PoisonWaitAlertSequenceModelTests
             if (what == "window")
             {
                 var (threadpool, semaphore) = (arg % 3, arg / 3 % 3);
-                threadpoolAt = arg >= 9 && threadpoolAt != default ? threadpoolAt : w.Now;
+                var collectedAt = w.Now - ReadLag;
+                threadpoolAt = arg >= 9 && threadpoolAt != default ? threadpoolAt : collectedAt;
                 last =
                 [
                     new("THREADPOOL", Accumulated[threadpool], 100, 10, threadpoolAt),
-                    new("RESOURCE_SEMAPHORE", Accumulated[semaphore], 100, 10, w.Now),
+                    new("RESOURCE_SEMAPHORE", Accumulated[semaphore], 100, 10, collectedAt),
                 ];
                 worst = Math.Max(threadpool, semaphore);
-                newestOver = semaphore > 0 ? w.Now : threadpoolAt;
+                newestOver = semaphore > 0 ? collectedAt : threadpoolAt;
             }
 
             adapter.Fails = what == "readfails";
@@ -272,7 +276,7 @@ public sealed class PoisonWaitAlertSequenceModelTests
                 /* A row after the clear of the same pass, as in the stores. */
                 history.Fires.Add(new SequenceAlertRow(
                     w.Now.AddMilliseconds(1), Sent: result == "told", Failed: result == "failed", Muted: result == "muted",
-                    Value: 1_000, ContextJson: $"{{\"Severity\":\"{o.Severity}\"}}"));
+                    Value: 1_000, ContextJson: AlertContextSerializer.Serialize(o.Context!)));
             }
 
             if (owed is not null)
@@ -354,13 +358,15 @@ public sealed class PoisonWaitAlertSequenceModelTests
         steps.Split(' ').Select(s => s.Split(':')).Select(p => new Step(p[0], p.Length > 1 ? int.Parse(p[1]) : 0)).ToList();
 
     /// <summary>In order: an end after a restart, a repeat after a restart, an end while the history cannot be read, an end of an
-    /// alert that Lite only showed as a toast, and a failed escalation followed by the collection that was already told.</summary>
+    /// alert that Lite only showed as a toast, a failed escalation followed by the collection that was already told, and a Critical
+    /// collection that is older than the Warning sent before the restart.</summary>
     [Theory]
     [InlineData("window:1 restart window:0")]
     [InlineData("window:1 restart window:1")]
     [InlineData("window:1 restart history window:0 history window:0")]
     [InlineData("sendfails window:1 sendfails restart window:0")]
     [InlineData("window:1 sendfails window:15 sendfails window:10")]
+    [InlineData("window:1 restart window:2")]
     public async Task AShortSequence_SendsWhatTheRulesSay(string steps)
     {
         Assert.Null(await RunAsync(Parse(steps), cooldownMinutes: 30, lite: false));
