@@ -193,7 +193,7 @@ public sealed class GenericRawTableEquivalenceTests : IClassFixture<GenericRawTa
         var path = Path.Combine(Path.GetTempPath(), $"darling-export-legacy-{Guid.NewGuid():N}.duckdb");
         var sw = Stopwatch.StartNew();
         await using var pg = await StoreConnectionFactory.OpenAsync(b, default);
-        await using var command = new NpgsqlCommand(SqlBuilder.BuildSelect(table, raw), pg);
+        await using var command = new NpgsqlCommand(SqlBuilder.BuildRawSelect(table, raw), pg);
         command.Parameters.AddRange(SqlBuilder.WindowParameters(From, To));
         await using var reader = await command.ExecuteReaderAsync(default);
         var cols = new List<ColumnShape> { new("source_store", "VARCHAR") };
@@ -245,7 +245,7 @@ public sealed class GenericRawTableEquivalenceTests : IClassFixture<GenericRawTa
     {
         var sw = Stopwatch.StartNew();
         await using var pg = await StoreConnectionFactory.OpenAsync(b, default);
-        await using var command = new NpgsqlCommand(SqlBuilder.BuildSelect(table, raw), pg);
+        await using var command = new NpgsqlCommand(SqlBuilder.BuildRawSelect(table, raw), pg);
         command.Parameters.AddRange(SqlBuilder.WindowParameters(From, To));
         await using var reader = await command.ExecuteReaderAsync(RawWindowAppender.Behavior);
         var types = Enumerable.Range(0, reader.FieldCount).Select(reader.GetFieldType).ToArray();
@@ -369,7 +369,7 @@ public sealed class GenericRawTableEquivalenceTests : IClassFixture<GenericRawTa
                 long n3;
                 await using (var pg = await StoreConnectionFactory.OpenAsync(Pg.Builder, default))
                 {
-                    await using var command = new NpgsqlCommand(SqlBuilder.BuildSelect(table, raw), pg);
+                    await using var command = new NpgsqlCommand(SqlBuilder.BuildRawSelect(table, raw), pg);
                     command.Parameters.AddRange(SqlBuilder.WindowParameters(From, To));
                     await using var reader = await command.ExecuteReaderAsync(RawWindowAppender.Behavior);
                     var cols = new List<ColumnShape> { new("source_store", "VARCHAR") };

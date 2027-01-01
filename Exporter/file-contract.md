@@ -1,7 +1,7 @@
 # Darling export file contract
 
 This file says what `darling-export` writes and how a consumer should read it.
-It describes contract version 1. Every manifest carries `contract_version`.
+It describes contract version 2. Every manifest carries `contract_version`.
 A manifest without the field counts as version 1.
 
 The exporter reads the Darling store and writes Parquet files plus one JSON manifest per run.
@@ -124,6 +124,7 @@ Notes that apply to every table:
 - Timestamps are UTC and have no time zone, except `first_seen` and `last_seen` in `query_tag_sightings`, which are timestamps with a time zone (UTC).
 - A column keeps the unit of the store column it comes from. The exporter does not convert units. Column names end in a unit when there is one, such as `_ms`, `_us`, `_mb`, `_bytes` or `_seconds`.
 - A column that was added later in the store can be missing from older files. Treat a missing column as null.
+- A column can have a wider type in newer files (see section 7). Read files of several versions together by column name, and let the wider type win. In DuckDB that is `read_parquet([...], union_by_name = true)`. Without it, DuckDB takes the types of the first file, and an older file listed first rounds the newer values.
 
 ### Core tables
 
@@ -162,6 +163,8 @@ Notes that apply to every table:
 
 The `_hourly` core tables hold one row per server and key per hour.
 The `system_health_*` tables are parsed from the SQL Server `system_health` session.
+`system_health_cpu` holds the periodic utilization samples and the scheduler problem events (deadlocked schedulers, a non-yielding scheduler, IOCP listener or resource monitor, and a stalled dispatcher). `problem` names the problem and is null on a sample, so filter on `problem IS NULL` to count or average samples. `opcode`, `node_id`, `scheduler` and `worker_utilization` are filled only on a problem row.
+`system_health_errors` holds every `error_reported` event, whatever its severity or number.
 `plan_features`, `plan_warnings` and `plan_missing_indexes` hold features that the exporter parses from the plan XML in `plan_shape` and `procedure_plan`.
 
 ### Optional tables
@@ -305,6 +308,7 @@ These are the units the store uses. The files keep them.
 | `file_io_stats` | `io_stall_read_ms`, `io_stall_write_ms` | milliseconds |
 | `cpu_utilization_stats` | `sqlserver_cpu_utilization`, `other_process_cpu_utilization` | percent |
 | `memory_stats` | columns ending in `_mb` | megabytes |
+| `system_health_memory` | columns ending in `_gb` | gigabytes, with two decimals from contract version 2 |
 | `tempdb_stats` | columns ending in `_mb` | megabytes |
 | `latch_stats` | `wait_time_ms` | milliseconds |
 | `blocked_process_reports` | `wait_time_ms` | milliseconds |
@@ -350,7 +354,7 @@ Grains:
 
 ## 7. The schema-change rule and `contract_version`
 
-The version is an integer. The current value is 1.
+The version is an integer. The current value is 2.
 
 No bump:
 
@@ -364,6 +368,11 @@ Bump:
 - changing a column's units or meaning
 - changing the key layout or the file names
 - changing what a manifest field means
+
+Versions:
+
+- **2**: the ten `_gb` columns of `system_health_memory` are `DOUBLE` with two decimals. In version 1 they are `BIGINT` and hold whole gigabytes, rounded down. `system_health_cpu` also holds scheduler problem events, which have `problem` filled.
+- **1**: the first version.
 
 A consumer should check `contract_version`. If the value is higher than the consumer supports, it should stop and leave the manifest unread. It should not guess.
 

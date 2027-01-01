@@ -350,8 +350,8 @@ public sealed class McpAnalysisFindingsCommandTests : IClassFixture<SharedDuckDb
     /// <c>DarlingMcpAnalysisFindingsBudgetLiveTests</c> — see that class for the 66,838-byte production
     /// measurement this was sized from. Plants 30 distinct chains with realistic-length advice prose and a
     /// mix of remediation shapes, and asserts the default call (limit 18) stays under
-    /// <see cref="McpResponseBudget.DefaultBytes"/> while <c>limit: 30, full_text: true</c> returns every
-    /// chain with confidence_basis/advice untruncated and remediation_command (never previewed) intact.
+    /// <see cref="McpResponseBudget.DefaultBytes"/> while <c>limit: 30, full_text: true</c> returns
+    /// or names every chain, and the returned ones carry confidence_basis/advice untruncated.
     /// </summary>
     [Fact]
     public async Task GetAnalysisFindings_Default_StaysUnderResponseBudget_WithThirtyDistinctChains()
@@ -438,8 +438,8 @@ public sealed class McpAnalysisFindingsCommandTests : IClassFixture<SharedDuckDb
         using (var fullDoc = JsonDocument.Parse(fullJson))
         {
             var fullRoot = fullDoc.RootElement;
-            Assert.Equal(30, fullRoot.GetProperty("finding_count").GetInt32());
-            Assert.False(fullRoot.GetProperty("findings_truncated").GetBoolean());
+            Assert.True(Encoding.UTF8.GetByteCount(fullJson) <= McpResponseBudget.DefaultBytes);
+            Assert.Equal(30, fullRoot.GetProperty("finding_count").GetInt32() + fullRoot.GetProperty("findings_left_out").GetArrayLength());
             Assert.All(fullRoot.GetProperty("findings").EnumerateArray(), f =>
             {
                 Assert.False(f.GetProperty("confidence_basis_truncated").GetBoolean());

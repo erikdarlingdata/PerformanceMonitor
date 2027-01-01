@@ -9,5 +9,5 @@ namespace PerformanceMonitor.Exporter;
 public static class FileContract
 {
     /// <summary>The current file-contract version. Bump it by the rules on <see cref="FileContract"/>.</summary>
-    public const int Version = 1;
+    public const int Version = 2;
 }
