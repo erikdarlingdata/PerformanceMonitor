@@ -285,7 +285,7 @@ public sealed class McpAgentPermissionTools
 
         if (markCount == 0)
         {
-            StoreReadScope.NoteAnswersFromSettings();
+            StoreReadScope.NoteAnswersFromOwnRecords();
         }
 
         var noMark = deleted is null ? "empty" : "unavailable";

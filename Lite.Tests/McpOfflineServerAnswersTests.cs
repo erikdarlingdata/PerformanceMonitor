@@ -38,6 +38,9 @@ public sealed class McpOfflineServerAnswersTests : IClassFixture<SharedDuckDbFix
         "get_wait_stats", "get_memory_stats", "get_perfmon_stats", "get_file_io_stats", "get_query_store_top", "get_object_locking", "get_server_config",
     ];
 
+    /// <summary>They read the app's schedules and the investigation requests from services this host only stands in for.</summary>
+    private static readonly string[] NotServedHere = ["get_collector_schedules", "list_investigation_requests"];
+
     private readonly DuckDbInitializer _duckDb;
     private readonly string _configDir = Path.Combine(Path.GetTempPath(), "pmlite-offlineanswers-" + Guid.NewGuid().ToString("N"));
     private readonly ServerManager _serverManager;
@@ -95,7 +98,7 @@ public sealed class McpOfflineServerAnswersTests : IClassFixture<SharedDuckDbFix
         }
 
         var asked = 0;
-        foreach (var tool in _host!.RegisteredTools.Select(t => t.ProtocolTool).Where(t => !McpWritePolicy.IsWrite(t.Name) && NeedsOnlyServerName(t.InputSchema)))
+        foreach (var tool in _host!.RegisteredTools.Select(t => t.ProtocolTool).Where(t => !McpWritePolicy.IsWrite(t.Name) && !NotServedHere.Contains(t.Name) && NeedsOnlyServerName(t.InputSchema)))
         {
             asked++;
             var answer = await CallAsync(tool.Name, server);

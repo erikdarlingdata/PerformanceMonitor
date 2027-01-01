@@ -171,6 +171,7 @@ public sealed partial class McpAlertTools
 
             if (page.Count == 0)
             {
+                Database.StoreReadScope.NoteAnswersFromOwnRecords();
                 /* An empty default page over a window that DOES hold dismissed rows is not "no alerts": it is
                    "every alert here was acknowledged", and the one-sentence quiet-window answer would send
                    the caller off widening a window whose contents they were never shown. */

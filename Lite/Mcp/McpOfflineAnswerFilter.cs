@@ -74,7 +74,7 @@ internal static partial class McpOfflineAnswerFilter
     {
         var unavailable = StatusOf(answer) == "unavailable";
         if (scope.OnlyServerId is not { } serverId
-            || scope.AnswersFromSettings
+            || scope.AnswersFromOwnRecords
             || !scope.RanStatement(sql => ReadsCollectedData(sql, unavailable))
             || request.Services?.GetService(typeof(LocalDataService)) is not LocalDataService dataService)
         {
