@@ -11,7 +11,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Threading;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitorLite.Helpers;
@@ -40,10 +39,9 @@ public partial class JobHistoryTab : UserControl
     /// <summary>The configured servers' names and addresses by server id, for a name that two servers share (#14110). Set by the shell.</summary>
     internal Func<IReadOnlyDictionary<int, (string Name, string Address)>>? RegisteredServers { get; set; }
     private Func<IReadOnlyDictionary<int, ServerClock>>? _openTabClocks;
-    private DataGridFilterManager<JobHistoryRow>? _filterManager;
+    private readonly DataGridFilterManager<JobHistoryRow> _filterManager;
     private readonly ScopedLoadGenerations _loads = new();
-    private Popup? _filterPopup;
-    private ColumnFilterPopup? _filterPopupContent;
+    private readonly ColumnFilterPopupController _filterPopup;
     private DateTime? _lastRefreshed;
 
     /// <summary>The server (null is All Servers) whose job runs are on screen (#13501).</summary>
@@ -54,6 +52,8 @@ public partial class JobHistoryTab : UserControl
     public JobHistoryTab()
     {
         InitializeComponent();
+        _filterManager = new DataGridFilterManager<JobHistoryRow>(JobHistoryDataGrid);
+        _filterPopup = new ColumnFilterPopupController(new Dictionary<DataGrid, IDataGridFilterManager> { [JobHistoryDataGrid] = _filterManager }, ShowFilteredCount);
         /* #6136: each column is at least as wide as its own header, so no title is cut at a fixed width. */
         Loaded += (_, _) => DataGridHeaderFit.Apply(this);
         RangePicker.Value = TimeRangePresets.FromLegacyHours(24)!; /* 24 hours, as the list opened; '1mo' is the old 30 days, '90d' can be typed */
@@ -79,7 +79,6 @@ public partial class JobHistoryTab : UserControl
         _dataService = dataService;
         _displayNames = displayNames;
         _openTabClocks = openTabClocks;
-        _filterManager = new DataGridFilterManager<JobHistoryRow>(JobHistoryDataGrid);
         _staleDataTimer.Start();
     }
 
@@ -189,10 +188,7 @@ public partial class JobHistoryTab : UserControl
         PopulateServerFilter(all);
         PopulateCategoryFilter(all);
 
-        if (_filterManager != null)
-            _filterManager.UpdateData(all);
-        else
-            JobHistoryDataGrid.ItemsSource = all;
+        _filterManager.UpdateData(all);
     }
 
     internal async System.Threading.Tasks.Task LoadJobsAsync()
@@ -758,40 +754,13 @@ public partial class JobHistoryTab : UserControl
 
     #region Column Filter Handlers
 
-    private void FilterButton_Click(object sender, RoutedEventArgs e)
+    private void FilterButton_Click(object sender, RoutedEventArgs e) => _filterPopup.HandleFilterButtonClick(sender);
+
+    internal void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e) => _filterPopup.Apply(JobHistoryDataGrid, e.FilterState);
+
+    /// <summary>Rewrites the count and the empty sentence after a column filter changed, from what the grid now shows.</summary>
+    private void ShowFilteredCount()
     {
-        if (sender is not Button button || button.Tag is not string columnName) return;
-
-        if (_filterPopup == null)
-        {
-            _filterPopupContent = new ColumnFilterPopup();
-            _filterPopupContent.FilterApplied += FilterPopup_FilterApplied;
-            _filterPopupContent.FilterCleared += FilterPopup_FilterCleared;
-
-            _filterPopup = new Popup
-            {
-                Child = _filterPopupContent,
-                StaysOpen = false,
-                Placement = PlacementMode.Bottom,
-                AllowsTransparency = true
-            };
-        }
-
-        ColumnFilterState? existingFilter = null;
-        _filterManager?.Filters.TryGetValue(columnName, out existingFilter);
-        _filterPopupContent!.Initialize(columnName, existingFilter, columnHeader: ColumnFilterPopup.ColumnHeaderFor(button));
-
-        _filterPopup.PlacementTarget = button;
-        _filterPopup.IsOpen = true;
-    }
-
-    internal void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e)
-    {
-        if (_filterPopup != null)
-            _filterPopup.IsOpen = false;
-
-        _filterManager?.SetFilter(e.FilterState);
-
         /* A grid that a failed read emptied has no count, and its message says that the read failed. */
         if (_lastRefreshed is null) return;
 
@@ -805,12 +774,6 @@ public partial class JobHistoryTab : UserControl
             PerformanceMonitor.Ui.EmptyState.SetMessage(NoJobsMessage, JobHistoryFilterChoices.NoRunsText(true));
             NoJobsMessage.Visibility = shown == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
-    }
-
-    private void FilterPopup_FilterCleared(object? sender, EventArgs e)
-    {
-        if (_filterPopup != null)
-            _filterPopup.IsOpen = false;
     }
 
     #endregion
