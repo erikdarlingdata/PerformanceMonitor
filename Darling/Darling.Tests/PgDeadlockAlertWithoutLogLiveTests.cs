@@ -225,7 +225,9 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
         await life.ReportAsync(50, "FIRST", "update a set x = 1");
         await life.ReportAsync(49, "SECOND", "update b set x = 1");
         await life.ReportAsync(48, "THIRD", "update c set x = 1");
+        /* A clear needs two good runs after the newest report. */
         await life.LogRunAsync("pg_deadlocks", 45, "SUCCESS", null);
+        await life.LogRunAsync("pg_deadlocks", 44, "SUCCESS", null);
         await life.PassAsync();
         Assert.Equal(1, await life.FiresAsync());
 
