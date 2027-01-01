@@ -330,6 +330,7 @@ public sealed class PgTargetParallelWorkerStarvationTests
             Assert.False(reader.IsDBNull(28), "parallel_workers_to_launch is NULL on PostgreSQL 18");
             Assert.False(reader.IsDBNull(29), "parallel_workers_launched is NULL on PostgreSQL 18");
             Assert.True(reader.GetInt64(28) >= reader.GetInt64(29), "launched never exceeds planned");
+            Assert.True(reader.GetDateTime(30) < DateTime.UtcNow, "the server started before it answered");
         }
 
         Assert.True(sawRow, "pg_stat_database returned no named database");
