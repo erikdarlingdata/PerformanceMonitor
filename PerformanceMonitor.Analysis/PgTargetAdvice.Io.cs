@@ -179,7 +179,7 @@ public static partial class PgTargetAdvice
             populationClause +
             (fired
                 ? " At or past the warning bar each read is slow for this kind of storage."
-                : " Under the warning bar this fact is context: it is stated so the wait and cache findings can read it, and it roots nothing.");
+                : " Under the warning bar this fact is context: it does not make a finding on its own.");
 
         var remediation = isAurora
             ? "On Aurora the data-file read is a storage-tier fetch: there is no disk to swap and no filesystem to tune, so the lever " +

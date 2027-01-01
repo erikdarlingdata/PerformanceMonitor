@@ -33,8 +33,8 @@ public static partial class PgTargetAdvice
             "PostgreSQL's pg_stat_statements attributes elapsed execution time to statement shapes, and one shape " +
             "holds enough of the window's total that the window's story is largely that statement. The share is " +
             "taken over EVERY shape that ran in the window, not over the handful returned. A large share alone is " +
-            "routine, so this card is CONTEXT: the busy floor admitted it, and the share bars are named lines, not " +
-            "the grade. The grade is the statement's deviation from its OWN hour-of-week share baseline " +
+            "routine, so this card is CONTEXT: the statement ran enough to be listed, and its share is " +
+            "not the grade. The grade is the statement's deviation from its OWN hour-of-week share baseline " +
             "(ANOMALY_PG_BAD_ACTOR_SHARE): a statement at its usual share is the workload; a statement far above its " +
             "usual share is the story, and that anomaly walks into this card when it fires. A statement first seen, " +
             "or on a store too young to hold its normal, has no own-normal yet and stays a context card, never " +

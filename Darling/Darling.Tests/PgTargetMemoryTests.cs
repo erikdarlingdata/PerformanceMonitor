@@ -497,7 +497,7 @@ public sealed class PgTargetMemoryTests
 
         var sum = PgTargetAdvice.Compose(PgTargetFactKeys.ConfigMemoryOvercommit, lookup)!;
         Assert.StartsWith("The configured memory worst case is 96 GB: 1.5× the host's 64 GB", sum.Headline, StringComparison.Ordinal);
-        foreach (var expected in new[] { "shared_buffers 4 GB", "max_connections 500 × work_mem 64 MB × (1 + max_parallel_workers_per_gather 2) = 93.8 GB", "autovacuum_max_workers 3 × maintenance_work_mem 64 MB", "wal_buffers 16 MB", "1.5× of the host's memory_total_bytes, 64 GB", "CEILING", "advisory (0.4)", "engine-defined" })
+        foreach (var expected in new[] { "shared_buffers 4 GB", "max_connections 500 × work_mem 64 MB × (1 + max_parallel_workers_per_gather 2) = 93.8 GB", "autovacuum_max_workers 3 × maintenance_work_mem 64 MB", "wal_buffers 16 MB", "1.5× of the host's memory_total_bytes, 64 GB", "CEILING", "only an advisory", "engine-defined" })
             Assert.Contains(expected, sum.Investigation, StringComparison.Ordinal);
         Assert.Contains("effective_cache_size is 12 GB, within the host's 64 GB", sum.Investigation, StringComparison.Ordinal);
         Assert.Contains("Raising work_mem globally is the classic overcommit path", sum.Remediation, StringComparison.Ordinal);
@@ -510,7 +510,7 @@ public sealed class PgTargetMemoryTests
         var lifted = PgTargetAdvice.Compose(PgTargetFactKeys.ConfigMemoryOvercommit, pressured.ToFactLookup())!;
         Assert.EndsWith(": more than double", lifted.Headline, StringComparison.Ordinal);
         Assert.Contains("PG_HOST_MEMORY_PRESSURE co-fires", lifted.Investigation, StringComparison.Ordinal);
-        Assert.Contains("2× is the critical line", lifted.Investigation, StringComparison.Ordinal);
+        Assert.Contains("At 2× or more", lifted.Investigation, StringComparison.Ordinal);
         var pressure = PgTargetAdvice.Compose(PgTargetFactKeys.HostMemoryPressure, pressured.ToFactLookup())!;
         Assert.Contains("fell to 5% of total and stayed under 10% for 3 consecutive samples", pressure.Headline, StringComparison.Ordinal);
         Assert.Contains("10% and 3%", pressure.Investigation, StringComparison.Ordinal);
@@ -583,7 +583,7 @@ public sealed class PgTargetMemoryTests
         Assert.EndsWith(": more than double", busy.Headline, StringComparison.Ordinal);
         Assert.Contains("a ceiling the window's concurrency approached: peak 4000 of 5000; stated, not graded.", busy.Investigation, StringComparison.Ordinal);
         Assert.Contains("At or past 1.0× the backends this window actually ran CAN exceed physical memory if each spills once", busy.Investigation, StringComparison.Ordinal);
-        Assert.Contains("advisory (0.4)", busy.Investigation, StringComparison.Ordinal);
+        Assert.Contains("only an advisory", busy.Investigation, StringComparison.Ordinal);
         /* The 50 % line is the boundary between the two words. */
         Assert.Contains("approached: peak 2500 of 5000", Compose(2500, 1440).Investigation, StringComparison.Ordinal);
         Assert.Contains("never approached: peak 2499 of 5000", Compose(2499, 1440).Investigation, StringComparison.Ordinal);
@@ -801,7 +801,7 @@ public sealed class PgTargetMemoryTests
                 var advice = card.GetProperty("advice");
                 Assert.Contains("shared_buffers 4 GB", advice.GetProperty("investigation").GetString(), StringComparison.Ordinal);
                 Assert.Contains("max_connections 500 × work_mem 64 MB", advice.GetProperty("investigation").GetString(), StringComparison.Ordinal);
-                Assert.Contains("advisory (0.4)", advice.GetProperty("investigation").GetString(), StringComparison.Ordinal);
+                Assert.Contains("only an advisory", advice.GetProperty("investigation").GetString(), StringComparison.Ordinal);
                 Assert.All(card.GetProperty("next_tools").EnumerateArray(), t => Assert.StartsWith("get_pg_", t.GetProperty("tool").GetString()!, StringComparison.Ordinal));
                 Assert.DoesNotContain(findings, f => f.GetProperty("root_fact").GetProperty("key").GetString() == PgTargetFactKeys.HostMemoryPressure);
             }

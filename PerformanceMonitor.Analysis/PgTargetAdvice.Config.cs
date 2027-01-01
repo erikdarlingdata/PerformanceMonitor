@@ -1008,8 +1008,8 @@ public static partial class PgTargetAdvice
                 "cache and shared_buffers together can hold. It allocates nothing, it is a cost-model input, and at 4 GB it " +
                 "tells the planner on a 256 GB host the same thing it tells a 4 GB one: that most random page fetches will " +
                 "miss and index scans are expensive. initdb does not write it, so an untouched install runs at the compiled " +
-                "value indefinitely. This is a convention finding: it is not amplified by any workload evidence and roots " +
-                "only an advisory card (D5). It is NOT a memory figure and this product never treats it as one.",
+                "value indefinitely. This is a convention finding: no workload evidence raises it, and on its own it is only " +
+                "an advisory. It is NOT a memory figure and this product never treats it as one.",
             Remediation: InRangeSentence(facts, PgTargetFactKeys.ConfigEffectiveCacheSize) is { } inRange
                 ? inRange + " Keep it, unless this host's memory changes."
                 : (SizingSentence(facts, PgTargetFactKeys.ConfigEffectiveCacheSize)
