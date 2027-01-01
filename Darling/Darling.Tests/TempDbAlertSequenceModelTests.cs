@@ -430,11 +430,19 @@ public sealed class TempDbAlertSequenceModelTests
 
         var startedBeforeTheSend = h.Now.AddSeconds(20);
         h.Now = h.Now.AddMinutes(1);
-        await ReadAgainAfterTheCooldownAsync(h.Build(), h);
+        await RestartAsync();
         Assert.Single(h.Deliverer.Outcomes);
 
         Store(h, alert, startedBeforeTheSend);
-        await ReadAgainAfterTheCooldownAsync(h.Build(), h);
+        await RestartAsync();
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
+
+        /* A start begins the cooldown of an open alert anew. */
+        async Task RestartAsync()
+        {
+            var engine = h.Build();
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+            await ReadAgainAfterTheCooldownAsync(engine, h);
+        }
     }
 }
