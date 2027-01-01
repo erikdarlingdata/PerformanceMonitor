@@ -280,19 +280,17 @@ public sealed class WaitsDatabaseFilterLiveTests
             var bc = await DarlingDataReader.GetBlockingDurationStatsAsync(postgres, ServerId, start, seed.End, DatabaseFilter.Of([DbB, DbC]), ct);
             Assert.Equal(new[] { (seed.M1, 1L, 5000L), (seed.M2, 1L, 7000L) }, bc.Select(r => (r.Time, r.EventCount, r.TotalDurationMs)).ToArray());
 
-            /* All, One and the unchanged public method: the whole XE series, as before the list. */
+            /* All, One and the public method: the XE series, and D's DMV row in m3, which has no report. A's DMV row in m1 does not count beside m1's reports. */
             var all = await DarlingDataReader.GetBlockingDurationStatsAsync(postgres, ServerId, start, seed.End, DatabaseFilter.All, ct);
             var plain = await DarlingDataReader.GetBlockingDurationStatsAsync(postgres, ServerId, start, seed.End, ct);
-            Assert.Equal(new[] { (seed.M1, 3L, 9000L), (seed.M2, 1L, 7000L) }, all.Select(r => (r.Time, r.EventCount, r.TotalDurationMs)).ToArray());
+            Assert.Equal(new[] { (seed.M1, 3L, 9000L), (seed.M2, 1L, 7000L), (seed.M3, 1L, 999L) }, all.Select(r => (r.Time, r.EventCount, r.TotalDurationMs)).ToArray());
             Assert.Equal(all.Select(r => (r.Time, r.EventCount, r.TotalDurationMs)), plain.Select(r => (r.Time, r.EventCount, r.TotalDurationMs)));
             var oneC = await DarlingDataReader.GetBlockingDurationStatsAsync(postgres, ServerId, start, seed.End, DatabaseFilter.One(DbC), ct);
             Assert.Equal(new[] { (seed.M2, 1L, 7000L) }, oneC.Select(r => (r.Time, r.EventCount, r.TotalDurationMs)).ToArray());
 
-            /* The DMV arm is read only when the XE arm has no rows for the CHOSEN databases (#5244, Lite's rule). D has DMV rows only,
-               so D's series is the DMV row, while the unfiltered series (XE has rows) carries no DMV row. */
+            /* D has a DMV row only, so D's series is that row. */
             var d = await DarlingDataReader.GetBlockingDurationStatsAsync(postgres, ServerId, start, seed.End, DatabaseFilter.One(DbD), ct);
             Assert.Equal(new[] { (seed.M3, 1L, 999L) }, d.Select(r => (r.Time, r.EventCount, r.TotalDurationMs)).ToArray());
-            Assert.DoesNotContain(all, r => r.Time == seed.M3);
 
             /* DMV arm: a server with no XE row falls back to the DMV snapshot, and the list applies there too. */
             var dmvAll = await DarlingDataReader.GetBlockingDurationStatsAsync(postgres, DmvOnlyServerId, start, seed.End, DatabaseFilter.All, ct);
@@ -338,7 +336,7 @@ public sealed class WaitsDatabaseFilterLiveTests
 
             var plain = JsonDocument.Parse(await DarlingMcpDataTools.GetBlockingStats(postgres, ServerName, 1, asOf, null, logger: null, cancellationToken: ct)).RootElement;
             Assert.Equal(JsonValueKind.Null, plain.GetProperty("database_name").ValueKind);
-            Assert.Equal(2, plain.GetProperty("blocking_duration").GetArrayLength());
+            Assert.Equal(3, plain.GetProperty("blocking_duration").GetArrayLength());
 
             await using (var runs = await postgres.OpenConnectionAsync(ct))
             {
