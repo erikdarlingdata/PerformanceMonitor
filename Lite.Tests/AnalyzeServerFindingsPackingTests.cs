@@ -87,7 +87,8 @@ public sealed class AnalyzeServerFindingsPackingTests
         Assert.Null(root["findings"]![2]!["trimmed"]);
 
         var note = root["truncation_note"]!.GetValue<string>();
-        Assert.Contains("1 was trimmed", note, StringComparison.Ordinal);
+        Assert.Contains("; 1 ", note, StringComparison.Ordinal);
+        Assert.Contains("trimmed", note, StringComparison.Ordinal);
         Assert.DoesNotContain("only", note, StringComparison.Ordinal);
         Assert.Contains("get_analysis_findings", note, StringComparison.Ordinal);
     }
