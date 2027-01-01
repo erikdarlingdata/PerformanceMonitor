@@ -328,9 +328,11 @@ GROUP BY h.hour_start";
     /// <summary>
     /// The flagged ranges for the audited day, or null when the rollup has fewer than <see cref="MinimumPriorDays"/> prior days
     /// with rows. Empty means audited and clean. All 24 hours are judged, hour 23 included. <see cref="IsSettled"/>, which the
-    /// caller checks, says whether the source had its chance to materialize hour 23.
+    /// caller checks, says whether the source had its chance to materialize hour 23. A server in
+    /// <paramref name="quietServers"/> counts as present in that hour, but not in usual or in the counts shown.
     /// </summary>
-    internal static IReadOnlyList<FlaggedRange>? Analyze(DateTime auditDayUtc, IReadOnlyList<HourBucket> buckets)
+    internal static IReadOnlyList<FlaggedRange>? Analyze(
+        DateTime auditDayUtc, IReadOnlyList<HourBucket> buckets, IReadOnlyDictionary<DateTime, int>? quietServers = null)
     {
         var auditDay = auditDayUtc.Date;
         var byHour = new Dictionary<DateTime, HourBucket>();
@@ -377,9 +379,10 @@ GROUP BY h.hour_start";
             var usualServers = Median(servers);
             var usualPasses = Median(passes);
             byHour.TryGetValue(auditDay.AddHours(hour), out var actual);
+            var quiet = quietServers?.GetValueOrDefault(auditDay.AddHours(hour)) ?? 0;
 
             /* L3 (review of #5461): usual must be at least 1, so an even-count median of 0.5 cannot flag a quiet hour. */
-            var serversLow = usualServers >= 1 && actual.Servers < ShortfallFraction * usualServers;
+            var serversLow = usualServers >= 1 && actual.Servers + quiet < ShortfallFraction * usualServers;
             var passesLow = usualPasses >= 1 && actual.Passes < ShortfallFraction * usualPasses;
             if (serversLow || passesLow)
             {
@@ -482,8 +485,12 @@ GROUP BY h.hour_start";
                 .Append(" (a read failed, or the source had not caught up to the end of the day). ");
         }
 
-        text.Append("A service outage, a restart, or collection that fell behind leaves this shape; compare with the Collection Stopped and Collection Gap At Start alerts for the same day. ")
-            .Append("A change to the perfmon collection schedule reads as fewer passes and can trigger this for a few days, until the 7-day median catches up.");
+        text.Append("A service outage, a restart, or collection that fell behind leaves this shape; compare with the Collection Stopped and Collection Gap At Start alerts for the same day.");
+        if (findings.Any(f => f.Rollup.JudgesPasses))
+        {
+            text.Append(" A change to the perfmon collection schedule reads as fewer passes and can trigger this for a few days, until the 7-day median catches up.");
+        }
+
         return text.ToString();
     }
 }

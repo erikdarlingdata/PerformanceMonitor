@@ -308,11 +308,14 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 _lastCostRegressionDataPoint.TryRemove(key, out _);
                 var parts = key.Split(':', 3);
                 var collector = parts.Length == 3 ? parts[2] : key;
-                var serverName = evidence.Pairs.TryGetValue(key, out var pair) ? pair.ServerName : alertedName;
+                var hasRuns = evidence.Pairs.TryGetValue(key, out var pair);
+                var serverName = hasRuns ? pair!.ServerName : alertedName;
                 await RecordResolutionAsync(new AlertResolution(
                     key, serverName, CostRegressionMetric,
                     CostRegressionClearedTitle,
-                    $"{serverName}: {collector} collection cost is no longer rising on a majority of the servers it runs on"),
+                    hasRuns
+                        ? $"{serverName}: {collector} costs no more per run than its usual limit again"
+                        : $"{serverName}: {collector} has no recent runs to judge"),
                     cancellationToken);
             }
         }

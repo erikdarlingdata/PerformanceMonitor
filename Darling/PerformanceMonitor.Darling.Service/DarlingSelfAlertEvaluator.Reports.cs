@@ -330,7 +330,6 @@ internal sealed partial class DarlingSelfAlertEvaluator
         HistoryRollupReader read, HistoryQuietReader readQuiet, IReadOnlyList<CollectionHistoryAudit.Rollup> rollups,
         CancellationToken cancellationToken)
     {
-        _ = readQuiet;
         if (!_settings.AlertsEnabled)
         {
             return;
@@ -415,6 +414,31 @@ internal sealed partial class DarlingSelfAlertEvaluator
             {
                 held.Done.Add(rollup.Relation);
                 continue;
+            }
+
+            /* A server that ran nothing in an hour has no row in a workload rollup, so flagged hours are judged again with
+               the servers whose collector ran and stored nothing. */
+            if (ranges.Count > 0 && rollup.CollectorName is { } collector)
+            {
+                var quietClock = Stopwatch.StartNew();
+                try
+                {
+                    var quiet = await readQuiet(collector, auditDay, auditDay.AddDays(1), cancellationToken);
+                    ranges = CollectionHistoryAudit.Analyze(auditDay, buckets, quiet) ?? ranges;
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    held.Unsettled[rollup.Relation] = ranges;
+                    _logger?.LogWarning(ex,
+                        "Collection-history audit could not read the quiet hours of {Collector} for {Rollup} after {ElapsedMs} ms; it is retried on a later tick",
+                        collector, rollup.Relation, quietClock.ElapsedMilliseconds);
+                    _readFailures?.RecordReadFailure(null, "collection-history audit quiet hours read", quietClock.ElapsedMilliseconds);
+                    continue;
+                }
             }
 
             if (!CollectionHistoryAudit.IsSettled(auditDay, buckets))
