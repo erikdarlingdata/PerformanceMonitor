@@ -342,12 +342,9 @@ public sealed partial class AlertEngine
                 ShortMessage: $"{effectiveBlockingCount} blocking {(effectiveBlockingCount == 1 ? "session" : "sessions")}"), ct);
             AfterFire(BlockingWatermarkMetric, _lastBlockingAlert, key, now, alertCooldown, delivery);
 
-            /* #4752: the gate advanced the watermark to this count, and it was saved, BEFORE delivery. A fire
-               whose every channel failed would leave the retry sweep seeing no new blocking, and the alert
-               would stay lost until the count rose. Put the watermark back to its decayed pre-fire value (the
-               gate's own rule: a watermark above the current count drops to it) and save that, so the retry
-               sees the count above the watermark and fires again. */
-            if (EveryChannelFailed(delivery))
+            /* #4752: the gate saves the watermark and wait marks before delivery. When nobody was told, put them back so a later
+               check fires again: after the retry delay for a failed send, after the alert's own cooldown for a held one. */
+            if (EveryChannelFailed(delivery) || FailedSendBackoff.HeldByCooldown(delivery))
             {
                 var unannouncedWatermark = Math.Min(savedBlockingWatermark, effectiveBlockingCount);
                 _lastAlertedBlockingCount[key] = unannouncedWatermark;
