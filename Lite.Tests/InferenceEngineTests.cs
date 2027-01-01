@@ -151,6 +151,30 @@ public class InferenceEngineTests : IClassFixture<SharedDuckDbFixture>
         Assert.DoesNotContain(edges, e => e.Destination == "SOS_SCHEDULER_YIELD");
     }
 
+    /* ── Unit tests: stories from scored facts ── */
+
+    [Fact]
+    public void LatchExAndTempDbUsage_BothAtTheRootBar_EachRootItsOwnStoryWithItsOwnAdvice()
+    {
+        var latch = new Fact { Source = "waits", Key = "LATCH_EX", Value = 0.30 };
+        var tempdb = new Fact { Source = "tempdb", Key = "TEMPDB_USAGE", Value = 0.80 };
+        var facts = new List<Fact> { latch, tempdb };
+        new FactScorer().ScoreAll(facts);
+
+        Assert.True(latch.BaseSeverity >= InferenceEngine.MinimumSeverityThreshold, $"LATCH_EX base {latch.BaseSeverity}");
+        Assert.True(tempdb.BaseSeverity >= InferenceEngine.MinimumSeverityThreshold, $"TEMPDB_USAGE base {tempdb.BaseSeverity}");
+        Assert.True(latch.Severity > tempdb.Severity, $"LATCH_EX {latch.Severity}, TEMPDB_USAGE {tempdb.Severity}");
+
+        var stories = new InferenceEngine(new RelationshipGraph()).BuildStories(facts);
+        Assert.Equal(["LATCH_EX", "TEMPDB_USAGE"], stories.Select(s => s.StoryPath));
+
+        FactAdvice.PopulateStoryText(stories, facts);
+        var lookup = facts.ToFactLookup();
+        Assert.All(stories, s => Assert.Equal(
+            FactAdvice.Compose(s.RootFactKey, lookup)!.Remediation,
+            FactAdvice.TryReadStoryText(s.StoryText)!.Remediation));
+    }
+
     /* ── Helper ── */
 
     private async Task<List<AnalysisStory>> BuildStoriesAsync(Func<TestDataSeeder, Task> seedAction)
