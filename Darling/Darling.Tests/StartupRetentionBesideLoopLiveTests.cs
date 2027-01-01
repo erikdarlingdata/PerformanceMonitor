@@ -76,8 +76,8 @@ public sealed class StartupRetentionBesideLoopLiveTests
             Assert.Equal(before, await ChunkCountAsync(connection, ct));
 
             logger.Release();
-            var deadline = DateTime.UtcNow.AddMinutes(2);
-            while (await ChunkCountAsync(connection, ct) == before && DateTime.UtcNow < deadline && !loop.IsCompleted)
+            var waited = System.Diagnostics.Stopwatch.StartNew();
+            while (await ChunkCountAsync(connection, ct) == before && waited.Elapsed < TimeSpan.FromMinutes(2) && !loop.IsCompleted)
             {
                 await Task.Delay(250, ct);
             }
@@ -172,18 +172,20 @@ public sealed class StartupRetentionBesideLoopLiveTests
     /// repair stamped under this PostgreSQL start: a store whose next raw purge drops chunks.</summary>
     private static async Task SeedPurgeableRawAsync(NpgsqlConnection connection, CancellationToken ct)
     {
+        var now = LiveClock.Now();
         await using (var seed = new NpgsqlCommand(@"
 INSERT INTO collect.query_stats
     (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,
      delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
-SELECT -1, now() - (n || ' hours')::interval, 1, 'startup-retention', 'ProbeDb',
+SELECT -1, $1::timestamp - (n || ' hours')::interval, 1, 'startup-retention', 'ProbeDb',
        decode(md5('startup-retention-' || n), 'hex'), decode(md5('startup-retention-h-' || n), 'hex'), 1, 1, 1, 30
 FROM generate_series(24, 240) AS n", connection))
         {
+            seed.Parameters.AddWithValue(DateTime.SpecifyKind(now, DateTimeKind.Unspecified));
             await seed.ExecuteNonQueryAsync(ct);
         }
 
-        var to = TimescaleSupport.AlignDown(DateTime.UtcNow, TimeSpan.FromHours(1));
+        var to = TimescaleSupport.AlignDown(now, TimeSpan.FromHours(1));
         foreach (var view in new[]
         {
             TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsDbIntervalHourlyView,
