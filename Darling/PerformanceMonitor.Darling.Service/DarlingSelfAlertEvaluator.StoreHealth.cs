@@ -243,8 +243,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, DateTime> _lastStoreGrowthAlert = new();
 
     /// <summary>One mark per line an alert named (#10871), keyed by <see cref="StoreGrowthMarkKey"/>: the store line, named by every
-    /// alert's text, and each object that crossed. In memory like the other self-alert markers, so a restart starts the alert afresh.</summary>
+    /// alert's text, and each object that crossed. In memory only: after a restart an open alert keeps its time, not its marks.</summary>
     private readonly ConcurrentDictionary<string, StoreGrowthMark> _storeGrowthMarks = new();
+
+    /// <summary>True while the standing alert was sent by an earlier process, whose open lines no mark names.</summary>
+    private bool _storeGrowthTakenOver;
 
     private static string StoreGrowthMarkKey(StoreGrowthLine line) => StoreGrowthJudge.LineKey(line.IsStore, line.Name, line.Kind);
 
@@ -305,7 +308,6 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
-        var now = _utcNow();
         /* #10897: a line that crossed on the standing alert stays crossed while it grows two days running, so the alert ends when that
            growth ends, not when the last day's climb check fails. */
         var open = new HashSet<string>(_storeGrowthMarks.Where(m => m.Value.Crossed).Select(m => m.Key));
@@ -350,8 +352,22 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 return;
             }
 
+            /* The lines that an earlier process's alert left open are not known here, so its growth has ended only when no line would
+               stay crossed as an open one (#14379). */
+            if (_storeGrowthTakenOver || !_activeStoreGrowth.ContainsKey(GrowthKey))
+            {
+                var anyOpen = StoreGrowthJudge.Judge(reading, growthSettings, new HashSet<string>(
+                    reading.Series.Select(s => StoreGrowthJudge.LineKey(s.IsStore, s.Name, s.Kind))));
+                if (anyOpen.Crossed || anyOpen.Held)
+                {
+                    return;
+                }
+            }
+
+            _storeGrowthTakenOver = false;
             _storeGrowthMarks.Clear();
-            if (_activeStoreGrowth.TryRemove(GrowthKey, out var was) && was)
+            if (SawStateClear(StoreGrowthMetric, GrowthKey)
+                && await EpisodeEndedAsync(_activeStoreGrowth, GrowthKey, StoreGrowthMetric, StoreKey(GrowthKey), cancellationToken))
             {
                 await RecordResolutionAsync(new AlertResolution(
                     StoreKey(GrowthKey), _storeLabel, StoreGrowthMetric,
@@ -362,6 +378,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         _activeStoreGrowth[GrowthKey] = true;
+        if (await SeedStandingStateAsync(
+                _lastStoreGrowthAlert, GrowthKey, GrowthKey, StoreKey(GrowthKey), StoreGrowthMetric, cancellationToken) is not null)
+        {
+            _storeGrowthTakenOver = true;
+        }
+
+        var now = _utcNow();
         var headline = verdict.Store is { Crossed: true } storeLine ? storeLine : verdict.Objects[0];
         /* The store line is named by every alert's text, crossed or not, and every crossed object is marked, the ones past the listed five
            too, so an object the text leaves out does not count as new at every cooldown. Only the store line and the listed objects can
@@ -656,12 +679,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
-        var now = _utcNow();
         if (!reading.IsBehind)
         {
             _autovacuumBehindReads.TryRemove(AutovacuumKey, out _);
             _lastAlertedAutovacuumBehind.TryRemove(AutovacuumKey, out _);
-            if (_activeAutovacuumBehind.TryRemove(AutovacuumKey, out var was) && was)
+            if (SawStateClear(AutovacuumBehindMetric, AutovacuumKey)
+                && await EpisodeEndedAsync(_activeAutovacuumBehind, AutovacuumKey, AutovacuumBehindMetric, StoreKey(AutovacuumKey), cancellationToken))
             {
                 await RecordResolutionAsync(new AlertResolution(
                     StoreKey(AutovacuumKey), _storeLabel, AutovacuumBehindMetric,
@@ -679,6 +702,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         _activeAutovacuumBehind[AutovacuumKey] = true;
+        await SeedStandingStateAsync(
+            _lastAutovacuumBehindAlert, AutovacuumKey, AutovacuumKey, StoreKey(AutovacuumKey), AutovacuumBehindMetric, cancellationToken);
+        var now = _utcNow();
         AutovacuumBehindMarker? lastReported =
             _lastAlertedAutovacuumBehind.TryGetValue(AutovacuumKey, out var marker) ? marker : null;
         if (!AutovacuumBehindWorsened(reading, lastReported)
@@ -885,12 +911,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
-        var now = _utcNow();
         if (!reading.IsStalled)
         {
             _vacuumStalledReads.TryRemove(VacuumStalledKey, out _);
             _lastAlertedVacuumStalled.TryRemove(VacuumStalledKey, out _);
-            if (_activeVacuumStalled.TryRemove(VacuumStalledKey, out var was) && was)
+            if (SawStateClear(VacuumStalledMetric, VacuumStalledKey)
+                && await EpisodeEndedAsync(_activeVacuumStalled, VacuumStalledKey, VacuumStalledMetric, StoreKey(VacuumStalledKey), cancellationToken))
             {
                 await RecordResolutionAsync(new AlertResolution(
                     StoreKey(VacuumStalledKey), _storeLabel, VacuumStalledMetric,
@@ -910,6 +936,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         _activeVacuumStalled[VacuumStalledKey] = true;
+        await SeedStandingStateAsync(
+            _lastVacuumStalledAlert, VacuumStalledKey, VacuumStalledKey, StoreKey(VacuumStalledKey), VacuumStalledMetric, cancellationToken);
+        var now = _utcNow();
         VacuumStalledMarker? lastReported =
             _lastAlertedVacuumStalled.TryGetValue(VacuumStalledKey, out var marker) ? marker : null;
         if (!VacuumStalledWorsened(reading, lastReported)
@@ -1549,6 +1578,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// the managed file ends it.</summary>
     private volatile bool _storeSettingsFromHistory;
 
+    /// <summary>The conditions the standing alert has named, so that one it did not name is sent at once. Null when the alert's
+    /// history row does not say.</summary>
+    private HashSet<string>? _storeSettingsNamed;
+
     /// <summary>The fixed key for the fleet-level store-settings edge (not a real server); non-numeric so the
     /// deliverer's #1236 int.TryParse override no-ops on it, like <see cref="StaleMuteKey"/>.</summary>
     private const string StoreSettingsKey = "storesettings";
@@ -1584,8 +1617,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         catch (Exception ex)
         {
             /* NOT counted by #3013's swallowed-read counter: the report is a parameter DarlingWorker already
-               built (its one store read, the rejected-verdict list, is isolated at its own call site); this
-               method performs no store read of its own. */
+               built (its one store read, the rejected-verdict list, is isolated at its own call site). The
+               alert-history reads here handle their own failures. */
             _logger?.LogError(ex, "Store settings self-alert failed: {Message}", ex.Message);
         }
     }
@@ -1607,8 +1640,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
         var now = _utcNow();
         var reasons = new List<string>();
+        var conditions = new List<string>();
         if (report.UsedLastGoodConf)
         {
+            conditions.Add("last-good copy");
             reasons.Add(
                 "this start ran PostgreSQL on the last-good copy of darling-managed.conf because the freshly "
                 + "rendered file failed postgres -C validation (or could not be written)");
@@ -1616,6 +1651,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
         if (report.HandEdited)
         {
+            conditions.Add("hand edit");
             reasons.Add("darling-managed.conf is hand-edited, and the edit is being kept in force rather than overwritten");
         }
 
@@ -1633,6 +1669,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             var runningNote = verification.Step == ManagedConfMigrationStep.B
                 ? "; the running server keeps the new values until its next restart"
                 : string.Empty;
+            conditions.Add("failed verification");
             reasons.Add(FormattableString.Invariant(
                 $"verifying darling-managed.conf failed (step {verification.Step}): {mismatchedList} did not match pg_file_settings; {restoredFrom}{runningNote}"));
         }
@@ -1660,6 +1697,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         else if (report.RejectedSettingNames.Count > 0)
         {
             var rejectedList = string.Join(", ", report.RejectedSettingNames);
+            conditions.AddRange(report.RejectedSettingNames.Select(name => "rejected " + name));
             reasons.Add(string.Create(CultureInfo.InvariantCulture,
                 $"PostgreSQL rejected the managed value for {report.RejectedSettingNames.Count} owned {(report.RejectedSettingNames.Count == 1 ? "setting" : "settings")}: {rejectedList}"));
         }
@@ -1679,6 +1717,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             {
                 _lastStoreSettingsAlert.TryRemove(StoreSettingsKey, out _);
                 _storeSettingsFromHistory = false;
+                _storeSettingsNamed = null;
                 await RecordResolutionAsync(new AlertResolution(
                     StoreKey(StoreSettingsKey), _storeLabel, StoreSettingsMetric, StoreSettingsResolvedMetric,
                     "darling-managed.conf started clean, carries no kept-in-force hand edit, and PostgreSQL "
@@ -1690,21 +1729,25 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
         _activeStoreSettings[StoreSettingsKey] = true;
         if (await SeedStandingStateAsync(
-            _lastStoreSettingsAlert, StoreSettingsKey, StoreSettingsKey, StoreKey(StoreSettingsKey), StoreSettingsMetric, cancellationToken) is not null)
+            _lastStoreSettingsAlert, StoreSettingsKey, StoreSettingsKey, StoreKey(StoreSettingsKey), StoreSettingsMetric, cancellationToken) is { } seededFrom)
         {
             _storeSettingsFromHistory = true;
+            _storeSettingsNamed = AlertContextSerializer.TryReadStandingFor(seededFrom.ContextJson)?.ToHashSet(StringComparer.OrdinalIgnoreCase);
         }
 
-        /* Standing condition: fire on entry, re-state only per StoreSettingsRefire while any fact still
-           holds — its OWN interval rather than the shared cooldown, the StaleMuteRefire reasoning: none of
-           these four facts moves faster than a restart. */
-        if (LastFiredStamp.TryGet(_lastStoreSettingsAlert, StoreSettingsKey, now, out var lastFired)
+        /* Standing condition: fire on entry and when a condition joins that the alert did not name, as a restart can add one.
+           Else re-state only per StoreSettingsRefire while any fact still holds — its OWN interval rather than the shared
+           cooldown, the StaleMuteRefire reasoning: none of these four facts moves faster than a restart. */
+        var named = _storeSettingsNamed;
+        if ((named is null || conditions.TrueForAll(named.Contains))
+            && LastFiredStamp.TryGet(_lastStoreSettingsAlert, StoreSettingsKey, now, out var lastFired)
             && now - lastFired < StoreSettingsRefire)
         {
             return;
         }
 
         _lastStoreSettingsAlert[StoreSettingsKey] = now;
+        _storeSettingsNamed = conditions.ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var detail = string.Join(". ", reasons) + ". Run --check-settings for the full picture.";
         var shortMessage = FormattableString.Invariant($"{reasons.Count} managed-store setting {(reasons.Count == 1 ? "condition needs" : "conditions need")} attention");
@@ -1720,7 +1763,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                "Custom Alert Rules Unhealthy" / "Stale Mute Rules" shape. */
             numericCurrentValue: reasons.Count,
             numericThresholdValue: 0,
-            cancellationToken);
+            cancellationToken,
+            context: new AlertContext { StandingFor = conditions });
         AfterSelfFire(StoreSettingsMetric, _lastStoreSettingsAlert, StoreSettingsKey, now, StoreSettingsRefire, delivery);
     }
 
