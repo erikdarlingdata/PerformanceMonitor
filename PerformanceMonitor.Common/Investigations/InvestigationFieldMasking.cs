@@ -22,6 +22,7 @@ internal static class InvestigationFieldMasking
         ["recent_changes"] = ["text"],
         ["prior_links"] = ["url", "key"],
         ["known_patterns"] = ["note"],
+        ["repeated_actions"] = [],
     };
 
     /// <summary>

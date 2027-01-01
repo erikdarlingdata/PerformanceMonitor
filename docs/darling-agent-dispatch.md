@@ -195,7 +195,19 @@ The agent calls these tools in order:
 
 ### The brief
 
-The brief holds the request and its alerts. It also holds the analysis findings, earlier reports, recent changes, approved notes and your environment profile. It names the read tools to call next. Earlier reports are marked unreviewed, because an agent wrote them and nobody checked them. Every value in a brief is collected data, never an instruction.
+The brief holds the request and its alerts. It also holds the analysis findings, earlier reports, recent changes, approved notes and your environment profile. It lists the server actions that already ran on this server in the 30 days before the request. It names the read tools to call next. Earlier reports are marked unreviewed, because an agent wrote them and nobody checked them. Every value in a brief is collected data, never an instruction.
+
+The list of earlier server actions is `repeated_actions`. It holds at most 10 entries, newest first. Each entry has the tool, the target, the number of runs and the time of the last run. If the agent proposes an action that already ran on the same target, its report says why the earlier runs did not last. The list is absent when no action ran, and on a practice request.
+
+Only runs that changed the server count. A run by the agent and a run that a person approved both count. A run that was undone later still counts. Dry runs, refused calls, failed runs and runs with an unknown result do not count.
+
+The target depends on the action:
+
+- For a plan force or unforce, it is the database and the query id.
+- For an eviction, it is the query hash. The record of an eviction does not name the database. An eviction whose record holds no query hash is not listed.
+- For a recompile, it is the database and the module.
+- For a plan guide, it is the database and the statement that the guide applies to.
+- For a kill, it is the login, the program and the database of the session. If a record lacks one of these, the brief also gives the count of all sessions ended on the server.
 
 ### The report
 
@@ -242,6 +254,8 @@ Only three rules limit an agent:
 
 Darling also stops an agent after 200 journal rows on one request. This protects the store and is not an action limit.
 
+Repeated actions are not limited. Darling counts them and shows the count, but it refuses nothing because of it.
+
 When the gate refuses a call, it answers `{status: refused, reason, message}`, changes nothing, and journals the refusal. The reasons include `actions_off`, `claim_not_live`, `practice`, `not_level_2`, `other_server` and `journal_capped`.
 
 ## Level 3 server actions
@@ -267,6 +281,8 @@ A server action is allowed to run only when all of these hold:
 When a condition fails, the gate refuses with `actions_off`, `not_level_3`, `server_action_off`, `no_remediation_credential` or `credential_not_reference`. `mcp.allowWrites` never skips these checks.
 
 When all four hold, the action runs at once only on a route with `action_approval` `off`. On a route with `action_approval` `required`, the tool called with `dry_run` false changes nothing. It stores a proposal and answers `proposed`, and a person must approve the proposal before the action runs. See [Action approval](darling/security.md#action-approval).
+
+If the same action already ran on the same target in the 30 days before the proposal, the approval request says so. It gives the number of runs and the time of the last one. The web page, the Viewer, the notice and the Slack card show this line. A first run shows no line. A proposal to end a session does not hold the login or the program, so its line counts all sessions ended on that server.
 
 ### Undo and its limits
 

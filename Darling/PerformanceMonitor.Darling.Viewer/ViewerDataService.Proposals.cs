@@ -149,6 +149,9 @@ public sealed class ProposalViewRow
     /// built from the target after <c>mcp.dataDetail</c> has been applied, so a statement-class value never reaches it.</summary>
     public required string Target { get; init; }
 
+    /// <summary>The service's line on earlier runs of this action on this target (#14548), or null for a first run.</summary>
+    public string? RepeatText { get; init; }
+
     public required string State { get; init; }
 
     public string Agent { get; init; } = "";
@@ -194,6 +197,8 @@ public sealed class ProposalViewRow
             : "A mapped person approves this in the web" + (withLink && Link is not null ? ": " + Link : ".");
         if (withLink && FirstPressName is not null)
             text = "First press by " + FirstPressName + ". " + text;
+        if (withLink && RepeatText is not null)
+            text = RepeatText + " " + text;
         return NobodyCanApprove ? text + (withLink && Link is not null && !CanApproveHere ? Environment.NewLine : " ") + ActionApprovalRules.NobodyCanApproveMessage : text;
     }
 
@@ -228,6 +233,7 @@ public sealed class ProposalViewRow
                         Server = Text(item, "server_name") ?? "",
                         Target = Text(item, "target_text")
                             ?? (item["target"] is JsonObject t ? string.Join(", ", t.Select(p => p.Key + "=" + (p.Value?.ToJsonString().Trim('"') ?? ""))) : ""),
+                        RepeatText = Text(item, "repeat_text"),
                         State = Text(item, "state") ?? "",
                         Agent = Text(item, "agent") ?? "",
                         Reason = Text(item, "reason") ?? "",

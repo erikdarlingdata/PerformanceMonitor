@@ -189,7 +189,25 @@ public sealed record InvestigationBriefSources(
     IReadOnlyList<InvestigationAlertRecurrence>? Recurrence = null,
     IReadOnlyList<InvestigationBriefEvidence>? Evidence = null,
     IReadOnlyList<InvestigationKnownPatternMatch>? KnownPatterns = null,
-    string? QueryStoreNotCollected = null);
+    string? QueryStoreNotCollected = null,
+    IReadOnlyList<InvestigationRepeatedAction>? RepeatedActions = null);
+
+/// <summary>
+/// #14548: one server action that already ran on one target of the request's server, with how often and when last. Names are collected
+/// data. <paramref name="Scope"/> is set only on the row that counts every ended session. Darling's: a Lite brief has no
+/// <c>repeated_actions</c> key.
+/// </summary>
+public sealed record InvestigationRepeatedAction(string Tool, int Runs, DateTime LastUtc, string? Database = null, string? QueryId = null,
+    IReadOnlyList<string>? QueryHashes = null, string? Module = null, string? PlanGuide = null, string? Login = null, string? Program = null,
+    string? Scope = null)
+{
+    /// <summary>How many days back from a request the runs are counted.</summary>
+    public const int Days = 30;
+
+    /// <summary>The words for a count of every session ended on a server.</summary>
+    public static string KillText(int runs) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+        $"{runs} {(runs == 1 ? "session" : "sessions")} ended on this server in the last {Days} days");
+}
 
 /// <summary>
 /// #6334: one operator-written known-pattern entry that describes one of the request's linked metrics at the request's first alert

@@ -41,7 +41,7 @@ public sealed class PgInvestigationBriefSourceReader : IInvestigationBriefSource
     internal static readonly string RequestSql = $@"
 SELECT r.server_id, r.server_name, r.family, r.state, r.expires_at, r.lease_until, r.alert_count, r.first_metric,
        r.story_path_hash, s.engine_kind, r.first_alert_at, r.first_dedup_key, r.autonomy_level, r.practice_of,
-       {InvestigationRequestStore.RegistryNamesSelect("r", "s")}, r.force_check_of, r.force_check_no
+       {InvestigationRequestStore.RegistryNamesSelect("r", "s")}, r.force_check_of, r.force_check_no, r.opened_at
 FROM config.investigation_requests AS r
 LEFT JOIN collect.servers AS s ON s.server_id = r.server_id
 WHERE r.request_id = $1";
@@ -349,6 +349,7 @@ ORDER BY m.metric_name, f.alert_time DESC";
         string? requestUrl = null;
         Guid? practiceOf = null;
         InvestigationBriefForceCheck? forceCheck = null;
+        DateTime openedAt = default;
         await using (var command = Command(connection, RequestSql, requestId))
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
         {
@@ -373,6 +374,7 @@ ORDER BY m.metric_name, f.alert_time DESC";
                     request.ServerId.ToString(CultureInfo.InvariantCulture), request.FirstMetric,
                     DateTime.SpecifyKind(reader.GetFieldValue<DateTime>(10), DateTimeKind.Utc), reader.IsDBNull(11) ? null : reader.GetString(11));
                 practiceOf = reader.IsDBNull(13) ? null : reader.GetGuid(13);
+                openedAt = reader.GetFieldValue<DateTime>(18);
                 if (!reader.IsDBNull(16) && !reader.IsDBNull(17))
                     forceCheck = new InvestigationBriefForceCheck(reader.GetInt64(16), reader.GetInt16(17), InvestigationRequestStore.MaxForceChecks,
                         null, null, null, null, null);
@@ -634,11 +636,44 @@ ORDER BY m.metric_name, f.alert_time DESC";
             }
         }
 
+        var repeated = practiceOf is null
+            ? RepeatedActions(await new InvestigationRequestStore(_postgres, CommandTimeoutSeconds).RepeatedActionsAsync(
+                request.ServerId, openedAt.AddDays(-InvestigationRepeatedAction.Days), cancellationToken).ConfigureAwait(false))
+            : [];
+
         return new InvestigationBriefSources(request, alerts, findings, earlier, changes, notes, profiles,
             priorLinks.Count > 0 ? priorLinks : null, requestUrl, practiceOf is not null,
             recurrence.Count > 0 ? recurrence : null, evidence.Count > 0 ? evidence : null,
             knownPatterns.Count > 0 ? knownPatterns : null,
-            await QueryStoreNotCollectedAsync(request, cancellationToken).ConfigureAwait(false));
+            await QueryStoreNotCollectedAsync(request, cancellationToken).ConfigureAwait(false),
+            repeated.Count > 0 ? repeated : null);
+    }
+
+    /// <summary>The store's rows as the brief names them (#14548), at most the brief's own limit. One eviction gives a row for each query hash
+    /// of its plan, so hashes with the same runs are one entry. The count of every kill stands in only for kills with no named session.</summary>
+    private static IReadOnlyList<InvestigationRepeatedAction> RepeatedActions(IReadOnlyList<RepeatedServerAction> rows)
+    {
+        const int MaxHashes = 5;
+        var namedKills = rows.Where(r => r.Kind == AgentChangeKinds.SessionKill && !r.IsEveryKill).Sum(r => r.Runs);
+        return rows
+            .Where(r => !r.IsEveryKill || r.Runs > namedKills)
+            .GroupBy(r => r.Kind == AgentChangeKinds.PlanEvict ? (r.Kind, r.Runs, r.LastUtc, "") : (r.Kind, r.Runs, r.LastUtc, r.Database + "\u001f" + r.Item + "\u001f" + r.Login + "\u001f" + r.Program))
+            .Take(InvestigationBriefComposer.MaxRepeatedActions)
+            .Select(g =>
+            {
+                var r = g.First();
+                var entry = new InvestigationRepeatedAction(InvestigationRequestStore.ToolForChangeKind(r.Kind), r.Runs, r.LastUtc, r.Database);
+                return r.Kind switch
+                {
+                    AgentChangeKinds.PlanEvict => entry with { QueryHashes = g.Select(x => x.Item!).Take(MaxHashes).ToList() },
+                    AgentChangeKinds.ModuleRecompile => entry with { Module = r.Item },
+                    AgentChangeKinds.PlanGuideCreate or AgentChangeKinds.PlanGuideDrop => entry with { PlanGuide = r.GuideName },
+                    AgentChangeKinds.SessionKill when r.IsEveryKill => entry with { Scope = InvestigationRepeatedAction.KillText(r.Runs) },
+                    AgentChangeKinds.SessionKill => entry with { Login = r.Login, Program = r.Program },
+                    _ => entry with { QueryId = r.Item },
+                };
+            })
+            .ToList();
     }
 
     /// <summary>#6554: the reason a Change Watch request's Query Store reads will be empty, or null (every other request, and a server whose

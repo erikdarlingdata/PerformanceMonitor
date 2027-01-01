@@ -238,7 +238,11 @@ public sealed class SlackThreadPass
             var changes = string.Equals(row.Event, "reported", StringComparison.Ordinal)
                 ? await _rows.ChangesForRequestAsync(row.RequestId, cancellationToken)
                 : [];
-            var content = Content(row, changes, _dataDetail, _baseUrl() ?? "", _buttons());
+            var repeatLine = string.Equals(row.Event, ProposalEvents.Created, StringComparison.Ordinal)
+                && Guid.TryParse(Text(ParseObject(row.DetailJson)?["proposal_id"]), out var createdId)
+                    ? await _rows.ProposalRepeatLineAsync(createdId, cancellationToken)
+                    : null;
+            var content = Content(row, changes, _dataDetail, _baseUrl() ?? "", _buttons(), repeatLine);
             var outcome = await _poster.PostAsync(target, row.PostKey, content, cancellationToken);
             switch (outcome)
             {
@@ -309,7 +313,8 @@ public sealed class SlackThreadPass
 
     /// <summary>PURE: the post of one journal row, at <paramref name="mode"/>. With <paramref name="buttons"/> false (this store is not listening)
     /// a card that would carry buttons carries none and points at the web page instead.</summary>
-    internal static SlackThreadPostContent Content(SlackThreadJournalRow row, IReadOnlyList<RequestChangeRow> changes, McpDataDetail mode, string baseUrl, bool buttons)
+    internal static SlackThreadPostContent Content(SlackThreadJournalRow row, IReadOnlyList<RequestChangeRow> changes, McpDataDetail mode, string baseUrl, bool buttons,
+        string? repeatLine = null)
     {
         ArgumentNullException.ThrowIfNull(row);
         var detail = ParseObject(row.DetailJson);
@@ -388,7 +393,7 @@ public sealed class SlackThreadPass
                         : (DateTime?)null;
                     /* The card made for a new proposal carries the Approve and Refuse buttons (#7658); a decision row carries none. */
                     var pendingProposal = string.Equals(row.Event, "proposal_created", StringComparison.Ordinal) && proposalId != Guid.Empty ? proposalId : (Guid?)null;
-                    return SlackThreadPosts.ProposalPost(Text(detail?["tool"]) ?? "action", row.ServerName, stateText, null, proposalUrl, mode, expiresUtc, buttons ? pendingProposal : null)
+                    return SlackThreadPosts.ProposalPost(Text(detail?["tool"]) ?? "action", row.ServerName, stateText, null, proposalUrl, mode, expiresUtc, buttons ? pendingProposal : null, repeatLine)
                         .WebInstead(buttons || pendingProposal is null, "Approve or refuse this on the web page, on the proposal.");
                 }
         }

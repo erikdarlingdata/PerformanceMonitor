@@ -156,6 +156,7 @@ internal static class ProposalCommands
                 ["server_name"] = names.TryGetValue(row.ServerId, out var name) ? name : row.ServerId.ToString(CultureInfo.InvariantCulture),
                 ["target"] = target,
                 ["target_text"] = ProposalDisplay.TargetLine(row.Tool, target),
+                ["repeat_text"] = await store.RepeatedRunLineAsync(row, cancellationToken),
                 /* #12805: the Viewer's approval question shows what the agent saw, masked as the web page's is. */
                 ["binding"] = MaskedJson(JsonNode.Parse(row.BindingJson), masker),
                 ["state"] = row.State,
