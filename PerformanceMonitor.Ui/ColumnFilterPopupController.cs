@@ -22,17 +22,22 @@ namespace PerformanceMonitor.Ui;
 internal sealed class ColumnFilterPopupController
 {
     private readonly IReadOnlyDictionary<DataGrid, IDataGridFilterManager> _managers;
-    private readonly Action? _filtersChanged;
     private Popup? _popup;
     private ColumnFilterPopup? _content;
     private DataGrid? _currentGrid;
 
     /// <param name="managers">Each grid's filter manager.</param>
-    /// <param name="filtersChanged">Runs after the popup sets or clears a filter, for text beside the grid that follows its rows.</param>
+    /// <param name="filtersChanged">Runs after the user set or cleared a filter, for text and buttons beside the grid that follow its rows.</param>
     internal ColumnFilterPopupController(IReadOnlyDictionary<DataGrid, IDataGridFilterManager> managers, Action? filtersChanged = null)
     {
         _managers = managers;
-        _filtersChanged = filtersChanged;
+        if (filtersChanged is not null)
+        {
+            foreach (var manager in managers.Values)
+            {
+                manager.FiltersChanged += filtersChanged;
+            }
+        }
     }
 
     /// <summary>
@@ -97,7 +102,6 @@ internal sealed class ColumnFilterPopupController
         if (!_managers.TryGetValue(grid, out var manager)) return;
 
         manager.SetFilter(filterState);
-        _filtersChanged?.Invoke();
     }
 
     /// <summary>#5565: "Clear all filters" removes the grid's filters and its stored copy.</summary>
@@ -109,7 +113,6 @@ internal sealed class ColumnFilterPopupController
         if (_currentGrid != null && _managers.TryGetValue(_currentGrid, out var manager))
         {
             manager.ClearAllFilters();
-            _filtersChanged?.Invoke();
         }
     }
 

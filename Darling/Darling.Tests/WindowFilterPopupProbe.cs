@@ -13,6 +13,7 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using PerformanceMonitor.Ui;
 using Xunit;
 
@@ -55,6 +56,11 @@ internal static class WindowFilterPopupProbe
                 if (texts is not null)
                     Assert.Equal(expected, ((TextBlock)owner.FindName(texts.Value.Empty)).Visibility);
             }
+            void DismissAllIs(bool enabled)
+            {
+                if (owner.FindName("DismissAllButton") is Button button)
+                    Assert.Equal(enabled, button.IsEnabled);
+            }
             load(Rows());
 
             var popup = Open(window, grid, textColumn);
@@ -92,6 +98,24 @@ internal static class WindowFilterPopupProbe
             Assert.Equal(3, grid.Items.Count);
             CountSays("3");
             EmptySentenceIs(Visibility.Collapsed);
+            if (texts is null)
+                return;
+
+            /* The link that the grid shows when its filters hide every row clears them the same way. */
+            DismissAllIs(true);
+            popup = Open(window, grid, numberColumn);
+            ((TextBox)popup.FindName("ValueTextBox")).Text = "999";
+            Click(ApplyButton(popup));
+            DismissAllIs(false);
+            load(Rows());
+            ClippedTextProbe.Settle(window);
+            var link = ClippedTextProbe.Descendants(window).OfType<TextBlock>().SelectMany(t => t.Inlines.OfType<Hyperlink>())
+                .Single(h => h.Inlines.FirstInline is Run { Text: EmptyState.ClearFiltersLinkText });
+            link.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+            Assert.Equal(3, grid.Items.Count);
+            CountSays("3");
+            EmptySentenceIs(Visibility.Collapsed);
+            DismissAllIs(true);
         }
         finally
         {

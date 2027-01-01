@@ -379,10 +379,11 @@ public partial class AlertsHistoryTab : UserControl
 
     internal void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e) => _filterPopup.Apply(AlertsDataGrid, e.FilterState);
 
-    /// <summary>Rewrites the count and the empty sentence after a column filter changed, from what the grid now shows.</summary>
+    /// <summary>Sets the count, Dismiss All and the empty sentence after a column filter changed, from what the grid now shows.</summary>
     private void ShowFilteredCount()
     {
         AlertCountIndicator.Text = JobHistoryCap.CountText(AlertsDataGrid.Items.Count, _lastReadRowCount, RowCap, "alert");
+        DismissAllButton.IsEnabled = AlertsDataGrid.Items.Count > 0 && _dataService?.IsReadOnly != true;
         if (AlertsDataGrid.Items.Count > 0)
         {
             NoAlertsMessage.Visibility = Visibility.Collapsed;
