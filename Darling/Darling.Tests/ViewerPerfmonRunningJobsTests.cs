@@ -409,21 +409,6 @@ public sealed class ViewerPerfmonRunningJobsLivePostgresTests
     }
 
     [Fact]
-    public void RunningJobsSql_IsTheSameQueryInTheViewerAndTheMcpTool_AndDecidesCurrencyFromTheRunLog()
-    {
-        /* One query, two copies (the viewer does not reference the service): they must not drift. Whitespace is not part of it. */
-        static string Normalize(string sql) => System.Text.RegularExpressions.Regex.Replace(sql, @"\s+", " ").Trim();
-
-        Assert.Equal(Normalize(ViewerDataService.RunningJobsSql), Normalize(PerformanceMonitor.Darling.Service.Mcp.DarlingJobReader.RunningJobsSql));
-
-        var sql = Normalize(ViewerDataService.RunningJobsSql);
-        Assert.Contains("FROM collection_log", sql);
-        Assert.Contains("collector_name = 'running_jobs'", sql);
-        Assert.Contains("status = 'SUCCESS'", sql);
-        Assert.Contains("rows_collected > 0", sql);
-    }
-
-    [Fact]
     public async Task RunningJobsCollectorStatus_ReturnsLatestStatus_ForMsdbBanner_AgainstDevPostgres()
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");

@@ -164,7 +164,7 @@ GROUP BY w.server_id, w.query_hash";
             Assert.Equal(string.Empty, await ValidAsync(connection, servers, day, day.AddDays(1), ct));
 
             /* The day rebuild: valid again, with the new values. */
-            Assert.NotNull(await QueryStoreHashDaily.BuildDayAsync(connection, day, Clock(hourNow), ct));
+            Assert.NotNull(await QueryStoreHashDaily.Builder.BuildDayAsync(connection, day, Clock(hourNow), ct));
             Assert.Equal(Expect(day, 1, 2, 3), await ValidAsync(connection, servers, day, day.AddDays(1), ct));
             Assert.Equal(0, await MismatchesAsync(connection, day, FromWide(day), ct));
             Assert.Equal(0, await MismatchesAsync(connection, day, FromHourly(day), ct));
@@ -251,15 +251,15 @@ GROUP BY w.server_id, w.query_hash";
             Assert.Equal((long)(hourNow.AddHours(-1) - after).TotalHours + 1, await CountAsync(connection, $"SELECT count(*) FROM collect.query_store_compose_stamp_hours WHERE hour >= TIMESTAMP '{At(after)}' AND hour < TIMESTAMP '{At(after.AddDays(1))}'", ct));
             Assert.Equal(0, await CountAsync(connection, $"SELECT count(*) FROM collect.query_store_hash_daily WHERE day IN (TIMESTAMP '{At(before)}', TIMESTAMP '{At(after)}')", ct));
             Assert.Equal(Expect(day, 1, 2, 3), await ValidAsync(connection, new[] { 1, 2, 3 }, before, after.AddDays(1), ct));
-            Assert.Null(await QueryStoreHashDaily.BuildDayAsync(connection, before, Clock(hourNow), ct));
-            Assert.Null(await QueryStoreHashDaily.BuildDayAsync(connection, after, Clock(hourNow), ct));
+            Assert.Null(await QueryStoreHashDaily.Builder.BuildDayAsync(connection, before, Clock(hourNow), ct));
+            Assert.Null(await QueryStoreHashDaily.Builder.BuildDayAsync(connection, after, Clock(hourNow), ct));
             Assert.Equal(0, await CountAsync(connection, $"SELECT count(*) FROM collect.query_store_hash_daily WHERE day IN (TIMESTAMP '{At(before)}', TIMESTAMP '{At(after)}')", ct));
-            Assert.Empty(await QueryStoreHashDaily.PlanAsync(connection, ct, Clock(hourNow)));
+            Assert.Empty(await QueryStoreHashDaily.Builder.PlanAsync(connection, ct, Clock(hourNow)));
 
             /* A whole day loses an hour from the hours table (as a cleanup would): it is not valid at once, and not planned for a rebuild either. */
             await ExecAsync(connection, $"DELETE FROM collect.query_store_compose_stamp_hours WHERE hour = TIMESTAMP '{At(day.AddHours(10))}'", ct);
             Assert.Equal(string.Empty, await ValidAsync(connection, new[] { 1, 2, 3 }, day, day.AddDays(1), ct));
-            Assert.Null(await QueryStoreHashDaily.BuildDayAsync(connection, day, Clock(hourNow), ct));
+            Assert.Null(await QueryStoreHashDaily.Builder.BuildDayAsync(connection, day, Clock(hourNow), ct));
             Assert.Equal(18, await CountAsync(connection, $"SELECT count(*) FROM collect.query_store_hash_daily WHERE day = TIMESTAMP '{At(day)}'", ct));
 
             /* The hour is built again with nothing changed: no pair moved, so the day's fingerprint still holds and it is valid with no day rebuild. */
@@ -514,9 +514,9 @@ INSERT INTO collect.query_store_hash_daily_built (day, server_id, pair_count, se
 
             /* A rebuild with nothing changed writes nothing and says so. */
             var everyServer = await VersionsAsync(connection, day, servers, ct);
-            var idle = await QueryStoreHashDaily.BuildDayAsync(connection, day, Clock(hourNow), ct);
+            var idle = await QueryStoreHashDaily.Builder.BuildDayAsync(connection, day, Clock(hourNow), ct);
             await AssertNotWrittenAsync(connection, everyServer, ct);
-            Assert.Equal(new QueryStoreHashDaily.DayBuilt(0, 0, 0, 0, 3), idle);
+            Assert.Equal(new QueryStoreDayBuilder.DayBuilt(0, 0, 0, 0, 3), idle);
 
             /* One late row for server 2 in one hour of the day, the hour rebuilt: only server 2's fingerprint moved. */
             await ComposeStampLiveSupport.InsertRowAsync(connection, 2, day.AddHours(5).AddMinutes(30), 930001, ct);
@@ -524,13 +524,13 @@ INSERT INTO collect.query_store_hash_daily_built (day, server_id, pair_count, se
             Assert.Equal(Expect(day, 1, 3), await ValidAsync(connection, servers, day, day.AddDays(1), ct));
             var untouched = await VersionsAsync(connection, day, new[] { 1, 3 }, ct);
             var boundary = await BoundaryAsync(connection, ct);
-            var changed = await QueryStoreHashDaily.BuildDayAsync(connection, day, Clock(hourNow), ct);
+            var changed = await QueryStoreHashDaily.Builder.BuildDayAsync(connection, day, Clock(hourNow), ct);
 
             await AssertNotWrittenAsync(connection, untouched, ct);
             Assert.Equal(7, await CountAsync(connection, $"SELECT count(*) FROM {DayRowsTable} WHERE {DayOf(day, 2)}", ct));
             Assert.Equal(7, await RewrittenAsync(connection, DayRowsTable, DayOf(day, 2), boundary, ct));
             Assert.Equal(1, await RewrittenAsync(connection, DayLedgerTable, DayOf(day, 2), boundary, ct));
-            Assert.Equal(new QueryStoreHashDaily.DayBuilt(7, 1, 6, 0, 2), changed);
+            Assert.Equal(new QueryStoreDayBuilder.DayBuilt(7, 1, 6, 0, 2), changed);
             Assert.Equal(Expect(day, 1, 2, 3), await ValidAsync(connection, servers, day, day.AddDays(1), ct));
             Assert.Equal(0, await MismatchesAsync(connection, day, FromHourly(day), ct));
             Assert.Equal(0, await MismatchesAsync(connection, day, FromWide(day), ct));
@@ -543,10 +543,10 @@ INSERT INTO collect.query_store_hash_daily_built (day, server_id, pair_count, se
             var fingerprintsBefore = await ComposeStampLiveSupport.TextAsync(connection, fingerprints, ct);
             await ExecAsync(connection, $"DELETE FROM {DayRowsTable} WHERE {DayWhere(day)}", ct);
             await ExecAsync(connection, $"DELETE FROM {DayLedgerTable} WHERE {DayWhere(day)}", ct);
-            var fromScratch = await QueryStoreHashDaily.BuildDayAsync(connection, day, Clock(hourNow), ct);
+            var fromScratch = await QueryStoreHashDaily.Builder.BuildDayAsync(connection, day, Clock(hourNow), ct);
             Assert.Equal(contentBefore, await ComposeStampLiveSupport.TextAsync(connection, content, ct));
             Assert.Equal(fingerprintsBefore, await ComposeStampLiveSupport.TextAsync(connection, fingerprints, ct));
-            Assert.Equal(new QueryStoreHashDaily.DayBuilt(19, 3, 0, 0, 0), fromScratch);
+            Assert.Equal(new QueryStoreDayBuilder.DayBuilt(19, 3, 0, 0, 0), fromScratch);
             bodySucceeded = true;
         }
         finally
@@ -575,18 +575,18 @@ INSERT INTO collect.query_store_hash_daily_built (day, server_id, pair_count, se
             Assert.Equal(6, await CountAsync(connection, $"SELECT count(*) FROM {DayRowsTable} WHERE {DayOf(day, 3)}", ct));
             var others = await VersionsAsync(connection, day, new[] { 1, 2 }, ct);
 
-            var gone = await QueryStoreHashDaily.BuildDayAsync(connection, day, Clock(hourNow), ct);
+            var gone = await QueryStoreHashDaily.Builder.BuildDayAsync(connection, day, Clock(hourNow), ct);
             await AssertNotWrittenAsync(connection, others, ct);
             Assert.Equal(0, await CountAsync(connection, $"SELECT count(*) FROM {DayRowsTable} WHERE {DayOf(day, 3)}", ct));
             Assert.Equal(0, await CountAsync(connection, $"SELECT count(*) FROM {DayLedgerTable} WHERE {DayOf(day, 3)}", ct));
             Assert.Equal(Expect(day, 1, 2), await ValidAsync(connection, servers, day, day.AddDays(1), ct));
-            Assert.Equal(new QueryStoreHashDaily.DayBuilt(0, 0, 6, 1, 2), gone);
+            Assert.Equal(new QueryStoreDayBuilder.DayBuilt(0, 0, 6, 1, 2), gone);
 
             /* The hour rebuild covers server 3 alone and the day rebuild adds only it back. */
             Assert.NotNull(await QueryStoreComposeStamp.BuildHourAsync(connection, day.AddHours(7), Clock(hourNow), ct));
-            var back = await QueryStoreHashDaily.BuildDayAsync(connection, day, Clock(hourNow), ct);
+            var back = await QueryStoreHashDaily.Builder.BuildDayAsync(connection, day, Clock(hourNow), ct);
             await AssertNotWrittenAsync(connection, others, ct);
-            Assert.Equal(new QueryStoreHashDaily.DayBuilt(7, 1, 0, 0, 2), back);
+            Assert.Equal(new QueryStoreDayBuilder.DayBuilt(7, 1, 0, 0, 2), back);
             Assert.Equal(Expect(day, 1, 2, 3), await ValidAsync(connection, servers, day, day.AddDays(1), ct));
             Assert.Equal(0, await MismatchesAsync(connection, day, FromHourly(day), ct));
             Assert.Equal(0, await MismatchesAsync(connection, day, FromWide(day), ct));

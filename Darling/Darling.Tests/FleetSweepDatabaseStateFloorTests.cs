@@ -157,7 +157,7 @@ public sealed class FleetSweepDatabaseStateFloorTests
 
             var run = await FleetSweepStore.GetLatestSweepAsync(postgres, ct);
             Assert.NotNull(run);
-            var verdicts = await FleetSweepStore.GetServerVerdictsForEngineAsync(postgres, run!.SweepId, ct);
+            var verdicts = await FleetSweepStore.GetServerVerdictsAsync(postgres, run!.SweepId, ct);
             Assert.Equal("Critical", verdicts.Single(v => v.ServerId == suspectId).Band);
             Assert.Equal("Healthy", verdicts.Single(v => v.ServerId == quietId).Band);
             bodySucceeded = true;

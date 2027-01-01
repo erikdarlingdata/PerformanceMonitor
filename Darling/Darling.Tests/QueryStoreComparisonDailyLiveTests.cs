@@ -183,8 +183,8 @@ WHERE l.day = TIMESTAMP '{At(day)}'
 
             await ComposeStampLiveSupport.ExecAsync(connection, $"DELETE FROM collect.query_store_compose_stamp_hours WHERE hour = TIMESTAMP '{At(day.AddHours(5))}'", ct);
             Assert.Equal(string.Empty, await ValidAsync(connection, 1, day, ct));
-            Assert.Null(await QueryStoreComparisonDaily.BuildDayAsync(connection, day, Clock(hourNow), ct));
-            Assert.Empty(await QueryStoreComparisonDaily.PlanAsync(connection, ct, Clock(hourNow)));
+            Assert.Null(await QueryStoreComparisonDaily.Builder.BuildDayAsync(connection, day, Clock(hourNow), ct));
+            Assert.Empty(await QueryStoreComparisonDaily.Builder.PlanAsync(connection, ct, Clock(hourNow)));
             bodySucceeded = true;
         }
         finally

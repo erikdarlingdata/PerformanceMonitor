@@ -125,6 +125,22 @@ KEEP_DARLING_TREE = frozenset({
     "MaterializationHoleRepairTests", "McpZeroIsAMeasurementTests", "PgTargetBlockingTests", "PgTargetSessionsTests",
     "PgTargetTempTests",
 })
+# Static strings (#14544). A field initializer runs once per process, so coverage credits it to the first class that touches the type.
+# Every class seen in the file gets the files its static strings are built from, unless more classes than this were seen in it: the
+# store's migration list is visited by nearly every live class, and its edges would select most of the suite.
+MAX_STATIC_TEXT_CLASSES = 300
+STATIC_STRING = re.compile(r"\bstatic\s+(?:readonly\s+)?string\??\s+\w+\s*(?:\{\s*get;\s*\}\s*)?=(?![>=])")
+# A string member an initializer can use by its bare name: a method, a property or a field, up to its parameters, body or value.
+STRING_MEMBER = re.compile(r"\b(?:static(?:\s+readonly)?|const)\s+string\??\s+(\w+)\s*(?:\{\s*get;\s*\}\s*)?(?=\(|\{|=(?!=))")
+TYPE_USE = re.compile(r"\b([A-Z]\w*)(?=\s*\.\s*[A-Z])")
+NAME_USE = re.compile(r"(?<![\w.])(?:(\w+)\s*\.\s*)?([A-Za-z_]\w*)")  # a name, and the type before it
+CODE_STOP = re.compile(r"""//[^\n]*|/\*.*?(?:\*/|\Z)|'(?:[^'\\\n]|\\.[^'\n]*)'|[$@]*"+|[{}]""", re.S)
+ESCAPED_STOP = re.compile(r'\\.|"|\n|\{+', re.S)  # in a "..." string
+VERBATIM_STOP = re.compile(r'"+|\{+')  # in a @"..." or raw string
+BRACKET = re.compile(r"[(){}\[\];]")
+BRACE = re.compile(r"[{}]")
+BODY_START = re.compile(r"[{;]")
+BLOCK_BODY = re.compile(r"\s*\{")
 MAX_OVERFLOW_FILES = 60  # a class that would be a hole may take the files of a type declared in more files than the cap
 # A repo path written in a comment or doc cref (`Lite/Analysis/AnomalyDetector.cs:120`): the author names the file the
 # class pins, so a change to it selects the class (#5459 slice 4, the Darling/Lite twin pairs).
@@ -532,6 +548,149 @@ def member_files(text: str, repo: Repo, own_file: str, max_files: int) -> set[st
     return found
 
 
+def _string_holes(text: str, start: int, opening: str) -> tuple[str, int]:
+    """The code in the interpolation holes of the string that `opening` (its prefix and quotes) starts, and where it ends."""
+    dollars, quotes, verbatim = opening.count("$"), opening.count('"'), "@" in opening
+    raw = quotes >= 3 and not verbatim
+    i = start + (len(opening) if raw else opening.index('"') + 1)
+    stop = VERBATIM_STOP if raw or verbatim else ESCAPED_STOP
+    out = [" "]
+    while m := stop.search(text, i):
+        i, run = m.end(), m.group()
+        if run[0] == '"':
+            if len(run) >= quotes if raw else len(run) % 2:  # an even run in a verbatim string is escaped quotes
+                return "".join(out), i
+        elif run == "\n":
+            return "".join(out), i
+        elif run[0] == "{" and dollars and (len(run) >= dollars if raw else len(run) % 2):
+            hole, i = _code(text, i, True)
+            out.append("(" + hole + ") ")
+    return "".join(out), len(text)
+
+
+def _code(text: str, i: int = 0, hole: bool = False) -> tuple[str, int]:
+    """C# text without comments and string text, the code of interpolation holes kept. A `hole` ends at its closing brace."""
+    out: list[str] = []
+    depth = 0
+    while m := CODE_STOP.search(text, i):
+        out.append(text[i:m.start()])
+        i, token = m.end(), m.group()
+        if token == "{":
+            depth += 1
+            out.append(token)
+        elif token == "}":
+            if hole and depth == 0:
+                return "".join(out), i
+            depth -= 1
+            out.append(token)
+        elif token[0] in "/'":
+            out.append(" ")
+        else:
+            part, i = _string_holes(text, m.start(), token)
+            out.append(part)
+    out.append(text[i:])
+    return "".join(out), len(text)
+
+
+def _member_text(code: str, start: int, method: bool = False) -> str:
+    """The expression from `start` to its `;`, the block that starts there, or, for a `method` (start at its parameter list), its
+    parameters and body."""
+    depth, block = 0, code.startswith("{", start)
+    for m in BRACKET.finditer(code, start):
+        c = m.group()
+        if c in "({[":
+            depth += 1
+        elif c == ";":
+            if depth == 0:
+                return code[start:m.start()]
+        else:
+            depth -= 1
+            if depth < 0 or (depth == 0 and block):
+                return code[start:m.end()]
+            if depth == 0 and method:
+                method, block = False, bool(BLOCK_BODY.match(code, m.end()))
+    return code[start:]
+
+
+def _type_spans(code: str) -> list[tuple[int, int, str]]:
+    """(start, end, name) of each type body in comment-free code."""
+    pairs: dict[int, int] = {}
+    stack: list[int] = []
+    for m in BRACE.finditer(code):
+        if m.group() == "{":
+            stack.append(m.start())
+        elif stack:
+            pairs[stack.pop()] = m.start()
+    spans = []
+    for m in TYPE_DECL.finditer(code):
+        body = BODY_START.search(code, m.end())
+        if body and body.group() == "{":
+            spans.append((body.start(), pairs.get(body.start(), len(code)), m.group(1)))
+    return spans
+
+
+def static_text_files(repo: Repo) -> dict[str, set[str]]:
+    """{product .cs file: the other product files whose members its static string initializers use} (#14544).
+    Static string methods, properties and fields of the same type are followed, in its partial files too. Another type's file is not followed."""
+    parsed: dict[str, tuple[str, list[tuple[int, int, str]], dict[tuple[str, str], list[int]]]] = {}
+    projects = {f.rpartition("/")[0] for f in repo.tracked if f.endswith(".csproj")}
+
+    def parse(rel: str):
+        if rel not in parsed:
+            code, _ = _code(read_text(repo.root, rel))
+            spans = _type_spans(code)
+            members: dict[tuple[str, str], list[int]] = {}
+            for m in STRING_MEMBER.finditer(code):
+                inside = [s for s in spans if s[0] < m.start() < s[1]]
+                if inside:
+                    members.setdefault((max(inside)[2], m.group(1)), []).append(m.end())
+            parsed[rel] = code, spans, members
+        return parsed[rel]
+
+    def project(rel: str) -> str:
+        folder = rel.rpartition("/")[0]
+        while folder and folder not in projects:
+            folder = folder.rpartition("/")[0]
+        return folder
+
+    product = {name: {f for f in files if not TEST_DIR.search(f)} for name, files in repo.types.items()}
+    found: dict[str, set[str]] = {}
+    for rel in repo.tracked:
+        if not rel.endswith(".cs") or TEST_DIR.search(rel) or not STATIC_STRING.search(read_text(repo.root, rel)):
+            continue
+        code, spans, _ = parse(rel)
+        home = project(rel)
+        parts: dict[str, list[str]] = {}  # type -> the files of this project that declare it
+        todo = [(_member_text(code, m.end()), {name for start, end, name in spans if start < m.start() < end})
+                for m in STATIC_STRING.finditer(code)]
+        hits: set[str] = set()
+        seen: set[tuple[str, str]] = set()
+        while todo:
+            part, types = todo.pop()
+            for name in set(TYPE_USE.findall(part)):
+                files = product.get(name, set())
+                if len(files) <= MAX_MEMBER_FILES:
+                    hits |= files
+            for owner, name in set(NAME_USE.findall(part)):
+                if owner and owner not in types:
+                    continue
+                for typ in types:
+                    if (typ, name) in seen:
+                        continue
+                    seen.add((typ, name))
+                    if typ not in parts:
+                        parts[typ] = [f for f in sorted(product.get(typ, ())) if project(f) == home]
+                    for f in parts[typ]:
+                        other, _, members = parse(f)
+                        for start in members.get((typ, name), ()):
+                            hits.add(f)
+                            todo.append((_member_text(other, start, other[start] == "("), types))
+        hits.discard(rel)
+        if hits:
+            found[rel] = hits
+    return found
+
+
 def reference_files(text: str, repo: Repo, own_file: str, own_types: set[str], max_files: int) -> dict[str, set[str]]:
     """What each reference of a test source maps to: {`Type` or `Type.Member`: the files it names}. Its values together
     are type_files() | member_files(), so the key says which reference named a file (#10401: a reference most of a
@@ -731,6 +890,7 @@ def build_map(root: str, tracked: list[str], shards: dict[str, list[dict]], sha:
     merged_markup = markup_links(root, repo)
     product_packs = {f: pats for f in repo.tracked if f.endswith(".cs") and not TEST_DIR.search(f)
                      and (pats := pack_patterns(read_text(root, f), repo))}
+    visitors: dict[str, list[tuple[str, str]]] = {}  # file -> the (suite, class) pairs coverage saw in it
     for suite, test_dir in SUITE_DIRS.items():
         parts = shards.get(suite, [])
         if not parts:
@@ -793,6 +953,8 @@ def build_map(root: str, tracked: list[str], shards: dict[str, list[dict]], sha:
             ident = set(src["ident"]) if src else set()
             coverage[cls] = files - set(own)  # what the tests visited, before the files the source names are added
             named[cls] = ident
+            for f in coverage[cls]:
+                visitors.setdefault(f, []).append((suite, cls))
             files |= ident
             files |= {x for f in files for x in merged_markup.get(f, ())}
             files -= set(own)
@@ -879,6 +1041,18 @@ def build_map(root: str, tracked: list[str], shards: dict[str, list[dict]], sha:
         facts["suites"][suite] = {"classes": len(entries), "covered": covered, "guard": guards, "holes": holes,
                                   "shards": len(parts), "tests_exit": [p.get("tests_exit") for p in parts],
                                   "listed": sum(len(p["listed"]) for p in parts)}
+    # After the plumbing rule, so that these edges do not count as coverage. A file no class reaches stays out: a change to it runs
+    # everything, which these edges would narrow.
+    static_edges = 0
+    for rel, built_from in static_text_files(repo).items():
+        classes = visitors.get(rel, [])
+        if len(classes) <= MAX_STATIC_TEXT_CLASSES:
+            for suite, cls in classes:
+                old = set(suites[suite][cls]["files"])
+                new = old | (built_from & used)
+                static_edges += len(new) - len(old)
+                suites[suite][cls]["files"] = sorted(new)
+    facts["static_text_edges"] = static_edges
     universe = sorted(used)
     index = {f: i for i, f in enumerate(universe)}
     for entries in suites.values():
@@ -910,6 +1084,8 @@ def summary_text(test_map: dict, facts: dict, gz_bytes: int, raw_bytes: int) -> 
               "- size: %d bytes gzip, %d bytes raw" % (gz_bytes, raw_bytes),
               "- classes whose every test skipped: %d" % len(facts["skipped_all"]),
               "- holes (no files and no pattern): %d" % len(facts["holes"])]
+    if "static_text_edges" in facts:
+        lines.append("- static string edges added: %d" % facts["static_text_edges"])
     plumbing = facts.get("plumbing")
     if plumbing:
         lines.append("- live store plumbing: %d files, %d edges dropped from %d classes; bootstrap classes %s" % (
