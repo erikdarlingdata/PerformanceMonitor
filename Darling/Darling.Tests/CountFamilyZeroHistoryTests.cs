@@ -202,6 +202,34 @@ public sealed class CountFamilyZeroHistoryTests
         Assert.Equal(Compose(trusted).Investigation, Compose(unstampedTrusted).Investigation);
     }
 
+    /// <summary>#14422: a standard finding of the same run is there to read now. One under the finding bar is not.</summary>
+    [Theory]
+    [InlineData("ANOMALY_DEADLOCK_SPIKE", "DEADLOCKS", "trusted")]
+    [InlineData("ANOMALY_DEADLOCK_SPIKE", "DEADLOCKS", "zero")]
+    [InlineData("ANOMALY_DEADLOCK_SPIKE", "DEADLOCKS", "thin")]
+    [InlineData("ANOMALY_BLOCKING_SPIKE", "BLOCKING_EVENTS", "trusted")]
+    [InlineData("ANOMALY_BLOCKING_SPIKE", "BLOCKING_EVENTS", "zero")]
+    [InlineData("ANOMALY_BLOCKING_SPIKE", "BLOCKING_EVENTS", "thin")]
+    [InlineData("ANOMALY_BLOCKING_SPIKE", "BLOCKING_CHAIN", "trusted")]
+    public void Spike_DoesNotSendTheReaderToALaterWindow_WhenTheStandardFactFiredInTheSameRun(string spikeKey, string standardKey, string baseline)
+    {
+        var bucket = baseline switch { "trusted" => Trusted(), "zero" => ZeroHistory(), _ => Thin() };
+        var spike = CountFact(spikeKey, 24, perHour: 6.0, bucket);
+
+        string RemediationWith(double severity) => FactAdvice.Compose(spikeKey, new Dictionary<string, Fact>
+        {
+            [spikeKey] = spike,
+            [standardKey] = new Fact { Source = "blocking", Key = standardKey, Value = 24, Severity = severity },
+        })!.Remediation;
+
+        var alone = Compose(spike).Remediation;
+
+        Assert.Equal(alone, RemediationWith(severity: 0.3));
+        var fired = RemediationWith(severity: 1.0);
+        Assert.NotEqual(alone, fired);
+        Assert.DoesNotContain("later window", fired, StringComparison.OrdinalIgnoreCase);
+    }
+
     // #7537: ANOMALY_BLOCKING_SPIKE counts blocked process report rows, BLOCKING_EVENTS counts waits. The spike
     // text names its unit and says it is not the event count, so two figures for one window are not read as one.
     [Fact]
