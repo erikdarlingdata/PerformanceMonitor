@@ -462,8 +462,15 @@ public sealed class AlertEngineTests
                 (WaitPileupRequestsByCollection?.GetValueOrDefault(collectionTimeUtc) ?? [])
                 .Where(r => pairs.Any(p => p.WaitType == r.WaitType && p.DatabaseName == r.DatabaseName)).Take(maxRows).ToList());
 
+        public bool ThrowOnForcePlanFailures { get; set; }
+
         public Task<List<ForcePlanFailureInfo>> GetForcePlanFailuresAsync(string serverKey, CancellationToken cancellationToken = default)
         {
+            if (ThrowOnForcePlanFailures)
+            {
+                throw new InvalidOperationException("forced plan read failed");
+            }
+
             ForcePlanFetches++;
             return Task.FromResult(new List<ForcePlanFailureInfo>(ForcePlanFailures));
         }
@@ -3801,6 +3808,29 @@ public sealed class AlertEngineTests
         h.Adapter.Deadlocks.Add(DeadlockRow(database: "StackOverflow"));
         await h.Build().EvaluateServerAsync(Harness.Snapshot());
         Assert.Equal("1", Assert.Single(h.Deliverer.Outcomes).CurrentValue);
+    }
+
+    [Fact]
+    public async Task Deadlock_ClearBelowTheThreshold_DoesNotCountExcludedDatabases()
+    {
+        var h = new Harness();
+        h.Settings.DeadlockEnabled = true;
+        h.Settings.DeadlockCountThreshold = 3;
+        h.Settings.ExcludedDatabasesList.Add("ExcludedDb");
+        var engine = h.Build();
+
+        h.Adapter.Deadlocks.AddRange([DeadlockRow(), DeadlockRow(), DeadlockRow()]);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Adapter.Deadlocks.Clear();
+        h.Adapter.Deadlocks.AddRange([DeadlockRow(), DeadlockRow("ExcludedDb")]);
+        h.Now = h.Now.AddMinutes(6);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        var cleared = Assert.Single(h.Resolutions, r => r.MetricName == AlertEngine.DeadlockWatermarkMetric);
+        Assert.Contains(" 1 ", cleared.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(" 2 ", cleared.Message, StringComparison.Ordinal);
     }
 
     /* ---------------- deadlocks: the #3653 (A8e) grade ---------------- */

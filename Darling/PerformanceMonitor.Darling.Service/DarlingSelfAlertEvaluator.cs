@@ -122,10 +122,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, DateTime> _lastCollectionStoppedAlert = new();
     private readonly ConcurrentDictionary<string, bool> _activeCaptureDown = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastCaptureDownAlert = new();
-    /* #7068: servers whose first Capture Down verdict of this process was taken (seeded from history or seen clear). */
-    private readonly ConcurrentDictionary<string, bool> _captureDownSeedDone = new();
-    /* #6912: the captures named by the last pass that found any down, so a recovery can say which came back. */
-    private readonly ConcurrentDictionary<string, string> _lastCaptureDownList = new();
+    /* #6912: the captures the standing alert is about, so it ends when those are settled and says which came back. */
+    private readonly ConcurrentDictionary<string, StandingCaptureDown> _standingCaptureDown = new();
     private readonly ConcurrentDictionary<string, bool> _activeAgentDown = new();
     /* #6875: the Identity Capacity alert's standing state. The value names the alerted databases not yet read as fine (#14256). */
     private readonly ConcurrentDictionary<string, IReadOnlySet<string>> _activeIdentityCapacity = new();
@@ -1008,6 +1006,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, bool> _activeDagDisconnected = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _activeDagNotHealthy = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _activeDagLag = new(StringComparer.Ordinal);
+
+    /// <summary>The links whose open history row was looked for, by metric, server and <see cref="AgAlertContexts.LinkSubject"/>.</summary>
+    private readonly ConcurrentDictionary<(string Metric, int ServerId, string Subject), bool> _dagHistoryRead = new();
 
     /// <summary>Which monitored server judges each distributed availability group link (#12342), by link key, as <c>_agAuthority</c> does for an AG.</summary>
     private readonly ConcurrentDictionary<string, (int ServerId, AgVantage Vantage, DateTime SeenUtc)> _dagAuthority =

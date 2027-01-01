@@ -97,7 +97,7 @@ public sealed class TrayNotificationPauseTests
             var sends = new List<bool>();
             var deliverer = new LiteAlertDeliverer(
                 (_, _, _, _, _) => tray.Toast(() => { toasts++; return true; }),
-                (_, _, _, _, _, _, _, _, _, _, _, trayShown, _) =>
+                (_, _, _, _, _, _, _, _, _, _, _, trayShown, _, _) =>
                 {
                     sends.Add(trayShown);
                     return Task.FromResult<AlertDelivery?>(null);

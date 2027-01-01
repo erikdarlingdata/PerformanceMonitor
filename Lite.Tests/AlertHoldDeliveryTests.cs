@@ -49,9 +49,9 @@ public sealed class AlertHoldDeliveryTests
                         metric, server, current, threshold, id, context, numCur, numThr, muted, detail,
                         deliveryMode: mode, cancellationToken: token),
                 _ => null,
-                (metric, server, current, threshold, id, context, numCur, numThr, detail, hold, token) =>
+                (metric, server, current, threshold, id, context, numCur, numThr, detail, hold, subject, token) =>
                     emailAlerts.RecordHeldAlertAsync(
-                        metric, server, current, threshold, id, context, numCur, numThr, detail, hold, token));
+                        metric, server, current, threshold, id, context, numCur, numThr, detail, hold, subject, token));
             var ct = TestContext.Current.CancellationToken;
 
             var held = await deliverer.DeliverAndReportAsync(Outcome(hold: new AlertHold(Reason)), ct);
@@ -100,7 +100,7 @@ public sealed class AlertHoldDeliveryTests
                 return Task.FromResult<AlertDelivery?>(null);
             },
             _ => null,
-            (_, _, _, _, _, _, _, _, _, _, _) =>
+            (_, _, _, _, _, _, _, _, _, _, _, _) =>
             {
                 held++;
                 return Task.FromResult<AlertDelivery?>(AlertDelivery.RoutedToDigest());
@@ -113,7 +113,7 @@ public sealed class AlertHoldDeliveryTests
     }
 
     /// <summary>A loopback endpoint that answers every POST with HTTP 200 and counts them.</summary>
-    private sealed class CountingEndpoint : IDisposable
+    internal sealed class CountingEndpoint : IDisposable
     {
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource _stop = new();

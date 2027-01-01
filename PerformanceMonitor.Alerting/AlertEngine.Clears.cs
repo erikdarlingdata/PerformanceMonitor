@@ -35,6 +35,7 @@ public sealed partial class AlertEngine
 
     private const string TempDbSpaceResolvedTitle = "tempdb Space Resolved";
     private const string TempDbLogSpaceResolvedTitle = "tempdb Log Space Resolved";
+    private const string TempDbGrowthFitResolvedTitle = "tempdb Growth Fit Resolved";
 
     /* The incidents that were open when this process started and whose alert history is not read yet. */
     private readonly ConcurrentDictionary<(string Key, string Metric), bool> _restoredOpen = new();

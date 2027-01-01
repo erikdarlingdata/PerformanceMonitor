@@ -118,10 +118,10 @@ public partial class LiteAlertForwardingTests
                 new AppLoggerAdapter<EmailAlertService>());
             var deliverer = new LiteAlertDeliverer(
                 (_, _, _, _, _) => toastShownAndWebhookFails,
-                (metric, server, value, threshold, serverId, context, numCur, numThr, muted, detail, mode, trayShown, ct) =>
+                (metric, server, value, threshold, serverId, context, numCur, numThr, muted, detail, mode, trayShown, subject, ct) =>
                     email.TrySendAlertEmailAsync(
                         metric, server, value, threshold, serverId, context, numCur, numThr, muted, detail,
-                        deliveryMode: mode, trayShown: trayShown, cancellationToken: ct),
+                        deliveryMode: mode, trayShown: trayShown, subject: subject, cancellationToken: ct),
                 _ => null, recordHeld: null, trayGate: null);
             var toasts = new List<string>();
             var h = new Harness
@@ -191,6 +191,123 @@ public partial class LiteAlertForwardingTests
         }
         finally
         {
+            App.AlertDatabaseStateEnabled = enabled;
+            TearDown(db, dir);
+        }
+    }
+
+    /// <summary>The deliverer as Lite wires it, with one webhook and no tray.</summary>
+    private static LiteAlertDeliverer WiredDeliverer(DuckDbAlertHistoryStore store, string webhookUrl, string configDir)
+    {
+        var settings = new AlertWebhookCancelTests.GenericWebhookSettings(webhookUrl);
+        return new LiteAlertDeliverer(
+            new EmailAlertService(
+                settings, store, new WebhookAlertService(settings, EmailAlertService.Branding, new AppLoggerAdapter<WebhookAlertService>()),
+                new AppLoggerAdapter<EmailAlertService>()),
+            new MuteRuleService(new AlertWebhookCancelTests.NoMuteRules(), new AppLoggerAdapter<MuteRuleService>()),
+            new ServerManager(configDir),
+            () => null,
+            System.Windows.Threading.Dispatcher.CurrentDispatcher);
+    }
+
+    /// <summary>The alert of one database that reached somebody says nothing about another database whose alert was muted.</summary>
+    [Fact]
+    public async Task AClearOfAMutedDatabase_ReachedNobody_AfterARestart()
+    {
+        DisableAllChecks();
+        var enabled = App.AlertDatabaseStateEnabled;
+        App.AlertDatabaseStateEnabled = true;
+        var dir = TempDb(out var db);
+        try
+        {
+            using var endpoint = new AlertHoldDeliveryTests.CountingEndpoint();
+            var store = new DuckDbAlertHistoryStore(db);
+            var deliverer = WiredDeliverer(store, endpoint.Url, dir);
+            var h = new Harness
+            {
+                Now = DateTime.UtcNow,
+                OpenFireReader = EscalationSeed.OpenFireReaderFor(store),
+                ResolutionHook = LiteAlertResolutionRecorder.Callback(store, (_, _) => Task.CompletedTask),
+            };
+            var engine = h.Build(deliverer);
+            h.Adapter.DatabaseStates.Add(new DatabaseStateInfo
+                { DatabaseName = "Told", StateDesc = "OFFLINE", ExpectedState = "ONLINE", LastAlertedState = "" });
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+            h.Adapter.DatabaseStates[0].LastAlertedState = "OFFLINE";
+            h.Adapter.DatabaseStates.Add(new DatabaseStateInfo
+                { DatabaseName = "Quiet", StateDesc = "OFFLINE", ExpectedState = "ONLINE", LastAlertedState = "" });
+            h.Muted = true;
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+            Assert.Equal("1", Scalar(db, "SELECT count(*) FROM config_alert_log WHERE muted"));
+
+            h.Now = DateTime.UtcNow.AddSeconds(1);
+            engine = h.Build(deliverer);
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+            h.Adapter.DatabaseStates.Clear();
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+
+            Assert.Equal(["Quiet", "Told"], h.Resolutions.Select(r => r.Subject).Order());
+            Assert.True(h.Resolutions.Single(r => r.Subject == "Quiet").ReachedNobody);
+            Assert.False(h.Resolutions.Single(r => r.Subject == "Told").ReachedNobody);
+
+            await deliverer.DeliverAndReportAsync(
+                new AlertOutcome("1", "SQL01", "Held alert", "1", "1", null, "detail", 1, 1, false, null, "held")
+                    { Subject = "Held", Hold = new AlertHold("test") },
+                TestContext.Current.CancellationToken);
+            Assert.Equal("Held", AlertResolutionRecords.ReadFiredSubject(
+                Scalar(db, "SELECT context_json FROM config_alert_log WHERE metric_name = 'Held alert'")));
+        }
+        finally
+        {
+            App.AlertDatabaseStateEnabled = enabled;
+            TearDown(db, dir);
+        }
+    }
+
+    /// <summary>The restarted engine knows the open database only from the row that Lite's own delivery path stored.</summary>
+    [Theory]
+    [InlineData(AlertNotificationMode.Summary)]
+    [InlineData(AlertNotificationMode.PerEvent)]
+    public async Task ADatabaseThatRecoversAroundARestart_ClearsOnce(AlertNotificationMode mode)
+    {
+        DisableAllChecks();
+        var previousMode = App.AlertDeliveryMode;
+        App.AlertDeliveryMode = mode;
+        var enabled = App.AlertDatabaseStateEnabled;
+        App.AlertDatabaseStateEnabled = true;
+        var dir = TempDb(out var db);
+        try
+        {
+            using var endpoint = new AlertHoldDeliveryTests.CountingEndpoint();
+            var store = new DuckDbAlertHistoryStore(db);
+            var deliverer = WiredDeliverer(store, endpoint.Url, dir);
+            var h = new Harness
+            {
+                Now = DateTime.UtcNow,
+                OpenFireReader = EscalationSeed.OpenFireReaderFor(store),
+                ResolutionHook = LiteAlertResolutionRecorder.Callback(store, (_, _) => Task.CompletedTask),
+            };
+            h.Adapter.DatabaseStates.Add(new DatabaseStateInfo
+                { DatabaseName = "Sales", StateDesc = "OFFLINE", ExpectedState = "ONLINE", LastAlertedState = "" });
+            await h.Build(deliverer).EvaluateServerAsync(Harness.Snapshot());
+            Assert.Equal("true", Scalar(db, "SELECT lower(CAST(alert_sent AS VARCHAR)) FROM config_alert_log"));
+
+            h.Adapter.DatabaseStates.Clear();
+            for (var restart = 1; restart <= 2; restart++)
+            {
+                h.Now = DateTime.UtcNow.AddSeconds(restart);
+                var engine = h.Build(deliverer);
+                await engine.EvaluateServerAsync(Harness.Snapshot());
+                await engine.EvaluateServerAsync(Harness.Snapshot());
+
+                var clear = Assert.Single(h.Resolutions);
+                Assert.Equal("Sales", clear.Subject);
+                Assert.False(clear.ReachedNobody);
+            }
+        }
+        finally
+        {
+            App.AlertDeliveryMode = previousMode;
             App.AlertDatabaseStateEnabled = enabled;
             TearDown(db, dir);
         }
