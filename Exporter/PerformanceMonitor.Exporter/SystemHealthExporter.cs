@@ -1,18 +1,23 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Xml;
 using System.Xml.Linq;
 using DuckDB.NET.Data;
 using Npgsql;
 using NpgsqlTypes;
-using PerformanceMonitor.Exporter.Vendor.PerformanceMonitor;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Exporter;
 
+/// <summary>One stored row of collect.system_health_events.</summary>
+internal readonly record struct StoredSystemHealthEvent(
+    string ServerName, DateTime CollectionTime, DateTime? EventTime, string? EventType, string? EventXml);
+
 /// <summary>
-/// Exports the nine system_health window tables in one pass: one store query streams collect.system_health_events,
-/// each row is parsed in C# (the vendored PerformanceMonitor.Common.SystemHealthParser, except scheduler_monitor,
-/// which lacks the fields that parser expects, see SchedulerMonitorParser) and appended to one DuckDB appender per
+/// Exports the system_health window tables in one pass: one store query streams collect.system_health_events,
+/// each row is parsed by PerformanceMonitor.Common.SystemHealthParser (the raw counters of a scheduler monitor or
+/// IO_SUBSYSTEM event by SchedulerMonitorParser and IoSubsystemParser) and appended to one DuckDB appender per
 /// table requested via --tables. An event mapping to an unrequested table is parsed but not appended.
 /// </summary>
 public static class SystemHealthExporter
@@ -28,12 +33,47 @@ public static class SystemHealthExporter
         NpgsqlConnectionStringBuilder connectionStringBuilder,
         ExportOptions options,
         string[] requestedTables,
+        TextWriter output,
+        CancellationToken ct)
+    {
+        await using var pgConnection = await StoreConnectionFactory.OpenAsync(connectionStringBuilder, ct).ConfigureAwait(false);
+        return await ExportEventsAsync(ReadEventsAsync(pgConnection, options, ct), options, requestedTables, output, ct).ConfigureAwait(false);
+    }
+
+    private static async IAsyncEnumerable<StoredSystemHealthEvent> ReadEventsAsync(
+        NpgsqlConnection pgConnection, ExportOptions options, [EnumeratorCancellation] CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(WindowSql, pgConnection);
+        command.Parameters.AddRange(SqlBuilder.WindowParameters(options.FromUtc, options.ToUtc));
+
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            yield return new StoredSystemHealthEvent(
+                reader.GetString(0),
+                reader.GetDateTime(1),
+                reader.IsDBNull(2) ? null : reader.GetDateTime(2),
+                reader.IsDBNull(3) ? null : reader.GetString(3),
+                reader.IsDBNull(4) ? null : reader.GetString(4));
+        }
+    }
+
+    /// <summary>
+    /// Writes one Parquet file per requested table from <paramref name="events"/>. An event type no table maps to is counted,
+    /// and one line per type goes to <paramref name="output"/>.
+    /// </summary>
+    internal static async Task<List<ManifestTableEntry>> ExportEventsAsync(
+        IAsyncEnumerable<StoredSystemHealthEvent> events,
+        ExportOptions options,
+        string[] requestedTables,
+        TextWriter output,
         CancellationToken ct)
     {
         var requested = new HashSet<string>(requestedTables, StringComparer.Ordinal);
         var tempDbPath = Path.Combine(Path.GetTempPath(), $"darling-export-sh-{Guid.NewGuid():N}.duckdb");
         var missingCounts = SystemHealthTables.All.ToDictionary(t => t, _ => 0L);
         var rowCounts = SystemHealthTables.All.ToDictionary(t => t, _ => 0L);
+        var unknownEventTypes = new SortedDictionary<string, long>(StringComparer.Ordinal);
 
         var storeStopwatch = Stopwatch.StartNew();
 
@@ -49,22 +89,9 @@ public static class SystemHealthExporter
 
             try
             {
-                await using var pgConnection = await StoreConnectionFactory.OpenAsync(connectionStringBuilder, ct).ConfigureAwait(false);
-                await using var command = new NpgsqlCommand(WindowSql, pgConnection);
-                command.Parameters.AddRange(SqlBuilder.WindowParameters(options.FromUtc, options.ToUtc));
-
-                await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                await foreach (var stored in events.WithCancellation(ct).ConfigureAwait(false))
                 {
-                    var serverName = reader.GetString(0);
-                    var collectionTime = reader.GetDateTime(1);
-                    DateTime? eventTime = reader.IsDBNull(2) ? null : reader.GetDateTime(2);
-                    var eventType = reader.IsDBNull(3) ? null : reader.GetString(3);
-                    var eventXml = reader.IsDBNull(4) ? null : reader.GetString(4);
-
-                    RouteEvent(
-                        options.Store, serverName, collectionTime, eventTime, eventType, eventXml,
-                        requested, appenders, missingCounts, rowCounts);
+                    RouteEvent(options.Store, stored, requested, appenders, missingCounts, rowCounts, unknownEventTypes);
                 }
             }
             finally
@@ -77,6 +104,11 @@ public static class SystemHealthExporter
             }
 
             storeStopwatch.Stop();
+
+            foreach (var (eventType, count) in unknownEventTypes)
+            {
+                output.WriteLine($"  {count} system_health event(s) of type '{eventType}' not exported: no table for that type");
+            }
 
             var writeStopwatch = Stopwatch.StartNew();
             var entries = new List<ManifestTableEntry>();
@@ -102,13 +134,20 @@ public static class SystemHealthExporter
     /// counts as missing for every table that event_type could produce. A null for an absent component node is normal routing.
     /// </summary>
     private static void RouteEvent(
-        string sourceStore, string serverName, DateTime collectionTime, DateTime? eventTime,
-        string? eventType, string? eventXml,
+        string sourceStore, StoredSystemHealthEvent stored,
         HashSet<string> requested,
         Dictionary<string, DuckDBAppender> appenders,
         Dictionary<string, long> missingCounts,
-        Dictionary<string, long> rowCounts)
+        Dictionary<string, long> rowCounts,
+        SortedDictionary<string, long> unknownEventTypes)
     {
+        var (serverName, collectionTime, eventTime, eventType, eventXml) = stored;
+        if (eventXml?.Length > SystemHealthXml.MaxCharactersInDocument)
+        {
+            // The shared parser has no size cap, so a document over it counts as unparseable here.
+            eventXml = null;
+        }
+
         void Append(string table, Action<IDuckDBAppenderRow> writeFields)
         {
             if (!requested.Contains(table))
@@ -144,10 +183,12 @@ public static class SystemHealthExporter
 
         switch (eventType)
         {
-            case SchedulerMonitorParser.EventType:
+            case SystemHealthParser.SchedulerMonitorEvent:
+            case not null when SystemHealthParser.SchedulerProblemEvents.Contains(eventType):
             {
                 var record = SchedulerMonitorParser.Parse(eventXml);
-                if (record == null)
+                var issue = SystemHealthParser.ParseSchedulerIssue(eventXml);
+                if (record == null || issue == null)
                 {
                     Miss(SystemHealthTables.Cpu);
                     break;
@@ -163,6 +204,11 @@ public static class SystemHealthExporter
                     AppendLong(row, record.KernelModeTime);
                     AppendLong(row, record.PageFaults);
                     AppendLong(row, record.WorkingSetDelta);
+                    AppendText(row, issue.Problem);
+                    AppendText(row, issue.Opcode);
+                    AppendInt(row, issue.NodeId);
+                    AppendText(row, issue.Scheduler);
+                    AppendInt(row, issue.WorkerUtilization);
                 });
                 break;
             }
@@ -215,24 +261,24 @@ public static class SystemHealthExporter
                         AppendBool(row, memory.IsAnyPoolOutOfMemory);
                         AppendLong(row, memory.ProcessOutOfMemoryPeriod);
                         AppendText(row, memory.Name);
-                        AppendLong(row, memory.AvailablePhysicalMemoryGb);
-                        AppendLong(row, memory.AvailableVirtualMemoryGb);
-                        AppendLong(row, memory.AvailablePagingFileGb);
-                        AppendLong(row, memory.WorkingSetGb);
+                        AppendDecimal(row, memory.AvailablePhysicalMemoryGb);
+                        AppendDecimal(row, memory.AvailableVirtualMemoryGb);
+                        AppendDecimal(row, memory.AvailablePagingFileGb);
+                        AppendDecimal(row, memory.WorkingSetGb);
                         AppendLong(row, memory.PercentOfCommittedMemoryInWs);
                         AppendLong(row, memory.PageFaults);
                         AppendLong(row, memory.SystemPhysicalMemoryHigh);
                         AppendLong(row, memory.SystemPhysicalMemoryLow);
                         AppendLong(row, memory.ProcessPhysicalMemoryLow);
                         AppendLong(row, memory.ProcessVirtualMemoryLow);
-                        AppendLong(row, memory.VmReservedGb);
-                        AppendLong(row, memory.VmCommittedGb);
+                        AppendDecimal(row, memory.VmReservedGb);
+                        AppendDecimal(row, memory.VmCommittedGb);
                         AppendLong(row, memory.LockedPagesAllocated);
                         AppendLong(row, memory.LargePagesAllocated);
-                        AppendLong(row, memory.EmergencyMemoryGb);
-                        AppendLong(row, memory.EmergencyMemoryInUseGb);
-                        AppendLong(row, memory.TargetCommittedGb);
-                        AppendLong(row, memory.CurrentCommittedGb);
+                        AppendDecimal(row, memory.EmergencyMemoryGb);
+                        AppendDecimal(row, memory.EmergencyMemoryInUseGb);
+                        AppendDecimal(row, memory.TargetCommittedGb);
+                        AppendDecimal(row, memory.CurrentCommittedGb);
                         AppendLong(row, memory.PagesAllocated);
                         AppendLong(row, memory.PagesReserved);
                         AppendLong(row, memory.PagesFree);
@@ -262,7 +308,7 @@ public static class SystemHealthExporter
                     });
                 }
 
-                // One system_health_io row per IO_SUBSYSTEM event, with its interval counters. The vendored
+                // One system_health_io row per IO_SUBSYSTEM event, with its interval counters. The shared
                 // ParseIoIssues follows sp_HealthParser and returns rows only for events with a pending request,
                 // which would drop the counters of every event without one (all of them on a quiet server).
                 var ioCounters = IoSubsystemParser.Parse(eventXml);
@@ -277,7 +323,7 @@ public static class SystemHealthExporter
                     });
                 }
 
-                // The per-file pending-request detail, one row per file, from the vendored parser.
+                // The per-file pending-request detail, one row per file, from the shared parser.
                 foreach (var io in SystemHealthParser.ParseIoIssues(eventXml))
                 {
                     Append(SystemHealthTables.IoPending, row =>
@@ -293,7 +339,7 @@ public static class SystemHealthExporter
 
             case SystemHealthParser.ErrorReportedEvent:
             {
-                var record = SystemHealthParser.ParseSevereError(eventXml);
+                var record = SystemHealthParser.ParseErrorReported(eventXml);
                 if (record == null)
                 {
                     Miss(SystemHealthTables.Errors);
@@ -405,7 +451,8 @@ public static class SystemHealthExporter
             }
 
             default:
-                // Not one of the six feeders this exporter knows about; nothing to route.
+                var name = eventType ?? "(none)";
+                unknownEventTypes[name] = unknownEventTypes.GetValueOrDefault(name) + 1;
                 break;
         }
     }
@@ -502,6 +549,8 @@ public static class SystemHealthExporter
             ("record_id", "BIGINT"), ("process_utilization", "BIGINT"), ("system_idle", "BIGINT"),
             ("memory_utilization", "BIGINT"), ("user_mode_time", "BIGINT"), ("kernel_mode_time", "BIGINT"),
             ("page_faults", "BIGINT"), ("working_set_delta", "BIGINT"),
+            ("problem", "VARCHAR"), ("opcode", "VARCHAR"), ("node_id", "INTEGER"),
+            ("scheduler", "VARCHAR"), ("worker_utilization", "INTEGER"),
         ],
         SystemHealthTables.System =>
         [
@@ -517,16 +566,16 @@ public static class SystemHealthExporter
         [
             ("last_notification", "VARCHAR"), ("out_of_memory_exceptions", "BIGINT"),
             ("is_any_pool_out_of_memory", "BOOLEAN"), ("process_out_of_memory_period", "BIGINT"),
-            ("name", "VARCHAR"), ("available_physical_memory_gb", "BIGINT"),
-            ("available_virtual_memory_gb", "BIGINT"), ("available_paging_file_gb", "BIGINT"),
-            ("working_set_gb", "BIGINT"), ("percent_of_committed_memory_in_ws", "BIGINT"),
+            ("name", "VARCHAR"), ("available_physical_memory_gb", "DOUBLE"),
+            ("available_virtual_memory_gb", "DOUBLE"), ("available_paging_file_gb", "DOUBLE"),
+            ("working_set_gb", "DOUBLE"), ("percent_of_committed_memory_in_ws", "BIGINT"),
             ("page_faults", "BIGINT"), ("system_physical_memory_high", "BIGINT"),
             ("system_physical_memory_low", "BIGINT"), ("process_physical_memory_low", "BIGINT"),
-            ("process_virtual_memory_low", "BIGINT"), ("vm_reserved_gb", "BIGINT"),
-            ("vm_committed_gb", "BIGINT"), ("locked_pages_allocated", "BIGINT"),
-            ("large_pages_allocated", "BIGINT"), ("emergency_memory_gb", "BIGINT"),
-            ("emergency_memory_in_use_gb", "BIGINT"), ("target_committed_gb", "BIGINT"),
-            ("current_committed_gb", "BIGINT"), ("pages_allocated", "BIGINT"),
+            ("process_virtual_memory_low", "BIGINT"), ("vm_reserved_gb", "DOUBLE"),
+            ("vm_committed_gb", "DOUBLE"), ("locked_pages_allocated", "BIGINT"),
+            ("large_pages_allocated", "BIGINT"), ("emergency_memory_gb", "DOUBLE"),
+            ("emergency_memory_in_use_gb", "DOUBLE"), ("target_committed_gb", "DOUBLE"),
+            ("current_committed_gb", "DOUBLE"), ("pages_allocated", "BIGINT"),
             ("pages_reserved", "BIGINT"), ("pages_free", "BIGINT"), ("pages_in_use", "BIGINT"),
             ("page_alloc_potential", "BIGINT"), ("numa_growth_phase", "BIGINT"),
             ("last_oom_factor", "BIGINT"), ("last_os_error", "BIGINT"),

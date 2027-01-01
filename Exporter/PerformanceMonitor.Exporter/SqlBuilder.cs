@@ -246,7 +246,8 @@ public static class SqlBuilder
         """;
 
     /// <summary>
-    /// <see cref="ProcedurePlanKeySql"/>'s key in DuckDB. ORDER BY keeps output deterministic for the first-row-wins read.
+    /// The window's distinct (server, database, schema, object, object type, plan digest) keys with first and last
+    /// collection_time, in DuckDB over `procedure_stats_raw`. A NULL digest has no plan to attach. ORDER BY keeps output deterministic for the first-row-wins read.
     /// <c>plan_handle</c>/<c>cached_time</c> come from one raw row: latest collection_time, smallest handle, latest cached.
     /// </summary>
     public const string ProcedurePlanKeyDuckDbSql = """
@@ -268,7 +269,8 @@ public static class SqlBuilder
         """;
 
     /// <summary>
-    /// <see cref="ProcedurePlanOversizedCountSql"/>'s count, run in DuckDB over `procedure_stats_raw`. `plan_xml_is_null` and
+    /// Counts rows that carry a plan size but no plan content (over Darling's plan-capture size cap), in DuckDB over
+    /// `procedure_stats_raw`. Reported on the procedure_plan manifest entry as OversizedPlanRows. `plan_xml_is_null` and
     /// `has_plan_xml_bytes` are the booleans <see cref="ProcedureStatsWindowSql"/> projects in place of the XML.
     /// </summary>
     public const string ProcedurePlanOversizedCountDuckDbSql = """
@@ -379,32 +381,6 @@ public static class SqlBuilder
         WHERE query_hash IS NOT NULL
         GROUP BY server_id, server_name, database_name, query_hash
         ORDER BY server_id, server_name, database_name, query_hash
-        """;
-
-    /// <summary>
-    /// The window's distinct (server_name, database_name, schema_name, object_name, object_type, query_plan_digest) keys from
-    /// procedure_stats, with first/last collection_time. Rows with a NULL digest have no plan to attach and are excluded.
-    /// Inline query_plan_xml rows are ignored: every current row resolves through query_plan_digest.
-    /// </summary>
-    public const string ProcedurePlanKeySql = """
-        /* darling-export:procedure_plan.key */
-        SELECT server_name, database_name, schema_name, object_name, object_type, query_plan_digest,
-               min(collection_time) AS first_seen, max(collection_time) AS last_seen
-        FROM collect.procedure_stats
-        WHERE collection_time >= @from AND collection_time < @to AND query_plan_digest IS NOT NULL
-        GROUP BY 1, 2, 3, 4, 5, 6
-        """;
-
-    /// <summary>
-    /// Counts procedure_stats rows in the window that carry a size but no plan content at all: over Darling's
-    /// plan-capture size cap. Reported on the procedure_plan manifest entry as OversizedPlanRows.
-    /// </summary>
-    public const string ProcedurePlanOversizedCountSql = """
-        /* darling-export:procedure_plan.oversized_count */
-        SELECT count(*)
-        FROM collect.procedure_stats
-        WHERE collection_time >= @from AND collection_time < @to
-              AND query_plan_digest IS NULL AND query_plan_xml IS NULL AND query_plan_xml_bytes IS NOT NULL
         """;
 
     /// <summary>
@@ -652,18 +628,6 @@ public static class SqlBuilder
         JOIN unnest(@sids::int4[], @qids::int8[]) AS k(sid, qid)
           ON t.server_id = k.sid AND t.queryid = k.qid
         """;
-
-    /// <summary>Returns the store-side SQL text for a table name from <see cref="ExportOptions.AllTables"/>. Dimension tables are built by <see cref="DimensionTableExporter"/>, not this path. For plan_shape and query_text the store read is the shared query_stats window read, and the key is built in DuckDB afterward.</summary>
-    public static string BuildSelect(string table, IReadOnlyList<string>? rawColumns) => table switch
-    {
-        HourlyTables.QueryStatsHourly => QueryStatsHourlySql,
-        HourlyTables.ProcedureStatsHourly => ProcedureStatsHourlySql, // test oracle only; see ProcedureStatsHourlyDuckDbSql
-
-        QueryStoreTables.QueryStoreStats => QueryStoreStatsRawSql,
-        DimensionTables.PlanShape or DimensionTables.QueryText => QueryStatsWindowSql,
-        DimensionTables.ProcedurePlan => ProcedurePlanKeySql,
-        _ => BuildRawSelect(table, rawColumns ?? throw new ArgumentNullException(nameof(rawColumns), $"Raw table '{table}' needs a discovered column list.")),
-    };
 
     /// <summary>The time column a table's rows are ordered by in the Parquet output, after source_store, server_name.</summary>
     public static string TimeColumn(string table) => table switch

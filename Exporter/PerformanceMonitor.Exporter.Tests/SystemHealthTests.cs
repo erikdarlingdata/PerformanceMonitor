@@ -1,6 +1,6 @@
 using DuckDB.NET.Data;
 using PerformanceMonitor.Exporter;
-using PerformanceMonitor.Exporter.Vendor.PerformanceMonitor;
+using PerformanceMonitor.Common;
 using Xunit;
 
 namespace PerformanceMonitor.Exporter.Tests;
@@ -60,9 +60,9 @@ public sealed class SystemHealthTests
 
         Assert.NotNull(record);
         Assert.Equal("RESOURCE_MEMPHYSICAL_HIGH", record!.LastNotification);
-        // 14050582528 bytes / 1024^3, truncated.
-        Assert.Equal(13L, record.AvailablePhysicalMemoryGb);
-        Assert.Equal(656928768L / 1024 / 1024 / 1024, record.WorkingSetGb);
+        // 14050582528 and 656928768 bytes / 1024^3.
+        Assert.Equal(13.09m, record.AvailablePhysicalMemoryGb);
+        Assert.Equal(0.61m, record.WorkingSetGb);
         Assert.Equal(100L, record.PercentOfCommittedMemoryInWs);
         Assert.Equal(562165862L, record.PageFaults);
         Assert.Equal(1L, record.SystemPhysicalMemoryHigh);
@@ -167,8 +167,155 @@ public sealed class SystemHealthTests
     {
         Assert.Null(SchedulerMonitorParser.Parse(PadPastTheCap(ReadFixture("scheduler_monitor.xml"))));
         Assert.Null(IoSubsystemParser.Parse(PadPastTheCap(ReadFixture("io_subsystem.xml"))));
-        Assert.Null(SystemHealthParser.ParseSystemHealth(PadPastTheCap(ReadFixture("system.xml"))));
-        Assert.Empty(SystemHealthParser.ParseIoIssues(PadPastTheCap(ReadFixture("io_subsystem.xml"))));
+    }
+
+    [Fact]
+    public async Task An_event_document_over_the_cap_is_counted_as_missing_and_not_exported()
+    {
+        await ExportAsync(
+            [
+                (SystemHealthParser.SpServerDiagnosticsEvent, PadPastTheCap(ReadFixture("system.xml"))),
+                (SystemHealthParser.ErrorReportedEvent, PadPastTheCap(ReadFixture("error_reported.xml"))),
+            ],
+            [SystemHealthTables.System, SystemHealthTables.Errors],
+            (entries, _, _) => Assert.All(entries, e => Assert.Equal((0L, 1L), (e.RowCount, e.MissingContentCount))));
+    }
+
+    // ---- The rows that reach the Parquet files (#14528) ----
+
+    private static readonly DateTime From = new(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    private static async IAsyncEnumerable<StoredSystemHealthEvent> Stored((string? Type, string? Xml)[] events)
+    {
+        foreach (var (type, xml) in events)
+        {
+            await Task.Yield();
+            yield return new StoredSystemHealthEvent("sql1", From.AddMinutes(1), From, type, xml);
+        }
+    }
+
+    /// <summary>Exports <paramref name="events"/> to a new folder and hands <paramref name="check"/> the entries, the folder and the log.</summary>
+    private static async Task ExportAsync(
+        (string? Type, string? Xml)[] events, string[] tables, Action<List<ManifestTableEntry>, string, string> check)
+    {
+        var outDir = Directory.CreateTempSubdirectory("sh-export-").FullName;
+        try
+        {
+            var options = new ExportOptions { Store = "s", FromUtc = From, ToUtc = From.AddHours(1), OutDir = outDir, Tables = tables };
+            var log = new StringWriter();
+            var entries = await SystemHealthExporter.ExportEventsAsync(Stored(events), options, tables, log, TestContext.Current.CancellationToken);
+            check(entries, outDir, log.ToString());
+        }
+        finally
+        {
+            Directory.Delete(outDir, recursive: true);
+        }
+    }
+
+    private static string ParquetPath(string outDir, string table) =>
+        OutputPaths.ParquetFilePath(outDir, "s", table, From, From.AddHours(1)).Replace('\\', '/');
+
+    private static List<object?[]> Query(string sql)
+    {
+        using var connection = new DuckDBConnection("Data Source=:memory:");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        using var reader = command.ExecuteReader();
+        var rows = new List<object?[]>();
+        while (reader.Read())
+        {
+            rows.Add([.. Enumerable.Range(0, reader.FieldCount).Select(i => reader.IsDBNull(i) ? null : reader.GetValue(i))]);
+        }
+
+        return rows;
+    }
+
+    private static string MemoryEvent(long availableBytes) =>
+        "<event name=\"sp_server_diagnostics_component_result\" timestamp=\"2026-12-01T00:00:00Z\"><data name=\"data\"><value>" +
+        "<resource lastNotification=\"RESOURCE_MEMPHYSICAL_LOW\"><memoryReport name=\"Process/System Counts\">" +
+        $"<entry description=\"Available Physical Memory\" value=\"{availableBytes}\"/></memoryReport></resource></value></data></event>";
+
+    [Fact]
+    public async Task Half_a_gigabyte_free_exports_half_and_reads_together_with_a_version_1_file_in_either_order()
+    {
+        await ExportAsync(
+            [(SystemHealthParser.SpServerDiagnosticsEvent, MemoryEvent(536_870_912))],
+            [SystemHealthTables.Memory],
+            (_, outDir, _) =>
+            {
+                var current = ParquetPath(outDir, SystemHealthTables.Memory);
+                var older = Path.Combine(outDir, "older.parquet").Replace('\\', '/');
+                Query($"COPY (SELECT 's' AS source_store, 13::BIGINT AS available_physical_memory_gb) TO '{older}' (FORMAT parquet)");
+
+                Assert.Equal(0.5, Assert.Single(Query($"SELECT available_physical_memory_gb FROM read_parquet('{current}')"))[0]);
+                foreach (var files in new[] { $"'{older}', '{current}'", $"'{current}', '{older}'" })
+                {
+                    var rows = Query($"SELECT available_physical_memory_gb FROM read_parquet([{files}], union_by_name = true) ORDER BY 1");
+                    Assert.Equal([0.5, 13.0], rows.Select(r => r[0]));
+                }
+            });
+    }
+
+    [Theory]
+    [InlineData(SystemHealthParser.DeadlockedSchedulersEvent, "deadlocked schedulers")]
+    [InlineData(SystemHealthParser.NonYieldingSchedulerEvent, "non-yielding scheduler")]
+    [InlineData(SystemHealthParser.NonYieldingIocpEvent, "non-yielding IOCP listener")]
+    [InlineData(SystemHealthParser.NonYieldingResourceMonitorEvent, "non-yielding resource monitor")]
+    [InlineData(SystemHealthParser.StalledDispatcherEvent, "stalled dispatcher")]
+    public async Task A_scheduler_problem_event_is_exported_beside_the_utilization_samples(string eventType, string problem)
+    {
+        var xml = $"<event name=\"{eventType}\" timestamp=\"2026-12-01T00:00:00Z\"><data name=\"id\"><value>7</value></data>" +
+            "<data name=\"opcode\"><value>0</value><text>Begin</text></data><data name=\"node_id\"><value>1</value></data>" +
+            "<data name=\"scheduler\"><value>0x1F</value></data><data name=\"worker_utilization\"><value>42</value></data>" +
+            "<data name=\"process_utilization\"><value>10</value></data>" +
+            "<data name=\"user_mode_time\"><value>18446744073709551606</value></data></event>";
+
+        await ExportAsync(
+            [(SystemHealthParser.SchedulerMonitorEvent, ReadFixture("scheduler_monitor.xml")), (eventType, xml)],
+            [SystemHealthTables.Cpu],
+            (_, outDir, log) =>
+            {
+                var rows = Query(
+                    "SELECT record_id, process_utilization, user_mode_time, problem, opcode, node_id, scheduler, worker_utilization " +
+                    $"FROM read_parquet('{ParquetPath(outDir, SystemHealthTables.Cpu)}') ORDER BY record_id");
+                Assert.Equal(2, rows.Count);
+                Assert.Equal([0L, 10L, 249218750L, null, null, null, null, null], rows[0]);
+                Assert.Equal([7L, 10L, -10L, problem, "Begin", 1, "0x1F", 42], rows[1]);
+                Assert.Equal("", log);
+            });
+    }
+
+    [Fact]
+    public async Task Every_reported_error_is_exported_whatever_its_severity_or_number()
+    {
+        static string Error(int number, int severity) =>
+            "<event name=\"error_reported\" timestamp=\"2026-12-01T00:00:00Z\">" +
+            $"<data name=\"error_number\"><value>{number}</value></data><data name=\"severity\"><value>{severity}</value></data></event>";
+
+        await ExportAsync(
+            [(SystemHealthParser.ErrorReportedEvent, Error(5000, 10)), (SystemHealthParser.ErrorReportedEvent, Error(17830, 20))],
+            [SystemHealthTables.Errors],
+            (_, outDir, _) =>
+            {
+                var rows = Query($"SELECT error_number, severity FROM read_parquet('{ParquetPath(outDir, SystemHealthTables.Errors)}') ORDER BY 1");
+                Assert.Equal([5000, 10, 17830, 20], rows.SelectMany(r => r));
+            });
+    }
+
+    [Fact]
+    public async Task An_event_type_with_no_table_is_counted_and_logged()
+    {
+        await ExportAsync(
+            [("a_new_event", "<event/>"), ("a_new_event", "<event/>"), (SystemHealthParser.ErrorReportedEvent, ReadFixture("error_reported.xml"))],
+            [SystemHealthTables.Errors],
+            (entries, _, log) =>
+            {
+                Assert.Equal(1L, Assert.Single(entries).RowCount);
+                var line = Assert.Single(log.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+                Assert.Contains("a_new_event", line);
+                Assert.Contains("2 ", line);
+            });
     }
 
     [Fact]

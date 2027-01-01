@@ -8,7 +8,6 @@ namespace PerformanceMonitor.Exporter;
 /// Exports the <c>procedure_plan</c> dimension table from <c>collect.procedure_stats</c>, one row per distinct shape per
 /// (server, database, schema, object), with features beside plan_shape's (see DimensionTableExporter). Known shapes
 /// (<c>procedure_digests</c>) skip a content fetch and <c>procedure_plan_keys</c> keys are dropped before any fetch.
-/// <see cref="SqlBuilder.ProcedurePlanKeySql"/> and <see cref="SqlBuilder.ProcedurePlanOversizedCountSql"/> are test oracles only.
 /// The key ORDER BY visits an object's digests ascending, so the FIRST digest to reach an (object, shape) is its smallest.
 /// A digest with a known shape that becomes a new group's example still needs one content fetch.
 /// </summary>
