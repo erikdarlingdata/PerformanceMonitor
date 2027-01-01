@@ -143,7 +143,6 @@ public class ManifestWriterM0FieldsTests
                 using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(path));
                 var first = doc.RootElement.EnumerateObject().First();
                 Assert.Equal("contract_version", first.Name);
-                Assert.Equal(1, first.Value.GetInt32());
                 Assert.Equal(FileContract.Version, first.Value.GetInt32());
                 Assert.True(doc.RootElement.TryGetProperty("store", out _));
             }
