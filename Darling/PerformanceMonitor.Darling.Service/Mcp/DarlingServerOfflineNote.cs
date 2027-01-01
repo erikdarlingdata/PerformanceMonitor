@@ -58,26 +58,32 @@ internal static class DarlingServerOfflineNote
         DateTime? windowEndUtc = null) =>
         (await LeadWithNewestAsync(postgres, serverId, displayName, nowUtc, windowEndUtc, cancellationToken)).Lead;
 
-    /// <summary><see cref="LeadAsync"/>, with the newest SUCCESS collection it judged by (#7724), so a caller can say what was collected.</summary>
-    private static async Task<(string? Lead, DateTime? Newest)> LeadWithNewestAsync(
+    /// <summary><see cref="LeadAsync"/>, with the newest SUCCESS collection it judged by (#7724), so a caller can say what was collected, and when the server was added.</summary>
+    private static async Task<(string? Lead, DateTime? Newest, DateTime? Added)> LeadWithNewestAsync(
         NpgsqlDataSource postgres, int serverId, string displayName, DateTime nowUtc, DateTime? windowEndUtc,
         CancellationToken cancellationToken)
     {
         if (await ReadFreshnessAsync(postgres, serverId, cancellationToken) is not var (registered, last, attempted))
         {
-            return (null, null);
+            return (null, null, null);
         }
 
         /* #6155: a window that ends at or before the newest collection lies inside collected history, so an empty read there is a true
            negative even though the server has gone quiet since. Only a window that reaches into the silence is missing data. */
         if (windowEndUtc is { } windowEnd && last is { } newest && windowEnd <= newest)
         {
-            return (null, last);
+            return (null, last, registered);
         }
 
-        /* #7590: a stored failed connect is Offline whatever the collection age, and the note says so instead of the age. */
+        /* #7590: a failed connect stored by the window's end is Offline whatever the collection age, and the note says so instead of the age. */
         var (connectDownSince, lastConnectError) = await ReadConnectDownAsync(postgres, serverId, cancellationToken);
-        return (LeadFor(displayName, last, registered, nowUtc, connectDownSince, lastConnectError, attempted), last);
+        /* #14514: a connect that first failed after the window's end says nothing about the window, so the collection age at that end decides. */
+        if (connectDownSince > windowEndUtc)
+        {
+            (connectDownSince, lastConnectError) = (null, null);
+        }
+
+        return (LeadFor(displayName, last, registered, nowUtc, connectDownSince, lastConnectError, attempted), last, registered);
     }
 
     /// <summary>The registry's failed-connect state for one server (#7590): since when and the last error, or nulls while the last connect succeeded,
@@ -315,7 +321,7 @@ internal static class DarlingServerOfflineNote
 
         /* The caller's window end is the read's anchor (as_of, or now for a live read), so offline is judged as of it, not as of the
            clock: an as_of read of a past window must not answer as the server is today. */
-        var (lead, newest) = await LeadWithNewestAsync(postgres, serverId, displayName, windowEndUtc, windowEndUtc, cancellationToken);
+        var (lead, newest, _) = await LeadWithNewestAsync(postgres, serverId, displayName, windowEndUtc, windowEndUtc, cancellationToken);
         if (lead is null)
         {
             /* #9339: a server that is online now can still have skipped or failed collection inside the window (a THREADPOOL episode
@@ -355,7 +361,7 @@ internal static class DarlingServerOfflineNote
     internal static async Task<(string? Sentence, DateTime? Newest)> NothingAfterAsync(
         NpgsqlDataSource postgres, int serverId, string displayName, DateTime windowEndUtc, CancellationToken cancellationToken)
     {
-        var (lead, newest) = await LeadWithNewestAsync(postgres, serverId, displayName, windowEndUtc, windowEndUtc, cancellationToken);
+        var (lead, newest, _) = await LeadWithNewestAsync(postgres, serverId, displayName, windowEndUtc, windowEndUtc, cancellationToken);
         return lead is null || newest is not { } at
             ? (lead, null)
             : ($"The server is offline, and nothing after its last collection at {at.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)} UTC is known.", newest);
@@ -376,7 +382,25 @@ internal static class DarlingServerOfflineNote
     /// <summary>The <c>unavailable</c> answer that replaces an offline server's empty read.</summary>
     /* The hint tells the web page that the reason holds for every panel of the read, not for one collector's (#13143). */
     internal static string OfflineInsteadOfEmpty(string lead) =>
-        McpHelpers.Status("unavailable", lead + " An empty result here is missing data, not a finding.", new { server_offline = true });
+        McpHelpers.Status("unavailable", lead + " " + McpHelpers.MissingDataSentence, new { server_offline = true });
+
+    /// <summary>
+    /// #14514: what <see cref="DarlingOfflineAnswerFilter"/> puts in place of a one-server read's <c>empty</c> or <c>unavailable</c>
+    /// <paramref name="answer"/>: <see cref="McpHelpers.OfflineReadAnswer"/>'s, which keeps the read's own message after the offline sentence.
+    /// An <c>unavailable</c> answer that already has the sentence only gains the <c>server_offline</c> hint. Null leaves the answer as it is.
+    /// </summary>
+    internal static async Task<JsonObject?> OfflineAnswerAsync(
+        NpgsqlDataSource postgres, int serverId, string displayName, JsonObject answer, DateTime? windowStartUtc, DateTime windowEndUtc,
+        CancellationToken cancellationToken)
+    {
+        if (WordOf(answer, "message") is { } message && message.Contains($"{displayName} is offline: ", StringComparison.Ordinal))
+        {
+            return WordOf(answer, "status") == "unavailable" ? McpHelpers.WithServerOfflineHint(answer) : null;
+        }
+
+        var (lead, newest, added) = await LeadWithNewestAsync(postgres, serverId, displayName, windowEndUtc, windowEndUtc, cancellationToken);
+        return lead is null ? null : McpHelpers.OfflineReadAnswer(lead, newest, added, windowEndUtc, windowStartUtc, answer);
+    }
 
     /// <summary>True when <paramref name="answer"/> is a JSON object whose <c>status</c> is <c>empty</c>.</summary>
     internal static bool IsEmptyAnswer(string answer)

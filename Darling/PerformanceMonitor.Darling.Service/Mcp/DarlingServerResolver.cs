@@ -135,8 +135,8 @@ ORDER BY server_name";
         }
         if (answer.error is null)
         {
-            /* #5097: the slow-read record names the server a read resolved; one site covers every server-scoped tool. */
-            ReadScope.NoteServer(answer.resolved.ServerId, servers.Find(s => s.ServerId == answer.resolved.ServerId)?.AddedUtc);
+            /* #5097: the slow-read record names the server a read resolved. */
+            ReadScope.NoteServer(answer.resolved.ServerId, servers.Find(s => s.ServerId == answer.resolved.ServerId)?.AddedUtc, answer.resolved.DisplayName);
             DarlingWebFailureLog.NoteResolvedServer(answer.resolved.ServerName);
         }
 
@@ -480,6 +480,12 @@ ORDER BY server_name";
              (answer.error is not null || !allowedIds.Contains(answer.resolved.ServerId))))
         {
             return (default, McpHelpers.Refusal("server_name", "Server data is unavailable to this token."));
+        }
+
+        if (answer.error is null)
+        {
+            /* #14514: the offline answer and the slow-read record both name the server from this note. */
+            ReadScope.NoteServer(answer.resolved.ServerId, servers.Find(s => s.ServerId == answer.resolved.ServerId)?.AddedUtc, answer.resolved.DisplayName);
         }
 
         return answer;

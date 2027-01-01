@@ -234,15 +234,79 @@ internal sealed class ReadScope
     /// <summary>When the server in <see cref="ServerId"/> was added (#13185), or null when that is not known.</summary>
     internal DateTime? ServerAddedUtc { get { lock (_gate) { return _serverAddedUtc; } } }
 
-    /// <summary>Notes the server a read resolved and when it was added. Ignored outside a scope; the first one noted stays.</summary>
-    internal static void NoteServer(int serverId, DateTime? addedUtc = null)
+    private string? _serverDisplayName;
+    private bool _severalServers;
+
+    /// <summary>The one server the read resolved, with its display name (#14514), or null when it resolved none or more than one.</summary>
+    internal (int ServerId, string DisplayName)? OnlyServer
     {
-        if (s_current.Value is { } scope && Interlocked.CompareExchange(ref scope._serverId, serverId, NoServer) == NoServer)
+        get
         {
-            lock (scope._gate)
+            lock (_gate)
+            {
+                return !_severalServers && ServerId is { } id && _serverDisplayName is { } name ? (id, name) : null;
+            }
+        }
+    }
+
+    /// <summary>Notes the server a read resolved and when it was added. Ignored outside a scope; the first one noted stays.</summary>
+    internal static void NoteServer(int serverId, DateTime? addedUtc = null, string? displayName = null)
+    {
+        if (s_current.Value is not { } scope)
+        {
+            return;
+        }
+
+        var earlier = Interlocked.CompareExchange(ref scope._serverId, serverId, NoServer);
+        lock (scope._gate)
+        {
+            if (earlier == NoServer)
             {
                 scope._serverAddedUtc = addedUtc;
+                scope._serverDisplayName = displayName;
             }
+            else if (earlier != serverId)
+            {
+                scope._severalServers = true;
+            }
+        }
+    }
+
+    /* #14514: the texts are kept by reference and searched only when an answer needs it, so a read that found data pays for no search. */
+    private HashSet<string>? _statementTexts;
+    private bool _answersFromSettings;
+
+    /// <summary>Starts keeping the texts of the statements this scope runs, for <see cref="RanStatement"/> (#14514).</summary>
+    internal void KeepStatementTexts()
+    {
+        lock (_statementGate)
+        {
+            _statementTexts ??= new HashSet<string>(ReferenceEqualityComparer.Instance);
+        }
+    }
+
+    /// <summary>Whether a statement run since <see cref="KeepStatementTexts"/> meets <paramref name="test"/>.</summary>
+    internal bool RanStatement(Func<string, bool> test)
+    {
+        string[] texts;
+        lock (_statementGate)
+        {
+            texts = _statementTexts is null ? [] : [.. _statementTexts];
+        }
+
+        return Array.Exists(texts, text => test(text));
+    }
+
+    /// <summary>True when the read noted that a setting decides its empty answer; see <see cref="NoteAnswersFromSettings"/>.</summary>
+    internal bool AnswersFromSettings => Volatile.Read(ref _answersFromSettings);
+
+    /// <summary>Notes that a setting explains the empty answer although the read also asked a collected table (#14514): a capture that is
+    /// off until an operator marks an identity holds nothing whether or not the server is offline. Ignored outside a scope.</summary>
+    internal static void NoteAnswersFromSettings()
+    {
+        if (s_current.Value is { } scope)
+        {
+            Volatile.Write(ref scope._answersFromSettings, true);
         }
     }
 
@@ -410,6 +474,11 @@ internal sealed class ReadScope
         lock (_statementGate)
         {
             ordinal = ++_statementCount;
+            if (sql is not null)
+            {
+                _statementTexts?.Add(sql);
+            }
+
             if (_statements.Count >= MaxStatements && _statements.TryPeek(out _, out var fastestKept) && durationMs <= fastestKept.DurationMs)
             {
                 return;

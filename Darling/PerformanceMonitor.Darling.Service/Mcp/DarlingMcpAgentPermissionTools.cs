@@ -277,6 +277,11 @@ public sealed class DarlingMcpAgentPermissionTools
         }
 
         var noMark = deleted is null ? "empty" : "unavailable";
+        if (markCount == 0)
+        {
+            ReadScope.NoteAnswersFromSettings();
+        }
+
         if (markCount == 0 && identityId is { } id)
         {
             return McpHelpers.Status(noMark, $"No agent identity with identity_id {id} is marked{On(server)}. get_agent_permissions shows the ids.{deleted}");
