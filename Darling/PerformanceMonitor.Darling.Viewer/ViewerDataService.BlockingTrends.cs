@@ -49,8 +49,8 @@ public sealed record BlockedSessionTrendPoint(DateTime CollectionTime, string Da
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Blocking incidents per minute. XE blocked-process reports are primary. DMV snapshot rows count only for a scope
-    /// (<see cref="SnapshotSessionScope"/>) with no row in the filtered XE arm (#13667), so nothing double-counts. Both arms and <see cref="BlockedProcessReportsInWindowSql"/> carry
+    /// Blocking incidents per minute. XE blocked-process reports are primary. DMV snapshot rows count only in a minute where their scope
+    /// (<see cref="SnapshotSessionScope"/>) has no row in the filtered XE arm (#13667, #14516), so nothing double-counts. Both arms and <see cref="BlockedProcessReportsInWindowSql"/> carry
     /// <see cref="BlockingWaits.NotSelfWaitSql"/> (#6645, #6705, #6690): a parallel query waiting on itself is not blocking.
     /// A session counts once in each snapshot, with its wait once (<see cref="BlockingWaits.SnapshotSessionRowSql"/>).
     /// $1 server_id, $2/$3 window (naive UTC), $4 database filter, $5 <see cref="EventWindowFloor"/> of $2 to skip chunks (#4229).
@@ -75,7 +75,6 @@ public sealed partial class ViewerDataService
                 AND   collection_time >= $5
                 AND   ($4::text[] IS NULL OR database_name = ANY($4))
                 AND   {PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql}
-                AND   (NOT EXISTS (SELECT 1 FROM bpr) OR {SnapshotSessionScope.IsPerDatabaseServer})
             ) AS session_rows
             WHERE session_row = 1
             GROUP BY 1, 2
@@ -88,7 +87,7 @@ public sealed partial class ViewerDataService
             SELECT bucket, incident_count, source FROM bpr
             UNION ALL
             SELECT bucket, incident_count, source FROM dmv
-            WHERE session_scope NOT IN (SELECT session_scope FROM bpr)
+            WHERE NOT EXISTS (SELECT 1 FROM bpr WHERE bpr.bucket = dmv.bucket AND bpr.session_scope = dmv.session_scope)
         ) AS arms
         GROUP BY bucket
         ORDER BY bucket

@@ -369,6 +369,48 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
+    /// The DMV snapshot collector's first good run in the window whose rows are inside the snapshots' retention, or the window's start when
+    /// such a run precedes it. The log outlives the snapshots, so an older run proves nothing. $1 server, $2/$3 window.
+    /// </summary>
+    private static readonly string BlockingSnapshotStartSql = $"""
+        WITH kept AS MATERIALIZED (
+            SELECT (now() AT TIME ZONE 'UTC') - make_interval(days => {DarlingRetentionHorizons.FleetRetentionDaysSql("dmv_blocking_snapshot")}) AS since)
+        SELECT
+            CASE WHEN EXISTS (SELECT 1
+                              FROM collect.collection_log AS p
+                              WHERE p.server_id = $1 AND p.collector_name = 'dmv_blocking_snapshot' AND p.collection_time <= $2
+                              AND   p.collection_time >= (SELECT k.since FROM kept AS k)
+                              AND   {PerformanceMonitor.Collectors.CollectorWatchRules.GoodRunPredicateSql})
+                 THEN $2::timestamp
+                 ELSE (SELECT c.collection_time
+                       FROM collect.collection_log AS c
+                       WHERE c.server_id = $1 AND c.collector_name = 'dmv_blocking_snapshot'
+                       AND   c.collection_time > $2 AND c.collection_time <= $3
+                       AND   c.collection_time >= (SELECT k.since FROM kept AS k)
+                       AND   {PerformanceMonitor.Collectors.CollectorWatchRules.GoodRunPredicateSql}
+                       ORDER BY c.collection_time
+                       LIMIT 1)
+            END
+        """;
+
+    /// <summary>
+    /// Where the blocking trend's data starts: the earlier of <see cref="GetBlockingChartDataStartAsync"/> and the DMV snapshots' first
+    /// good run still held, since the trend draws the snapshots in every minute with no report (#14516).
+    /// </summary>
+    public async Task<DateTime?> GetBlockingTrendDataStartAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)
+    {
+        var chart = await GetBlockingChartDataStartAsync(serverId, startUtc, endUtc, databaseNames, cancellationToken);
+        if (chart is not { } start || start <= startUtc)
+            return chart;
+
+        await using var command = _dataSource.CreateCommand(BlockingSnapshotStartSql);
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        AddBlockingParameters(command, serverId, startUtc, endUtc);
+        return await command.ExecuteScalarAsync(ViewerReadScope.Effective(cancellationToken)) is DateTime snapshots && snapshots < start ? snapshots : start;
+    }
+
+    /// <summary>
     /// What the daily <c>server_config</c> snapshots say about <c>blocked process threshold (s)</c> over a window (#5098), the inputs
     /// of <see cref="BlockingThresholdCoverage.Combine"/>: whether the newest snapshot at or before $2 read above zero, the first
     /// snapshot in <c>($2, $3]</c> that did, and whether a snapshot read zero before the threshold was seen on. A zero after it

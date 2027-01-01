@@ -7,8 +7,8 @@ namespace PerformanceMonitor.Ui;
 /// <summary>
 /// The axis label of a blocking chart, one place for both apps (#5244). A read answers from the blocked-process-report XE
 /// session when it holds a row in the window for the chosen databases, else from the DMV snapshot, so filtering [A] can
-/// show a DMV-only event that [A, B] drops. On Azure SQL Database each database chooses for itself (#13667), so one chart can
-/// hold both. The MCP answers name the same in <c>source</c>.
+/// show a DMV-only event that [A, B] drops. The trend chooses for each minute instead (#14516), and on Azure SQL Database each database chooses for itself (#13667), so
+/// one chart can hold both. The MCP answers name the same in <c>source</c>.
 /// </summary>
 internal static class BlockingSourceLabel
 {
@@ -48,7 +48,7 @@ internal static class BlockingSourceLabel
 
 /// <summary>
 /// Labels for the blocking trend chart, which counts blocked-process REPORT rows per minute, not blocked sessions (#7219).
-/// With no reports for the chosen databases it counts the blocked sessions of each DMV snapshot (AWS RDS, database filters), so
+/// In a minute with no report for the chosen databases it counts the blocked sessions of each DMV snapshot (AWS RDS, database filters), so
 /// every screen names the arm. Each <c>...For</c> member takes the points' <c>Source</c>. No rows or no recognized tag read as reports.
 /// </summary>
 internal static class BlockingTrendLabels
@@ -78,7 +78,7 @@ internal static class BlockingTrendLabels
     internal const string SnapshotUnit = "blocked sessions";
 
     /// <summary>The full label when some points count reports and others blocked sessions (#13667).</summary>
-    internal const string MixedPerMinute = "Blocking rows per minute";
+    internal const string MixedPerMinute = "Reports or blocked sessions per minute";
 
     /// <summary>The hover name when both were counted.</summary>
     internal const string MixedRows = "Blocking rows";
