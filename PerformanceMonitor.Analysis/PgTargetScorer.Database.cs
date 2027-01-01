@@ -103,7 +103,7 @@ public static partial class PgTargetScorer
 
     /// <summary>
     /// The 28P01 burst bar of #12187: at least this many failures inside any one minute. UNMEASURED: it is the issue's own number,
-    /// not read off a fleet, so the fact stamps <c>threshold_lineage = 0</c> and the advice says so.
+    /// not read off a fleet, so the fact stamps <c>threshold_lineage = 0</c>.
     /// </summary>
     public const long LogAuthBurstPerMinute = 20;
 

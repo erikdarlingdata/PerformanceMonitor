@@ -614,7 +614,7 @@ public static partial class PgTargetAdvice
             "(which defaults to maintenance_work_mem); when the space fills mid-table the run stops to scan every " +
             "index, then resumes, on PostgreSQL 16 and earlier that is six bytes per dead tuple, capped at 1 GB, so a " +
             "table with tens of millions of dead tuples costs several index passes per vacuum. PostgreSQL 17 replaced " +
-            "the array with a radix-tree TID store and the limit stops binding in practice. This is evidence-gated: it " +
+            "the array with a radix-tree TID store and the limit stops binding in practice. This setting " +
             "means something only beside PG_AUTOVACUUM_BACKLOG.",
         Remediation:
             "Raise autovacuum_work_mem (reload, not restart) rather than maintenance_work_mem, so manual index builds " +

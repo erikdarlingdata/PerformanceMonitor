@@ -63,7 +63,7 @@ public sealed class PgLogExhaustionScoringTests
     }
 
     [Fact]
-    public void TheAuthBurst_NeedsTwentyInOneMinute_AndSaysTheBarIsUnmeasured()
+    public void TheAuthBurst_NeedsTwentyInOneMinute_AndStatesTheBar()
     {
         Assert.Equal(0.0, PgTargetScorer.ScoreBase(Make(PgTargetFactKeys.PgLogAuthBurst, 19, (PgTargetScorer.LogAuthMaxPerMinuteKey, 19))));
         var fired = Make(PgTargetFactKeys.PgLogAuthBurst, 25, (PgTargetScorer.LogAuthMaxPerMinuteKey, 20));

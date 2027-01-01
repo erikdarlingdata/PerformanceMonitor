@@ -40,7 +40,7 @@ public static partial class PgTargetAdvice
     /// <summary>
     /// Advice for <c>PG_LOCAL_STORAGE_LOW</c> (#12056): the newest <c>FreeLocalStorage</c> reading of an Aurora
     /// instance, whose local storage holds temp files and sort spill. Points at the temp-file log events and
-    /// <c>work_mem</c>, names only get_pg_* tools, and says the bar is chosen, not measured.
+    /// <c>work_mem</c>, names only get_pg_* tools, and states the bar.
     /// </summary>
     private static AdviceBlock ComposeLocalStorageLow(IReadOnlyDictionary<string, Fact> facts)
     {
