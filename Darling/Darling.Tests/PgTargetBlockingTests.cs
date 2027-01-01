@@ -893,6 +893,9 @@ public sealed class PgTargetBlockingTests
             await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, "postgres", 18, ct);
             var windowEnd = AnchorEndUtc();
             var windowStart = windowEnd.AddHours(-4);
+            /* The chain fact needs observed time, which the collector reads from pg_database_stats. */
+            for (var minute = -1; minute <= 4 * 60; minute++)
+                await PgTargetFactCollectorTests.PlantDatabaseStatsAsync(connection, ServerId, ServerName, windowStart.AddMinutes(minute), ct);
             var at = windowStart.AddMinutes(60);
             var collectionId = CollectionIdGenerator.Next();
             foreach (var waiter in new[] { 9001, 9002, 9003 })
