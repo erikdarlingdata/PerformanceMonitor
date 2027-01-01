@@ -38,7 +38,7 @@ public sealed class WaitAndBlockingReplyBudgetLiveTests
     private static readonly DateTime Newest = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow.AddMinutes(-5));
 
     private static string LongText(int i, int length) =>
-        $"SELECT {i} AS n " + new string('x', length - 30) + $" end_{i:0000}";
+        $"SELECT {i} AS n ".PadRight(length - 9, 'x') + $" end_{i:0000}";
 
     [Fact]
     public Task SignificantWaits_ManyLongStatements_StayInTheBudget_AndSayWhatWasLeftOut() => RunAsync(async (connection, postgres, ct) =>

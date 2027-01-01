@@ -265,8 +265,8 @@ public sealed class DarlingMcpHealthParserTools
         [Description("Hours of history to retrieve. Default 24.")] int hours_back = 24,
         [Description("Maximum number of entries. Default 50.")] int limit = 50,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
-        [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         [Description("Return each error's whole message instead of a 300-character preview. Default false.")] bool full_text = false,
+        [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
         GetSevereErrors(postgres, server_name, hours_back, limit, DatabaseFilter.One(database_name), as_of, full_text, McpResponseBudget.DefaultBytes, logger, cancellationToken);

@@ -199,7 +199,7 @@ public sealed class SignificantWaitsToolTests : IClassFixture<SharedDuckDbFixtur
     private const int LongRows = 50;
 
     private static string LongText(int i, int length) =>
-        $"SELECT {i} AS n " + new string('x', length - 30) + $" end_{i:0000}";
+        $"SELECT {i} AS n ".PadRight(length - 9, 'x') + $" end_{i:0000}";
 
     private Task SeedLongEventAsync(int minutesBack, string eventType, string body)
     {

@@ -68,8 +68,8 @@ public sealed class McpHealthParserTools
         [Description("Hours of history to retrieve. Default 24.")] int hours_back = 24,
         [Description("Maximum number of entries. Default 50.")] int limit = 50,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
-        [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
-        [Description("Return each error's whole message instead of a 300-character preview. Default false.")] bool full_text = false) =>
+        [Description("Return each error's whole message instead of a 300-character preview. Default false.")] bool full_text = false,
+        [Description("Limit to one database. Omit for all databases.")] string? database_name = null) =>
         AnswerAsync("get_health_parser_severe_errors", dataService, serverManager, server_name, hours_back, limit, as_of, async read =>
         {
             /* #5244: the reader filters after the severity gate and before the counts and the cap, on the name each error's
