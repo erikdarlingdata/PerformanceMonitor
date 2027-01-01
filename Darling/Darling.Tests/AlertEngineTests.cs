@@ -6504,11 +6504,37 @@ public sealed class AlertEngineTests
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
     }
 
+    /// <summary>Two failures written 90 minutes ahead by a fast clock: reported once, also as their dates come near and pass.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedJobs_FailuresOfAFastClock_AreReportedOnce_AlsoWhenTheirDatesPass(bool restart)
+    {
+        var h = new Harness();
+        h.Settings.FailedJobEnabled = true;
+        h.Settings.CooldownMinutes = 5;
+        foreach (var id in new[] { 5, 6 })
+            h.FailedJobs.Add(new FailedJobInfo { JobName = $"Fast.Clock{id}", JobId = $"j{id}", RunDateTime = h.Now.AddMinutes(-300 + 85 + id), InstanceId = id, UtcOffsetMinutes = -300 });
+        var engine = h.Build(withFailedJobsFetcher: true);
+        for (var minute = 0; minute <= 120; minute += 10)
+        {
+            if (restart) engine = h.Build(withFailedJobsFetcher: true);
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+            h.Now = h.Now.AddMinutes(10);
+        }
+
+        Assert.StartsWith("2 job failures:", Assert.Single(h.Deliverer.Outcomes).ShortMessage, StringComparison.Ordinal);
+
+        h.FailedJobs.Add(new FailedJobInfo { JobName = "Real.Failure", JobId = "j7", RunDateTime = h.Now.AddMinutes(-301), InstanceId = 7, UtcOffsetMinutes = -300 });
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Contains("Real.Failure", h.Deliverer.Outcomes[^1].CurrentValue, StringComparison.Ordinal);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+    }
+
     /// <summary>#14340: which failure counts as new against a saved end of 01:50. Minutes are relative to that end.</summary>
     [Theory]
     [InlineData(10, 11, -40, true)]    /* the repeated hour */
     [InlineData(10, 10, 0, false)]     /* the reported row */
-    [InlineData(10, 10, 30, false)]    /* the reported row, dated ahead when it was reported */
     [InlineData(10, 9, -5, false)]     /* an older row */
     [InlineData(10, 11, -60, true)]
     [InlineData(10, 11, -61, false)]   /* another server's old failure after a failover */
