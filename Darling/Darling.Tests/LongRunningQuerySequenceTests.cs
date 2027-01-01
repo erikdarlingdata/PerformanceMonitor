@@ -368,22 +368,25 @@ public sealed class LongRunningQuerySequenceTests
         steps.Split(' ').Select(s => s.Split(':')).Select(p => new Step(p[0], p.Length > 1 ? int.Parse(p[1]) : 0)).ToList();
 
     /// <summary>A PostgreSQL server's own check writes the same alert under the same key. The engine must not end it.</summary>
-    [Fact]
-    public async Task AnOpenAlertOfAPostgreSqlServer_IsLeftToItsOwnCheck()
+    [Theory]
+    [InlineData(true, 0)]
+    [InlineData(false, 1)]
+    public async Task AnOpenAlertOfAPostgreSqlServer_IsLeftToItsOwnCheck(bool postgreSql, int clears)
     {
         var h = new Harness();
         h.Settings.LongRunningQueryEnabled = true;
         var history = new SequenceAlertHistory(lite: false);
-        history.Fire(h.Now, "told", 45);
+        history.Fire(h.Now.AddMinutes(-5), "told", 45);
+        h.Adapter.LongRunningLastCaptures = new LongRunningQueryLastCaptures([], false, []);
         h.OpenFireReader = (q, _) => Task.FromResult(q.MetricName == "Long-Running Query" ? history.Answer(q) : AlertHistoryStanding.Empty);
         var engine = h.Build();
         foreach (var minutes in new[] { 1, 31, 31 })
         {
             h.Now = h.Now.AddMinutes(minutes);
-            await engine.EvaluateServerAsync(Harness.Snapshot() with { IsPostgreSql = true });
+            await engine.EvaluateServerAsync(Harness.Snapshot() with { IsPostgreSql = postgreSql });
         }
 
-        Assert.Empty(h.Resolutions);
+        Assert.Equal(clears, h.Resolutions.Count);
     }
 
     [Theory]
