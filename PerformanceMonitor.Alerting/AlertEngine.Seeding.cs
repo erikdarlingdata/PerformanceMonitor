@@ -32,7 +32,7 @@ public sealed partial class AlertEngine
     private readonly Func<OpenFireQuery, CancellationToken, Task<AlertHistoryStanding>>? _openFireReader;
 
     /// <summary>
-    /// #7068: the fire row of an incident open when this engine started, for the first sweep that finds the condition. Without
+    /// #7068: the fire row of an incident open when this engine started, read on the first sweep, with or without the condition. Without
     /// it a restart mid-condition would write a fresh history row and send again. <c>Fire</c> is null when no open fire is known, and
     /// <c>Read</c> is false when the read failed. The caller applies it only when it names the volume or database being judged.
     /// </summary>
