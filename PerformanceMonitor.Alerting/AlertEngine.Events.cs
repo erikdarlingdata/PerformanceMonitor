@@ -121,42 +121,18 @@ public sealed partial class AlertEngine
             if (anomalousJobs.Count > 0)
             {
                 _activeLongRunningJobAlert[key] = true;                             /* :577 */
-                /* #10165: the mute is judged for each job in rank order and the first job that is not muted is the fire's worst, so muting one
-                   job no longer hides every other job on the server. When every job is muted the first job stands, which is the fire that is
-                   dropped or held as before. JudgeMute is a pure call, so judging jobs that are not chosen has no side effect. */
-                var worst = anomalousJobs[0];                                       /* :578 */
-                var mute = JudgeMute(LongRunningJobMuteContext(serverName, serverId, worst));
-                /* #11170: the detail, the incidents, the sample age and the headline count describe the jobs this fire is about. When the walk
-                   moved past muted jobs those are the unmuted jobs in rank order, so the chosen worst is first and shown, and a muted job is
-                   neither rendered nor counted nor named in an incident. With every job muted the whole list stands. */
-                var fireJobs = anomalousJobs;
-                if (mute.Muted)
-                {
-                    var unmuted = new List<AnomalousJobInfo>();
-                    foreach (var candidate in anomalousJobs.Skip(1))
-                    {
-                        var candidateMute = JudgeMute(LongRunningJobMuteContext(serverName, serverId, candidate));
-                        if (candidateMute.Muted)
-                        {
-                            continue;
-                        }
-                        if (unmuted.Count == 0)
-                        {
-                            worst = candidate;
-                            mute = candidateMute;
-                        }
-                        unmuted.Add(candidate);
-                    }
-                    if (unmuted.Count > 0)
-                    {
-                        fireJobs = unmuted;
-                    }
-                }
+                /* The alert is about the jobs that are not muted (#10165, #11170), in rank order. With every job muted it is about all. */
+                var judged = anomalousJobs.Select(j => (Job: j, Mute: JudgeMute(LongRunningJobMuteContext(serverName, serverId, j)))).ToList();
+                var about = judged.Exists(j => !j.Mute.Muted) ? judged.FindAll(j => !j.Mute.Muted) : judged;
+                string RunKey(AnomalousJobInfo job) => $"{key}:{job.JobId}:{job.StartTime:O}";     /* :579 */
 
-                var jobKey = $"{key}:{worst.JobId}:{worst.StartTime:O}";            /* :579 */
-
-                if (!suppressed && CooldownElapsed(_lastLongRunningJobAlert, jobKey, now, alertCooldown)) /* :581 */
+                /* Any run that no alert showed within the cooldown makes an alert due, so a worse job does not hide it. */
+                var due = suppressed ? -1 : about.FindIndex(j => CooldownElapsed(_lastLongRunningJobAlert, RunKey(j.Job), now, alertCooldown));
+                if (due >= 0)                                                       /* :581 */
                 {
+                    var (worst, mute) = about[due];
+                    var jobKey = RunKey(worst);
+                    List<AnomalousJobInfo> fireJobs = [worst, .. about.Where((_, rank) => rank != due).Select(j => j.Job)];
                     var currentMinutes = worst.CurrentDurationSeconds / 60;         /* :583 — feeds ShortMessage (the toast body) */
                     _lastLongRunningJobAlert[jobKey] = now;                         /* :587 */
 
@@ -193,6 +169,12 @@ public sealed partial class AlertEngine
                        stamp of a fire nobody received is dropped by the stale-entry pass above once
                        `delay` has gone by, which is when the gate opens for this run again. */
                     AfterFire("Long-Running Job", _lastLongRunningJobAlert, jobKey, now, alertCooldown, delivery);
+                    /* Every job the alert shows was announced with it, so each waits as long as the first one. */
+                    foreach (var shown in fireJobs.Take(AlertContextBuilders.AnomalousJobsShown))
+                    {
+                        _lastLongRunningJobAlert[RunKey(shown)] = _lastLongRunningJobAlert[jobKey];
+                    }
+
                     readClock.Restart();
                 }
             }
