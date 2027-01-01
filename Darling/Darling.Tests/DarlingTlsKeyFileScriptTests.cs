@@ -262,7 +262,7 @@ public sealed class DarlingTlsKeyFileScriptTests
         $parentAcl = Get-Acl -LiteralPath $base
         $parentAcl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($users, 'ReadAndExecute', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
         Set-Acl -LiteralPath $base -AclObject $parentAcl
-        function Get-AccessSection($f) { (New-Object System.IO.DirectoryInfo($f)).GetAccessControl([System.Security.AccessControl.AccessControlSections]::Access) }
+        function Get-AccessSection($f) { New-Object ('System.Security.AccessControl.' + $(if ([System.IO.Directory]::Exists($f)) { 'DirectorySecurity' } else { 'FileSecurity' })) ($f, [System.Security.AccessControl.AccessControlSections]::Access) }
         function Get-AceSids($f) { @((Get-AccessSection $f).Access | ForEach-Object { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } | Sort-Object -Unique) }
         function Test-UsersAce($f) { (Get-AceSids $f) -contains $users.Value }
         function Add-MeToFolder($folder) { & icacls.exe $folder /grant ('*' + $me.Value + ':(OI)(CI)F') | Out-Null }
