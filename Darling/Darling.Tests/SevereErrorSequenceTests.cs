@@ -190,6 +190,12 @@ public sealed class SevereErrorSequenceTests
             WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
         muted: false, trayChannelPresent: false);
 
+    private static readonly AlertDelivery Throttled = AlertDelivery.FromFanout(
+        new EmailFanoutResult(
+            EmailOutcome: AlertChannelOutcome.Throttled, SendError: null,
+            WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
+        muted: false, trayChannelPresent: false);
+
     private static async Task<string> ShrinkAsync(List<Step> steps, int cooldown)
     {
         for (var size = steps.Count / 2; size > 0;)
@@ -247,5 +253,34 @@ public sealed class SevereErrorSequenceTests
         await h.Build().EvaluateServerAsync(Harness.Snapshot());
 
         Assert.Equal(["823", "824", "823"], h.Deliverer.Outcomes.Where(o => o.MetricName == AlertEngine.SevereErrorMetric).Select(NumberOf));
+    }
+
+    /// <summary>After a restart the notification cooldown can still hold the channels. The waiting error goes out when it ends.</summary>
+    [Fact]
+    public async Task AnErrorThatTheNotificationCooldownHolds_IsSentLater()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Settings.CooldownMinutes = 10;
+        var engine = h.Build();
+        for (var i = 0; i < 2; i++)
+        {
+            h.Now = h.Now.AddMinutes(1);
+            h.Adapter.SevereErrors.Add(Error(823, h.Now));
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+        }
+
+        h.Deliverer.Report = _ => Throttled;
+        h.Now = h.Now.AddMinutes(1);
+        engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        h.Deliverer.Report = _ => null;
+        h.Now = h.Now.AddMinutes(11);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        h.Now = h.Now.AddMinutes(11);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        Assert.Equal(3, h.Deliverer.Outcomes.Count(o => o.MetricName == AlertEngine.SevereErrorMetric));
     }
 }

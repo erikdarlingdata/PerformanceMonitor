@@ -1071,9 +1071,10 @@ public sealed partial class AlertEngine
             var delivery = await FireSevereErrorAsync(key, serverName, serverId, fingerprintServer, number, group, now, ct);
             _lastSevereErrorAlert[cooldownKey] = now;
             AfterFire(SevereErrorMetric, _lastSevereErrorAlert, cooldownKey, now, alertCooldown, delivery);
-            if (EveryChannelFailed(delivery))
+            if (EveryChannelFailed(delivery) || FailedSendBackoff.HeldByCooldown(delivery))
             {
-                /* #10179: nothing reached an operator, so the errors stay held for the retry and the saved mark stays below them. */
+                /* #10179: nothing reached an operator, so the errors stay held for the retry and the saved mark stays below them. After a
+                   restart the notification cooldown can hold a send that this engine's empty cooldown let through. */
                 HoldSevereErrors(key, number, group);
                 continue;
             }
