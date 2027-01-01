@@ -230,6 +230,46 @@ public sealed class CountFamilyZeroHistoryTests
         Assert.DoesNotContain("later window", fired, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>#14422: the same for a spike measured in deviations from its baseline.</summary>
+    [Theory]
+    [InlineData("ANOMALY_READ_LATENCY", "current_latency_ms", "IO_READ_LATENCY_MS", false)]
+    [InlineData("ANOMALY_READ_LATENCY", "current_latency_ms", "IO_READ_LATENCY_MS", true)]
+    [InlineData("ANOMALY_WRITE_LATENCY", "current_latency_ms", "IO_WRITE_LATENCY_MS", false)]
+    [InlineData("ANOMALY_CPU_SPIKE", "peak_cpu", "CPU_SQL_PERCENT", false)]
+    [InlineData("ANOMALY_CPU_SPIKE", "peak_cpu", "CPU_SPIKE", false)]
+    public void DeviationSpike_DoesNotSendTheReaderToALaterWindow_WhenTheStandardFactFiredInTheSameRun(
+        string spikeKey, string observedKey, string standardKey, bool zeroHistory)
+    {
+        var spike = new Fact
+        {
+            Source = "anomaly",
+            Key = spikeKey,
+            Value = 90,
+            Metadata = new Dictionary<string, double>
+            {
+                [observedKey] = 90,
+                ["deviation_sigma"] = 8,
+                ["baseline_mean"] = zeroHistory ? 0 : 10,
+                ["baseline_samples"] = 30,
+                ["baseline_distinct_days"] = 30,
+                ["baseline_zero_history"] = zeroHistory ? 1 : 0,
+            },
+        };
+
+        string RemediationWith(double severity) => FactAdvice.Compose(spikeKey, new Dictionary<string, Fact>
+        {
+            [spikeKey] = spike,
+            [standardKey] = new Fact { Source = "io", Key = standardKey, Value = 90, Severity = severity },
+        })!.Remediation;
+
+        var alone = Compose(spike).Remediation;
+        Assert.Equal(alone, RemediationWith(severity: 0.3));
+
+        var fired = RemediationWith(severity: 1.0);
+        Assert.NotEqual(alone, fired);
+        Assert.DoesNotContain("later window", fired, StringComparison.OrdinalIgnoreCase);
+    }
+
     // #7537: ANOMALY_BLOCKING_SPIKE counts blocked process report rows, BLOCKING_EVENTS counts waits. The spike
     // text names its unit and says it is not the event count, so two figures for one window are not read as one.
     [Fact]

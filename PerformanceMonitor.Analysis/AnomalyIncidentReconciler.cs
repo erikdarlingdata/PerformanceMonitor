@@ -41,6 +41,10 @@ public static class AnomalyIncidentReconciler
         ["ANOMALY_DEADLOCK_SPIKE"] = ["DEADLOCKS"],
     };
 
+    /// <summary>The regular fact keys that describe the same event as this anomaly; none when it has no counterpart.</summary>
+    internal static IReadOnlyList<string> StandardFactsOf(string anomalyKey)
+        => AnomalyToFamilies.TryGetValue(anomalyKey, out var families) ? families : [];
+
     /// <summary>
     /// #3704: the three regular symptom keys whose graph edge points at <c>RUNNING_JOBS</c>
     /// (<c>RelationshipGraph.BuildMaintenanceEdges</c>, #3632). An anomaly in one of these families gains

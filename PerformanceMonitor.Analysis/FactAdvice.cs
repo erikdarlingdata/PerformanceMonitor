@@ -267,8 +267,8 @@ public static class FactAdvice
             "ANOMALY_QUERY_DURATION" => ComposeAnomaly(factsByKey, "ANOMALY_QUERY_DURATION", "peak_total_elapsed_us", "Total query duration", Micros, "Queries ran far longer in aggregate than this hour-of-week normally does.", "avg_total_elapsed_us"),
             "ANOMALY_MEMORY_PRESSURE" => ComposeAnomalyMemoryPressure(factsByKey),
             "ANOMALY_WAIT_PROFILE" => ComposeAnomalyWaitProfile(factsByKey),
-            "ANOMALY_BLOCKING_SPIKE" => ComposeAnomalyRatio(factsByKey, "ANOMALY_BLOCKING_SPIKE", "blocking event", StandardFactFired(factsByKey, "BLOCKING_EVENTS") || StandardFactFired(factsByKey, "BLOCKING_CHAIN"), "blocked process report", BlockingSpikeUnitNote, "blocking snapshot row", BlockingSpikeDmvUnitNote),
-            "ANOMALY_DEADLOCK_SPIKE" => ComposeAnomalyRatio(factsByKey, "ANOMALY_DEADLOCK_SPIKE", "deadlock", StandardFactFired(factsByKey, "DEADLOCKS")),
+            "ANOMALY_BLOCKING_SPIKE" => ComposeAnomalyRatio(factsByKey, "ANOMALY_BLOCKING_SPIKE", "blocking event", "blocked process report", BlockingSpikeUnitNote, "blocking snapshot row", BlockingSpikeDmvUnitNote),
+            "ANOMALY_DEADLOCK_SPIKE" => ComposeAnomalyRatio(factsByKey, "ANOMALY_DEADLOCK_SPIKE", "deadlock"),
             "ANOMALY_OBJECT_GROWTH" => ComposeAnomalyObjectGrowth(factsByKey),
             "ANOMALY_OBJECT_CONTENTION" => ComposeAnomalyObjectContention(factsByKey),
             // Blocking family: state the chain depth / event counts / deadlock counts the engine
@@ -2353,6 +2353,7 @@ public static class FactAdvice
             return fallback;
 
         var samples = FactMeta(facts, key, "baseline_samples");
+        var standardFired = StandardFactFired(facts, key);
 
         if ((FactMeta(facts, key, "baseline_zero_history") ?? 0) >= 1)
         {
@@ -2369,9 +2370,12 @@ public static class FactAdvice
                     "with a workload change, a deploy, or a one-off job before treating it as chronic.",
                 Remediation =
                     "This is the first time this hour has seen it at all, which makes the change itself the lead: find what " +
-                    "changed. If it was a one-time event (a report run, a backfill, a deploy), awareness is enough, but a " +
-                    "quantity that was reliably zero and now is not will usually recur; the standard threshold finding will " +
-                    "pick it up on a later window with its own detail, and treat it then with the matching wait or resource advice."
+                    "changed. " +
+                    (standardFired
+                        ? SameRunFindingText
+                        : "If it was a one-time event (a report run, a backfill, a deploy), awareness is enough, but a " +
+                          "quantity that was reliably zero and now is not will usually recur; the standard threshold finding will " +
+                          "pick it up on a later window with its own detail, and treat it then with the matching wait or resource advice.")
             };
         }
         /* #5633 item 8: name the centre the sigma was MEASURED from. When AnomalyGate.Decide ran in the robust
@@ -2394,10 +2398,11 @@ public static class FactAdvice
         }
         inv.Append($". {meaning} This is a deviation from normal for this time of day and week, not necessarily a sustained problem: check whether it lines up with a workload change, a deploy, or a one-off job before treating it as chronic.");
 
-        var rem =
-            "If it was a one-time event (a report run, a backfill, a deploy), no action beyond awareness. " +
-            "If it recurs or sustains, it will cross the standard thresholds and get its own recommendation " +
-            "with its own detail on a later window; treat it then with the matching wait or resource advice.";
+        var rem = standardFired
+            ? SameRunFindingText
+            : "If it was a one-time event (a report run, a backfill, a deploy), no action beyond awareness. " +
+              "If it recurs or sustains, it will cross the standard thresholds and get its own recommendation " +
+              "with its own detail on a later window; treat it then with the matching wait or resource advice.";
 
         return fallback with
         {
@@ -2478,22 +2483,29 @@ public static class FactAdvice
         "the blocking event count, which counts each wait once; the two figures for the same window will differ. " +
         "The baseline it is compared with is built from snapshot rows too.";
 
-    /// <summary>#14422: the fact is in this run at a severity that makes it a finding.</summary>
-    private static bool StandardFactFired(IReadOnlyDictionary<string, Fact> facts, string key)
-        => facts.TryGetValue(key, out var fact) && fact.Severity >= InferenceEngine.MinimumSeverityThreshold;
+    /// <summary>#14422: a standard fact for the same problem is in this run at a severity that makes it a finding.</summary>
+    private static bool StandardFactFired(IReadOnlyDictionary<string, Fact> facts, string anomalyKey)
+    {
+        return AnomalyIncidentReconciler.StandardFactsOf(anomalyKey).Any(Fired)
+            || (anomalyKey == "ANOMALY_BLOCKING_SPIKE" && Fired("BLOCKING_CHAIN"));
 
-    /// <summary>#14422: where a spike sends the reader when the standard fact fired in the same run.</summary>
-    private static string SameRunFindingText(string noun)
-        => $"This window already crossed the standard {noun} threshold. The finding that covers it in this analysis run has the detail to act on.";
+        bool Fired(string key)
+            => facts.TryGetValue(key, out var fact) && fact.Severity >= InferenceEngine.MinimumSeverityThreshold;
+    }
+
+    /// <summary>#14422: severity includes amplifiers, so this names no threshold. Mutes are applied after the advice is written.</summary>
+    private const string SameRunFindingText =
+        "A standard finding for the same problem is already in this analysis run, unless it is muted. It has the detail to act on.";
 
     /// <summary>
     /// Ratio-anomaly composed (blocking or deadlock spike): the event count and its multiple of the baseline rate.
     /// <para>A <c>baseline_zero_history</c> fact prints no multiple (a multiple of a zero rate is infinite), and is checked
     /// before <c>is_new</c>, which the detector also stamps on it (#4731).</para>
     /// </summary>
-    private static AdviceBlock ComposeAnomalyRatio(IReadOnlyDictionary<string, Fact> facts, string key, string noun, bool standardFired, string? countNoun = null, string unitNote = "", string? dmvCountNoun = null, string dmvUnitNote = "")
+    private static AdviceBlock ComposeAnomalyRatio(IReadOnlyDictionary<string, Fact> facts, string key, string noun, string? countNoun = null, string unitNote = "", string? dmvCountNoun = null, string dmvUnitNote = "")
     {
         var fallback = _byKey[key];
+        var standardFired = StandardFactFired(facts, key);
         // #7537: what the number counts. The remediation still names the regular finding's threshold by `noun`.
         var counted = countNoun ?? noun;
         // #7537: the detector stamps the arm that counted. On the DMV snapshot arm the rows are not reports, and (#7588) the baseline is built from snapshot rows too.
@@ -2520,7 +2532,7 @@ public static class FactAdvice
                 "This is the first time this hour has seen it at all, which makes the change itself the lead: find what " +
                 "changed. " +
                 (standardFired
-                    ? SameRunFindingText(noun)
+                    ? SameRunFindingText
                     : "If it was a one-time event (a report run, a backfill, a deploy), awareness is enough, but a count " +
                       "that was reliably zero and now is not will usually recur; if it recurs or sustains, it will cross the standard " +
                       $"{noun} threshold and get its own recommendation with its chain or graph detail on a later window; treat it then.");
@@ -2543,7 +2555,7 @@ public static class FactAdvice
                 "hour-of-week yet to compare against. Treat it as a new event, not a proven regression: check whether it " +
                 "coincides with a workload change, a deploy, or a one-off before treating it as chronic." + unitNote;
             var remNew = standardFired
-                ? SameRunFindingText(noun)
+                ? SameRunFindingText
                 : $"If it recurs or sustains, it will cross the standard {noun} threshold and get its own recommendation " +
                   "with its chain or graph detail on a later window; treat it then. A one-time event that matches a known cause needs only awareness.";
             return fallback with
@@ -2562,7 +2574,7 @@ public static class FactAdvice
         inv.Append(unitNote);
 
         var rem = standardFired
-            ? SameRunFindingText(noun)
+            ? SameRunFindingText
             : $"If it recurs or sustains, it will cross the standard {noun} threshold and get its own recommendation " +
               "with its chain or graph detail on a later window; treat it then. A one-time spike that matches a known event needs only awareness.";
 
