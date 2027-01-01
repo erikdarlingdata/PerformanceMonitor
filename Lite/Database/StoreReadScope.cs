@@ -50,8 +50,8 @@ internal sealed class StoreReadScope : IDisposable
         }
     }
 
-    /// <summary>Notes that a setting or the store's own record explains the empty answer although the call also asked a collected table:
-    /// a capture is off until an operator marks an identity, and the alert log is read beside a probe of how far the store reaches.</summary>
+    /// <summary>Notes that a setting explains the empty answer although the call also asked a collected table: a capture is off until an
+    /// operator marks an identity.</summary>
     internal static void NoteAnswersFromOwnRecords()
     {
         if (s_current.Value is { } scope) Volatile.Write(ref scope._answersFromOwnRecords, true);

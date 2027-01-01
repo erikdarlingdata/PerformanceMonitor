@@ -90,24 +90,41 @@ internal static partial class McpOfflineAnswerFilter
         RelationRead().Matches(sql).Select(match => match.Groups[1].Value)
             .Any(relation => relation.Equals(CollectionLog, StringComparison.OrdinalIgnoreCase) ? orCollectionLog : s_collectedTables.Contains(relation));
 
-    /// <summary>The range the call names, ending now when its arguments name no end.</summary>
+    /// <summary>The range the call names, ending now when its arguments name no end. An end still to come is cut to now.</summary>
     private static (DateTime? Start, DateTime End) WindowOf(RequestContext<CallToolRequestParams> request)
     {
+        var now = DateTime.UtcNow;
         var arguments = request.Params?.Arguments;
         if (TextOf(arguments, "summary_date") is { } date && McpHelpers.ParseSummaryDate(date, out var parsed) is null && parsed is { } day)
         {
             day = DateTime.SpecifyKind(day, DateTimeKind.Utc);
-            var dayEnd = day.AddDays(1);
-            return (day, dayEnd < DateTime.UtcNow ? dayEnd : DateTime.UtcNow);
+            return (day, Earlier(day.AddDays(1), now));
         }
 
-        if (McpHelpers.ResolveAsOf(TextOf(arguments, "as_of"), out var end) is not null)
+        if (HotspotPayloads.TryParseUtcTimestamp(TextOf(arguments, "end_utc"), out var endUtc))
         {
-            end = DateTime.UtcNow;
+            return (HotspotPayloads.TryParseUtcTimestamp(TextOf(arguments, "start_utc"), out var startUtc) ? startUtc : null, Earlier(endUtc, now));
         }
 
+        var asOf = TextOf(arguments, "as_of");
+        if (McpHelpers.ResolveAsOf(asOf, out var end) is not null)
+        {
+            end = now;
+        }
+        else if (TypesOf(request)?.TryGetDefault(request.Params?.Name ?? string.Empty, "days_back", out _) == true)
+        {
+            /* A read of whole days covers the whole day as_of falls on. */
+            end = McpHelpers.DayAnchorClock(asOf, end);
+        }
+
+        end = Earlier(end, now);
         return (HoursOf(request, arguments) is { } hours and > 0 ? end.AddHours(-hours) : null, end);
     }
+
+    private static DateTime Earlier(DateTime one, DateTime other) => one < other ? one : other;
+
+    private static McpToolParameterTypes? TypesOf(RequestContext<CallToolRequestParams> request) =>
+        request.Services?.GetService(typeof(McpToolParameterTypes)) as McpToolParameterTypes;
 
     private static double? HoursOf(RequestContext<CallToolRequestParams> request, IDictionary<string, JsonElement>? arguments)
     {
@@ -116,7 +133,7 @@ internal static partial class McpOfflineAnswerFilter
             return sent;
         }
 
-        return request.Services?.GetService(typeof(McpToolParameterTypes)) is McpToolParameterTypes types
+        return TypesOf(request) is { } types
             && request.Params?.Name is { } tool
             && (types.TryGetDefault(tool, "hours_back", out var value) || types.TryGetDefault(tool, "hours", out value))
             && value is int hours
