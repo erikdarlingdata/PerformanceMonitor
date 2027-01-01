@@ -216,7 +216,7 @@ public sealed partial class ViewerDataService
     /// NULL = all), applied inside <c>top_files</c>.</para>
     /// </summary>
     public const string FileIoThroughputTrendSql = $$"""
-        WITH top_files AS (
+        WITH ranked_files AS (
             SELECT database_name, file_name
             FROM v_file_io_stats
             WHERE server_id = $1
@@ -227,6 +227,11 @@ public sealed partial class ViewerDataService
             GROUP BY database_name, file_name
             ORDER BY SUM(delta_read_bytes + delta_write_bytes) DESC NULLS LAST, database_name COLLATE "C" NULLS LAST, file_name COLLATE "C" NULLS LAST
             LIMIT 10
+        ),
+        /* The LAG below partitions on this number, because sorting every row on two names costs far more. */
+        top_files AS (
+            SELECT database_name, file_name, ROW_NUMBER() OVER () AS file_no
+            FROM ranked_files
         ),
         with_interval AS (
             SELECT
@@ -240,7 +245,7 @@ public sealed partial class ViewerDataService
                    always used. */
                 CASE WHEN f.sample_interval_seconds IS NULL
                      THEN EXTRACT(EPOCH FROM (f.collection_time - LAG(f.collection_time) OVER (
-                              PARTITION BY f.server_id, f.database_name, f.file_name
+                              PARTITION BY tf.file_no
                               ORDER BY f.collection_time
                           )))
                      ELSE NULLIF(f.sample_interval_seconds, 0)
@@ -277,6 +282,20 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
+    /// #14559: plans the next trend read of this file with hash joins and hash grouping. The groups are few (ranked files times chart buckets),
+    /// but the planner overestimates them and sorts every row to disk. JIT is off because PostgreSQL 16 and 17 add a huge cost to a sort the
+    /// statement still needs, which would start a full JIT compile. SET LOCAL ends with the transaction.
+    /// </summary>
+    private static async Task SetFileIoTrendPlanAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken)
+    {
+        await using var set = new NpgsqlCommand("SET LOCAL enable_sort = off; SET LOCAL jit = off", connection, transaction)
+        {
+            CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds,
+        };
+        await set.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>
     /// Per-file latency points (top 10 by reads and by writes) for the Latency sub-tab.
     /// <para>#4234: bucketed to <see cref="TrendBudget.Chart"/> by window width alone. When every bucket holds one collection,
     /// points are stamped at <c>first_collection_time</c> (<see cref="FileIoLatencyPoint"/>).</para>
@@ -289,7 +308,11 @@ public sealed partial class ViewerDataService
         var windowMinutes = Math.Max(1, (int)Math.Ceiling((endUtc - startUtc).TotalMinutes));
         var bucketMinutes = TrendBuckets.AutoMinutes(windowMinutes, 1, TrendBudget.Chart.AutoPoints);
 
-        await using var command = _dataSource.CreateCommand(FileIoLatencyTrendSql);
+        await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await SetFileIoTrendPlanAsync(connection, transaction, cancellationToken);
+
+        await using var command = new NpgsqlCommand(FileIoLatencyTrendSql, connection, transaction);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime>
@@ -361,7 +384,11 @@ public sealed partial class ViewerDataService
         var windowMinutes = Math.Max(1, (int)Math.Ceiling((endUtc - startUtc).TotalMinutes));
         var bucketMinutes = TrendBuckets.AutoMinutes(windowMinutes, 1, TrendBudget.Chart.AutoPoints);
 
-        await using var command = _dataSource.CreateCommand(FileIoOverviewLatencyTrendSql);
+        await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await SetFileIoTrendPlanAsync(connection, transaction, cancellationToken);
+
+        await using var command = new NpgsqlCommand(FileIoOverviewLatencyTrendSql, connection, transaction);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime>
@@ -412,7 +439,11 @@ public sealed partial class ViewerDataService
         var windowMinutes = Math.Max(1, (int)Math.Ceiling((endUtc - startUtc).TotalMinutes));
         var bucketMinutes = TrendBuckets.AutoMinutes(windowMinutes, 1, TrendBudget.Chart.AutoPoints);
 
-        await using var command = _dataSource.CreateCommand(FileIoThroughputTrendSql);
+        await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await SetFileIoTrendPlanAsync(connection, transaction, cancellationToken);
+
+        await using var command = new NpgsqlCommand(FileIoThroughputTrendSql, connection, transaction);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime>
