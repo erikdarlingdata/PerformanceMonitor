@@ -17,7 +17,8 @@ namespace PerformanceMonitor.Alerting;
 /// <param name="ServerKey">The engine's server key, the history row's server id.</param>
 /// <param name="MetricName">The fire's metric name ("High CPU").</param>
 /// <param name="ResolutionTitle">The resolution row's metric name ("CPU Resolved"): those rows are written under their title.</param>
-/// <param name="SinceUtc">The start of the family's cooldown window. Older than this, the bypass changes nothing.</param>
+/// <param name="SinceUtc">The start of the family's window: its cooldown, or 30 days for Deadlocks, whose episode pages once. An older
+/// fire seeds nothing.</param>
 /// <param name="UntilUtc">EXCLUSIVE: the engine's start instant. This process's in-memory tier covers later rows.</param>
 /// <param name="CountMuted">False for the one family whose fire site does not record a muted fire's tier.</param>
 /// <param name="TierlessRowIsWarning">True for Volume Free Space, which persists a tier only for Critical, so a tierless row

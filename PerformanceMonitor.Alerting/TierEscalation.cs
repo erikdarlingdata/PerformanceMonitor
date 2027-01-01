@@ -17,7 +17,7 @@ namespace PerformanceMonitor.Alerting;
 /// delivers nothing. <see cref="Close"/> ends the incident. If every channel failed, the site calls <see cref="Restore"/> so the
 /// retry still escalates.</para>
 /// <para>The tier is in memory, so the engine seeds it once per server key per process, at the start of that server's sweep, from
-/// <c>IAlertHistoryStore.GetLastFiredTierAsync</c> (#5715): the newest fire of each family metric inside its cooldown, applied
+/// <c>IAlertHistoryStore.GetLastFiredTierAsync</c> (#5715): the newest fire of each family metric inside its cooldown (30 days for Deadlocks), applied
 /// with <see cref="Restore"/> when <see cref="IsTouched"/> is false. The read returns null with no such fire, when a resolution
 /// row is as new or newer, and for a fire whose every channel failed. A muted fire counts. A failed read seeds nothing, is logged
 /// and counted, and retries next sweep.</para>

@@ -1287,7 +1287,10 @@ public sealed partial class AlertEngine
             {
                 _activeFileGrowthAlert[key] = true;
                 /* After a failed history read this process can hold the alert open already, with its own databases. */
-                _breachedFileGrowthDatabases.TryAdd(key, AlertContextSerializer.ReadFileGrowthDatabases(openFire.ContextJson));
+                _breachedFileGrowthDatabases[key] = _breachedFileGrowthDatabases.GetValueOrDefault(key, [])
+                    .Concat(AlertContextSerializer.ReadFileGrowthDatabases(openFire.ContextJson))
+                    .Concat(AlertContextSerializer.TryReadStandingFor(openFire.ContextJson) ?? [])
+                    .Distinct(StringComparer.Ordinal).ToList();
             }
 
             if (breached.Count > 0)
@@ -1378,6 +1381,12 @@ public sealed partial class AlertEngine
                     var context = AlertContextBuilders.BuildFileGrowthContext(
                         fingerprintServer, breached, fileGrowthOccurrences.Decorate);
                     context = AlertSampleAge.Stamp(context, "file growth", AlertSampleAge.Newest(breached.Select(f => f.ObservedAtUtc)), now);
+                    /* The file list holds only what breaches now, so a held database without sizes is stored here for the next restart. */
+                    var held = _breachedFileGrowthDatabases[key];
+                    if (context is not null && held.Except(breached.Select(f => f.DatabaseName), StringComparer.Ordinal).Any())
+                    {
+                        context.StandingFor = held;
+                    }
                     var detailText = AlertContextBuilders.ContextToDetailText(context);
 
                     /* The headline names the file, its size and its share of the volume — the three facts that
