@@ -358,7 +358,7 @@ OR    EXISTS (SELECT 1 FROM target_queries AS t WHERE t.database_name = r.databa
 
         try
         {
-            var captures = await ReadCapturesAsync(command.Connection!, serverId, keys, nowUtc, relationFor, cancellationToken);
+            var captures = await ReadCapturesAsync((DuckDBConnection)command.Connection!, serverId, keys, nowUtc, relationFor, cancellationToken);
             foreach (var key in result.Keys.ToList())
             {
                 if (captures.TryGetValue(key.Database, out var capture))
