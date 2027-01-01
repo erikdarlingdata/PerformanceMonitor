@@ -1245,8 +1245,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The deadlock counter's rises of an hour that holds no report (#14431), or null when the alert counts the reports: no run of the log
-    /// collector in the hour, or no rise and no alert that came from the counter. Only a rise that a later run has looked for is taken,
+    /// The deadlock counter's rises of an hour that holds no report (#14431), or null when the alert counts the reports: no alert came from
+    /// the counter, and the hour has no run of the log collector or no rise. Only a rise that a later run has looked for is taken,
     /// so a report that is late is not announced twice. Not answered when a read failed: the pass then ends and changes nothing.
     /// </summary>
     private async Task<(bool Answered, PgDeadlockCounter? Counter)> ReadPgDeadlockCounterAsync(
@@ -1267,7 +1267,7 @@ public sealed partial class DarlingWorker
             return (false, null);
         }
 
-        if (run is null)
+        if (run is null && !_pgDeadlockAlert.CountsFromCounter(key))
         {
             return (true, null);
         }
@@ -1278,7 +1278,13 @@ public sealed partial class DarlingWorker
             /* A backend can add a deadlock to the counter some seconds after it logged it. The minute keeps such a rise out once its
                report has left the hour. */
             var rises = await DarlingPgDeadlockReader.GetCounterRisesAsync(
-                _postgres!, runtime.ServerId, windowStart.AddMinutes(1), run.StartedUtc, cancellationToken);
+                _postgres!, runtime.ServerId, windowStart.AddMinutes(1), run?.StartedUtc ?? now, cancellationToken);
+            if (run is null)
+            {
+                /* No run looked for the reports of these rises: the open alert neither counts them nor ends while they are there. */
+                return rises.Count > 0 ? (false, null) : (true, new PgDeadlockCounter(rises, LogWasRead: false, Reason: null));
+            }
+
             return (true, rises.Count > 0 || _pgDeadlockAlert.CountsFromCounter(key)
                 ? new PgDeadlockCounter(rises, LogWasRead: run.Status == "SUCCESS", run.StoredMessage)
                 : null);
