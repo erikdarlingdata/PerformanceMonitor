@@ -644,7 +644,7 @@ FROM generate_series(1, 201) AS n",
         var key = "cost:" + Mine.ToString(CultureInfo.InvariantCulture) + ":query_store";
         var otherKey = "cost:" + Mine.ToString(CultureInfo.InvariantCulture) + ":wait_stats";
         Task Fire(string alertKey, DateTime at) => history.RecordAlertAsync(new AlertHistoryRecord(
-            alertKey, "my-box", metric, "80", "20", 80, 20, AlertDelivery.NoChannelApplies, false, null, null)
+            alertKey, "my-box", metric, "80", "20", 80, 20, AlertDelivery.NoChannelApplies(), false, null, null)
             { AlertKey = alertKey, AlertTimeUtc = at });
         var fired = HoursAgo(5);
         var cleared = fired.AddHours(2);
