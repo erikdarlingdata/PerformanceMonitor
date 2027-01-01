@@ -23,7 +23,6 @@ public sealed record CheaperPlanForOtherValues(string DatabaseName, string Query
     /// <summary>BAD_ACTOR metadata: average CPU a run of the cheaper plan, in ms.</summary>
     public const string CheaperPlanKey = "cheaper_plan_avg_cpu_ms";
 
-    private const string BadActorPrefix = "BAD_ACTOR_";
     private const double MinCpuFactor = 2;
 
     /// <summary>
@@ -58,10 +57,10 @@ public sealed record CheaperPlanForOtherValues(string DatabaseName, string Query
 
         foreach (var fact in facts)
         {
-            if (!fact.Key.StartsWith(BadActorPrefix, StringComparison.Ordinal))
+            if (!fact.Key.StartsWith(FactIdentity.SqlServerBadActorPrefix, StringComparison.Ordinal))
                 continue;
 
-            var queryHash = fact.Key[BadActorPrefix.Length..];
+            var queryHash = fact.Key[FactIdentity.SqlServerBadActorPrefix.Length..];
             foreach (var entry in found)
             {
                 if (!entry.IsFor(fact.DatabaseName, queryHash))

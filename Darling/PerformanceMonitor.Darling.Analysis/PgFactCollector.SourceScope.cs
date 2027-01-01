@@ -65,7 +65,8 @@ public sealed partial class PgFactCollector
     /// <item><description><c>queries</c>: QUERY_SPILLS reads MEMORY_GRANT_PENDING and the RESOURCE_SEMAPHORE wait, PARAMETER_SENSITIVITY
     /// reads MEMORY_GRANT_PENDING, PLAN_REGRESSION reads CPU_SPIKE and CPU_SQL_PERCENT, QUERY_HIGH_DOP is tuning-class (the three waits).
     /// None reads an ANOMALY_* fact.</description></item>
-    /// <item><description><c>bad_actor</c>, <c>jobs</c>: no amplifier, not tuning-class.</description></item>
+    /// <item><description><c>bad_actor</c>, <c>jobs</c>: no amplifier, not tuning-class. The plan comparison is not read for <c>bad_actor</c>, so its
+    /// facts lack the two plan figures (<see cref="CheaperPlanForOtherValues"/>).</description></item>
     /// <item><description><c>sessions</c>, <c>coverage</c>: context sources scored 0. The coverage fact is stamped ahead of every
     /// family.</description></item>
     /// </list>

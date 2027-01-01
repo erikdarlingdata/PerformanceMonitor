@@ -74,6 +74,22 @@ public sealed class FactsNameQueriesAdviceTests
     }
 
     [Fact]
+    public void AJudgedPair_IsKeptFromTwiceTheCpu_AndTheLargerGapOfAQueryWins()
+    {
+        var found = new List<CheaperPlanForOtherValues>();
+        void Record(string hash, double current, double cheaper) =>
+            CheaperPlanForOtherValues.Record(found, PlanInputOutcome.DropValuesOnly, "Db", hash, "Primary", current, cheaper);
+
+        Record("0x01", 1_999, 1_000);
+        Record("0x02", 2_000, 1_000);
+        Record("0x03", 9_000, 1_000);
+        Record("0x03", 20_000, 5_000);
+        Record("0x03", 8_000, 1_000);
+
+        Assert.Equal([new("Db", "0x02", 2_000, 1_000), new("Db", "0x03", 20_000, 5_000)], found);
+    }
+
+    [Fact]
     public void CostlyQueryAdvice_GivesBothPlansCpu_OnlyWhenTheFactCarriesThem()
     {
         var fact = CostlyQuery("Db", "0xAB12");
