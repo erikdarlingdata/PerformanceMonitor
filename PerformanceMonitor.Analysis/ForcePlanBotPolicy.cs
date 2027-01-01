@@ -14,9 +14,8 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The auto force-plan bot's knobs (#2138). Defaults are safe: off, and dry-run when enabled. A live write also needs
-/// the per-server opt-in passed to <see cref="ForcePlanBotPolicy.Evaluate"/>. Dry-run is live mode with the journal in
-/// place of the executor. The write path is #2731.
+/// The auto force-plan bot's knobs (#2138). Defaults are safe: off, and dry-run when enabled. The bot records what it
+/// would force and forces nothing, whatever the settings are.
 /// </summary>
 public sealed record ForcePlanBotSettings
 {
@@ -24,8 +23,8 @@ public sealed record ForcePlanBotSettings
     /// journal rows, no store reads, no cost.</summary>
     public bool Enabled { get; init; }
 
-    /// <summary>Global gate 2, default TRUE: even an enabled bot only journals would-force
-    /// decisions. A live write requires this false AND the per-server opt-in.</summary>
+    /// <summary>Global gate 2, default TRUE. With this false and the per-server opt-in set, a decision is journaled as
+    /// a withheld force instead of a would-force.</summary>
     public bool DryRun { get; init; } = true;
 
     /// <summary>
@@ -46,12 +45,11 @@ public sealed record ForcePlanBotSettings
     /// </summary>
     public const int StateUnavailableCooldownHours = 1;
 
-    /// <summary>Rolling 24h cap on actionable decisions per server (would-force rows count too, so
-    /// the dry run rehearses the same budget the live bot spends).</summary>
+    /// <summary>Rolling 24h cap on actionable decisions per server, would-force rows included.</summary>
     public int MaxActionsPerServerPerDay { get; init; } = 3;
 
-    /// <summary>How many failed forces (a force that would not stick, or one the self-review had to
-    /// take back) within <see cref="FailedForceCooldownHours"/> block the query from further forcing.</summary>
+    /// <summary>How many failed-force rows within <see cref="FailedForceCooldownHours"/> block the query. The bot
+    /// writes none, because it forces nothing.</summary>
     public int FailedForceThreshold { get; init; } = 2;
 
     /// <summary>
@@ -61,39 +59,11 @@ public sealed record ForcePlanBotSettings
     /// </summary>
     public int FailedForceCooldownHours { get; init; } = 168;
 
-    /// <summary>First self-review checkpoint after a live force, in minutes (default 1 hour).</summary>
-    public int FirstReviewMinutes { get; init; } = 60;
-
-    /// <summary>Final self-review checkpoint, in minutes (default 24 hours). At this point the review
-    /// reaches a terminal verdict either way.</summary>
-    public int FinalReviewMinutes { get; init; } = 1440;
-
-    /// <summary>Executions the forced query must accumulate before a checkpoint judges cost, the same floor detection uses.
-    /// <para>Also the executions limb of the operator flow's post-eviction observation window
-    /// (<see cref="OperatorRemediationFlow.Observe"/>), which takes it as a parameter, so an evict-then-observe verdict and
-    /// the self-review cannot rule on different amounts of evidence.</para></summary>
-    public int MinReviewExecutions { get; init; } = 25;
-
-    /// <summary>
-    /// The elapsed limb of the post-eviction observation window, in minutes: observe until
-    /// <see cref="MinReviewExecutions"/> executions or this.
-    /// <para>A timeout, not a measurement: a window it closed supports no cost verdict
-    /// (<see cref="ObservationWindowLimb"/>). One knob for operator and bot.</para>
-    /// </summary>
-    public int ObservationWindowMinutes { get; init; } = 30;
-
-    /// <summary>
-    /// The net-benefit bar: post-force cpu/exec must be at or below this fraction of the regressed baseline (default 0.75)
-    /// or the self-review unforces. "No worse" is not enough, since a force that buys nothing still pins a plan against
-    /// future data change.
-    /// </summary>
-    public double NetBenefitRatio { get; init; } = 0.75;
-
     public static ForcePlanBotSettings Default { get; } = new();
 
     /// <summary>
     /// Clamps hand-edited values into sane ranges rather than failing the load. The floors matter more than the ceilings:
-    /// a zero or negative cooldown would let the bot journal (or force) the same query every analysis pass.
+    /// a zero or negative cooldown would let the bot journal the same query every analysis pass.
     /// </summary>
     public ForcePlanBotSettings Normalize() => this with
     {
@@ -102,14 +72,6 @@ public sealed record ForcePlanBotSettings
         MaxActionsPerServerPerDay = Math.Clamp(MaxActionsPerServerPerDay, 1, 50),
         FailedForceThreshold = Math.Clamp(FailedForceThreshold, 1, 10),
         FailedForceCooldownHours = Math.Clamp(FailedForceCooldownHours, 1, 8760),
-        FirstReviewMinutes = Math.Clamp(FirstReviewMinutes, 5, 1440),
-        FinalReviewMinutes = Math.Clamp(FinalReviewMinutes, Math.Clamp(FirstReviewMinutes, 5, 1440), 10080),
-        MinReviewExecutions = Math.Clamp(MinReviewExecutions, 1, 100000),
-        /* Floor of 1 minute: a zero or negative window would close the observation on the same pass the
-           eviction ran, so every eviction would be judged before the optimizer had compiled anything —
-           the elapsed limb's whole job is to be a bound, and an instant bound is not one. */
-        ObservationWindowMinutes = Math.Clamp(ObservationWindowMinutes, 1, 1440),
-        NetBenefitRatio = double.IsFinite(NetBenefitRatio) ? Math.Clamp(NetBenefitRatio, 0.05, 1.0) : 0.75,
     };
 }
 
@@ -125,15 +87,13 @@ public enum ForcePlanBotDecisionKind
     /// human. The reasons carry the gate names.</summary>
     Blocked,
 
-    /// <summary>Every gate passed and the bot would force — journaled with the evidence, executed
-    /// against nothing. The reasons say which of the two write gates kept it advisory
+    /// <summary>Every gate passed and the bot would force: journaled with the evidence. The reasons
+    /// say which of the two switches is closed
     /// (dry_run and/or server_not_opted_in).</summary>
     WouldForce,
 
-    /// <summary>Every gate passed AND both write gates are open — the verdict that authorizes a
-    /// live force. Phase 1 ships no write path, so its caller journals the decision as WITHHELD; the
-    /// arm that executes it is #2731. The verdict is produced here either way so the decision table
-    /// is one table, reviewed once, rather than something the write path adds a branch to.</summary>
+    /// <summary>Every gate passed and both switches are open. The bot forces nothing, so its caller
+    /// journals the decision as withheld.</summary>
     Force,
 }
 
@@ -151,7 +111,7 @@ public sealed record ForcePlanBotDecision(
 /// </summary>
 /// <param name="LastJournaledForQueryUtc">Last journaled decision for this (server, database, query), or null.</param>
 /// <param name="ServerActionsLast24h">Would-force/force decisions for this server in 24 hours.</param>
-/// <param name="RecentFailedForces">Failed or self-review-unforced forces within
+/// <param name="RecentFailedForces">Failed-force rows within
 /// <see cref="ForcePlanBotSettings.FailedForceCooldownHours"/>.</param>
 /// <param name="LastJournalWasStateUnavailable">Newest row is blocked on <c>state_unavailable</c> (#4769), so
 /// <see cref="ForcePlanBotSettings.StateUnavailableCooldownHours"/> applies.</param>
@@ -165,7 +125,7 @@ public sealed record ForcePlanBotHistory(
 }
 
 /// <summary>
-/// The #2138 policy: whether the bot may act on one force-plan target. Pure (the caller passes <c>nowUtc</c>). The
+/// The #2138 policy: what the bot decides for one force-plan target. Pure (the caller passes <c>nowUtc</c>). The
 /// caller passes <see cref="FactRemediation.ForcePlanBlockers"/>' output through, so the bot enforces what agents
 /// read on MCP (#2146).
 /// </summary>
@@ -411,9 +371,7 @@ public static class ForcePlanBotPolicy
             return new ForcePlanBotDecision(ForcePlanBotDecisionKind.Blocked, new[] { ReasonServerDailyBudgetExhausted });
         }
 
-        /* Actionable. The two write gates are evaluated LAST and independently, and BOTH of their
-           names land in the reasons when they hold the action back — so a shadow-mode journal row
-           says exactly which switch(es) stand between this decision and a live force. */
+        /* Both closed switches are named, so a journal row says every reason the decision is a would-force. */
         var advisory = new List<string>(2);
         if (settings.DryRun)
         {

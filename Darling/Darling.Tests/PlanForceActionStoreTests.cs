@@ -19,8 +19,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// V107 (#2138 phase 1) — the force-plan bot's journal and the per-server opt-in column: the rung's
-/// registration and DDL pins run everywhere; the store round-trip (journal → history windows →
-/// pending-review linkage) runs gated on <c>DARLING_TEST_PG</c>. The history reads matter most: the
+/// registration and DDL pins run everywhere; the store round-trip (journal → history windows) runs gated on <c>DARLING_TEST_PG</c>. The history reads matter most: the
 /// cooldowns and the failure memory are properties of these WINDOWED queries, so this is where
 /// "give-up state heals by the window sliding" is proven against a real store rather than assumed.
 /// </summary>
@@ -99,6 +98,7 @@ public sealed class PlanForceActionStoreTests
             Assert.Equal(42, row.QueryId);
             Assert.True(row.ParameterSensitivityCoFired == false);
             Assert.Equal(DateTimeKind.Utc, row.ActionTimeUtc.Kind);
+            Assert.Equal(PgPlanForceActionStore.ActorBot, row.Actor);
 
             /* 2. The per-query cooldown window sees it; the server budget counts it. */
             var history = await store.GetQueryHistoryAsync(
@@ -117,11 +117,11 @@ public sealed class PlanForceActionStoreTests
                count; the same rows aged past the cooldown horizon count zero — eligibility returns
                by the window sliding, with no reset write anywhere (#2677). */
             await store.JournalAsync(Record(now.AddHours(-2),
-                action: PgPlanForceActionStore.ActionUnforce, decision: "not_net_benefit",
-                reasons: "not_net_benefit", outcome: PgPlanForceActionStore.OutcomeSucceeded), ct);
+                action: "unforce", decision: "not_net_benefit",
+                reasons: "not_net_benefit", outcome: "succeeded"), ct);
             await store.JournalAsync(Record(now.AddHours(-3),
-                action: PgPlanForceActionStore.ActionUnforce, decision: "force_failing",
-                reasons: "force_failing", outcome: PgPlanForceActionStore.OutcomeSucceeded), ct);
+                action: "unforce", decision: "force_failing",
+                reasons: "force_failing", outcome: "succeeded"), ct);
 
             var withFailures = await store.GetQueryHistoryAsync(
                 TestServerId, "orders", 42, ForcePlanBotSettings.Default, now, ct);
@@ -132,109 +132,28 @@ public sealed class PlanForceActionStoreTests
                 TestServerId, "orders", 42, tinyWindow.Normalize(), now, ct);
             Assert.Equal(0, slid.RecentFailedForces);
 
-            /* 4. Pending-review linkage: a succeeded live force is owed a review until a related
-               review/unforce row closes it. */
-            var forceId = await store.JournalAsync(Record(now.AddMinutes(-90),
-                action: PgPlanForceActionStore.ActionForce, decision: PgPlanForceActionStore.ActionForce,
-                reasons: "", outcome: PgPlanForceActionStore.OutcomeSucceeded,
-                mode: PgPlanForceActionStore.ModeLive), ct);
-
-            var pending = await store.GetPendingReviewsAsync(TestServerId, now, ct);
-            var pendingRow = Assert.Single(pending);
-            Assert.Equal(forceId, pendingRow.ActionId);
-
-            await store.JournalAsync(Record(now,
-                action: PgPlanForceActionStore.ActionReview, decision: "net_benefit_confirmed",
-                reasons: "net_benefit_confirmed", outcome: PgPlanForceActionStore.OutcomeLogged,
-                mode: PgPlanForceActionStore.ModeLive, relatedActionId: forceId), ct);
-
-            Assert.Empty(await store.GetPendingReviewsAsync(TestServerId, now, ct));
-
-            /* 5. A LIVE force writes an intent row and a completion row (both action='force', the
+            /* 4. A live force writes an intent row and a completion row (both action='force', the
                completion pointing back via related_action_id). The daily budget must count that as
                ONE action — the double-count would spend the blast-radius cap at twice the rate for
-               exactly the actions it exists to bound. Before this pair: the would_force (1) and the
-               step-4 force (2); the pair adds its INTENT only (3). */
+               exactly the actions it exists to bound. The would_force counts 1, and the pair adds its
+               INTENT only (2). */
             var intentId = await store.JournalAsync(Record(now.AddMinutes(-30),
                 action: PgPlanForceActionStore.ActionForce, decision: PgPlanForceActionStore.ActionForce,
-                reasons: "", outcome: PgPlanForceActionStore.OutcomeAttempting,
+                reasons: "", outcome: "attempting",
                 mode: PgPlanForceActionStore.ModeLive), ct);
             await store.JournalAsync(Record(now.AddMinutes(-30),
                 action: PgPlanForceActionStore.ActionForce, decision: PgPlanForceActionStore.ActionForce,
-                reasons: "", outcome: PgPlanForceActionStore.OutcomeSucceeded,
+                reasons: "", outcome: "succeeded",
                 mode: PgPlanForceActionStore.ModeLive, relatedActionId: intentId), ct);
 
             var afterPair = await store.GetQueryHistoryAsync(
                 TestServerId, "orders", 42, ForcePlanBotSettings.Default, now, ct);
-            Assert.Equal(3, afterPair.ServerActionsLast24h);
+            Assert.Equal(2, afterPair.ServerActionsLast24h);
 
-            /* 6. The fleet-wide audit read (null server filter) — exercises the DBNull parameter
+            /* 5. The fleet-wide audit read (null server filter) — exercises the DBNull parameter
                path a server-scoped read never touches. */
             var fleetWide = await store.GetRecentActionsAsync(null, now.AddDays(-1), 100, ct);
             Assert.True(fleetWide.Count >= 5);
-
-            /* 7. Orphaned intents (#2731 round 3): an 'attempting' row whose completion journal
-               write never landed surfaces for review once past the grace window — a force the
-               journal lost track of must not escape review — while a FRESH intent (mid-force) and an
-               intent with a completion row do not. */
-            var freshIntent = await store.JournalAsync(Record(now.AddMinutes(-2),
-                action: PgPlanForceActionStore.ActionForce, decision: PgPlanForceActionStore.ActionForce,
-                reasons: "", outcome: PgPlanForceActionStore.OutcomeAttempting,
-                mode: PgPlanForceActionStore.ModeLive), ct);
-            var orphanIntent = await store.JournalAsync(Record(now.AddMinutes(-30),
-                action: PgPlanForceActionStore.ActionForce, decision: PgPlanForceActionStore.ActionForce,
-                reasons: "", outcome: PgPlanForceActionStore.OutcomeAttempting,
-                mode: PgPlanForceActionStore.ModeLive), ct);
-
-            var withOrphan = await store.GetPendingReviewsAsync(TestServerId, now, ct);
-            Assert.DoesNotContain(withOrphan, r => r.ActionId == freshIntent);
-            Assert.DoesNotContain(withOrphan, r => r.ActionId == intentId); /* has a completion row */
-            Assert.Contains(withOrphan, r => r.ActionId == orphanIntent);
-
-            /* A review row closes the orphan exactly like a completed force. */
-            await store.JournalAsync(Record(now,
-                action: PgPlanForceActionStore.ActionReview, decision: "no_longer_forced",
-                reasons: "no_longer_forced", outcome: PgPlanForceActionStore.OutcomeLogged,
-                mode: PgPlanForceActionStore.ModeLive, relatedActionId: orphanIntent), ct);
-            Assert.DoesNotContain(
-                await store.GetPendingReviewsAsync(TestServerId, now, ct),
-                r => r.ActionId == orphanIntent);
-
-            /* 8. OWN-FORCES-ONLY, as a predicate rather than a circumstance (V113, #2138 phase 1).
-               Until an operator could write to this table, the property held because the bot was the
-               only writer; it does not hold by itself any more. An operator's succeeded live force is
-               shaped EXACTLY like a bot force the read would return — same action, same outcome, same
-               server, no closing row — so the only thing that can keep it out is the actor filter, and
-               nothing else in this scenario could make the assertion pass.
-
-               The bot-actored twin is journaled in the same breath as the discriminating control: without
-               it, an actor filter that matched NOTHING (a typo in the value, a filter on the wrong column)
-               would satisfy the first assertion perfectly. */
-            var operatorForce = await store.JournalAsync(Record(now.AddMinutes(-90),
-                action: PgPlanForceActionStore.ActionForce, decision: PgPlanForceActionStore.ActionForce,
-                reasons: "", outcome: PgPlanForceActionStore.OutcomeSucceeded,
-                mode: PgPlanForceActionStore.ModeLive,
-                actor: PgPlanForceActionStore.ActorOperator), ct);
-            var botForce = await store.JournalAsync(Record(now.AddMinutes(-90),
-                action: PgPlanForceActionStore.ActionForce, decision: PgPlanForceActionStore.ActionForce,
-                reasons: "", outcome: PgPlanForceActionStore.OutcomeSucceeded,
-                mode: PgPlanForceActionStore.ModeLive,
-                actor: PgPlanForceActionStore.ActorBot), ct);
-
-            var reviewable = await store.GetPendingReviewsAsync(TestServerId, now, ct);
-            Assert.DoesNotContain(reviewable, r => r.ActionId == operatorForce);
-            Assert.Contains(reviewable, r => r.ActionId == botForce);
-
-            /* And the actor round-trips on the read, so a consumer can tell the two apart in the audit
-               trail rather than only the review read being able to. A column written but never read back
-               is a column that drifts. */
-            var audited = await store.GetRecentActionsAsync(TestServerId, now.AddDays(-1), 200, ct);
-            Assert.Equal(
-                PgPlanForceActionStore.ActorOperator,
-                Assert.Single(audited, r => r.ActionId == operatorForce).Actor);
-            Assert.Equal(
-                PgPlanForceActionStore.ActorBot,
-                Assert.Single(audited, r => r.ActionId == botForce).Actor);
 
             bodySucceeded = true;
         }
@@ -392,9 +311,9 @@ public sealed class PlanForceActionStoreTests
         }
     }
 
-    /// <summary>A row written before #4326 holds the read failure's raw exception text. Neither read hands it out.</summary>
+    /// <summary>A row written before #4326 holds the read failure's raw exception text. The audit read does not hand it out.</summary>
     [Fact]
-    public async Task ALegacyRowsRawExceptionText_IsRedactedByTheStoreReads()
+    public async Task ALegacyRowsRawExceptionText_IsRedactedByTheAuditRead()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_PG")),
             "Set DARLING_TEST_PG to a Postgres connection string to run the live journal redaction.");
@@ -412,15 +331,13 @@ public sealed class PlanForceActionStoreTests
         try
         {
             var legacy = "state_unavailable: the forcing and automatic-plan-correction state read failed (NpgsqlException: at host db-primary-02.internal)";
-            var forceId = await store.JournalAsync(Record(now.AddMinutes(-30),
+            await store.JournalAsync(Record(now.AddMinutes(-30),
                 action: PgPlanForceActionStore.ActionForce, decision: PgPlanForceActionStore.ActionForce,
-                reasons: "forced", outcome: PgPlanForceActionStore.OutcomeSucceeded,
+                reasons: "forced", outcome: "succeeded",
                 mode: PgPlanForceActionStore.ModeLive) with { Detail = legacy }, ct);
 
             var recent = Assert.Single(await store.GetRecentActionsAsync(TestServerId, now.AddDays(-1), 50, ct));
             Assert.DoesNotContain("db-primary-02", recent.Detail!, StringComparison.Ordinal);
-            var pending = Assert.Single(await store.GetPendingReviewsAsync(TestServerId, now, ct), r => r.ActionId == forceId);
-            Assert.DoesNotContain("db-primary-02", pending.Detail!, StringComparison.Ordinal);
 
             bodySucceeded = true;
         }
@@ -438,11 +355,7 @@ public sealed class PlanForceActionStoreTests
         string reasons,
         string outcome,
         string mode = PgPlanForceActionStore.ModeDryRun,
-        long? relatedActionId = null,
-        /* Defaults to the bot because every pre-V113 scenario in this file is a bot scenario, so the
-           existing cases keep asserting exactly what they asserted. The operator value is passed
-           explicitly, only by the tests whose subject is the actor. */
-        string actor = PgPlanForceActionStore.ActorBot) => new(
+        long? relatedActionId = null) => new(
             ActionId: 0,
             ActionTimeUtc: timeUtc,
             ServerId: TestServerId,
@@ -452,7 +365,7 @@ public sealed class PlanForceActionStoreTests
             PlanId: 7,
             Action: action,
             Mode: mode,
-            Actor: actor,
+            Actor: PgPlanForceActionStore.ActorBot,
             Decision: decision,
             Reasons: reasons,
             RegressionFactor: 12.5,
