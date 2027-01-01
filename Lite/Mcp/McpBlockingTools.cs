@@ -583,7 +583,7 @@ public sealed class McpBlockingTools
         }
     }
 
-    [McpServerTool(Name = "get_blocking_trend"), Description("Gets a time-series of blocked-process report counts per minute over time (reports, not blocked sessions: one wait can write several reports; when the window holds no reports for the chosen databases the count is blocked sessions from the always-on DMV blocking snapshot instead, each once per snapshot). Useful for identifying patterns (e.g., blocking spikes during batch jobs) or confirming whether blocking is a new, worsening, or resolved issue. The source key names the collector that answered: blocked-process-report, or DMV snapshot when the reports have no rows for the chosen databases (judged per database on Azure SQL Database, where source can name both)." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_blocking_trend"), Description("Gets a time-series of blocked-process report counts per minute over time (reports, not blocked sessions: one wait can write several reports; a minute with no report for the chosen databases counts blocked sessions from the always-on DMV blocking snapshot instead, each once per snapshot). Useful for identifying patterns (e.g., blocking spikes during batch jobs) or confirming whether blocking is a new, worsening, or resolved issue. The source key names the collector that answered: blocked-process-report, DMV snapshot, or both when some minutes came from each (judged per database on Azure SQL Database)." + McpHelpers.UtcStampsDescription)]
     public static async Task<string> GetBlockingTrend(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -601,8 +601,8 @@ public sealed class McpBlockingTools
             if (hoursError != null) return hoursError;
 
             /* #5244: database_name appended LAST (H1). GetBlockingTrendAsync already takes a database list on both
-               arms (the Blocking tab's filter), and the DMV-snapshot arm still fills in only where the FILTERED report
-               arm has no rows. The capture counts behind an empty answer stay the server's own: a collector looks at
+               arms (the Blocking tab's filter), and the DMV-snapshot arm still fills in only the minutes where the FILTERED
+               report arm has no rows. The capture counts behind an empty answer stay the server's own: a collector looks at
                every database. A blank is "no filter". */
             var database = string.IsNullOrWhiteSpace(database_name) ? null : database_name;
 
@@ -669,9 +669,10 @@ public sealed class McpBlockingTools
                 server = resolved.DisplayName,
                 hours_back,
                 /* #5244: the database the trend is limited to (null for all), and which collector answered: the blocked-process
-                   reports, or the DMV snapshot when those have no rows for the chosen databases, or both on Azure SQL Database (#13667). */
+                   reports, the DMV snapshot for the minutes those have no rows for, or both (#13667, #14516). */
                 database_name = database,
                 source,
+                count_note = source == BlockingWaits.MixedSource ? BlockingWaits.MixedCountNote : null,
                 /* The snapshots skip the separate databases, so a trend from them alone includes none of their events (#13839). */
                 separately_monitored_note = source == BlockingWaits.SnapshotSource ? null : SeparatelyMonitoredScope.ListNote(resolved.ServerId, database),
                 trend = result

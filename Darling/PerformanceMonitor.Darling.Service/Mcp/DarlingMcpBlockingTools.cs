@@ -964,7 +964,7 @@ public sealed class DarlingMcpBlockingTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_blocking_trend"), Description("Gets a time-series of blocked-process report counts per minute over time (reports, not blocked sessions: one wait can write several reports; when the window holds no reports for the chosen databases the count is blocked sessions from the always-on DMV blocking snapshot instead, each once per snapshot). Useful for identifying patterns (e.g., blocking spikes during batch jobs) or confirming whether blocking is a new, worsening, or resolved issue. The source key names the collector that answered: blocked-process-report, or DMV snapshot when the reports have no rows for the chosen databases (judged per database on Azure SQL Database, where source can name both). The watched_ranges list gives the stretches of the window the collector looked at, as start and end times: a minute inside them with no row is a count of 0 (a snapshot sees only its own moment, and lost events are named apart), and one outside them has no row because nobody looked (the service was stopped, the server unreachable, the collector off, its runs over an hour apart, or its newest run failed). Null when too few runs tell or they could not be read. The covered list is the same for older pages, empty in place of null. The bucket_minutes key is the width of each count's bucket, always 1." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_blocking_trend"), Description("Gets a time-series of blocked-process report counts per minute over time (reports, not blocked sessions: one wait can write several reports; a minute with no report for the chosen databases counts blocked sessions from the always-on DMV blocking snapshot instead, each once per snapshot). Useful for identifying patterns (e.g., blocking spikes during batch jobs) or confirming whether blocking is a new, worsening, or resolved issue. The source key names the collector that answered: blocked-process-report, DMV snapshot, or both when some minutes came from each (judged per database on Azure SQL Database). The watched_ranges list gives the stretches of the window the collector looked at, as start and end times: a minute inside them with no row is a count of 0 (a snapshot sees only its own moment, and lost events are named apart), and one outside them has no row because nobody looked (the service was stopped, the server unreachable, the collector off, its runs over an hour apart, or its newest run failed). Null when too few runs tell or they could not be read. The covered list is the same for older pages, empty in place of null. The bucket_minutes key is the width of each count's bucket, always 1." + McpHelpers.UtcStampsDescription)]
     public static Task<string> GetBlockingTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -1062,9 +1062,10 @@ public sealed class DarlingMcpBlockingTools
                 ["window_truncated"] = notice.WindowTruncated,
                 ["truncation_note"] = notice.TruncationNote,
                 /* #5244: which databases the trend is limited to (null for all), and which collector answered: the blocked-process
-                   reports, or the DMV snapshot when those have no rows for the chosen databases, or both on Azure SQL Database (#13667). */
+                   reports, the DMV snapshot for the minutes those have no rows for, or both (#13667, #14516). */
                 ["database_name"] = databases.Describe(),
                 ["source"] = source,
+                ["count_note"] = source == BlockingWaits.MixedSource ? BlockingWaits.MixedCountNote : null,
                 /* The snapshots skip the separate databases, so a trend from them alone includes none of their events (#13839). */
                 ["separately_monitored_note"] = source != BlockingWaits.SnapshotSource && DarlingMcpObjectStatsTools.SeparatelyMonitoredInScope(separate, databases) ? AzureMasterScope.SeparatelyMonitoredListNote : null,
                 ["watched_ranges"] = watched is null ? null : CoveredJson(watched),

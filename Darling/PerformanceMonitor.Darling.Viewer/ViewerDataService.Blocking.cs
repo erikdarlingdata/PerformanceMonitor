@@ -368,6 +368,39 @@ public sealed partial class ViewerDataService
         return answer is { } start && start < endUtc ? start : null;
     }
 
+    /// <summary>The DMV snapshot collector's first logged run in the window, or the window's start when a run precedes it. $1 server, $2/$3 window.</summary>
+    private const string BlockingSnapshotStartSql = """
+        SELECT
+            CASE WHEN EXISTS (SELECT 1
+                              FROM collect.collection_log AS p
+                              WHERE p.server_id = $1 AND p.collector_name = 'dmv_blocking_snapshot' AND p.collection_time <= $2)
+                 THEN $2::timestamp
+                 ELSE (SELECT c.collection_time
+                       FROM collect.collection_log AS c
+                       WHERE c.server_id = $1 AND c.collector_name = 'dmv_blocking_snapshot'
+                       AND   c.collection_time > $2 AND c.collection_time <= $3
+                       ORDER BY c.collection_time
+                       LIMIT 1)
+            END
+        """;
+
+    /// <summary>
+    /// Where the blocking trend's data starts: the earlier of <see cref="GetBlockingChartDataStartAsync"/> and the DMV snapshots' first
+    /// run, since the trend draws the snapshots in every minute with no report (#14516).
+    /// </summary>
+    public async Task<DateTime?> GetBlockingTrendDataStartAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)
+    {
+        var chart = await GetBlockingChartDataStartAsync(serverId, startUtc, endUtc, databaseNames, cancellationToken);
+        if (chart is not { } start || start <= startUtc)
+            return chart;
+
+        await using var command = _dataSource.CreateCommand(BlockingSnapshotStartSql);
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        AddBlockingParameters(command, serverId, startUtc, endUtc);
+        return await command.ExecuteScalarAsync(ViewerReadScope.Effective(cancellationToken)) is DateTime snapshots && snapshots < start ? snapshots : start;
+    }
+
     /// <summary>
     /// What the daily <c>server_config</c> snapshots say about <c>blocked process threshold (s)</c> over a window (#5098), the inputs
     /// of <see cref="BlockingThresholdCoverage.Combine"/>: whether the newest snapshot at or before $2 read above zero, the first

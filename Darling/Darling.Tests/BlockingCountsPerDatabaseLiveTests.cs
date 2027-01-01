@@ -164,8 +164,8 @@ public sealed class BlockingCountsPerDatabaseLiveTests
 
     /// <summary>minute | rows | source.</summary>
     internal static string[] ExpectedTrend(int edition) => edition == 5
-        ? ["0|2|" + Snapshot, "1|3|" + Both, "2|1|" + Report]
-        : ["1|2|" + Report, "2|1|" + Report];
+        ? ["0|2|" + Snapshot, "1|3|" + Both, "2|1|" + Report, "3|1|" + Snapshot]
+        : ["0|1|" + Snapshot, "1|2|" + Report, "2|1|" + Report, "3|1|" + Snapshot];
 
     /// <summary>minute | rows | total | longest | average | source.</summary>
     internal static string[] ExpectedStats(int edition) => edition == 5
@@ -175,7 +175,7 @@ public sealed class BlockingCountsPerDatabaseLiveTests
     [Theory]
     [InlineData(5, Both)]
     [InlineData(3, Report)]
-    public async Task TheServiceCharts_TakeReportsOrSnapshotsPerDatabase(int edition, string answerSource) => await WithChartsAsync(edition, async (cs, at, ct) =>
+    public async Task TheServiceCharts_TakeReportsOrSnapshotsPerDatabase(int edition, string statsSource) => await WithChartsAsync(edition, async (cs, at, ct) =>
     {
         await using var postgres = NpgsqlDataSource.Create(cs);
         var start = at.AddMinutes(-20);
@@ -190,14 +190,29 @@ public sealed class BlockingCountsPerDatabaseLiveTests
             $"{(p.Time - minute).TotalMinutes:0}|{p.EventCount}|{p.TotalDurationMs}|{p.MaxDurationMs}|{p.AvgDurationMs:0.##}|{p.Source}"));
 
         /* The first minute has snapshots only, so the answer's source is not the first point's. */
-        foreach (var json in new[]
+        using var trendAnswer = JsonDocument.Parse(await DarlingMcpBlockingTools.GetBlockingTrend(postgres, Name(Charts), 1, end.ToString("o"), DatabaseFilter.All, cancellationToken: ct));
+        Assert.Equal(Both, trendAnswer.RootElement.GetProperty("source").GetString());
+        Assert.Equal(JsonValueKind.String, trendAnswer.RootElement.GetProperty("count_note").ValueKind);
+
+        using var statsAnswer = JsonDocument.Parse(await DarlingMcpDataTools.GetBlockingStats(postgres, Name(Charts), 1, DatabaseFilter.All, end.ToString("o"), cancellationToken: ct));
+        Assert.Equal(statsSource, statsAnswer.RootElement.GetProperty("source").GetString());
+    });
+
+    /// <summary>#14516: a window that starts after the reports, and one that ends before them, hold no point the whole window lacks.</summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(3)]
+    public async Task AWiderTrend_HoldsEveryPointOfANarrowerOne(int edition) => await WithChartsAsync(edition, async (cs, at, ct) =>
+    {
+        await using var postgres = NpgsqlDataSource.Create(cs);
+        var minute = ChartMinute(at);
+        var wide = await DarlingBlockingTrendReader.GetBlockingTrendAsync(postgres, Charts, minute.AddMinutes(-20), minute.AddMinutes(4), DatabaseFilter.All, ct);
+
+        foreach (var (from, to) in new[] { (-20, 1), (3, 4) })
         {
-            await DarlingMcpBlockingTools.GetBlockingTrend(postgres, Name(Charts), 1, end.ToString("o"), DatabaseFilter.All, cancellationToken: ct),
-            await DarlingMcpDataTools.GetBlockingStats(postgres, Name(Charts), 1, DatabaseFilter.All, end.ToString("o"), cancellationToken: ct),
-        })
-        {
-            using var answer = JsonDocument.Parse(json);
-            Assert.Equal(answerSource, answer.RootElement.GetProperty("source").GetString());
+            var narrow = Assert.Single(await DarlingBlockingTrendReader.GetBlockingTrendAsync(postgres, Charts, minute.AddMinutes(from), minute.AddMinutes(to), DatabaseFilter.All, ct));
+            Assert.Equal(Snapshot, narrow.Source);
+            Assert.Contains(narrow, wide);
         }
     });
 

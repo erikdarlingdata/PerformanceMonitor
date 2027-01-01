@@ -281,6 +281,12 @@ public sealed class ViewerBlockedProcessReportsCoverageLiveTests : IDisposable
         var chartsProbe = await store.Viewer.GetBlockingChartDataStartAsync(ThresholdMidwayServerId, store.Start, store.End, cancellationToken: ct);
 
         Assert.Equal(store.End.AddDays(-4), chartsProbe);
+
+        /* #14516: the trend draws the DMV snapshots where there is no report. None ran yet, so its start is the same one. */
+        Assert.Equal(chartsProbe, await store.Viewer.GetBlockingTrendDataStartAsync(ThresholdMidwayServerId, store.Start, store.End, cancellationToken: ct));
+
+        await store.LogRunsAsync(ThresholdMidwayServerId, DmvCollector, store.End.AddDays(-10), store.End, ct);
+        Assert.Equal(store.Start, await store.Viewer.GetBlockingTrendDataStartAsync(ThresholdMidwayServerId, store.Start, store.End, cancellationToken: ct));
     }
 
     /* A report proves its own time was covered: one before the first nonzero snapshot (the snapshots are a day apart) is the answer. */

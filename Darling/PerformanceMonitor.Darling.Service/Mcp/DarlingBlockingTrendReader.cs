@@ -31,12 +31,12 @@ internal static class DarlingBlockingTrendReader
     /// <summary>
     /// Blocking incidents per minute. $1 server_id, $2/$3 window (naive UTC), $4 <see cref="EventWindowFloor"/>, $5 database
     /// filter (<c>text[]</c>, NULL = all; #5244). XE reports bucket on <c>event_time</c>. DMV snapshot rows count only
-    /// for a scope (<see cref="SnapshotSessionScope"/>) with no row in the filtered XE source (#13667). <c>source</c> names the arms (#5244).
+    /// in a minute where their scope (<see cref="SnapshotSessionScope"/>) has no row in the filtered XE source (#13667, #14516). <c>source</c> names the arms (#5244).
     /// A session counts once in each snapshot, with its wait once (<see cref="BlockingWaits.SnapshotSessionRowSql"/>).
     /// <para>Both hypertables partition on <c>collection_time</c> (#4229), so the floor gives chunk exclusion without dropping
     /// a row, since an event is collected after it happens.</para>
     /// <para>A parallel query waiting on itself is not blocking (#6645, #6705): both arms carry
-    /// <see cref="BlockingWaits.NotSelfWaitSql"/>, as <c>PgAnomalyDetector.BlockingWindowSql</c> does. A window whose only XE
+    /// <see cref="BlockingWaits.NotSelfWaitSql"/>, as <c>PgAnomalyDetector.BlockingWindowSql</c> does. A minute whose only XE
     /// reports are self-waits draws the DMV arm.</para>
     /// </summary>
     public static readonly string BlockingTrendSql = $$"""
@@ -59,7 +59,6 @@ internal static class DarlingBlockingTrendReader
                 AND   collection_time >= $4
                 {{DatabaseFilter.All.Clause("database_name", 5)}}
                 AND   {{BlockingWaits.NotSelfWaitSql}}
-                AND   (NOT EXISTS (SELECT 1 FROM bpr) OR {{SnapshotSessionScope.IsPerDatabaseServer}})
             ) AS session_rows
             WHERE session_row = 1
             GROUP BY 1, 2
@@ -72,7 +71,7 @@ internal static class DarlingBlockingTrendReader
             SELECT bucket, incident_count, source FROM bpr
             UNION ALL
             SELECT bucket, incident_count, source FROM dmv
-            WHERE session_scope NOT IN (SELECT session_scope FROM bpr)
+            WHERE NOT EXISTS (SELECT 1 FROM bpr WHERE bpr.bucket = dmv.bucket AND bpr.session_scope = dmv.session_scope)
         ) AS arms
         GROUP BY bucket
         ORDER BY bucket

@@ -179,7 +179,7 @@ public sealed class BlockingStatsReaderTests : IClassFixture<SharedDuckDbFixture
     /// <summary>
     /// #7219: a window with no blocked-process reports (the AWS RDS case) is counted in blocked sessions of each DMV snapshot. The trend read says so through
     /// <c>Source</c>, and every surface worded from it (legend, short axis title, hover name and unit, crosshair lane unit) names blocked
-    /// sessions. A window that holds a report keeps the reports wording.
+    /// sessions. Points from both are worded as rows, and a window of reports alone as reports.
     /// </summary>
     [Fact]
     public async Task BlockingTrend_DmvOnlyWindow_IsWordedAsBlockedSessions_AndAReportWindowAsReports()
@@ -194,9 +194,18 @@ public sealed class BlockingStatsReaderTests : IClassFixture<SharedDuckDbFixture
         Assert.Equal("Blocked sessions", PerformanceMonitor.Ui.BlockingTrendLabels.HoverNameFor(snapshotSources));
         Assert.Equal("blocked sessions", PerformanceMonitor.Ui.BlockingTrendLabels.UnitFor(snapshotSources));
 
+        /* #14516: a report in another minute leaves the snapshot's minute in the trend. */
         await SeedBlockedProcessReportAsync(MinuteA.AddSeconds(5), "DB1", 1000);
-        var reportSources = (await service.GetBlockingTrendAsync(ServerId)).Select(p => p.Source).ToList();
-        Assert.Equal("blocked-process-report", Assert.Single(reportSources));
+        var bothSources = (await service.GetBlockingTrendAsync(ServerId)).Select(p => p.Source).ToList();
+        Assert.Equal(new[] { "DMV snapshot", "blocked-process-report" }, bothSources.Order(StringComparer.Ordinal));
+        Assert.Equal("rows", PerformanceMonitor.Ui.BlockingTrendLabels.UnitFor(bothSources));
+
+        /* A report in the snapshot's own minute takes that minute: it counts once. */
+        await SeedBlockedProcessReportAsync(MinuteB.AddSeconds(15), "DB1", 1000);
+        var reports = await service.GetBlockingTrendAsync(ServerId);
+        Assert.Equal(new[] { 1, 1 }, reports.Select(p => p.Count));
+        var reportSources = reports.Select(p => p.Source).ToList();
+        Assert.All(reportSources, s => Assert.Equal("blocked-process-report", s));
         Assert.Equal("Blocked-process reports per minute (blocked process report)", PerformanceMonitor.Ui.BlockingTrendLabels.LegendFor(reportSources));
         Assert.Equal("reports", PerformanceMonitor.Ui.BlockingTrendLabels.UnitFor(reportSources));
     }

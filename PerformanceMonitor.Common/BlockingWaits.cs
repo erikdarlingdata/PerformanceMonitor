@@ -45,8 +45,11 @@ public static class BlockingWaits
     /// <summary>The <c>source</c> of a blocking chart row counted from the DMV snapshots.</summary>
     public const string SnapshotSource = "DMV snapshot";
 
-    /// <summary>#13667: the <c>source</c> where both kinds of row were counted: each database of an Azure SQL Database server has its own.</summary>
+    /// <summary>#13667: the <c>source</c> where both kinds of row were counted: each database of an Azure SQL Database server has its own, and so has each minute of the trend (#14516).</summary>
     public const string MixedSource = ReportSource + " and " + SnapshotSource;
+
+    /// <summary>What the trend's counts mean when its <c>source</c> is <see cref="MixedSource"/>.</summary>
+    public const string MixedCountNote = "A minute with reports counts reports, any other minute counts blocked sessions.";
 
     /// <summary>The <c>source</c> of a group of rows that each carry <see cref="ReportSource"/> or <see cref="SnapshotSource"/>. Twin of <see cref="Combine"/>.</summary>
     public const string CombinedSourceSql = "CASE WHEN MIN(source) = MAX(source) THEN MIN(source) ELSE '" + MixedSource + "' END";
