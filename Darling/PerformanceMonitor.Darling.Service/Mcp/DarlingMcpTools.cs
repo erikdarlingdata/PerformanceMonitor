@@ -12,6 +12,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -1137,21 +1138,33 @@ public sealed class DarlingMcpTools
     private const int FindingTextPreviewLength = 160;
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_analysis_findings"), Description("Persisted findings from PAST analysis runs, not a new analysis: deduplicated to the LATEST occurrence per chain plus occurrence stats (occurrences, first_seen, last_seen, peak_severity). empty: no findings in the window, a true zero; run analyze_server for new ones. truncated (see truncation_note) flags a read cap, so occurrence stats may under-report. confidence_basis flags rows persisted before this scoring existed as path-shape, not corroboration. remediation_command/structured_remediation are advisory, never executed. Recurrence fields are LABELS at unchanged severity. <<GUIDE>> Gets persisted findings from previous analysis runs without running a new analysis, deduplicated to one entry per diagnostic chain (story_path_hash + incident_id) - the engine re-persists the same stories every cycle, so each entry is the chain's LATEST occurrence plus occurrence stats (occurrences, first_seen, last_seen, peak_severity) spanning the window. Use this to review historical findings or check if anything has changed since the last analysis. Each finding's confidence is an EVIDENCE score (see analyze_server): 0.20 for the fired symptom alone, plus corroboration from matched amplifier checks and chain depth. Rows persisted before this definition carried a PATH-LENGTH statistic under the same name, with a lone symptom at 1.0: confidence_basis labels those rows path-shape and they must not be read as corroborated. A remediable finding carries remediation_command: the full copy-paste T-SQL remediation (identical to the viewer card), rendered from the finding's persisted action and including a two-sided risk-disclosure comment header on destructive changes; it is advisory only and never executed. A force-plan remediation_command follows the store's forcing and automatic-plan-correction state read at the moment of the call: a target that state blocks is absent from it as a statement and is named in comment lines with its blockers (a NOT ELIGIBLE line), a target the read found no row for keeps its statement under a NOT CHECKED comment line saying its state is unknown and to check before forcing, and when the whole read failed the command opens with one NOT CHECKED line and keeps every statement; parameter_sensitivity_cofired and secondary_replica_evidence alone keep the statement under their caution. A force-plan remediation additionally carries structured_remediation: the same decision as machine-readable fields, eligible, named blockers (parameter_sensitivity_cofired, secondary_replica_evidence, and from the store's forcing and automatic-plan-correction state read at the moment of the call: apc_owns_it, already_forced, forcing_failed_on_this_plan, apc_withdrew_it, apc_resolved_differently, each with blocker_evidence quoting the values and snapshot time), the raw forcing_state, apc_mode/guidance when FORCE_LAST_GOOD_PLAN is on for the database (the engine is doing this; intervene only if it reverts or expires, and once it has reverted or expired the guidance says the engine has backed out and a manual force is yours to decide), a state_note whenever that state could not be read (eligible is then the finding-only verdict, not a clearance), evidence numbers, and split force_sql/unforce_sql/verify_sql artifacts, so agents consume the verdict as data instead of parsing comment prose. Set include_drilldown to also return each chain's persisted evidence rows (the specific plans/queries behind the finding, capped at write time with an explicit _truncation_note; null on findings persisted before the column existed). limit pages the returned chains (default 18, still-firing first then by severity); findings_truncated (see findings_truncated_note) flags when the window held more chains than were returned: raise limit or narrow hours_back rather than assume nothing else fired. confidence_basis and advice's investigation/remediation preview to 160 characters by default (confidence_basis_truncated/advice_truncated flag it); full_text returns both untruncated for every returned finding. remediation_command is never previewed, at any setting. Three recurrence fields ride on every entry, read off the representative's frozen advice where the analysis pass wrote them: recurring_at_this_hour is true when the chain fired in the same hour×weekday slot on the server's clock for three or more consecutive weeks counting the latest, recurrence_weeks is that count (null when not labelled), and maintenance_window_moved is true when a long-running Agent job the chain is tied to ran in a different slot last week than this. These are LABELS at unchanged severity (a weekly problem is still a problem), and the advice text carries the sentence that states the slot. include_drilldown's drill_down rows are things like the parameter-sensitive plans or top spill queries behind the finding; they default off because they can be bulky and the summary usually suffices. SIZE: a force-plan finding's structured_remediation alone runs about 15 KB and drill_down about 3 KB per chain, so a 6-hour read at the default limit can pass 75 KB and be cut by the client. Start with limit 5, then raise it.")]
-    public static async Task<string> GetAnalysisFindings(
+    [McpServerTool(Name = "get_analysis_findings"), Description("Persisted findings from PAST analysis runs, not a new analysis. Start with summary=true (one short row per finding), then read one with root_fact=its key. empty: no findings in the window, a true zero. truncated (see truncation_note) flags a read cap, so occurrence stats may under-report. confidence_basis flags rows persisted before this scoring existed as path-shape, not corroboration. remediation_command/structured_remediation are advisory, never executed. Recurrence fields are LABELS at unchanged severity. <<GUIDE>> Gets persisted findings from previous analysis runs without running a new analysis, deduplicated to one entry per diagnostic chain (story_path_hash + incident_id) - the engine re-persists the same stories every cycle, so each entry is the chain's LATEST occurrence plus occurrence stats (occurrences, first_seen, last_seen, peak_severity) spanning the window. Use this to review historical findings or check if anything has changed since the last analysis. Each finding's confidence is an EVIDENCE score (see analyze_server): 0.20 for the fired symptom alone, plus corroboration from matched amplifier checks and chain depth. Rows persisted before this definition carried a PATH-LENGTH statistic under the same name, with a lone symptom at 1.0: confidence_basis labels those rows path-shape and they must not be read as corroborated. A remediable finding carries remediation_command: the full copy-paste T-SQL remediation (identical to the viewer card), rendered from the finding's persisted action and including a two-sided risk-disclosure comment header on destructive changes; it is advisory only and never executed. A force-plan remediation_command follows the store's forcing and automatic-plan-correction state read at the moment of the call: a target that state blocks is absent from it as a statement and is named in comment lines with its blockers (a NOT ELIGIBLE line), a target the read found no row for keeps its statement under a NOT CHECKED comment line saying its state is unknown and to check before forcing, and when the whole read failed the command opens with one NOT CHECKED line and keeps every statement; parameter_sensitivity_cofired and secondary_replica_evidence alone keep the statement under their caution. A force-plan remediation additionally carries structured_remediation: the same decision as machine-readable fields, eligible, named blockers (parameter_sensitivity_cofired, secondary_replica_evidence, and from the store's forcing and automatic-plan-correction state read at the moment of the call: apc_owns_it, already_forced, forcing_failed_on_this_plan, apc_withdrew_it, apc_resolved_differently, each with blocker_evidence quoting the values and snapshot time), the raw forcing_state, apc_mode/guidance when FORCE_LAST_GOOD_PLAN is on for the database (the engine is doing this; intervene only if it reverts or expires, and once it has reverted or expired the guidance says the engine has backed out and a manual force is yours to decide), a state_note whenever that state could not be read (eligible is then the finding-only verdict, not a clearance), evidence numbers, and split force_sql/unforce_sql/verify_sql artifacts, so agents consume the verdict as data instead of parsing comment prose. Set include_drilldown to also return each chain's persisted evidence rows (the specific plans/queries behind the finding, capped at write time with an explicit _truncation_note; null on findings persisted before the column existed). limit pages the returned chains (default 18, still-firing first then by severity); findings_truncated (see findings_truncated_note) flags when the window held more chains than were returned or the response budget cut the page: raise limit or narrow hours_back rather than assume nothing else fired. confidence_basis and advice's investigation/remediation preview to 160 characters by default (confidence_basis_truncated/advice_truncated flag it); full_text returns both untruncated for every returned finding. remediation_command is never previewed, at any setting. Three recurrence fields ride on every entry, read off the representative's frozen advice where the analysis pass wrote them: recurring_at_this_hour is true when the chain fired in the same hour×weekday slot on the server's clock for three or more consecutive weeks counting the latest, recurrence_weeks is that count (null when not labelled), and maintenance_window_moved is true when a long-running Agent job the chain is tied to ran in a different slot last week than this. These are LABELS at unchanged severity (a weekly problem is still a problem), and the advice text carries the sentence that states the slot. include_drilldown's drill_down rows are things like the parameter-sensitive plans or top spill queries behind the finding; they default off because they can be bulky and the summary usually suffices. SIZE: a force-plan finding's structured_remediation alone runs about 15 KB and drill_down about 3 KB per chain, so every form is held to the 32 KB response budget. Start with summary=true: one row per finding (root_fact, category_name, severity, headline, occurrences, first_seen, last_seen) in the same order, and no default limit, so limit cuts it only when you pass one; include_drilldown and full_text do not apply to it. Then pass root_fact with one of those keys (exact, case-insensitive) to read that finding in full. The filter runs before limit, and finding_count, total_finding_count and total_occurrences then count that key only. A key with no finding in the window answers empty with the keys that did fire in hints.root_fact_keys. summary and root_fact work together. When a reply would pass the budget, drill_down rows are cut first, then remediation_command with structured_remediation, and a finding is left out last. A cut finding carries trimmed. One left out is named in findings_left_out by root_fact and headline (findings_left_out_unnamed counts any past the room for names), and findings_truncated and findings_truncated_note say so.")]
+    public static Task<string> GetAnalysisFindings(
         DarlingAnalysisService analysisService,
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of finding history to retrieve. Default 24.")] int hours_back = 24,
-        [Description("Maximum diagnostic chains to return, still-firing first then by severity. Default 18. findings_truncated flags a cut here.")] int limit = 18,
+        [Description("Maximum diagnostic chains to return, still-firing first then by severity. Default 18, or every chain with summary. findings_truncated flags a cut here.")] int? limit = null,
         [Description("If true, each finding carries drill_down: the persisted evidence rows behind the chain's latest occurrence. Default false.")] bool include_drilldown = false,
         [Description("Return each finding's confidence_basis and advice untruncated instead of a preview. Default false. remediation_command is always the full command.")] bool full_text = false,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
+        [Description("Only the findings whose root_fact key is this one (exact, case-insensitive), applied before limit. Omit for all.")] string? root_fact = null,
+        [Description("If true, one short row per finding: root_fact, category_name, severity, headline, occurrences, first_seen, last_seen. Default false.")] bool summary = false,
         /* DI-resolved like postgres (no [Description]); trailing so the /api/read dispatch row and every
            Darling.Tests call site, none of which name arguments past as_of, keep compiling. See
            analyze_server's copy of this note for the full reasoning (#4316). */
         ILogger? logger = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        GetAnalysisFindingsWithin(
+            analysisService, postgres, server_name, hours_back, limit, include_drilldown, full_text, as_of, root_fact, summary, McpResponseBudget.DefaultBytes, logger, cancellationToken);
+
+    /// <summary>
+    /// get_analysis_findings under an explicit <paramref name="responseByteBudget"/>. The MCP tool passes
+    /// <see cref="McpResponseBudget.DefaultBytes"/>, and the web <c>/api/read</c> mirror passes null and keeps every finding whole.
+    /// </summary>
+    internal static async Task<string> GetAnalysisFindingsWithin(
+        DarlingAnalysisService analysisService, NpgsqlDataSource postgres, string? server_name, int hours_back, int? limit, bool include_drilldown,
+        bool full_text, string? as_of, string? root_fact, bool summary, int? responseByteBudget, ILogger? logger, CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -1161,11 +1174,12 @@ public sealed class DarlingMcpTools
 
         /* #7901: the group page cap is validated like every other paged tool's limit, so 0 or a negative is refused
            by name instead of answering an empty page that reads as a real answer. */
-        var limitError = McpHelpers.ValidateTop(limit);
+        var limitError = McpHelpers.ValidateTop(limit ?? AnalysisFindingsForms.DefaultLimit);
         if (limitError != null) return limitError;
 
         /* Null for an absent anchor — see analyze_server's note. */
         var anchor = string.IsNullOrWhiteSpace(as_of) ? (DateTime?)null : windowEnd;
+        var rootFact = string.IsNullOrWhiteSpace(root_fact) ? null : root_fact.Trim();
 
         try
         {
@@ -1187,6 +1201,9 @@ public sealed class DarlingMcpTools
                 resolved.ServerId, hours_back, FindingOccurrences.WindowCoveringLimit + 1, asOfUtc: anchor, cancellationToken: cancellationToken);
             var (findings, truncated) = McpHelpers.BoundPage(fetched, FindingOccurrences.WindowCoveringLimit);
 
+            /* Every finding of the window is read and filtered here, because co_fired and the list of keys that fired need the others. */
+            var matches = rootFact is null ? findings : AnalysisFindingsForms.WithRootFact(findings, rootFact);
+
             /* #5558: databases skipped because this node holds only a secondary copy of them in an availability group
                (their per-database findings are the primary's). Null when none; the same sentence on every surface. */
             var secondaryReplicaNote = await PgSecondaryReplicaScope.NoteAsync(postgres, resolved.ServerId, null, cancellationToken, anchor);
@@ -1198,7 +1215,7 @@ public sealed class DarlingMcpTools
             var coverageTable = await DarlingEngineCapability.AnalysisCoverageTableAsync(postgres, resolved.ServerId, cancellationToken);
             var notice = await DarlingMcpWindowNotice.ReadAsync(
                 () => DarlingMcpWindowNotice.Probe(postgres, coverageTable, resolved.ServerName, noticeStart, windowEnd, cancellationToken),
-                noticeStart, windowEnd, coverageTable, emptyAnswer: findings.Count == 0, logger: logger, cancellationToken: cancellationToken);
+                noticeStart, windowEnd, coverageTable, emptyAnswer: matches.Count == 0, logger: logger, cancellationToken: cancellationToken);
 
             if (findings.Count == 0)
             {
@@ -1209,11 +1226,21 @@ public sealed class DarlingMcpTools
                     notice.AsHints()), notice, cancellationToken, noticeStart);
             }
 
+            if (matches.Count == 0)
+            {
+                var keys = AnalysisFindingsForms.RootFactKeys(findings);
+                return McpResponseBudget.FitPrefix(keys.Count, listed =>
+                {
+                    var (message, hints) = AnalysisFindingsForms.NoMatch(rootFact!, keys, listed, truncated);
+                    return McpHelpers.Status("empty", message + (secondaryReplicaNote is null ? "" : " " + secondaryReplicaNote), DarlingMcpWindowNotice.AttachToHints(hints, notice));
+                }, responseByteBudget ?? int.MaxValue).Json;
+            }
+
             /* #2000: collapse to one entry per (story_path_hash, incident_id). Measured 27.9x
                duplication fleet-wide on a 24h read (39x worst server) with every occurrence
                re-carrying the same advice prose; severity movement survives via the occurrence
                stats. The store keeps every row — this shapes the read only. */
-            var groups = FindingOccurrences.Collapse(findings);
+            var groups = FindingOccurrences.Collapse(matches);
 
             /* #4198: the group PAGE default cap. A busy server's window can hold far more distinct chains
                than the fleet mean (~15/server/24h after collapse), and unlike the raw-read cap above this one
@@ -1221,57 +1248,34 @@ public sealed class DarlingMcpTools
                first, then by severity, so Take keeps the most relevant ones; the rest are still counted
                (total_finding_count) and flagged (findings_truncated) instead of silently dropped. */
             var totalFindingCount = groups.Count;
-            var findingsTruncated = totalFindingCount > limit;
-            if (findingsTruncated)
-                groups = groups.Take(limit).ToList();
+            var pageLimit = limit ?? (summary ? totalFindingCount : AnalysisFindingsForms.DefaultLimit);
+            groups = groups.Take(pageLimit).ToList();
 
-            // "What else fired", scoped per analysis run. Only runs that produced a group REPRESENTATIVE are looked up, because
-            // GetComposedForFinding deserializes story JSON per call and composing titles for every row would be wasted work (#2001).
-            var representativeRuns = groups.Select(g => g.Latest.AnalysisTime).ToHashSet();
-            var coFiredByRun = new Dictionary<DateTime, List<(string, double)>>();
-            foreach (var wf in findings)
+            List<JsonNode> rows;
+            if (summary)
             {
-                if (!representativeRuns.Contains(wf.AnalysisTime))
-                    continue;
-                if (!coFiredByRun.TryGetValue(wf.AnalysisTime, out var list))
-                    coFiredByRun[wf.AnalysisTime] = list = new List<(string, double)>();
-                list.Add((FactAdvice.GetComposedForFinding(wf)?.Headline ?? wf.RootFactKey, wf.Severity));
+                rows = groups.Select(g => AnalysisFindingsForms.SummaryRow(g, t => t.ToString("o"))).ToList();
             }
-
-            /* #3652: one state read for every representative's force-plan targets — see analyze_server. */
-            var (forcePlanStates, forcePlanStateNote) =
-                await DarlingForcePlanTargetStateReader.TryReadAsync(postgres, resolved.ServerId, groups.Select(g => g.Latest), McpCommandDeadlines.ReadSeconds, logger: logger, cancellationToken: cancellationToken);
-
-            return DarlingMcpWindowNotice.Finish(McpHelpers.RoundFloatNoise(JsonSerializer.Serialize(new
+            else
             {
-                server = resolved.DisplayName,
-                /* #7010: the window-floor keys. This payload's own truncation_note is the read-cap sentence below, so the floor's sentence is
-                   appended to it (Lite's twin does the same) and the two stay one key. */
-                effective_start = notice.EffectiveStart,
-                window_truncated = notice.WindowTruncated,
-                // finding_count is what's IN THIS RESPONSE (limit may have cut it); total_finding_count is
-                // how many distinct chains the window held before that cut — see findings_truncated.
-                finding_count = groups.Count,
-                total_finding_count = totalFindingCount,
-                total_occurrences = findings.Count,
-                secondary_replica_note = secondaryReplicaNote,
-                // No silent caps: a read the window-covering limit CUT has had its OLDEST rows dropped by
-                // the store's newest-first LIMIT, so occurrence stats may under-report — say so instead of
-                // letting first_seen quietly lie. truncated is the #3594 flag (observed above); the note
-                // says what was cut and what to do about it.
-                truncated,
-                truncation_note = DarlingMcpWindowNotice.JoinNotes(truncated
-                    ? $"TRUNCATED: the window held more than the {FindingOccurrences.WindowCoveringLimit}-row read cap; the oldest occurrences in the window were dropped, so total_occurrences, occurrences and first_seen may under-report. Use a smaller hours_back for exact stats."
-                    : null, notice.TruncationNote),
-                // #4198: a DIFFERENT cut from truncated above — this is the group PAGE (limit), not the raw
-                // store read. Independent flag because the two say different things: truncated warns
-                // occurrence stats may under-report, findings_truncated warns other chains exist but are not
-                // in this page at all.
-                findings_truncated = findingsTruncated,
-                findings_truncated_note = findingsTruncated
-                    ? $"TRUNCATED: {totalFindingCount} diagnostic chains were active in this window; only the top {limit} (still-firing first, then by severity) are returned. Raise limit, or narrow hours_back, to see the rest."
-                    : null,
-                findings = groups.Select(g =>
+                // "What else fired", scoped per analysis run. Only runs that produced a group REPRESENTATIVE are looked up, because
+                // GetComposedForFinding deserializes story JSON per call and composing titles for every row would be wasted work (#2001).
+                var representativeRuns = groups.Select(g => g.Latest.AnalysisTime).ToHashSet();
+                var coFiredByRun = new Dictionary<DateTime, List<(string, double)>>();
+                foreach (var wf in findings)
+                {
+                    if (!representativeRuns.Contains(wf.AnalysisTime))
+                        continue;
+                    if (!coFiredByRun.TryGetValue(wf.AnalysisTime, out var list))
+                        coFiredByRun[wf.AnalysisTime] = list = new List<(string, double)>();
+                    list.Add((FactAdvice.GetComposedForFinding(wf)?.Headline ?? wf.RootFactKey, wf.Severity));
+                }
+
+                /* #3652: one state read for every representative's force-plan targets — see analyze_server. */
+                var (forcePlanStates, forcePlanStateNote) =
+                    await DarlingForcePlanTargetStateReader.TryReadAsync(postgres, resolved.ServerId, groups.Select(g => g.Latest), McpCommandDeadlines.ReadSeconds, logger: logger, cancellationToken: cancellationToken);
+
+                rows = groups.Select(g =>
                 {
                     var f = g.Latest;
                     // #2060: the drill-down survives read-back (persisted capped as drill_down_json) and rides out behind
@@ -1286,7 +1290,7 @@ public sealed class DarlingMcpTools
                     // fields below, full_text opts back in.
                     var confidenceBasis = StoryConfidence.DescribeBasis(f.RootFactKey, f.Confidence, f.FactCount);
                     var remediationCommand = FactRemediation.RenderCopyPasteCommand(f.Remediation, forcePlanStates, forcePlanStateNote);
-                    return new
+                    return McpHelpers.RoundFloatNoise(JsonSerializer.SerializeToNode(new
                     {
                         finding_id = f.FindingId,
                         analysis_time = f.AnalysisTime.ToString("o"),
@@ -1350,9 +1354,42 @@ public sealed class DarlingMcpTools
                         // #7416: the root is a standing state (a setting, a volume's free space), true at every hour
                         // whatever is running, so no running query explains the card and the Queries link is not offered.
                         standing_state = FactKinds.IsStandingStateKey(f.RootFactKey)
-                    };
-                })
-            }, McpHelpers.JsonOptions)), notice);
+                    }, McpHelpers.JsonOptions))!;
+                }).ToList();
+            }
+
+            return DarlingMcpWindowNotice.Finish(AnalysisFindingsBudget.Pack(rows, groups.Select(g => AnalysisFindingsForms.LabelFor(g.Latest)).ToList(), packed =>
+            {
+                var cutNote = AnalysisFindingsForms.CutNote(totalFindingCount, groups.Count, packed, summary, rootFact);
+                return packed.Annotate(JsonSerializer.SerializeToNode(new
+                {
+                    server = resolved.DisplayName,
+                    /* #7010: the window-floor keys. This payload's own truncation_note is the read-cap sentence below, so the floor's sentence is
+                       appended to it (Lite's twin does the same) and the two stay one key. */
+                    effective_start = notice.EffectiveStart,
+                    window_truncated = notice.WindowTruncated,
+                    // finding_count is what's IN THIS RESPONSE (limit or the budget may have cut it); total_finding_count is
+                    // how many distinct chains the window held before that cut — see findings_truncated.
+                    finding_count = packed.KeptCount,
+                    total_finding_count = totalFindingCount,
+                    total_occurrences = matches.Count,
+                    secondary_replica_note = secondaryReplicaNote,
+                    // No silent caps: a read the window-covering limit CUT has had its OLDEST rows dropped by
+                    // the store's newest-first LIMIT, so occurrence stats may under-report — say so instead of
+                    // letting first_seen quietly lie. truncated is the #3594 flag (observed above); the note
+                    // says what was cut and what to do about it.
+                    truncated,
+                    truncation_note = DarlingMcpWindowNotice.JoinNotes(truncated
+                        ? $"TRUNCATED: the window held more than the {FindingOccurrences.WindowCoveringLimit}-row read cap; the oldest occurrences in the window were dropped, so total_occurrences, occurrences and first_seen may under-report. Use a smaller hours_back for exact stats."
+                        : null, notice.TruncationNote),
+                    // #4198: a DIFFERENT cut from truncated above: the group page (limit) and the response budget, not the raw
+                    // store read. truncated warns occurrence stats may under-report, findings_truncated warns chains or parts of
+                    // them are not in this reply.
+                    findings_truncated = cutNote is not null,
+                    findings_truncated_note = cutNote,
+                    findings = packed.FindingsArray()
+                }, McpHelpers.JsonOptions)!.AsObject()).ToJsonString();
+            }, responseByteBudget ?? int.MaxValue, AnalysisFindingsForms.LeftOutNameBytes).Json, notice);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

@@ -32,7 +32,7 @@ namespace Darling.Tests;
 /// <c>remediation_command</c> T-SQL. Plants 30 distinct chains (so none collapse together) with
 /// realistic-length prose and a mix of remediation shapes (server-config, missing-index, none) to reproduce
 /// that shape, and asserts the default call (limit 18) stays under budget with the three fields previewed,
-/// while <c>limit: 30, full_text: true</c> returns every chain with all three untruncated. New file (not a
+/// while the web read's unbudgeted <c>limit: 30, full_text: true</c> returns every chain with all three untruncated. New file (not a
 /// shared seeding helper) because #4198 ran a dozen lanes against this store tonight.
 /// </summary>
 [Collection("live-postgres")]
@@ -163,8 +163,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
                 && rc.GetString()!.Contains("CREATE NONCLUSTERED INDEX", StringComparison.Ordinal));
 
             /* full_text opts every finding's confidence_basis and advice back to the untruncated text — and
-               a bigger limit opts back into all 30 chains. */
-            var fullJson = await DarlingMcpTools.GetAnalysisFindings(analysisService, postgres, ServerName, limit: 30, full_text: true);
+               a bigger limit opts back into all 30 chains, where no byte budget applies (the web read). */
+            var fullJson = await DarlingMcpTools.GetAnalysisFindingsWithin(
+                analysisService, postgres, ServerName, 24, 30, false, true, null, null, false, responseByteBudget: null, null, ct);
             JsonAssert.Contains("\"finding_count\":30", fullJson);
             JsonAssert.Contains("\"findings_truncated\":false", fullJson);
             using var fullParsed = JsonDocument.Parse(fullJson);
