@@ -662,6 +662,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         /* #3902: cleared first, so a read that fails below leaves "not known" for the drill-down rather
            than a list some earlier pass stamped on a reused context. */
         context.PlanRegressionOffenders = null;
+        context.CheaperPlansForOtherValues = null;
         context.PlanRegressionFailures = null;
         context.PlanRegressionCostNote = null;
         /* #11246: and what the drill-down takes from this pass, for the same reason. */
@@ -835,6 +836,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             }
 
             context.PlanRegressionOffenders = offenders;
+            context.CheaperPlansForOtherValues = verification.CheaperPlans;
             context.PlanRegressionFailures = failures;
             /* #11246: the kept rows, the drill-down's reply. A pass that kept none hands over none: its drill-down reads, as it always did. */
             if (kept.Count > 0) PlanRegressionHandover.SetKept(context, kept);

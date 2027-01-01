@@ -30,6 +30,7 @@ namespace Darling.Tests;
 /// (<see cref="DarlingAnalysisService.CollectAndScoreFactsAsync"/> with <c>sources</c>). For every source the engine accepts,
 /// the facts of that source from the narrowed read are the facts of that source from the whole read, value, severities,
 /// metadata, amplifier results and ranked objects alike, over one lab store seeded with facts of many sources.
+/// The store holds no Query Store rows: a narrowed <c>bad_actor</c> read lacks the plan figures of #14426.
 ///
 /// <para>#1776 own-store: mints its own scratch database (<see cref="ScratchPostgres"/>).</para>
 /// </summary>

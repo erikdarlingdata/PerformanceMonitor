@@ -122,6 +122,8 @@ public sealed class PlanRegressionInputsLiveTests
             await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
             {
                 await SeedAsync(connection, periodStart, periodEnd, intervalTable, ct);
+                await InsertCostlyQueryAsync(connection, ManifestsB, periodEnd, ct);
+                await InsertCostlyQueryAsync(connection, OutputGrew, periodEnd, ct);
                 if (daily)
                 {
                     /* Build the closed days, so the read takes them from the per-day totals (the live half of the read holds the rest). */
@@ -151,8 +153,17 @@ public sealed class PlanRegressionInputsLiveTests
 
             await using var postgres = NpgsqlDataSource.Create(connectionString!);
             var pass = NewContext(ServerId, periodStart, periodEnd);
-            var fact = (await new PgFactCollector(postgres).CollectFactsAsync(pass))
-                .Single(f => f.Key == "PLAN_REGRESSION");
+            var facts = await new PgFactCollector(postgres).CollectFactsAsync(pass);
+            var fact = facts.Single(f => f.Key == "PLAN_REGRESSION");
+
+            /* #14426: only the two lists that differ by value are kept as cheaper plans, not the recompiling lookup or the grown output. */
+            Assert.Equal(
+                [new CheaperPlanForOtherValues(Db, "0xQH" + ManifestsB, 1_000_000, 1_000), new CheaperPlanForOtherValues(Db, "0xQH" + ManifestsA, 500_000, 1_000)],
+                pass.CheaperPlansForOtherValues!.OrderBy(c => c.QueryHash, StringComparer.Ordinal));
+            var costly = facts.Single(f => f.Key == "BAD_ACTOR_0xQH" + ManifestsB);
+            Assert.Equal(1_000, costly.Metadata[CheaperPlanForOtherValues.CurrentPlanKey], precision: 6);
+            Assert.Equal(1, costly.Metadata[CheaperPlanForOtherValues.CheaperPlanKey], precision: 6);
+            Assert.DoesNotContain(CheaperPlanForOtherValues.CheaperPlanKey, facts.Single(f => f.Key == "BAD_ACTOR_0xQH" + OutputGrew).Metadata.Keys);
 
             /* The path the read took is the one the case names. */
             Assert.Equal(intervalTable, pass.PlanRegressionReadsIntervalTable);
@@ -381,6 +392,8 @@ public sealed class PlanRegressionInputsLiveTests
             Assert.Equal(1, fact.Metadata["cross_input_excluded_count"]);
             Assert.Equal(20, pass.PlanRegressionOffenders!.Count);
             Assert.DoesNotContain(pass.PlanRegressionOffenders, o => o.QueryId == Split);
+            /* #14426: the secondary's pair says nothing about the primary's plan. */
+            Assert.Empty(pass.CheaperPlansForOtherValues!);
 
             bodySucceeded = true;
         }
@@ -1194,6 +1207,25 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $16, $8, $9, $10, $11, $12, $13, 
         return connection;
     }
 
+    /// <summary>One plan cache row that makes the query one of the server's costliest: 500 runs at 200 ms of CPU each.</summary>
+    private static async Task InsertCostlyQueryAsync(NpgsqlConnection connection, long queryId, DateTime periodEnd, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(@"
+INSERT INTO query_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_plan_hash,
+     sql_handle, plan_handle, creation_time, query_text, delta_execution_count, delta_worker_time,
+     delta_elapsed_time, delta_logical_reads, delta_spills, min_dop, max_dop)
+VALUES ($1, $2, $3, 'inputs-server', $4, $5, '0xCP', '0xCS', '0xCH', $6, 'SELECT 1', 500, 100000000, 100000000, 5000, 0, 1, 1)", connection)
+        { CommandTimeout = LiveTimeoutSeconds };
+        command.Parameters.AddWithValue(CollectionIdGenerator.Next());
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(periodEnd.AddMinutes(-30), DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(ServerId);
+        command.Parameters.AddWithValue(Db);
+        command.Parameters.AddWithValue("0xQH" + queryId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(periodEnd.AddDays(-1), DateTimeKind.Unspecified));
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
     private static async Task DeleteTestRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         foreach (var server in new[] { ServerId, CapServerId, ReplicaServerId, FailServerId, HashServerId })
@@ -1201,6 +1233,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $16, $8, $9, $10, $11, $12, $13, 
             foreach (var table in new[]
             {
                 "query_store_stats",
+                "query_stats",
                 "collect.query_store_interval_latest",
                 "collect.query_store_interval_latest_coverage",
                 "collect.query_store_text",

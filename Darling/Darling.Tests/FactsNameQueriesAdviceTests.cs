@@ -51,6 +51,62 @@ public sealed class FactsNameQueriesAdviceTests
         Assert.Contains("Db/0xQB/0xPB (200×), Db/0xQA/0xPA (50×).", advice.Investigation);
     }
 
+    private static Fact CostlyQuery(string database, string hash) => new()
+    {
+        Source = "bad_actor", Key = "BAD_ACTOR_" + hash, Value = 200, Severity = 1, DatabaseName = database,
+        Metadata = new Dictionary<string, double> { ["execution_count"] = 500, ["avg_cpu_ms"] = 200, ["avg_reads"] = 10 },
+    };
+
+    [Fact]
+    public void ACheaperPlan_GoesToTheCostlyQueryOfItsDatabaseAndHash_WhateverTheCaseOfTheHash()
+    {
+        var same = CostlyQuery("Db", "0xAB12");
+        var otherCase = CostlyQuery("Db", "0xcd34");
+        var otherDatabase = CostlyQuery("Other", "0xAB12");
+
+        CheaperPlanForOtherValues.AttachToBadActors(
+            [new("Db", "0xAB12", 279_600, 29_600), new("Db", "0xCD34", 8_000, 2_000)], [same, otherCase, otherDatabase]);
+
+        Assert.Equal(279.6, same.Metadata[CheaperPlanForOtherValues.CurrentPlanKey], precision: 6);
+        Assert.Equal(29.6, same.Metadata[CheaperPlanForOtherValues.CheaperPlanKey], precision: 6);
+        Assert.Equal(2, otherCase.Metadata[CheaperPlanForOtherValues.CheaperPlanKey], precision: 6);
+        Assert.DoesNotContain(CheaperPlanForOtherValues.CheaperPlanKey, otherDatabase.Metadata.Keys);
+    }
+
+    [Fact]
+    public void AJudgedPair_IsKeptFromTwiceTheCpu_AndTheLargerGapOfAQueryWins()
+    {
+        var found = new List<CheaperPlanForOtherValues>();
+        void Record(string hash, double current, double cheaper) =>
+            CheaperPlanForOtherValues.Record(found, PlanInputOutcome.DropValuesOnly, "Db", hash, "Primary", current, cheaper);
+
+        Record("0x01", 1_999, 1_000);
+        Record("0x02", 2_000, 1_000);
+        Record("0x03", 9_000, 1_000);
+        Record("0x03", 20_000, 5_000);
+        Record("0x03", 8_000, 1_000);
+
+        Assert.Equal([new("Db", "0x02", 2_000, 1_000), new("Db", "0x03", 20_000, 5_000)], found);
+    }
+
+    [Fact]
+    public void CostlyQueryAdvice_GivesBothPlansCpu_OnlyWhenTheFactCarriesThem()
+    {
+        var fact = CostlyQuery("Db", "0xAB12");
+        var facts = new Dictionary<string, Fact> { [fact.Key] = fact };
+        var without = FactAdvice.Compose(fact.Key, facts)!;
+        Assert.DoesNotContain("Query Store", without.Investigation + without.Remediation);
+
+        fact.Metadata[CheaperPlanForOtherValues.CurrentPlanKey] = 279.6;
+        fact.Metadata[CheaperPlanForOtherValues.CheaperPlanKey] = 29.6;
+        var with = FactAdvice.Compose(fact.Key, facts)!;
+
+        Assert.Contains(279.6.ToString("0.#"), with.Investigation);
+        Assert.Contains(29.6.ToString("0.#") + " ms", with.Investigation);
+        Assert.Contains("OPTIMIZE FOR", with.Remediation);
+        Assert.Equal(without.Headline, with.Headline);
+    }
+
     [Fact]
     public void FactPayload_AttachSubjectThenAttach_KeepsRankedLast_AndTheSubjectOnTheWire()
     {

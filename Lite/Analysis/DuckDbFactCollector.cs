@@ -282,6 +282,7 @@ public partial class DuckDbFactCollector : IFactCollector
             }
         }
 
+        CheaperPlanForOtherValues.AttachToBadActors(context.CheaperPlansForOtherValues, facts);
         timer.Finish(ArchiveFileReadNotes.Describe(context)); /* #11657 */
         return facts;
     }

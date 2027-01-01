@@ -1436,7 +1436,9 @@ SELECT
     c.latest_hash,
     c.best_hash,
     -- #10262: appended for the same reason. The row's statement, which keys the input check's exclusion and the offender.
-    c.query_hash
+    c.query_hash,
+    -- #14426: appended for the same reason. The replica the row's figures come from.
+    c.replica_role
 FROM candidates AS c
 LEFT JOIN latest_plan AS lp
   ON  lp.database_name = c.database_name
@@ -1519,6 +1521,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
         /* #3902: cleared first, so a read that fails below leaves "not known" for the drill-down rather
            than a list some earlier pass stamped on a reused context. */
         context.PlanRegressionOffenders = null;
+        context.CheaperPlansForOtherValues = null;
         context.PlanRegressionFailures = null;
         context.PlanRegressionReadsIntervalTable = null;
         context.PlanRegressionWindowStart = null;
@@ -1803,7 +1806,8 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                             BestRows: reader.IsDBNull(14) ? null : Convert.ToDouble(reader.GetValue(14)),
                             LatestHash: reader.IsDBNull(15) ? null : reader.GetString(15),
                             BestHash: reader.IsDBNull(16) ? null : reader.GetString(16),
-                            QueryHash: reader.IsDBNull(17) ? null : reader.GetString(17)));
+                            QueryHash: reader.IsDBNull(17) ? null : reader.GetString(17),
+                            ReplicaRole: reader.IsDBNull(18) ? null : reader.GetString(18)));
                     }
                 }
 
@@ -1857,6 +1861,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             var judgedKeys = new HashSet<PlanRegressionOffender>();
             var judgements = new Dictionary<int, PlanInputJudgement>();
             var planReads = new PlanReadFailures();
+            var cheaperPlans = new List<CheaperPlanForOtherValues>();
             /* Two replica rows of one query can be two candidates over the same two plans: one read and one comparison, as Lite's. */
             var planOutcomes = new Dictionary<(string Database, long Latest, long Best, string? LatestHash, string? BestHash), PlanInputOutcome>();
             for (var i = 0; i < candidates.Count; i++)
@@ -1878,6 +1883,8 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                         var verdict = await JudgePlanRegressionInputsAsync(connection, context, candidates[j], planReads, planOutcomes);
                         if (verdict.Exclude)
                         {
+                            CheaperPlanForOtherValues.Record(cheaperPlans, verdict.Outcome, candidates[j].DatabaseName,
+                                candidates[j].QueryHash, candidates[j].ReplicaRole, candidates[j].LatestCpu, candidates[j].BestCpu);
                             excludedKeys.Add(queryKey);
                             break;
                         }
@@ -1934,6 +1941,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             }
 
             context.PlanRegressionOffenders = offenders;
+            context.CheaperPlansForOtherValues = cheaperPlans;
             context.PlanRegressionFailures = failures;
 
             /* #5448: M is recorded only now, after the read has succeeded. A read that threw leaves "not known" (null), as the
@@ -2051,7 +2059,8 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
         int InputBasis = 0,
         string? LatestHash = null,
         string? BestHash = null,
-        string? QueryHash = null);
+        string? QueryHash = null,
+        string? ReplicaRole = null);
 
     /// <summary>The plan reads of one PLAN_REGRESSION pass that failed: how many, and the first exception (#5630).</summary>
     private sealed class PlanReadFailures

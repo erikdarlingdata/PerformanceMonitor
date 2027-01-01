@@ -220,12 +220,13 @@ public sealed class PlanRegressionRenumberedQueryIdLiveTests
 
         var during = await FactRowsAsync(connection, "daily", ct);
         Assert.Equal(["200", "300"], during.Select(r => r.Split('|')[0]).OrderBy(q => q, StringComparer.Ordinal));
-        /* While a day is marked the daily route reads at the query_id grain, so its row names no statement hash (the last column)
+        /* While a day is marked the daily route reads at the query_id grain, so its row names no statement hash (column 17)
            and is otherwise the table route's row. */
-        var tableRow = Assert.Single(table);
+        var tableRow = Assert.Single(table).Split('|');
         var duringRow = Assert.Single(during, r => r.StartsWith("300|", StringComparison.Ordinal));
-        Assert.EndsWith("|0xQC", tableRow, StringComparison.Ordinal);
-        Assert.Equal(tableRow[..tableRow.LastIndexOf('|')] + "|<null>", duringRow);
+        Assert.Equal("0xQC", tableRow[17]);
+        tableRow[17] = "<null>";
+        Assert.Equal(string.Join('|', tableRow), duringRow);
         Assert.Contains("300|3001|0xC1|0xC2", (await DrillDownRowsAsync(postgres, "daily", [200, 300], ct)).Split('\n'));
 
         foreach (var day in Enumerable.Range(0, 6).Select(i => DateOnly.FromDateTime(T0.AddDays(i))))

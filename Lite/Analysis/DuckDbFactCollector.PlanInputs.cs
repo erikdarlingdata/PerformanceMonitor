@@ -113,9 +113,13 @@ public partial class DuckDbFactCollector
     /// <summary>One bounded fetch's result: the plan (null when none), and whether the fetch was tried at all.</summary>
     private readonly record struct PlanFetch(string? Xml, bool Tried);
 
-    /// <summary>The candidates that stay, in the detector's order, and the two counts the fact reports.</summary>
+    /// <summary>
+    /// The candidates that stay, in the detector's order, the two counts the fact reports, and the cheaper plans of the queries left
+    /// out for their values alone.
+    /// </summary>
     private sealed record PlanRegressionVerification(
-        List<PlanRegressionCandidate> Kept, int CrossInputExcluded, int InputsUnverified, int PlanFetches);
+        List<PlanRegressionCandidate> Kept, int CrossInputExcluded, int InputsUnverified, int PlanFetches,
+        List<CheaperPlanForOtherValues> CheaperPlans);
 
     /// <summary>The fetches a pass has left, shared by every candidate of that pass.</summary>
     private sealed class PlanFetchBudget
@@ -181,6 +185,7 @@ public partial class DuckDbFactCollector
         var judgements = new Dictionary<int, PlanInputJudgement>();
         var outcomes = new Dictionary<(string Database, long Latest, long Best, string? LatestHash, string? BestHash), PairJudgement>();
         var causes = new int[PlanUnverifiedCauseCount];
+        var cheaperPlans = new List<CheaperPlanForOtherValues>();
         /* #9195: an interactive read has no per-pass budget. It answers from the outcomes an earlier pass cached, and for a pair with
            none it draws on the call's allowance (3 fetches, 3 s, shared by every context of the call, see FetchPlanForInputsAsync).
            A candidate the allowance does not reach stays unverified, the same as one a spent budget never reached. */
@@ -210,6 +215,8 @@ public partial class DuckDbFactCollector
                     var judgement = await JudgePlanRegressionCandidateAsync(context, candidates[j], outcomes, budget, overall.Token);
                     if (judgement.Exclude)
                     {
+                        CheaperPlanForOtherValues.Record(cheaperPlans, judgement.Outcome, candidates[j].DatabaseName,
+                            candidates[j].QueryHash, candidates[j].ReplicaRole, candidates[j].LatestCpu, candidates[j].BestCpu);
                         excludedKeys.Add(queryKey);
                         break;
                     }
@@ -226,7 +233,7 @@ public partial class DuckDbFactCollector
         var unverified = kept.Count(k => k.Unverified);
         ReportSlowPlanCheck(context, candidates.Count, budget, causes, unverified, Stopwatch.GetElapsedTime(started));
         ReportUnavailableDatabases(context, budget);
-        return new PlanRegressionVerification(kept, excludedKeys.Count, unverified, budget.Fetches);
+        return new PlanRegressionVerification(kept, excludedKeys.Count, unverified, budget.Fetches, cheaperPlans);
     }
 
     /// <summary>
@@ -313,7 +320,12 @@ public partial class DuckDbFactCollector
 
     /// <summary>What the inputs check decided about one row: leave its query out, or keep it (checked or not) with its basis.</summary>
     private readonly record struct PlanInputJudgement(
-        bool Exclude, bool Unverified, int Basis, PlanUnverifiedCause Cause = PlanUnverifiedCause.None);
+        PlanInputOutcome Outcome, bool Unverified, PlanUnverifiedCause Cause = PlanUnverifiedCause.None)
+    {
+        public bool Exclude => PlanInputComparison.IsDrop(Outcome);
+
+        public int Basis => PlanInputComparison.InputBasis(Outcome);
+    }
 
     private async Task<PlanInputJudgement> JudgePlanRegressionCandidateAsync(
         AnalysisContext context, PlanRegressionCandidate candidate,
@@ -372,13 +384,13 @@ public partial class DuckDbFactCollector
         }
 
         if (PlanInputComparison.IsDrop(outcome))
-            return new PlanInputJudgement(Exclude: true, Unverified: false, Basis: 0);
+            return new PlanInputJudgement(outcome, Unverified: false);
 
         var textUnknown = string.IsNullOrWhiteSpace(candidate.QueryText)
             || WithheldStatementMarker.IsMarker(candidate.QueryText);
         var unverified = outcome == PlanInputOutcome.KeepUnverified || textUnknown;
         if (outcome != PlanInputOutcome.KeepUnverified) cause = textUnknown ? PlanUnverifiedCause.TextUnknown : PlanUnverifiedCause.None;
-        return new PlanInputJudgement(Exclude: false, Unverified: unverified, Basis: PlanInputComparison.InputBasis(outcome), Cause: cause);
+        return new PlanInputJudgement(outcome, unverified, cause);
     }
 
     /// <summary>
