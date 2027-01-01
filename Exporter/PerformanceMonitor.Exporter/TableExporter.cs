@@ -25,10 +25,10 @@ public sealed class TableExporter
         NpgsqlConnectionStringBuilder connectionStringBuilder,
         ExportOptions options,
         string table,
-        IReadOnlyList<string>? rawColumns,
+        IReadOnlyList<string> rawColumns,
         CancellationToken ct)
     {
-        var sql = SqlBuilder.BuildSelect(table, rawColumns);
+        var sql = SqlBuilder.BuildRawSelect(table, rawColumns);
         var timeColumn = SqlBuilder.TimeColumn(table);
         var outputPath = OutputPaths.ParquetFilePath(options.OutDir, options.Store, table, options.FromUtc, options.ToUtc);
         Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
