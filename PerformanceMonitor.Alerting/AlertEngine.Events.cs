@@ -722,11 +722,10 @@ public sealed partial class AlertEngine
         {
             var mark = InstanceEventMark(restart.NewStartTime);
             if ((fired.RestartMark is not { } lastMark || mark > lastMark)
-                && CooldownElapsed(_instanceEventRetries, (key, InstanceRestartedMetric), now, alertCooldown))
+                && InstanceEventRetryDue((key, InstanceRestartedMetric, mark), now, alertCooldown))
             {
                 var delivery = await FireInstanceRestartedAsync(key, serverName, serverId, restart, now, ct);
-                AfterFire(InstanceRestartedMetric, _instanceEventRetries, (key, InstanceRestartedMetric), now, alertCooldown, delivery);
-                if (!EveryChannelFailed(delivery))
+                if (InstanceEventTold((key, InstanceRestartedMetric, mark), now, alertCooldown, delivery))
                 {
                     fired.RestartMark = mark;
                     await SaveInstanceEventMarkAsync(key, InstanceRestartedFiredMetric, mark, ct);
@@ -739,17 +738,40 @@ public sealed partial class AlertEngine
         {
             var mark = InstanceEventMark(dumps.NewestDumpUtc);
             if ((fired.DumpMark is not { } lastMark || mark > lastMark)
-                && CooldownElapsed(_instanceEventRetries, (key, MemoryDumpsMetric), now, alertCooldown))
+                && InstanceEventRetryDue((key, MemoryDumpsMetric, mark), now, alertCooldown))
             {
                 var delivery = await FireMemoryDumpsAsync(key, serverName, serverId, dumps, now, ct);
-                AfterFire(MemoryDumpsMetric, _instanceEventRetries, (key, MemoryDumpsMetric), now, alertCooldown, delivery);
-                if (!EveryChannelFailed(delivery))
+                if (InstanceEventTold((key, MemoryDumpsMetric, mark), now, alertCooldown, delivery))
                 {
                     fired.DumpMark = mark;
                     await SaveInstanceEventMarkAsync(key, MemoryDumpsFiredMetric, mark, ct);
                 }
             }
         }
+    }
+
+    /// <summary>Whether this event's retry clock is open. The clock belongs to one event, so a newer one is tried at once.</summary>
+    private bool InstanceEventRetryDue((string ServerKey, string Metric, int Mark) id, DateTime now, TimeSpan alertCooldown)
+    {
+        foreach (var other in _instanceEventRetries.Keys.Where(k => k.ServerKey == id.ServerKey && k.Metric == id.Metric && k.Mark != id.Mark))
+        {
+            _instanceEventRetries.TryRemove(other, out _);
+        }
+
+        return CooldownElapsed(_instanceEventRetries, id, now, alertCooldown);
+    }
+
+    /// <summary>Whether the event is done with. One that reached nobody, or that the notification cooldown held, is tried again while its record is fresh.</summary>
+    private bool InstanceEventTold((string ServerKey, string Metric, int Mark) id, DateTime now, TimeSpan alertCooldown, AlertDelivery? delivery)
+    {
+        AfterFire(id.Metric, _instanceEventRetries, id, now, alertCooldown, delivery);
+        if (FailedSendBackoff.HeldByCooldown(delivery))
+        {
+            _instanceEventRetries[id] = now;
+            return false;
+        }
+
+        return !EveryChannelFailed(delivery);
     }
 
     /// <summary>Saves what an instance-event alert fired for. A failed save is logged and does not undo the alert: the in-memory mark still stops a repeat in this process,

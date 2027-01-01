@@ -477,8 +477,8 @@ public sealed partial class AlertEngine
     /// <see cref="IAlertStateStore"/> so a host restart cannot repeat an alert.</summary>
     private readonly ConcurrentDictionary<string, InstanceEventFired> _instanceEventFired = new();
 
-    /// <summary>Per server and metric, the retry clock of an Instance Restarted or Memory Dumps send that reached no channel (<see cref="AfterFire"/>).</summary>
-    private readonly ConcurrentDictionary<(string ServerKey, string Metric), DateTime> _instanceEventRetries = new();
+    /// <summary>Per event, the retry clock of an Instance Restarted or Memory Dumps send that reached no channel (<see cref="AfterFire"/>).</summary>
+    private readonly ConcurrentDictionary<(string ServerKey, string Metric, int Mark), DateTime> _instanceEventRetries = new();
 
     /// <summary>#8890: per server and source, the newest collection time the Severe Error check judged, seeded once from <see cref="IAlertStateStore"/> so a
     /// host restart cannot repeat an error.</summary>

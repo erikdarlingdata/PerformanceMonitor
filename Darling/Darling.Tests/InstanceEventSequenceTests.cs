@@ -35,7 +35,12 @@ public sealed class InstanceEventSequenceTests
         private DateTime _next, _lastFailure;
         private int _failures;
 
-        public void Happens(DateTime at, string severity) => _record = (at, severity);
+        public void Happens(DateTime at, string severity)
+        {
+            /* A new event does not wait for the retry of an older one. */
+            _record = (at, severity);
+            Restart();
+        }
 
         /* The docs do not say it: a failover or a smaller dump list replaces a record that nobody was told about. */
         public void Replaced() => _record = null;
@@ -221,6 +226,12 @@ public sealed class InstanceEventSequenceTests
             WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
         muted: false, trayChannelPresent: false);
 
+    private static readonly AlertDelivery Throttled = AlertDelivery.FromFanout(
+        new EmailFanoutResult(
+            EmailOutcome: AlertChannelOutcome.Throttled, SendError: null,
+            WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
+        muted: false, trayChannelPresent: false);
+
     private static async Task<string> ShrinkAsync(List<Step> steps, int cooldown)
     {
         for (var size = steps.Count / 2; size > 0;)
@@ -283,5 +294,53 @@ public sealed class InstanceEventSequenceTests
         }
 
         Assert.Equal(4, h.Deliverer.Outcomes.Count);
+    }
+
+    /// <summary>A long outage slows the retries of an old dump. A new dump after the outage is sent at once.</summary>
+    [Fact]
+    public async Task ANewDump_DoesNotWaitForTheRetryOfAnOlderOne()
+    {
+        var h = new Harness();
+        h.Settings.CooldownMinutes = 30;
+        var failing = true;
+        h.Deliverer.Report = _ => failing ? Failed : null;
+        var engine = h.Build();
+        var start = h.Now;
+        for (var minute = 0; minute <= 40; minute++)
+        {
+            h.Now = start.AddMinutes(minute);
+            if (minute is 0 or 8 or 20 or 40)
+            {
+                h.Adapter.InstanceEvents = new InstanceEventInfo(null, new MemoryDumpInfo(h.Now, 1, 1, 1, h.Now));
+            }
+
+            failing = minute < 35;
+            var before = h.Deliverer.Outcomes.Count;
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+            if (minute == 40)
+            {
+                Assert.Equal(before + 1, h.Deliverer.Outcomes.Count);
+            }
+        }
+    }
+
+    /// <summary>A second dump that the notification cooldown holds is sent when that cooldown has ended.</summary>
+    [Fact]
+    public async Task ADumpThatTheNotificationCooldownHolds_IsSentLater()
+    {
+        var h = new Harness();
+        h.Settings.CooldownMinutes = 5;
+        h.Adapter.InstanceEvents = new InstanceEventInfo(null, new MemoryDumpInfo(h.Now, 1, 1, 1, h.Now));
+        h.Deliverer.Report = _ => Throttled;
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        h.Deliverer.Report = _ => null;
+        foreach (var (minutes, sends) in new[] { (1, 1), (5, 2), (6, 2) })
+        {
+            h.Now = h.Now.AddMinutes(minutes);
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+            Assert.Equal(sends, h.Deliverer.Outcomes.Count);
+        }
     }
 }
