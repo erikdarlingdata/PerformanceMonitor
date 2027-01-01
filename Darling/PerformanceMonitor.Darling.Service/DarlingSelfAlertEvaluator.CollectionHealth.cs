@@ -2146,7 +2146,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             if (DagAlertPolicy.IsOwnGlobalPrimary(link))
             {
                 await EndDagLagAsync(
-                    key, serverId, serverName, link.DagName, link.MemberAgName, subject, sweepGeneration, cancellationToken);
+                    key, serverId, serverName, link.DagName, link.MemberAgName, subject, snapshotUtc ?? now, sweepGeneration, cancellationToken);
             }
         }
     }
@@ -2198,6 +2198,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 }
 
                 _activeDagLag[key] = true;
+                NoteDagLagBehind(key, snapshotUtc ?? now);
                 var decision = DecideStateAlert(_lastDagLagAlert, key, DagLagMetric, key, now, out var refire);
                 if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
                 {
@@ -2220,15 +2221,21 @@ internal sealed partial class DarlingSelfAlertEvaluator
             else if (judgement == AgSyncJudgement.CaughtUp)
             {
                 await EndDagLagAsync(
-                    key, serverId, serverName, first.DagName, first.MemberAgName, subject, sweepGeneration, cancellationToken);
+                    key, serverId, serverName, first.DagName, first.MemberAgName, subject, roleUtc: null, sweepGeneration, cancellationToken);
             }
         }
     }
 
+    /// <summary>Keeps the newest time a link was known to be behind.</summary>
+    private void NoteDagLagBehind(string key, DateTime behindUtc) =>
+        _dagLagBehindUtc.AddOrUpdate(key, behindUtc, (_, known) => known > behindUtc ? known : behindUtc);
+
     /// <summary>Ends a link's lag alert, with its recovery when one is open.</summary>
+    /// <param name="roleUtc">When the server's role as global primary was read, which must not be before the newest lag. Null when the
+    /// lag itself was measured under the threshold.</param>
     private async Task EndDagLagAsync(
-        string key, int serverId, string serverName, string dagName, string memberAgName, string subject, int? sweepGeneration,
-        CancellationToken cancellationToken)
+        string key, int serverId, string serverName, string dagName, string memberAgName, string subject, DateTime? roleUtc,
+        int? sweepGeneration, CancellationToken cancellationToken)
     {
         if (!await TakeOverDagAlertAsync(
                 _activeDagLag, _lastDagLagAlert, DagLagMetric, key, serverId, serverName, dagName, memberAgName,
@@ -2237,6 +2244,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
+        /* The link and the lag collector run apart, so the role can be from before the failover that made this side lag. */
+        if (_dagLagBehindUtc.TryGetValue(key, out var behindUtc) && roleUtc < behindUtc)
+        {
+            return;
+        }
+
+        _dagLagBehindUtc.TryRemove(key, out _);
         EndStateAlert(_lastDagLagAlert, key, DagLagMetric, key);
         if (_activeDagLag.TryRemove(key, out _))
         {
@@ -2283,6 +2297,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
             if (firstJudgement)
             {
                 stamps.TryAdd(key, open.FireAtUtc);
+            }
+
+            /* The history has no snapshot time, so the send time stands in for it. */
+            if (metric == DagLagMetric)
+            {
+                NoteDagLagBehind(key, open.FireAtUtc);
             }
         }
 
@@ -2359,6 +2379,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 MoveDagState(_activeDagDisconnected, _lastDagDisconnectAlert, DagLinkDisconnectedMetric, replacedKey, key);
                 MoveDagState(_activeDagNotHealthy, _lastDagNotHealthyAlert, DagLinkNotHealthyMetric, replacedKey, key);
                 MoveDagState(_activeDagLag, _lastDagLagAlert, DagLagMetric, replacedKey, key);
+                if (_dagLagBehindUtc.TryRemove(replacedKey, out var behindUtc))
+                {
+                    NoteDagLagBehind(key, behindUtc);
+                }
             }
         }
 

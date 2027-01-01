@@ -38,12 +38,12 @@ public sealed class DagAlertSequenceTests
         public int DisconnectRefireMinutes { get; set; }
 
         /* The order of MainWindow's sweep: both grains are judged, then every alert is sent. */
-        public async Task<IReadOnlyList<DagSent>> SweepAsync(int serverId, DagLinkReading[] links, DagLagReading[] databases)
+        public async Task<IReadOnlyList<DagSent>> SweepAsync(int serverId, DagLinkReading[] links, DateTime linksAt, DagLagReading[] databases)
         {
             var name = serverId.ToString(CultureInfo.InvariantCulture);
             TimeSpan? refire = DisconnectRefireMinutes > 0 ? TimeSpan.FromMinutes(DisconnectRefireMinutes) : null;
             await _evaluator.SeedAsync(serverId);
-            var alerts = _evaluator.EvaluateLinks(serverId, links, refire, TimeSpan.Zero, Now, name);
+            var alerts = _evaluator.EvaluateLinks(serverId, links, refire, TimeSpan.Zero, linksAt, name);
             alerts.AddRange(_evaluator.EvaluateLag(serverId, databases, DagAlertSequences.LagSeconds, TimeSpan.Zero, Now, name));
             if (Silenced.Contains(serverId))
             {
@@ -126,6 +126,15 @@ public sealed class DagAlertSequenceTests
     public Task Lag_EndsWhenTheLaggingSideBecomesTheGlobalPrimary() =>
         DagAlertSequences.AssertAgreesAsync(
             "both:0:1 both:1:1 failover both:0:1 failover both:0:1 both:1:1", DagAlertPolicy.LagMetric, new App());
+
+    [Fact]
+    public Task Lag_DoesNotEndOnARoleReadBeforeTheFailover() =>
+        DagAlertSequences.AssertAgreesAsync(
+            "sweep0:0:1 failover sweep1:1:1 failover sweep1:0:1 old0:0:1 sweep0:0:1", DagAlertPolicy.LagMetric, new App());
+
+    [Fact]
+    public Task AnOpenLag_EndsOnlyOnANewerRole_AfterARestart() =>
+        DagAlertSequences.AssertAnOpenLagEndsOnlyOnANewerRoleAfterARestartAsync(new App());
 
     [Fact]
     public Task AnAlertThatReachedNobody_IsSentAgain_WhenTheLinkGetsItsEndpoint() =>

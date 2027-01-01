@@ -1007,6 +1007,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, bool> _activeDagNotHealthy = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _activeDagLag = new(StringComparer.Ordinal);
 
+    /// <summary>The time of the newest lag snapshot that was behind, per link. A role read before it does not end the lag.</summary>
+    private readonly ConcurrentDictionary<string, DateTime> _dagLagBehindUtc = new(StringComparer.Ordinal);
+
     /// <summary>The links whose open history row was looked for, by metric, server and <see cref="AgAlertContexts.LinkSubject"/>.</summary>
     private readonly ConcurrentDictionary<(string Metric, int ServerId, string Subject), bool> _dagHistoryRead = new();
 
