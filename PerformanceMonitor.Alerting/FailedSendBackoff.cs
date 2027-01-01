@@ -51,12 +51,14 @@ public sealed class FailedSendBackoff
     /// <summary>
     /// The one delivery a Per-event split reports (#4822), from the N it sent: the first that reached a channel
     /// (<see cref="AlertDelivery.Sent"/>), so the alert is not sent again. Otherwise the first for which
-    /// <see cref="EveryChannelFailed"/> holds, so the engine retries while throttled incidents stay throttled. Otherwise
+    /// <see cref="EveryChannelFailed"/> holds, so the engine retries while throttled incidents stay throttled. Otherwise the
+    /// first that the cooldown held (<see cref="HeldByCooldown"/>), so the engine knows that nobody was told. Otherwise
     /// <c>null</c>, because nothing was attempted. <c>null</c> entries are skipped.
     /// </summary>
     public static AlertDelivery? ReportForSplit(IReadOnlyList<AlertDelivery?> deliveries)
     {
         AlertDelivery? failed = null;
+        AlertDelivery? held = null;
         foreach (var delivery in deliveries)
         {
             if (delivery is null)
@@ -73,9 +75,13 @@ public sealed class FailedSendBackoff
             {
                 failed = delivery;
             }
+            else if (held is null && HeldByCooldown(delivery))
+            {
+                held = delivery;
+            }
         }
 
-        return failed;
+        return failed ?? held;
     }
 
     /// <summary>
