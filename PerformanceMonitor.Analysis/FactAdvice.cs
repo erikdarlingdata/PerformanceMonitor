@@ -3324,10 +3324,7 @@ public static class FactAdvice
         var cap = FactValue(facts, "CONFIG_MAX_MEMORY_MB");
         var capAboveRam = cap is { } mb && mb != FactRemediation.UnconfiguredMaxMemoryMb
             && ConfigAuditGuidance.CapLimitsNothing(mb, total.Value);
-        /* SQL Server refuses a max below the min, so the suggested command fails until the min is lowered (#14465). */
-        var minFirst = FactValue(facts, "CONFIG_MIN_MEMORY_MB") is { } min && min > suggested
-            ? $"`min server memory (MB)` is set to {min:N0} MB, above that value, and SQL Server refuses a max server memory below min server memory (error 5831): lower min server memory below {suggested:N0} MB first. "
-            : string.Empty;
+        var minFirst = ConfigAuditGuidance.LowerMinMemoryFirst(facts, suggested) is { } lowerMin ? lowerMin + " " : string.Empty;
         return fallback with
         {
             Headline = capAboveRam

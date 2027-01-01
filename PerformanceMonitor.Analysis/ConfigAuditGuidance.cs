@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 
 using PerformanceMonitor.Common;
@@ -40,6 +41,14 @@ public static class ConfigAuditGuidance
     /// <summary>The rule in words, for a server whose RAM was not collected.</summary>
     public const string ReserveRule =
         "the larger of 4 GB and 10% of RAM, but never more than half of RAM";
+
+    /// <summary>The sentence to add when min server memory is above <paramref name="suggestedMaxMb"/>, else null: SQL Server refuses a max
+    /// below the min, so the suggestion fails until the min is lowered (#14465).</summary>
+    public static string? LowerMinMemoryFirst(IReadOnlyDictionary<string, Fact> facts, double suggestedMaxMb) =>
+        facts.TryGetValue("CONFIG_MIN_MEMORY_MB", out var min) && min.Value > suggestedMaxMb
+            ? $"`min server memory (MB)` is set to {min.Value.ToString("N0", CultureInfo.CurrentCulture)} MB, above that value, and SQL Server refuses a max server memory " +
+              $"below min server memory (error 5831): lower min server memory below {suggestedMaxMb.ToString("N0", CultureInfo.CurrentCulture)} MB first."
+            : null;
 
     /// <summary>One max server memory audit row: the suggested value, its status and the sentence.</summary>
     public readonly record struct MaxMemoryAudit(int Suggested, string Status, string Message);
