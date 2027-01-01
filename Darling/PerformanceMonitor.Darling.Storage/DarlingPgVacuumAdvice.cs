@@ -142,6 +142,25 @@ WHERE server_id = $1";
             }
         }
 
+        /* #14569: an open transaction can keep a table's dead rows. A read that fails leaves the advice without it. */
+        var openTransactions = new Dictionary<string, PgVacuumRecommendations.OpenTransactionBasis>(StringComparer.Ordinal);
+        if (named.Count > 0)
+        {
+            try
+            {
+                foreach (var x in await DarlingPgVacuumAdviceReader.ReadOpenTransactionsAsync(postgres, serverId, start, end, cancellationToken))
+                {
+                    openTransactions[x.DatabaseName] = new PgVacuumRecommendations.OpenTransactionBasis(
+                        x.ApplicationName, x.UserName, x.State, x.DurationMs, x.StartedAtUtc);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                skipped?.Invoke("the open transactions could not be read for the trigger advice", ex, IsFailedRead(ex, false, cancellationToken));
+                openTransactions.Clear();
+            }
+        }
+
         var tables = named
             .Select(r =>
             {
@@ -155,7 +174,8 @@ WHERE server_id = $1";
 
                 return new PgVacuumRecommendations.TableBasis(
                     r.DatabaseName, r.SchemaName, r.TableName, r.LiveTuples, r.DeadTuples, r.VacuumThreshold,
-                    r.InsertsSinceVacuum, r.InsertVacuumThreshold, r.Samples, r.BehindSamples, r.AutovacuumDisabled, tableRuns, vacuumMaxThreshold);
+                    r.InsertsSinceVacuum, r.InsertVacuumThreshold, r.Samples, r.BehindSamples, r.AutovacuumDisabled, tableRuns, vacuumMaxThreshold,
+                    r.BehindSinceUtc, r.DatabaseName is { } database ? openTransactions.GetValueOrDefault(database) : null);
             })
             .ToList();
 

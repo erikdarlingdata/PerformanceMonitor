@@ -452,7 +452,7 @@ public static partial class PgTargetAdvice
 
     /// <summary>Milliseconds rendered as an operator reads a duration — whole seconds under a minute, "4 min 12 s"
     /// under an hour, hours and minutes above — so "held for 900 000 ms" never reaches a card.</summary>
-    private static string FormatDuration(double milliseconds)
+    internal static string FormatDuration(double milliseconds)
     {
         var seconds = milliseconds / 1_000.0;
         if (seconds < 60)

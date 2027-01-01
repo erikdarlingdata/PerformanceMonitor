@@ -23,7 +23,12 @@ public static class DarlingPgVacuumAdviceReader
     /// <summary>One table's window, newest sample beside the count of samples above its own trigger.</summary>
     public sealed record TableWindowRow(
         string? DatabaseName, string? SchemaName, string? TableName, long LiveTuples, long DeadTuples, long VacuumThreshold,
-        long InsertsSinceVacuum, long InsertVacuumThreshold, int Samples, int BehindSamples, bool AutovacuumDisabled);
+        long InsertsSinceVacuum, long InsertVacuumThreshold, int Samples, int BehindSamples, bool AutovacuumDisabled,
+        DateTime? BehindSinceUtc);
+
+    /// <summary>A database's longest open transaction that held an xid or xmin at its newest sample.</summary>
+    public sealed record OpenTransactionRow(
+        string DatabaseName, string? ApplicationName, string? UserName, string? State, long DurationMs, DateTime StartedAtUtc);
 
     /// <summary>One table's vacuum progress samples, and how many were in an index phase.</summary>
     public sealed record IndexPhaseRow(string? DatabaseName, string? Relation, int Samples, int IndexPhaseSamples);
@@ -32,6 +37,7 @@ public static class DarlingPgVacuumAdviceReader
     /// The tables that fell behind: dead tuples above the sample's own <c>vacuum_threshold</c> (from the table's reloptions when set) in at
     /// least <c>$4</c> samples, with at least <c>$5</c> live rows at the newest sample, worst dead-to-trigger ratio first, at most <c>$6</c>.
     /// The collector stores a table only while it has pending work, so the sample count is the captures that found work.
+    /// <c>behind_since</c> is the first sample after the newest one that was not above the trigger, NULL when that is the newest sample.
     /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC, start exclusive).
     /// </summary>
     public const string TablesSql = """
@@ -40,6 +46,7 @@ public static class DarlingPgVacuumAdviceReader
                    live_tuples, dead_tuples, vacuum_threshold, inserts_since_vacuum, insert_vacuum_threshold, autovacuum_disabled,
                    count(*) OVER w AS samples,
                    count(*) FILTER (WHERE vacuum_threshold > 0 AND dead_tuples > vacuum_threshold) OVER w AS behind_samples,
+                   max(collection_time) FILTER (WHERE (vacuum_threshold > 0 AND dead_tuples > vacuum_threshold) IS NOT TRUE) OVER w AS last_not_behind,
                    row_number() OVER (PARTITION BY database_name, schema_name, table_name ORDER BY collection_time DESC) AS newest
             FROM pg_autovacuum_stats
             WHERE server_id = $1
@@ -47,10 +54,17 @@ public static class DarlingPgVacuumAdviceReader
             AND   collection_time > $2
             AND   collection_time <= $3
             WINDOW w AS (PARTITION BY database_name, schema_name, table_name)
+        ),
+        runs AS (
+            SELECT s.*,
+                   min(collection_time) FILTER (WHERE last_not_behind IS NULL OR collection_time > last_not_behind)
+                       OVER (PARTITION BY database_name, schema_name, table_name) AS behind_since
+            FROM s
         )
         SELECT database_name, schema_name, table_name, live_tuples, dead_tuples, vacuum_threshold,
-               inserts_since_vacuum, insert_vacuum_threshold, samples::int, behind_samples::int, COALESCE(autovacuum_disabled, false)
-        FROM s
+               inserts_since_vacuum, insert_vacuum_threshold, samples::int, behind_samples::int, COALESCE(autovacuum_disabled, false),
+               behind_since
+        FROM runs
         WHERE newest = 1
         AND   behind_samples >= $4
         AND   live_tuples >= $5
@@ -74,6 +88,34 @@ public static class DarlingPgVacuumAdviceReader
         AND   readable IS DISTINCT FROM false
         AND   relation IS NOT NULL
         GROUP BY datname, relation
+        """;
+
+    /// <summary>
+    /// Per database, the longest open transaction that held an xid or xmin (<c>horizon_age &gt;= 0</c>), from each backend's newest sample in the last
+    /// 600 seconds of the window. One sample dates the whole transaction, and a backend's newest sample is its current transaction, so two
+    /// transactions are never joined. Every state counts: a long SELECT keeps rows too.
+    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC, start exclusive).
+    /// </summary>
+    public const string OpenTransactionsSql = """
+        WITH newest AS (
+            SELECT DISTINCT ON (pid)
+                   pid, database_name, application_name, username, state, xact_duration_ms, horizon_age, collection_time
+            FROM pg_session_states
+            WHERE server_id = $1
+            AND   collection_time > $2
+            AND   collection_time >= $3 - interval '600 seconds'
+            AND   collection_time <= $3
+            AND   state_is_redacted IS NOT TRUE
+            ORDER BY pid, collection_time DESC
+        )
+        SELECT DISTINCT ON (database_name)
+               database_name, application_name, username, state, xact_duration_ms,
+               collection_time - xact_duration_ms * interval '1 millisecond' AS xact_started_at
+        FROM newest
+        WHERE horizon_age >= 0
+        AND   xact_duration_ms >= 0
+        AND   database_name IS NOT NULL
+        ORDER BY database_name, xact_started_at, pid
         """;
 
     private static NpgsqlCommand Command(NpgsqlDataSource postgres, string sql, int serverId, DateTime startUtc, DateTime endUtc)
@@ -112,7 +154,30 @@ public static class DarlingPgVacuumAdviceReader
                 reader.IsDBNull(7) ? -1 : reader.GetInt64(7),
                 reader.GetInt32(8),
                 reader.GetInt32(9),
-                reader.GetBoolean(10)));
+                reader.GetBoolean(10),
+                reader.IsDBNull(11) ? null : reader.GetDateTime(11)));
+        }
+
+        return rows;
+    }
+
+    public static async Task<List<OpenTransactionRow>> ReadOpenTransactionsAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        var rows = new List<OpenTransactionRow>();
+        await using var command = Command(postgres, OpenTransactionsSql, serverId, startUtc, endUtc);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(new OpenTransactionRow(
+                reader.GetString(0),
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                reader.IsDBNull(2) ? null : reader.GetString(2),
+                reader.IsDBNull(3) ? null : reader.GetString(3),
+                reader.GetInt64(4),
+                reader.GetDateTime(5)));
         }
 
         return rows;
