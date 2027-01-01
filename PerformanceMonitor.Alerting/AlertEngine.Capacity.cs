@@ -598,9 +598,9 @@ public sealed partial class AlertEngine
 
             if (incidentOpen && breaching)
             {
-                /* The first sweep of this process that finds the incident open: a fire the history shows open is a standing one, and
+                /* The first history read that answers while the incident is open: a fire the history shows open is a standing one, and
                    the collection it was told on counts as reported (its fire time is at or after that collection's time). */
-                var standingRead = await ReadFirstStandingAsync(key, TempDbGrowthFitPersistenceMetric, TempDbGrowthFitResolvedTitle, ct);
+                var standingRead = await ReadFirstAnsweredStandingAsync(key, TempDbGrowthFitPersistenceMetric, TempDbGrowthFitResolvedTitle, ct);
                 readClock.Restart();
                 if (standingRead?.NewestOpen() is { } standingFire)
                 {
@@ -906,12 +906,6 @@ public sealed partial class AlertEngine
 
         return conditionPresent;
     }
-
-    /// <summary>Whether the incident of the newest fire row is known to be over: its clear went out after the start, where the
-    /// history read does not look, or it is still owed because the server is silenced.</summary>
-    private bool EndedBeforeThisSweep(string key, string metric) =>
-        _clearedSinceStart.ContainsKey((key, metric, null))
-        || (_owedClears.TryGetValue(key, out var owed) && owed.Any(o => o.MetricName == metric));
 
     /// <summary>Whether a breached volume was not told about, or got worse since. A level with no percent on either side is
     /// compared in GB, as when a drive gets its first database file while the alert is open (#13309).</summary>
@@ -1285,7 +1279,7 @@ public sealed partial class AlertEngine
 
             /* #7068: the first sizes this process reads decide about the incident the history shows open. A read
                without rows decides nothing, and neither does a failed history read. */
-            var standing = files.Count == 0 || HistoryIsOfAnEndedIncident(key, FileGrowthWatermarkMetric)
+            var standing = files.Count == 0 || EndedBeforeThisSweep(key, FileGrowthWatermarkMetric)
                 ? null
                 : await ReadFirstAnsweredStandingAsync(key, FileGrowthWatermarkMetric, FileGrowthResolvedTitle, ct);
             readClock.Restart();
