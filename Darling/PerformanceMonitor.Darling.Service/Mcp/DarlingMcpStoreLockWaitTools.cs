@@ -121,7 +121,7 @@ WHERE s.name = 'log_lock_waits'";
         + "was not captured in the window (no log files, a role that cannot read them, or a failing capture), so the window was never read: get_store_log says why.")]
     public static Task<string> GetStoreLockWaits(
         NpgsqlDataSource postgres,
-        [Description("Hours of history. Default 24; max 168.")] int hours_back = 24,
+        [Description("Hours of history. Default 24.")] int hours_back = 24,
         [Description("Maximum waits to return. Default 50; max 200.")] int limit = DefaultLimit,
         [Description("Only waits where this role waited or held the lock (exact name, such as the unresolved marker or a database role). Default none.")] string? role = null,
         [Description("Only waits on this relation, as schema.name or as the bare name. Default none.")] string? relation = null,

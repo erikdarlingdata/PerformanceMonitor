@@ -53,7 +53,7 @@ public sealed class DarlingMcpStorePassStepsTools
         + "(budget_truncated), newest rows kept. Times are UTC. A store that has not yet been migrated to the table answers precondition.")]
     public static Task<string> GetStorePassSteps(
         NpgsqlDataSource postgres,
-        [Description("Hours of history. Default 24; max 168.")] int hours_back = 24,
+        [Description("Hours of history. Default 24.")] int hours_back = 24,
         [Description("Only this pass: store_maintenance, query_store_compose, module_map, query_stats_top_lists, store_self_metrics, perfcast_checks or retention_purge. Omit for every pass.")] string? pass = null,
         [Description("Only this step, by the name the rows carry (for example module_map_refresh). Omit for every step.")] string? step = null,
         [Description("Maximum rows to return. Default 50.")] int limit = DefaultLimit,

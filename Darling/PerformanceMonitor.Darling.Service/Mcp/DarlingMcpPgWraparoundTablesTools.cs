@@ -64,7 +64,7 @@ public sealed class DarlingMcpPgWraparoundTablesTools
     public static async Task<string> GetPgWraparoundTables(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Hours of captures ending at as_of (default 24). The newest capture in the window is read.")] int hours_back = DefaultHoursBack,
+        [Description("Hours of captures ending at as_of (default 24). The newest capture in the window is read.")] [HoursBackLimit(MaxHoursBack)] int hours_back = DefaultHoursBack,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         [Description("Maximum relations to list, oldest first. Default 20, most 100.")] int limit = 20,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,

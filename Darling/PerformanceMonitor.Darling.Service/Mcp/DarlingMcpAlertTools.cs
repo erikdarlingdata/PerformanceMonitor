@@ -45,7 +45,7 @@ public sealed partial class DarlingMcpAlertTools
     public static Task<string> GetAlertHistory(
         NpgsqlDataSource postgres,
         [Description("Server name or display name. Omit to return alerts across all servers (the fleet default).")] string? server_name = null,
-        [Description("Hours of history. Default 24.")] int hours_back = 24,
+        [Description("Hours of history. Default 24.")] [HoursBackLimit(WebReadReach.AlertHistoryHours)] int hours_back = 24,
         [Description("Maximum rows to return, newest first. Default 50. This is what bounds the page: read truncated to know whether the window held more.")] int limit = 50,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         /* Appended after as_of for the reason get_collection_log's filters are: MCP invokes by name, the

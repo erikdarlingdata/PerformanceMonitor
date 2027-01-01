@@ -85,7 +85,7 @@ internal static class InvestigationToolContract
             {
                 P("server_name", "string?", "null", "Server name. Omit for all."),
                 P("request_id", "string?", "null", "One request, with its brief. Omit for the window."),
-                P("hours_back", "int", "24", "1-168. Default 24. Ignored with request_id."),
+                P("hours_back", "int", "24", "Default 24. Ignored with request_id."),
             }),
     };
 

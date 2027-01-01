@@ -86,7 +86,7 @@ public sealed class DarlingMcpStoreJobRunsTools
         + "A store without TimescaleDB, or on one older than 2.15, answers not_collected with the reason. Read-only and live.")]
     public static Task<string> GetStoreJobRuns(
         NpgsqlDataSource postgres,
-        [Description("Hours of history. Default 24; max 744.")] int hours_back = 24,
+        [Description("Hours of history. Default 24.")] [HoursBackLimit(MaxHours)] int hours_back = 24,
         [Description("Only this job kind: the procedure name, with or without policy_, for example compression, retention, refresh_continuous_aggregate. Omit for every job.")] string? job_kind = null,
         [Description("Only jobs of this hypertable or continuous aggregate, by its exact name. Omit for every job.")] string? hypertable = null,
         [Description("Maximum runs to return, newest first. Default 50. This is what bounds the page: read truncated to know whether the window held more.")] int limit = DefaultLimit,
