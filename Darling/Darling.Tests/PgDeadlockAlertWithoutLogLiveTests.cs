@@ -98,6 +98,19 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
         var post = Assert.Single(life.Posts);
         Assert.Contains("appdb: 20", post, StringComparison.Ordinal);
         Assert.Contains("exception handler", post, StringComparison.Ordinal);
+
+        /* The counted rises have left the hour, and a new one waits for a run that looks for its report: the alert goes on. */
+        await life.AgeAsync(65);
+        await life.SampleAsync(12, ("appdb", 22));
+        await life.SampleAsync(8, ("appdb", 22));
+        await life.LogRunAsync("pg_deadlocks", 7, "SUCCESS", null);
+        await life.SampleAsync(3, ("appdb", 23));
+        await life.PassAsync();
+        await life.PassAsync();
+        Assert.Equal(0, await life.ClearsAsync());
+        await life.LogRunAsync("pg_deadlocks", 1, "SUCCESS", null);
+        await life.PassAsync();
+        Assert.Equal(0, await life.ClearsAsync());
     });
 
     [Fact]
