@@ -331,8 +331,8 @@ public sealed class TempDbAlertSequenceModelTests
             WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
         muted: false, trayChannelPresent: false);
 
-    /// <summary>A collection over the limit of the named alert, and a check of it.</summary>
-    private static async Task CollectAsync(AlertEngine engine, Harness h, string alert)
+    /// <summary>Stores a collection over the limit of the named alert.</summary>
+    private static void Store(Harness h, string alert, DateTime collectedAt)
     {
         if (alert == "growth")
         {
@@ -341,15 +341,19 @@ public sealed class TempDbAlertSequenceModelTests
                 new TempDbFileInfo
                 {
                     FileId = 1, FileName = "tempdev", FileTypeDesc = "ROWS", TotalSizeMb = 20_000, AutoGrowthMb = 4_096, MaxSizeMb = -1,
-                    VolumeMountPoint = "T:\\", VolumeTotalMb = 100_000, VolumeFreeMb = 1_000, CollectionTimeUtc = h.Now
+                    VolumeMountPoint = "T:\\", VolumeTotalMb = 100_000, VolumeFreeMb = 1_000, CollectionTimeUtc = collectedAt
                 },
             ];
         }
         else
         {
-            h.Adapter.TempDb = Row(95, h.Now, log: alert == "log");
+            h.Adapter.TempDb = Row(95, collectedAt, log: alert == "log");
         }
+    }
 
+    private static async Task CollectAsync(AlertEngine engine, Harness h, string alert)
+    {
+        Store(h, alert, h.Now);
         await engine.EvaluateServerAsync(Harness.Snapshot());
     }
 
@@ -407,6 +411,30 @@ public sealed class TempDbAlertSequenceModelTests
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
 
         await ReadAgainAfterTheCooldownAsync(engine, h);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+    }
+
+    /// <summary>A collection that started before the alert was sent can be stored after it. The alert did not report it.</summary>
+    [Theory]
+    [InlineData("space")]
+    [InlineData("log")]
+    [InlineData("growth")]
+    public async Task AfterARestart_OnlyTheCollectionThatTheAlertRead_CountsAsReported(string alert)
+    {
+        var h = new Harness();
+        var history = new SequenceAlertHistory(lite: false);
+        h.OpenFireReader = (q, _) => Task.FromResult(history.Answer(q));
+        await OpenAsync(h, alert);
+        history.Fires.Add(new SequenceAlertRow(
+            h.Now.AddSeconds(30), Sent: true, Value: 95, ContextJson: AlertContextSerializer.Serialize(h.Deliverer.Outcomes[0].Context!)));
+
+        var startedBeforeTheSend = h.Now.AddSeconds(20);
+        h.Now = h.Now.AddMinutes(1);
+        await ReadAgainAfterTheCooldownAsync(h.Build(), h);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        Store(h, alert, startedBeforeTheSend);
+        await ReadAgainAfterTheCooldownAsync(h.Build(), h);
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
     }
 }
