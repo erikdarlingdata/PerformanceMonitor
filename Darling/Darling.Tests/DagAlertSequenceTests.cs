@@ -45,12 +45,12 @@ public sealed class DagAlertSequenceTests
         public bool RepeatOvertakesFailedSend => true;
         public int DisconnectRefireMinutes { get => _h.AgDisconnectRefireMinutes; set => _h.AgDisconnectRefireMinutes = value; }
 
-        public async Task<IReadOnlyList<DagSent>> SweepAsync(int serverId, DagLinkReading[] links, DagLagReading[] databases)
+        public async Task<IReadOnlyList<DagSent>> SweepAsync(int serverId, DagLinkReading[] links, DateTime linksAt, DagLagReading[] databases)
         {
             var (outcomes, records) = (_h.Deliverer.Outcomes.Count, _h.History.Records.Count);
             var name = serverId.ToString(CultureInfo.InvariantCulture);
-            await _evaluator.ApplyDagLinkHealthAsync(serverId, name, links, CancellationToken.None);
-            await _evaluator.ApplyDagLagAsync(serverId, name, databases, CancellationToken.None);
+            await _evaluator.ApplyDagLinkHealthAsync(serverId, name, links, CancellationToken.None, snapshotUtc: linksAt);
+            await _evaluator.ApplyDagLagAsync(serverId, name, databases, CancellationToken.None, snapshotUtc: Now);
             foreach (var outcome in _h.Deliverer.Outcomes.Skip(outcomes).Where(o => o.Muted || !SendsFail))
             {
                 _history.Add(outcome.MetricName, Now, outcome.Context, outcome.DetailText, outcome.ServerName);
@@ -141,6 +141,15 @@ public sealed class DagAlertSequenceTests
     public Task Lag_EndsWhenTheLaggingSideBecomesTheGlobalPrimary() =>
         DagAlertSequences.AssertAgreesAsync(
             "both:0:1 both:1:1 failover both:0:1 failover both:0:1 both:1:1", DagAlertPolicy.LagMetric, new App());
+
+    [Fact]
+    public Task Lag_DoesNotEndOnARoleReadBeforeTheFailover() =>
+        DagAlertSequences.AssertAgreesAsync(
+            "sweep0:0:1 failover sweep1:1:1 failover sweep1:0:1 old0:0:1 sweep0:0:1", DagAlertPolicy.LagMetric, new App());
+
+    [Fact]
+    public Task AnOpenLag_EndsOnlyOnANewerRole_AfterARestart() =>
+        DagAlertSequences.AssertAnOpenLagEndsOnlyOnANewerRoleAfterARestartAsync(new App());
 
     [Fact]
     public Task AnAlertThatReachedNobody_IsSentAgain_WhenTheLinkGetsItsEndpoint() =>
