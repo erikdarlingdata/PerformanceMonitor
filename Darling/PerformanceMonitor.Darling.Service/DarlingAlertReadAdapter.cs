@@ -1814,6 +1814,18 @@ LIMIT 5";
     /// stopped earlier still resolves its newest snapshot (which the freshness rule then reports as stale). $1 server_id.</summary>
     public const string RunningJobsLatestSnapshotFallbackProbeSql = "SELECT MAX(collection_time) FROM running_jobs WHERE server_id = $1";
 
+    /// <summary>The newest good running_jobs run after $2 that found no job. Such a run writes no snapshot, only its log line.
+    /// $1 server_id, $2 the newest snapshot or the freshness bound, whichever is later.</summary>
+    public const string RunningJobsNoneFoundSinceSql = """
+        SELECT MAX(collection_time)
+        FROM collection_log
+        WHERE server_id = $1
+        AND   collector_name = 'running_jobs'
+        AND   status = 'SUCCESS'
+        AND   rows_collected = 0
+        AND   collection_time > $2
+        """;
+
     public Task<AnomalousJobsResult> GetAnomalousJobsAsync(
         string serverKey, int multiplier, int maxMinutes = 0, CancellationToken cancellationToken = default)
     {
@@ -1858,9 +1870,19 @@ LIMIT 5";
             snapshot = await fallbackProbe.ExecuteScalarAsync(cancellationToken);
         }
 
-        var cadence = ResolveRunningJobsCadence(serverId);
-        if (snapshot is not DateTime snapshotTime
-            || DateTime.UtcNow - snapshotTime > AnomalousJobsResult.MaxSnapshotAge(cadence))
+        var oldestCurrent = DateTime.UtcNow - AnomalousJobsResult.MaxSnapshotAge(ResolveRunningJobsCadence(serverId));
+        using (var noneFound = new NpgsqlCommand(RunningJobsNoneFoundSinceSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds })
+        {
+            noneFound.Parameters.AddWithValue(serverId);
+            noneFound.Parameters.AddWithValue(DateTime.SpecifyKind(
+                snapshot is DateTime newest && newest > oldestCurrent ? newest : oldestCurrent, DateTimeKind.Unspecified));
+            if (await noneFound.ExecuteScalarAsync(cancellationToken) is DateTime)
+            {
+                return new AnomalousJobsResult(SnapshotIsFresh: true, items);
+            }
+        }
+
+        if (snapshot is not DateTime snapshotTime || snapshotTime < oldestCurrent)
         {
             return AnomalousJobsResult.Stale;
         }

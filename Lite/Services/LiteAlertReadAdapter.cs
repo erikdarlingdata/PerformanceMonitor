@@ -239,8 +239,14 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
            per-run cooldown key expires each pass, so a stale snapshot re-fires the same historical run
            every cooldown, forever. Stale => no evidence: skip the row read entirely. */
         var snapshotTime = await Task.Run(() => _dataService.GetLatestRunningJobsSnapshotTimeAsync(serverId), cancellationToken);
-        var cadence = ResolveRunningJobsCadence(serverId);
-        if (snapshotTime is null || DateTime.UtcNow - snapshotTime.Value > AnomalousJobsResult.MaxSnapshotAge(cadence))
+        var oldestCurrent = DateTime.UtcNow - AnomalousJobsResult.MaxSnapshotAge(ResolveRunningJobsCadence(serverId));
+        var since = snapshotTime > oldestCurrent ? snapshotTime.Value : oldestCurrent;
+        if (await Task.Run(() => _dataService.FoundNoRunningJobSinceAsync(serverId, since), cancellationToken))
+        {
+            return new AnomalousJobsResult(SnapshotIsFresh: true, []);
+        }
+
+        if (snapshotTime is null || snapshotTime < oldestCurrent)
         {
             return AnomalousJobsResult.Stale;
         }

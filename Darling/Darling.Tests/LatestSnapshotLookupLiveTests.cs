@@ -203,6 +203,34 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
             Assert.False((await adapter.GetAnomalousJobsAsync(EmptyId.ToString(CultureInfo.InvariantCulture), 2, cancellationToken: ct)).SnapshotIsFresh);
         });
 
+    /// <summary>A good run that found no job, later than the newest snapshot and recent, is fresh and empty. Any other run changes nothing.</summary>
+    [Theory]
+    [InlineData(5, "SUCCESS", 0, 1, true, 0)]
+    [InlineData(5, "ERROR", 0, 1, true, 1)]
+    [InlineData(5, "SUCCESS", 0, 6, true, 1)]
+    [InlineData(120, "SUCCESS", 0, 1, true, 0)]
+    [InlineData(120, "PERMISSIONS", 0, 1, false, 0)]
+    [InlineData(120, "SUCCESS", 0, 60, false, 0)]
+    public Task AnomalousJobs_ARunThatFoundNoJob_EndsTheLastSnapshot(
+        int snapshotMinutes, string status, int rows, int runMinutes, bool fresh, int jobs) =>
+        WithStoreAsync(async (connection, postgres, now, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO running_jobs (collection_time, server_id, server_name, job_name, job_id, start_time, current_duration_seconds, avg_duration_seconds, p95_duration_seconds, percent_of_average)
+VALUES ($1,$2,$3,'Nightly ETL','job-1',$4,3661,90,120,350.0)",
+                Naive(now.AddMinutes(-snapshotMinutes)), FreshId, FreshName, Naive(now.AddHours(-3)));
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,'running_jobs',$4,5,$5,$6)",
+                CollectionIdGenerator.Next(), FreshId, FreshName, Naive(now.AddMinutes(-runMinutes)), status, rows);
+
+            var result = await new DarlingAlertReadAdapter(postgres).GetAnomalousJobsAsync(
+                FreshId.ToString(CultureInfo.InvariantCulture), 3, cancellationToken: ct);
+
+            Assert.Equal(fresh, result.SnapshotIsFresh);
+            Assert.Equal(jobs, result.Jobs.Count);
+        });
+
     [Fact]
     public Task QueryStoreStatePrune_JudgesDroppedAgainstTheNewestSnapshotOnly_AndDeletesNothingWithoutOne() =>
         WithStoreAsync(async (connection, postgres, now, ct) =>
@@ -596,7 +624,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         var ids = AllServers.Select(s => s.Id).ToArray();
-        foreach (var table in new[] { "session_stats", "index_object_stats", "running_jobs", "database_states", "collector_state", "servers" })
+        foreach (var table in new[] { "session_stats", "index_object_stats", "running_jobs", "collection_log", "database_states", "collector_state", "servers" })
         {
             using var cmd = new NpgsqlCommand($"DELETE FROM {table} WHERE server_id = ANY($1);", connection);
             cmd.Parameters.AddWithValue(ids);

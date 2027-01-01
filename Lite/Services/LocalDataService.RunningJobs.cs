@@ -328,6 +328,26 @@ ORDER BY current_duration_seconds DESC";
         return result is null or DBNull ? null : Convert.ToDateTime(result);
     }
 
+    /// <summary>Whether a good running_jobs run after <paramref name="sinceUtc"/> found no job. Such a run writes no snapshot, only its
+    /// log line. Darling twin: <c>DarlingAlertReadAdapter.RunningJobsNoneFoundSinceSql</c>.</summary>
+    public async Task<bool> FoundNoRunningJobSinceAsync(int serverId, DateTime sinceUtc)
+    {
+        using var connection = await OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT MAX(collection_time)
+            FROM v_collection_log
+            WHERE server_id = $1
+            AND   collector_name = 'running_jobs'
+            AND   status = 'SUCCESS'
+            AND   rows_collected = 0
+            AND   collection_time > $2
+            """;
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = sinceUtc });
+        return await command.ExecuteScalarAsync() is not (null or DBNull);
+    }
+
     /// <summary>
     /// Running jobs over multiplier x their average duration. That arm skips jobs averaging under a minute.
     /// <para><c>start_time</c> is the monitored server's clock, so its UTC offset is projected beside it, never
