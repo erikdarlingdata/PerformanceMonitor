@@ -445,7 +445,9 @@ public sealed class PgTargetPlanTests
         Assert.Contains(peakText, advice.Investigation, StringComparison.Ordinal);
         Assert.Contains(normalText, advice.Investigation, StringComparison.Ordinal);
 
-        var regression = PgTargetAdvice.Compose(PgTargetFactKeys.PlanRegression, new List<Fact> { Regression(normal, peak), anomaly }.ToFactLookup())!;
+        var facts = new List<Fact> { Regression(normal, peak), anomaly };
+        new FactScorer().ScoreAll(facts);
+        var regression = PgTargetAdvice.Compose(PgTargetFactKeys.PlanRegression, facts.ToFactLookup())!;
         Assert.Contains($"({normalText} → {peakText})", regression.Headline, StringComparison.Ordinal);
         Assert.Contains($"per-call mean reached {peakText} against", regression.Investigation, StringComparison.Ordinal);
     }
