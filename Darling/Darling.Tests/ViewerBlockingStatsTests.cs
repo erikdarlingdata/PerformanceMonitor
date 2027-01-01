@@ -19,7 +19,7 @@ namespace Darling.Tests;
 /// <summary>
 /// Gated (DARLING_TEST_PG) live round-trips for the blocking-duration aggregate: proves the per-minute
 /// bucketing, the total / max / avg wait_time_ms math, and the XE-preferred / DMV-fallback reconciliation
-/// (DMV excluded while any XE row exists in the window; contributes once the XE rows are gone). Shares the
+/// (DMV excluded in a minute with an XE row; contributes once the XE rows are gone). Shares the
 /// serialized "live-postgres" collection so the row churn can't race another class; uses a negative sentinel
 /// server_id and cleans up in finally.
 /// </summary>
@@ -52,7 +52,7 @@ public sealed class ViewerBlockingStatsLivePostgresTests
             var minuteB = baseTime.AddMinutes(3);
 
             /* minute A: two XE blocks (1000 ms + 3000 ms); minute B: one XE block (500 ms). Plus two DMV
-               rows in minute A (9999 ms) that must be EXCLUDED while any XE row exists in the window. */
+               rows in minute A (9999 ms) that must be EXCLUDED, because the minute has XE rows. */
             await InsertBlockedProcessReportAsync(connection, StatsServerId, minuteA, minuteA.AddSeconds(5), 1000);
             await InsertBlockedProcessReportAsync(connection, StatsServerId, minuteA, minuteA.AddSeconds(40), 3000);
             await InsertBlockedProcessReportAsync(connection, StatsServerId, minuteB, minuteB.AddSeconds(10), 500);
@@ -61,7 +61,7 @@ public sealed class ViewerBlockingStatsLivePostgresTests
 
             var withXe = await viewer.GetBlockingDurationStatsAsync(StatsServerId, baseTime.AddMinutes(-1), baseTime.AddMinutes(10));
 
-            /* Only the XE buckets appear (DMV excluded by WHERE NOT EXISTS): A then B, ordered by bucket. */
+            /* Only the XE buckets appear (the DMV rows share minute A): A then B, ordered by bucket. */
             Assert.Equal(2, withXe.Count);
             Assert.True(withXe[0].Time < withXe[1].Time);
 

@@ -21,7 +21,7 @@ namespace Darling.Tests;
 /// database filter, so the Blocking Stats tab drew every database's blocking under a chosen filter while the Trends tab's count
 /// followed it. It now binds the same <c>text[]</c> the trend binds, on both arms, and both reads tag each point with the arm that
 /// answered ("blocked-process-report" or "DMV snapshot") so the charts can name it. The mixed server holds an XE report for A, and DMV
-/// rows for A and B, so the answer flips with the filter: [A] and [A, B] and no filter read the XE arm, [B] alone reads the DMV arm.
+/// rows for A and B in other minutes, so [A], [A, B] and no filter draw both arms and [B] alone draws the DMV arm.
 /// Gated on DARLING_TEST_PG, serialized in the "live-postgres" collection, and it uses negative sentinel server ids and cleans up in
 /// finally.
 /// </summary>
@@ -70,12 +70,10 @@ public sealed class ViewerBlockingSourceLivePostgresTests
             await InsertBlockedProcessReportAsync(connection, XeOnlyServerId, m1, "B", 2000, ct);
             await InsertDmvBlockingSnapshotAsync(connection, DmvOnlyServerId, m1, "A", 3000, ct);
 
-            /* [A]: the severity read draws A's report alone. The trend also draws A's snapshot, in a minute with no report (#14516). */
+            /* [A]: A's report, and A's snapshot in a minute with no report (#14516, #14539). */
             var a = new[] { "A" };
             var statsA = await viewer.GetBlockingDurationStatsAsync(MixedServerId, start, end, a, ct);
-            var onlyA = Assert.Single(statsA);
-            Assert.Equal(1000, onlyA.TotalDurationMs);
-            Assert.Equal(Xe, onlyA.Source);
+            Assert.Equal(new[] { (1000L, Xe), (5000L, Dmv) }, statsA.Select(p => (p.TotalDurationMs, p.Source!)));
             var trendA = await viewer.GetBlockingTrendAsync(MixedServerId, start, end, a, ct);
             Assert.Equal(new[] { (1, Xe), (1, Dmv) }, trendA.Select(p => (p.Count, p.Source!)));
 
@@ -90,16 +88,14 @@ public sealed class ViewerBlockingSourceLivePostgresTests
             var trendB = await viewer.GetBlockingTrendAsync(MixedServerId, start, end, b, ct);
             Assert.Equal((1, Dmv), Assert.Single(trendB.Select(p => (p.Count, p.Source!))));
 
-            /* [A, B]: the XE arm holds A's report, so it answers and B's DMV-only event drops out: the case [B] alone showed. */
+            /* [A, B]: A's report does not hide the snapshots of the other minutes. */
             var ab = new[] { "A", "B" };
             var statsAb = await viewer.GetBlockingDurationStatsAsync(MixedServerId, start, end, ab, ct);
-            var onlyXe = Assert.Single(statsAb);
-            Assert.Equal(1000, onlyXe.TotalDurationMs);
-            Assert.Equal(Xe, onlyXe.Source);
+            Assert.Equal(new[] { (1000L, Xe), (7000L, Dmv), (5000L, Dmv) }, statsAb.Select(p => (p.TotalDurationMs, p.Source!)));
 
-            /* No filter (null, and an empty list): the XE arm answers. */
-            Assert.Equal(Xe, Assert.Single(await viewer.GetBlockingDurationStatsAsync(MixedServerId, start, end, null, ct)).Source);
-            Assert.Equal(Xe, Assert.Single(await viewer.GetBlockingDurationStatsAsync(MixedServerId, start, end, Array.Empty<string>(), ct)).Source);
+            /* No filter (null, and an empty list): both databases, so the same answer. */
+            Assert.Equal(statsAb, await viewer.GetBlockingDurationStatsAsync(MixedServerId, start, end, null, ct));
+            Assert.Equal(statsAb, await viewer.GetBlockingDurationStatsAsync(MixedServerId, start, end, Array.Empty<string>(), ct));
 
             /* A filter that matches nothing on either arm: no rows, so no source to name. */
             Assert.Empty(await viewer.GetBlockingDurationStatsAsync(MixedServerId, start, end, new[] { "C" }, ct));

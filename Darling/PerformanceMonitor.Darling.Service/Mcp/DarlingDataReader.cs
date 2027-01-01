@@ -1043,8 +1043,8 @@ internal static partial class DarlingDataReader
         """;
 
     /// <summary>
-    /// Blocking-duration aggregate per minute. XE blocked-process reports are primary. DMV snapshot rows count only for a scope
-    /// (<see cref="SnapshotSessionScope"/>) with no report for the chosen databases, so one incident is not counted twice (#13667). Parallel self-waits are excluded (#6645, #6705).
+    /// Blocking-duration aggregate per minute. XE blocked-process reports are primary. DMV snapshot rows count only in a minute where their scope
+    /// (<see cref="SnapshotSessionScope"/>) has no report for the chosen databases, so one incident is not counted twice (#13667, #14539). Parallel self-waits are excluded (#6645, #6705).
     /// A session counts once in each snapshot, with its wait once (<see cref="BlockingWaits.SnapshotSessionRowSql"/>).
     /// $1 server_id, $2/$3 window, $4 <see cref="EventWindowFloor"/> for $2 so chunks can be excluded (#4229), $5 databases.
     /// </summary>
@@ -1082,7 +1082,6 @@ internal static partial class DarlingDataReader
                 AND   collection_time >= $4
                 {{DatabaseFilter.All.Clause("database_name", 5)}}
                 AND   {{BlockingWaits.NotSelfWaitSql}}
-                AND   (NOT EXISTS (SELECT 1 FROM bpr) OR {{SnapshotSessionScope.IsPerDatabaseServer}})
             ) AS session_rows
             WHERE session_row = 1
             GROUP BY 1, 2
@@ -1098,7 +1097,7 @@ internal static partial class DarlingDataReader
             SELECT bucket, event_count, total_duration_ms, max_duration_ms, timed_count, source FROM bpr
             UNION ALL
             SELECT bucket, event_count, total_duration_ms, max_duration_ms, timed_count, source FROM dmv
-            WHERE session_scope NOT IN (SELECT session_scope FROM bpr)
+            WHERE NOT EXISTS (SELECT 1 FROM bpr WHERE bpr.bucket = dmv.bucket AND bpr.session_scope = dmv.session_scope)
         ) AS arms
         GROUP BY bucket
         ORDER BY bucket
