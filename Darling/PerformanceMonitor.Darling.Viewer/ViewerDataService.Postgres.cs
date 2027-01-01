@@ -712,6 +712,20 @@ LIMIT 1";
         CancellationToken cancellationToken = default) =>
         DarlingPgDeadlockReader.GetDeadlocksAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
 
+    /// <summary>#14503: what the server's own deadlock counter says about a window without a report. Null when it could not be read.</summary>
+    internal async Task<DarlingPgDeadlockReader.CounterAnswer?> GetPgDeadlockCounterAsync(int serverId, DateTime startUtc, DateTime endUtc)
+    {
+        try
+        {
+            return await DarlingPgDeadlockReader.GetCounterAnswerAsync(_dataSource, serverId, startUtc, endUtc, ViewerReadScope.Current);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("PostgreSQL Deadlocks", $"The deadlock counter read failed: {ex.Message}");
+            return null;
+        }
+    }
+
     /// <summary>Activity tab - the classified log events in the window (#3601), newest first, one row per
     /// distinct entry, every family, no severity floor: the grid is the glance and the MCP read carries the
     /// filters. Windowed on when the line was WRITTEN for the deadlock read's reason. 200 is the grid's cap,

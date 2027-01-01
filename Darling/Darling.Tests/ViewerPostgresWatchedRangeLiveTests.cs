@@ -294,6 +294,36 @@ VALUES ($1, $2, $3, $4, 'IO', 'DataFileRead', 1, $5, $6, 1, $7::int)",
             });
     }
 
+    /// <summary>#14503: with no report in the window, the Deadlocks panel goes by the server's own deadlock counter.</summary>
+    [Theory]
+    [InlineData(0, false, true)]
+    [InlineData(2, true, false)]
+    [InlineData(-3, false, false)]
+    public async Task AnEmptyDeadlocksPanel_GoesByTheServersCounter(int step, bool counted, bool none)
+    {
+        var end = DateTime.UtcNow;
+        await LoadAsync(MonitoredEngineKind.Postgres, ["LoadPgDeadlocksAsync"], end.AddHours(-1), end,
+            async (connection, ct) =>
+            {
+                await DarlingMcpTestData.AddedLongAgoAsync(connection, ServerId, ct);
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT m, $1, $2, 'pg_deadlocks', $3::timestamp - make_interval(mins => m), 12, 'SUCCESS', 0 FROM generate_series(0, 70) AS m",
+                    ServerId, ServerName, DarlingMcpTestData.Naive(end));
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO collect.pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, deadlocks)
+SELECT m, $3::timestamp - make_interval(mins => m), $1, $2, 'appdb', 7 + CASE WHEN m <= 30 THEN $4 ELSE 0 END FROM generate_series(0, 62) AS m",
+                    ServerId, ServerName, DarlingMcpTestData.Naive(end), step);
+            },
+            note =>
+            {
+                var (text, hover) = note("PgDeadlocksNote");
+                Assert.Equal(counted, text.Contains("2 deadlocks", StringComparison.Ordinal) && hover.Contains("appdb", StringComparison.Ordinal));
+                Assert.Equal(none, hover.Contains("pg_stat_database", StringComparison.Ordinal) && !counted);
+                Assert.Equal(!none, hover.Contains("readiness", StringComparison.Ordinal));
+            });
+    }
+
     private static async Task LoadAsync(
         string engineKind, string[] loads, DateTime start, DateTime end, Func<NpgsqlConnection, CancellationToken, Task> seed, Action<Func<string, (string Text, string Hover)>> check)
     {
