@@ -38,9 +38,10 @@ public sealed class TempDbAlertSequenceModelTests
         private int _streak, _failures;
         private bool _open, _told;
         private DateTime _next, _lastFailure;
+        private DateTime? _reported;
 
         /// <summary>What is due for this check. A null reading is no row, a failed read or an unread log: nothing changes.</summary>
-        public string? Check(World w, int? reading, bool fresh)
+        public string? Check(World w, int? reading, DateTime collectedAt, bool fresh)
         {
             if (reading is not { } value)
             {
@@ -58,7 +59,7 @@ public sealed class TempDbAlertSequenceModelTests
             if (fresh && !over && _open)
             {
                 var told = _told;
-                (_open, _told) = (false, false);
+                (_open, _told, _reported) = (false, false, null);
                 return told ? "clear" : null;
             }
 
@@ -68,6 +69,13 @@ public sealed class TempDbAlertSequenceModelTests
                 return null;
             }
 
+            /* A collection that was reported, muted or not, is not news. One whose send failed still is. */
+            if (collectedAt <= _reported)
+            {
+                return null;
+            }
+
+            _reported = w.SendResult == "failed" ? _reported : collectedAt;
             Sent(w.Now, w.SendResult == "failed");
             /* Lite shows a toast beside a failed send. */
             _told |= w.SendResult == "told" || (lite && w.SendResult == "failed");
@@ -169,6 +177,7 @@ public sealed class TempDbAlertSequenceModelTests
         var engine = h.Build();
         TempDbSpaceInfo? last = null;
         int? lastReading = null;
+        DateTime collectedAt = default;
         DateTime? owed = null;
 
         for (var i = 0; i < steps.Count; i++)
@@ -195,7 +204,8 @@ public sealed class TempDbAlertSequenceModelTests
             if (fresh)
             {
                 lastReading = what == "read" ? arg : null;
-                last = Row(lastReading, w.Now, log);
+                collectedAt = w.Now;
+                last = Row(lastReading, collectedAt, log);
             }
 
             adapter.Fails = what == "readfails";
@@ -221,7 +231,7 @@ public sealed class TempDbAlertSequenceModelTests
                 history.Fire(w.Now.AddMilliseconds(1), result, 90);
             }
 
-            var expected = model.Check(w, what is "norow" or "readfails" ? null : lastReading, fresh);
+            var expected = model.Check(w, what is "norow" or "readfails" ? null : lastReading, collectedAt, fresh);
             if (w.Suppressed)
             {
                 /* The clear waits for the end of the silence. */
@@ -313,5 +323,126 @@ public sealed class TempDbAlertSequenceModelTests
     {
         Assert.Null(await RunAsync(Parse(steps), log, cooldownMinutes: 30, lite: false));
         Assert.Null(await RunAsync(Parse(steps), log, cooldownMinutes: 30, lite: true));
+    }
+
+    private static readonly AlertDelivery HeldByTheCooldown = AlertDelivery.FromFanout(
+        new EmailFanoutResult(
+            EmailOutcome: AlertChannelOutcome.Throttled, SendError: null,
+            WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
+        muted: false, trayChannelPresent: false);
+
+    /// <summary>Stores a collection over the limit of the named alert.</summary>
+    private static void Store(Harness h, string alert, DateTime collectedAt)
+    {
+        if (alert == "growth")
+        {
+            h.Adapter.TempDbFiles =
+            [
+                new TempDbFileInfo
+                {
+                    FileId = 1, FileName = "tempdev", FileTypeDesc = "ROWS", TotalSizeMb = 20_000, AutoGrowthMb = 4_096, MaxSizeMb = -1,
+                    VolumeMountPoint = "T:\\", VolumeTotalMb = 100_000, VolumeFreeMb = 1_000, CollectionTimeUtc = collectedAt
+                },
+            ];
+        }
+        else
+        {
+            h.Adapter.TempDb = Row(95, collectedAt, log: alert == "log");
+        }
+    }
+
+    private static async Task CollectAsync(AlertEngine engine, Harness h, string alert)
+    {
+        Store(h, alert, h.Now);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+    }
+
+    /// <summary>An engine whose alert has just been sent for the first time.</summary>
+    private static async Task<AlertEngine> OpenAsync(Harness h, string alert)
+    {
+        h.Settings.TempDbSpaceEnabled = alert == "space";
+        h.Settings.TempDbLogSpaceEnabled = alert == "log";
+        var engine = h.Build();
+        for (var i = 0; i < (alert == "growth" ? 1 : 3); i++)
+        {
+            h.Now = h.Now.AddMinutes(1);
+            await CollectAsync(engine, h, alert);
+        }
+
+        Assert.Single(h.Deliverer.Outcomes);
+        return engine;
+    }
+
+    private static async Task ReadAgainAfterTheCooldownAsync(AlertEngine engine, Harness h)
+    {
+        h.Now = h.Now.AddMinutes(61);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+    }
+
+    [Theory]
+    [InlineData("space")]
+    [InlineData("log")]
+    public async Task AToldAlert_IsNotRepeatedOnTheSameCollection_ButOnTheNextOne(string alert)
+    {
+        var h = new Harness();
+        var engine = await OpenAsync(h, alert);
+
+        await ReadAgainAfterTheCooldownAsync(engine, h);
+        await ReadAgainAfterTheCooldownAsync(engine, h);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = h.Now.AddMinutes(1);
+        await CollectAsync(engine, h, alert);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+    }
+
+    [Theory]
+    [InlineData("space")]
+    [InlineData("log")]
+    [InlineData("growth")]
+    public async Task ASendHeldByTheCooldown_IsTriedAgainOnTheSameCollection_UntilItIsTold(string alert)
+    {
+        var h = new Harness();
+        h.Deliverer.Report = _ => HeldByTheCooldown;
+        var engine = await OpenAsync(h, alert);
+
+        h.Deliverer.Report = _ => null;
+        await ReadAgainAfterTheCooldownAsync(engine, h);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+
+        await ReadAgainAfterTheCooldownAsync(engine, h);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+    }
+
+    /// <summary>A collection that started before the alert was sent can be stored after it. The alert did not report it.</summary>
+    [Theory]
+    [InlineData("space")]
+    [InlineData("log")]
+    [InlineData("growth")]
+    public async Task AfterARestart_OnlyTheCollectionThatTheAlertRead_CountsAsReported(string alert)
+    {
+        var h = new Harness();
+        var history = new SequenceAlertHistory(lite: false);
+        h.OpenFireReader = (q, _) => Task.FromResult(history.Answer(q));
+        await OpenAsync(h, alert);
+        history.Fires.Add(new SequenceAlertRow(
+            h.Now.AddSeconds(30), Sent: true, Value: 95, ContextJson: AlertContextSerializer.Serialize(h.Deliverer.Outcomes[0].Context!)));
+
+        var startedBeforeTheSend = h.Now.AddSeconds(20);
+        h.Now = h.Now.AddMinutes(1);
+        await RestartAsync();
+        Assert.Single(h.Deliverer.Outcomes);
+
+        Store(h, alert, startedBeforeTheSend);
+        await RestartAsync();
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+
+        /* A start begins the cooldown of an open alert anew. */
+        async Task RestartAsync()
+        {
+            var engine = h.Build();
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+            await ReadAgainAfterTheCooldownAsync(engine, h);
+        }
     }
 }
