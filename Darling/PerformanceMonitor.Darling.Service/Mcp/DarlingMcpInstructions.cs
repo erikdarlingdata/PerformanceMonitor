@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using ModelContextProtocol.Server;
 using PerformanceMonitor.Darling.Service.FrontDoor;
 
@@ -17,90 +18,73 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// Server instructions sent to MCP clients during initialization. A tool's own description in <c>tools/list</c> is the
-/// authoritative surface (#3898, #3696, #3821). This text holds only what one description cannot say: cross-tool contracts
-/// (the status vocabulary, the <c>as_of</c>/<c>hours_back</c> anchor rule) and the PostgreSQL wait-instrument tiers.
-/// Per-tool notes live in those tools' descriptions (#5779).
+/// authoritative surface (#3898, #5779). This text holds only what one description cannot say: which tool answers a question its
+/// name does not show (#14474), the status words, the <c>as_of</c> rule and the PostgreSQL wait instruments.
 /// </summary>
 internal static class DarlingMcpInstructions
 {
-    /// <summary>
-    /// The instructions with no peer disclosure and the census of the whole catalog, as a server with every switch on serves
-    /// them. The host sends <c>Build</c> instead (#5789). This is the reference rendering the content and budget tests read:
-    /// <see cref="Preamble"/> + <see cref="BodyHead"/> + <see cref="CatalogCensus"/> + <see cref="BodyTail"/>. The preamble
-    /// is split off so the fleet-coverage section can sit before the census.
-    /// </summary>
+    /// <summary>The instructions over the whole catalog with no peer disclosure. The host sends <c>Build</c> over the served tools instead (#5789).</summary>
     public static string Text => TextOnce.Value;
 
-    /* #9474: lazy, so the text and the census are built on first use, after every static field of this class (LiteToolNames,
-       DirectMuteLimits) and of the policy class they read is initialized. Field initializers run in textual order, and a
-       census computed from the catalog would otherwise run before them. */
-    private static readonly Lazy<string> TextOnce = new(
-        () => Preamble + "\n\n" + BodyHead + "\n\n" + CatalogCensus + "\n\n" + BodyTail);
+    /* #9474: lazy, so the text is built after the static fields of this class and of the policy class it reads are initialized. */
+    private static readonly Lazy<string> TextOnce = new(() => Build(DarlingPeerDirectory.Snapshot.Empty));
+
+    private static readonly Lazy<List<string>> CatalogOnce = new(RegisteredToolNames);
+
+    /// <summary>The instructions over the whole catalog, with the fleet-coverage section (#2339) when the operator declared any.</summary>
+    public static string Build(DarlingPeerDirectory.Snapshot peers) => Build(peers, CatalogOnce.Value, CatalogOnce.Value);
 
     /// <summary>
-    /// Renders the instructions with the whole-catalog census, inserting the declared fleet-coverage section
-    /// (#2339) when the operator declared any. Returns <see cref="Text"/> unchanged for an empty declaration.
-    /// </summary>
-    public static string Build(DarlingPeerDirectory.Snapshot peers) => Compose(peers, CatalogCensus);
-
-    /// <summary>
-    /// #5789: the instructions THIS server sends. The census counts <paramref name="served"/> (the same collection
-    /// <c>tools/list</c> lists) and, when that is fewer than <paramref name="catalog"/>, says which switch is off. The paragraph
-    /// on served state-changing tools is <see cref="DarlingMcpWritePolicy.InstructionsLine"/>, or
-    /// <see cref="DarlingMcpWritePolicy.InvestigationsArmInstructionsLine"/> for the investigations arm.
+    /// #5789: the instructions THIS server sends. The count is of <paramref name="served"/>, the collection <c>tools/list</c> lists.
     /// <paramref name="agentMuteRules"/> is the served <c>mcp.allowAgentMuteRules</c>.
     /// </summary>
     internal static string Build(
         DarlingPeerDirectory.Snapshot peers, IReadOnlyCollection<string> catalog, IReadOnlyCollection<string> served, bool agentMuteRules = true, bool frontDoor = false)
-        => Compose(peers, ToolCensus(catalog, served, null, agentMuteRules), served.Contains(MuteTool), null, agentMuteRules, InvestigationsArmServed(served), frontDoor);
+        => Compose(peers, catalog, served,
+            InvestigationsArmServed(served)
+                ? DarlingMcpWritePolicy.InvestigationsArmInstructionsLine(agentMuteRules)
+                : DarlingMcpWritePolicy.InstructionsLine,
+            SwitchOff(served), frontDoor);
 
     /// <summary>
-    /// #6542: the instructions for a request that presented a NAMED token. The census and the write-policy paragraph name the
-    /// role, not the <c>mcp.allowWrites</c> and <c>mcp.allowInvestigations</c> switches, and the Workflow line drops the mute
-    /// step for a role not served it.
+    /// #6542: the instructions for a request that presented a NAMED token. The settings paragraph names the role, not the
+    /// <c>mcp.allowWrites</c> and <c>mcp.allowInvestigations</c> switches.
     /// </summary>
     internal static string BuildForNamedToken(
         DarlingPeerDirectory.Snapshot peers, IReadOnlyCollection<string> catalog, IReadOnlyCollection<string> served,
         DarlingMcpWritePolicy.Effective policy, bool agentMuteRules = true, bool frontDoor = false)
-        => Compose(peers, ToolCensus(catalog, served, policy, agentMuteRules), served.Contains(MuteTool), policy, agentMuteRules, frontDoor: frontDoor);
-
-    /// <summary>What a claim-free mute may do, from the limits the path enforces (<see cref="DarlingMcpAgentMuteDirect"/>), so a change to one moves the text (#8610).</summary>
-    internal static readonly string DirectMuteLimits =
-        $"a mute on one server and a metric that is not a service alert, expiring within {DarlingMcpAgentMuteDirect.MaxExpiryDays} days " +
-        $"({DarlingMcpAgentMuteDirect.MaxWritesPerHour} writes an hour, no repeat within {DarlingMcpAgentMuteDirect.RepeatLookbackDays} days)";
+        => Compose(peers, catalog, served, DarlingMcpWritePolicy.NamedInstructionsLine(policy, agentMuteRules), "", frontDoor);
 
     private static string Compose(
-        DarlingPeerDirectory.Snapshot peers, string census, bool muteServed = true, DarlingMcpWritePolicy.Effective? named = null,
-        bool agentMuteRules = true, bool investigationsArm = false, bool frontDoor = false)
+        DarlingPeerDirectory.Snapshot peers, IReadOnlyCollection<string> catalog, IReadOnlyCollection<string> served,
+        string settings, string switchOff, bool frontDoor)
     {
-        var section = DarlingPeerDirectory.InstructionsSection(peers);
-        // The fast path returns the fixed text when the served census equals the catalog census, the mute tool is
-        // served, mcp.allowAgentMuteRules is on (the value Text is rendered with), and there are no peers. The census is
-        // compared by value: ToolCensus builds a new string on each call.
-        if (named is null && section.Length == 0 && census == CatalogCensus && muteServed && agentMuteRules && !frontDoor)
-            return Text;
-
-        /* #5789 correction: the Workflow line names the mute write as its last step. With the writes off that tool
-           is not served, so the step is dropped rather than pointing a client at a tool tools/list lacks. */
-        var tail = muteServed ? BodyTail : BodyTail.Replace(WorkflowMuteStep, "", StringComparison.Ordinal);
-        /* The preamble ends with the paragraph that says which tools that change state are served, for the served
-           mcp.allowAgentMuteRules: the settings paragraph, or the arm's own where the legacy token is served the investigations arm.
-           A named token's preamble carries its role's paragraph instead, and says nothing of purge_now unless the role is served it. */
-        var basePreamble = PreambleHead + (named is { } role
-            ? DarlingMcpWritePolicy.NamedInstructionsLine(role, agentMuteRules)
-            : investigationsArm
-                ? DarlingMcpWritePolicy.InvestigationsArmInstructionsLine(agentMuteRules)
-                : DarlingMcpWritePolicy.InstructionsLine(agentMuteRules));
-        if (named is { Writes: false })
-            basePreamble = basePreamble.Replace(PurgeSentence, "", StringComparison.Ordinal);
-
-        /* A front door adds the sentence that says what a read naming no store answers (#9989), after the settings paragraph. */
+        /* #5789: a step or a pick that names an unserved tool is dropped, so no client is pointed at a tool tools/list lacks. */
+        var tail = served.Contains(MuteTool) ? BodyTail : BodyTail.Replace(WorkflowMuteStep, "", StringComparison.Ordinal);
+        var count = $"This server exposes {served.Count} of its {catalog.Count} tools{switchOff}.";
+        var text = WithoutUnservedPicks(Opening + Picks, served.Contains) + "\n\n" + Boundaries + " " + count + "\n\n" + settings;
         if (frontDoor)
-            basePreamble += "\n\n" + DarlingFrontDoorFanOut.InstructionsLine;
+            text += "\n\n" + DarlingFrontDoorFanOut.InstructionsLine;
+        text += "\n\n" + tail;
 
-        var preamble = section.Length == 0 ? basePreamble : basePreamble + "\n\n" + section;
-        return preamble + "\n\n" + BodyHead + "\n\n" + census + "\n\n" + tail;
+        /* Operator text of any length goes last, so what it pushes past a client's limit is only itself (#14474). */
+        var section = DarlingPeerDirectory.InstructionsSection(peers);
+        return section.Length == 0 ? text : text + "\n\n" + section;
     }
+
+    /// <summary><paramref name="text"/> less each "Picking a tool" line that names a tool <paramref name="served"/> does not hold.</summary>
+    internal static string WithoutUnservedPicks(string text, Func<string, bool> served)
+    {
+        foreach (var line in Picks.ReplaceLineEndings("\n").Split('\n'))
+        {
+            if (!BacktickedName.Matches(line).All(m => served(m.Groups[1].Value)))
+                text = text.Replace(line + "\r\n", "", StringComparison.Ordinal).Replace(line + "\n", "", StringComparison.Ordinal);
+        }
+
+        return text;
+    }
+
+    private static readonly Regex BacktickedName = new("`([a-z_]+)`", RegexOptions.CultureInvariant);
 
     private const string MuteTool = "mute_analysis_finding";
 
@@ -114,113 +98,19 @@ internal static class DarlingMcpInstructions
     private static bool InvestigationsArmServed(IReadOnlyCollection<string> served) =>
         served.Any(DarlingMcpWritePolicy.IsInvestigation) && !WritesArmServed(served);
 
-    /// <summary>The preamble sentence that names <c>purge_now</c> (#6542) and <c>remove_perfcast_applied_change</c> (#10536), writes an agent token is never served.</summary>
-    private const string PurgeSentence = " With writes on, purge_now deletes history older than the given retention, and remove_perfcast_applied_change a mistaken PerfCast applied-change record.";
+    /// <summary>Which write switch is off, for the sentence that counts the tools, or "" when both are on.</summary>
+    private static string SwitchOff(IReadOnlyCollection<string> served) =>
+        !WritesArmServed(served) ? ": the write tools are off"
+        : !served.Any(DarlingMcpWritePolicy.IsServerAdmin) ? $": {DarlingMcpWritePolicy.ServerAdminSetting} is off"
+        : "";
 
-    /// <summary>The Workflow line's last step, which names a write tool; <see cref="Compose"/> drops it when that
+    /// <summary>The Workflow line's last step, which names a write tool. <see cref="Compose"/> drops it when that
     /// tool is not served. <c>RenderedInstructions_NameOnlyServedTools</c> fails if this stops matching the line.</summary>
     private const string WorkflowMuteStep = " -> `mute_analysis_finding` to silence an accepted pattern";
 
     /// <summary>
-    /// The census paragraph for a server that serves <paramref name="served"/> out of <paramref name="catalog"/>. Every figure
-    /// comes from the two name sets. The family list names only families that still have a tool served.
-    /// </summary>
-    internal static string ToolCensus(IReadOnlyCollection<string> catalog, IReadOnlyCollection<string> served)
-        => ToolCensus(catalog, served, null);
-
-    /// <summary><see cref="ToolCensus(IReadOnlyCollection{string}, IReadOnlyCollection{string})"/> for a named token's role (#6542) when
-    /// <paramref name="named"/> is set: the sentence that says what is not served names the role, not the settings that govern
-    /// the legacy token. Null leaves the legacy census byte-identical. <paramref name="agentMuteRules"/> is <c>mcp.allowAgentMuteRules</c> (#7414): when it is
-    /// off, the census does not say an agent may call the four mute rule tools without an <c>agent_action</c>, since every such call is refused.</summary>
-    internal static string ToolCensus(
-        IReadOnlyCollection<string> catalog, IReadOnlyCollection<string> served, DarlingMcpWritePolicy.Effective? named, bool agentMuteRules = true)
-    {
-        var count = served.Count;
-        var total = catalog.Count;
-        var shared = served.Count(LiteToolNames.Contains);
-        var postgres = served.Count(n => n.StartsWith("get_pg_", StringComparison.Ordinal));
-        var writesServed = WritesArmServed(served);
-        var agentActionServed = writesServed ? 0 : served.Count(n => DarlingMcpWritePolicy.IsWrite(n)
-            && DarlingMcpWritePolicy.AgentActionTools.Contains(n) && !DarlingMcpWritePolicy.NeverAgentTools.Contains(n));
-        /* #9485: the change window tools are writes an agent token is served too, so they are not among the unserved writes while the arm serves them. */
-        var agentServedWrites = agentActionServed + (writesServed ? 0 : served.Count(DarlingMcpWritePolicy.ChangeWindowTools.Contains));
-        var adminServed = served.Any(DarlingMcpWritePolicy.IsServerAdmin);
-        var writeCount = catalog.Count(n => DarlingMcpWritePolicy.IsWrite(n) && !DarlingMcpWritePolicy.IsServerAdmin(n));
-        var adminCount = catalog.Count(DarlingMcpWritePolicy.IsServerAdmin);
-
-        /* #5632 Phase A: the investigation tools are a third set (ruling R2), never served with the writes, so each set
-           names its own count and switch, and the census names the conflict instead of an unexplained remainder. */
-        var investigationsServed = served.Any(DarlingMcpWritePolicy.IsInvestigation);
-        var investigationCount = catalog.Count(DarlingMcpWritePolicy.IsInvestigation);
-        var off = new List<string>();
-        if (named is { } role)
-        {
-            if (role.Investigations)
-                off.Add(agentMuteRules
-                    ? "this token has the agent role: the write tools beyond the actions an agent may take with an `agent_action`, and beyond " +
-                      $"the four mute rule tools it may call without one for {DirectMuteLimits}, are served only to an operator token"
-                    : "this token has the agent role: the write tools beyond the actions an agent may take with an `agent_action` are served only to an operator token");
-            else if (!role.Writes)
-                off.Add("this token has the reader role: the write tools, the server registry tools and the investigation tools are never " +
-                    "served to it, whatever the settings say");
-            else
-            {
-                off.Add("this token has the operator role: the investigation tools are served only to an agent token");
-                if (!adminServed)
-                    off.Add($"the {adminCount} tools that add, edit and remove monitored servers, switch agent actions, or make, revoke and list personal tokens, need " +
-                        $"both `{DarlingMcpWritePolicy.WritesSetting}` and `{DarlingMcpWritePolicy.ServerAdminSetting}` on");
-            }
-        }
-        else if (!writesServed)
-            off.Add($"the write tools are off, so the {writeCount + adminCount - agentServedWrites} that change monitoring configuration or list personal tokens are not served " +
-                    $"(`{DarlingMcpWritePolicy.WritesSetting}` with a token adds {writeCount - agentServedWrites}, `{DarlingMcpWritePolicy.ServerAdminSetting}` " +
-                    $"{adminCount} more)" + (agentActionServed > 0
-                        ? $"; the {agentActionServed} mute, custom-rule, threshold override, signature merge, plan force, plan evict, session kill, recompile and plan guide tools are served only to an agent with an `agent_action` (Level 2; the last five listed need Level 3 and the server's own switch)" + (agentMuteRules ? $", except the four mute rule tools, which an agent token (named, or the unnamed one under `mcp.allowInvestigations`) may also call without one for {DirectMuteLimits} (reason and expires_at required)" : string.Empty)
-                        : string.Empty));
-        else if (!adminServed)
-            off.Add($"`{DarlingMcpWritePolicy.ServerAdminSetting}` is off, so the {adminCount} tools that add, edit and remove " +
-                    "monitored servers, switch agent actions, or make, revoke and list personal tokens, are not served");
-        if (named is null && !investigationsServed && investigationCount > 0)
-            off.Add(writesServed
-                ? $"the {investigationCount} investigation tools stay off while `{DarlingMcpWritePolicy.WritesSetting}` is on (one token " +
-                  "cannot tell an agent from a person)"
-                : $"`{DarlingMcpWritePolicy.InvestigationsSetting}` with a token adds the {investigationCount} investigation tools");
-
-        string opening;
-        if (count == total)
-            opening = $"This server exposes {total} tools.";
-        else if (off.Count > 0)
-            opening = $"This server exposes {count} of its {total} tools: " + string.Join("; ", off) + ".";
-        else
-            opening = $"This server exposes {count} of its {total} tools; the other {total - count} are not served in this configuration.";
-
-        var families = adminServed
-            ? "Custom Views, custom-alert-rule, alert-tuning, server/query-tag, onboarding and investigation-wait tools"
-            : writesServed
-                ? "Custom Views, custom-alert-rule, alert-tuning, server/query-tag and investigation-wait tools"
-                : "the Custom Views, custom-alert-rule and query-tag reads and the investigation-wait tool";
-
-        return opening + $" {shared} are the same names Lite exposes. The remaining {count - shared} are unique to Darling: " +
-               $"{postgres} are the PostgreSQL reads (`get_pg_*`), plus {families}, and central-store-only reads " +
-               "(`get_fleet_overview`, `get_ag_health` (Availability Groups), `get_sweep_reports`, `get_service_starts`, and the store's own reads: `get_store_*` except `get_store_health`, plus `measure_store_table`). " +
-               "`get_blocking` = Lite's `get_blocked_process_reports`.";
-    }
-
-    /// <summary>
-    /// The census of the whole catalog, computed once from the registered tools (#9474).
-    /// <c>DarlingMcpInstructionsBudgetTests</c> checks the names against the host's own catalog.
-    /// </summary>
-    private static string CatalogCensus => CatalogCensusOnce.Value;
-
-    private static readonly Lazy<string> CatalogCensusOnce = new(() =>
-    {
-        var catalog = RegisteredToolNames();
-        return ToolCensus(catalog, catalog);
-    });
-
-    /// <summary>
     /// The protocol name of every registered tool, read from the tool attributes (#9474), less <c>call_tool</c> (served on
-    /// <c>/lean</c> only, and left out of every census by <see cref="DarlingMcpWritePolicy.ToolNames"/>, #9388).
+    /// <c>/lean</c> only, and left out of every count by <see cref="DarlingMcpWritePolicy.ToolNames"/>, #9388).
     /// </summary>
     internal static List<string> RegisteredToolNames()
     {
@@ -238,97 +128,56 @@ internal static class DarlingMcpInstructions
         return names;
     }
 
-    /// <summary>
-    /// Every tool name Performance Monitor Lite registers, so the census counts the overlap (#5789).
-    /// <c>DarlingMcpInstructionsBudgetTests</c> fails unless this set is exactly Lite's.
-    /// </summary>
-    internal static readonly IReadOnlySet<string> LiteToolNames = new HashSet<string>(StringComparer.Ordinal)
-    {
-        "create_mute_rule", "update_mute_rule", "delete_mute_rule", "set_mute_rule_enabled", "create_notification_route", "update_notification_route", "update_alert_settings", "assign_query_tag", "create_query_tag", "create_query_tag_rule", "delete_query_tag", "delete_query_tag_rule", "list_query_tag_rules", "list_query_tags", "test_query_tag_rule", "unassign_query_tag", "update_query_tag", "update_query_tag_rule",
-        "analyze_plan_xml", "analyze_procedure_plan", "analyze_query_plan", "analyze_query_store_plan",
-        "analyze_server", "audit_config", "claim_investigation_request", "compare_analysis", "delete_notification_route", "find_database", "find_tools", "get_active_queries",
-        "get_alert_history", "get_alert_settings", "get_analysis_facts", "get_analysis_findings",
-        "get_blocked_process_reports", "get_blocked_process_xml", "get_blocking_stats", "get_blocking_trend",
-        "get_client_timeouts", "get_collection_health", "get_collection_log", "get_cpu_scheduler_pressure",
-        "get_cpu_utilization", "get_current_waits_trend", "get_daily_summary", "get_daily_summary_range",
-        "get_database_config", "get_database_config_changes", "get_database_scoped_config", "get_database_sizes",
-        "get_deadlock_detail", "get_deadlock_trend", "get_deadlocks", "get_default_trace_events", "get_file_io_stats",
-        "get_file_io_trend", "get_health_parser_cpu_tasks", "get_health_parser_io_issues",
-        "get_health_parser_memory_broker", "get_health_parser_memory_conditions", "get_health_parser_memory_node_oom",
-        "get_health_parser_scheduler_issues", "get_health_parser_severe_errors",
-        "get_health_parser_significant_waits", "get_health_parser_system_health", "get_index_usage",
-        "get_investigation_reports", "get_latch_stats", "get_lock_wait_trend", "get_long_query_completions", "get_memory_clerks",
-        "get_memory_grants", "get_memory_pressure_events", "get_memory_stats", "get_memory_trend", "get_mute_rules",
-        "get_notification_routes", "get_object_locking", "get_object_usage", "get_perfmon_stats", "get_perfmon_trend",
-        "get_plan_cache_bloat", "get_plan_corrections", "get_plan_xml", "get_procedure_duration_trend",
-        "get_pvs_stats", "get_query_duration_trend", "get_query_heatmap", "get_query_store_duration_trend",
-        "get_query_store_health", "get_query_store_regressions", "get_query_store_top", "get_query_trend",
-        "get_resource_semaphore", "get_resource_use_by_tag", "get_running_jobs", "get_server_config", "get_server_config_changes",
-        "get_server_properties", "get_server_summary", "get_session_stats", "get_slow_mcp_calls", "get_spinlock_stats",
-        "get_store_health", "get_table_index_sizes", "get_tempdb_trend", "get_tool_guide", "get_top_procedures_by_cpu",
-        "get_top_queries_by_cpu", "get_trace_flag_changes", "get_trace_flags", "get_wait_stats", "get_wait_trend",
-        "get_wait_types", "get_waiting_tasks", "list_investigation_requests", "list_servers",
-        "mute_analysis_finding", "set_notification_route_enabled", "submit_investigation_report", "unmute_analysis_finding",
-        /* #10245: Lite serves the report correction tool too, the same name as Darling's. */
-        "correct_investigation_report",
-        /* #6114: Lite's twins of the #6072 reads, the same names as Darling's. */
-        "get_cpu_by_database", "get_load_by_caller", "get_query_pileups",
-        /* #5991: Lite's query-tag tools, the same names as Darling's. */
-        "assign_query_tag", "create_query_tag", "create_query_tag_rule", "delete_query_tag", "delete_query_tag_rule",
-        "list_query_tag_rules", "list_query_tags", "test_query_tag_rule", "unassign_query_tag", "update_query_tag", "update_query_tag_rule",
-        /* #9640: Lite's server admin tools, the collector schedule tools and the excluded databases write, the same names as Darling's. */
-        "add_servers", "edit_server", "remove_server", "set_server_excluded_databases", "get_collector_schedules", "reset_collector_schedules",
-        /* #10353: shared hotspot finder and window analyzer tool pair, the same names as Darling's. */
-        "find_hotspots", "analyze_window",
-    };
-
-    /* A property, not a field: the settings paragraph it carries is built from DarlingMcpWritePolicy's tool sets at run time. */
-    private static string Preamble => PreambleHead + DarlingMcpWritePolicy.InstructionsLine();
-
-    /// <summary>The preamble up to the settings paragraph, which <see cref="Compose"/> appends for the policy it renders.</summary>
-    private const string PreambleHead = """
+    private const string Opening = """
         You are connected to PerformanceMonitor Darling, the headless collector service that monitors SQL Server and PostgreSQL.
 
-        ## What this server can and cannot do
+        ## Picking a tool
 
-        It reads collected performance data and cannot run SQL or ad-hoc diagnostics on a monitored server; only the server action tools act on one. With writes on, purge_now deletes history older than the given retention, and remove_perfcast_applied_change a mistaken PerfCast applied-change record.
+        A tool's name does not always say what it answers. Load several candidates and read their descriptions before you choose. What these names do not show:
 
         """;
 
-    private const string BodyHead = """
-        ## How Data Is Collected
+    /// <summary>One line for each tool whose name hides what it answers (#14474). Every backticked name on a line is a tool.</summary>
+    private const string Picks = """
+        - `get_job_history`: also whether the SQL Agent service is running, per server and fleet.
+        - `get_daily_health_report`: one day's briefing for all servers (alerts, failed jobs, overdue backups and CHECKDB, low disk). `get_daily_summary_range`: one row per day for a server, to find the bad days.
+        - `get_fleet_overview`: compares or ranks all servers (CPU, memory, blocking, deadlocks).
+        - `find_hotspots`: finds when tempdb was under pressure if you have no time to start from.
+        - `get_blocking_stats`: how long and how bad blocking was. `get_blocking`: the events.
+        - `get_server_properties`: when SQL Server last started. `get_service_starts`: this monitoring service's own starts.
+        - `get_collector_readiness`: whether each collector ran clean since this service restarted. `get_store_maintenance_readiness`: whether this tool's store is safe to upgrade or change now.
+        - `get_read_latency`: how slow this tool's own pages and MCP reads are.
+        - `get_pg_log_events`: restarts and crashes of a self-hosted PostgreSQL (`get_pg_instance_events` is cloud only). `get_pg_database_stats`: deadlock counts, also when `get_pg_deadlocks` is empty.
+        """;
 
-        The service collects 24/7, most collectors every 1 to 15 minutes, some hourly or daily (`get_collector_schedules` gives each interval). `server_name` resolves against the registry (exact, then partial). `analyze_server` needs 24+ hours of history (`wait_stats` for SQL Server, `pg_database_stats` for PostgreSQL) or returns `insufficient_data`.
+    private const string Boundaries = """
+        ## What this server can and cannot do
 
-        ## Tools
+        It reads collected performance data and cannot run SQL on a monitored server. Only the server action tools act on one.
         """;
 
     private const string BodyTail = """
-        ### Reading an empty result
+        Most collectors run every 1 to 15 minutes, some hourly or daily. `server_name` can be a partial name.
 
-        When a read returns no data, the `status` word says which kind of nothing it is, and the four are not interchangeable. `empty` is a true negative: we looked and found nothing. `unavailable` means this server could have that data but has none now, or nothing watched the range, so check collection health. `not_collected` means this server does not collect that at all, and when the reason is the engine, the gap is permanent: the collector for that read does not run on this server's engine (an Azure SQL Database has no system_health session, default trace or SQL Agent; a PostgreSQL target collects none of the SQL Server signals, and the `get_pg_*` reads answer there), so there is nothing to start, enable or check. The message names the engine and the collector. Do not send anyone to go and fix it. `precondition` is the one worth acting on: the collector is running and a setup step on the monitored server is in the way, such as a Query Store that is off or READ_ONLY, an Extended Events session that is not running, an extension never created, or a grant the monitoring login was refused. The message names the precondition, quotes what the monitored server said, and gives the statement or grant that satisfies it. It is re-derived on every read, so once somebody does it the next call answers with data. A few preconditions are the exception and say so in their own message: the gating fact is read once when the service connects and cached for the connection's life, so they also need the service to reconnect. Read the message: telling somebody to retry a connect-scoped one without reconnecting sends them round a loop that never terminates.
+        ## Reading an answer with no data
 
-        Every tool failure (an exception the tool caught while reading) is the same envelope with `status` = `error`: `{"status":"error","message":"Error during <tool_name>: <what went wrong>","hints":{"operation":"<tool_name>"}}`. It is the fifth `status` word: the four above say what kind of nothing the store holds, `error` says the read did not complete, so retry or report it, never read it as an all-clear. Branch on `status`, not on the message text. Data results never carry a top-level `message`, which is how the envelope is told apart from data. A refusal (a `server_name` that does not resolve, an `hours_back` outside its range, a `limit` past its ceiling, a missing required parameter) is neither a failure nor a miss and has its own word: the same envelope with `status` = `invalid`: `{"status":"invalid","message":"<what was refused, and what is accepted>","hints":{"parameter":"<parameter_name>"}}`. The request as given cannot be served. `hints.parameter` names the knob to change and the message says what it accepts, so fix that: retrying unchanged answers the same way. The write tools use it for a body that will not parse. The service runs only a few long reads at once: one that would wait too long for a slot gets `busy`, `{"status":"busy","message":"<why>","hints":{"retry_after_seconds":<n>,"running":<n>,"queued":<n>}}`. The call was correct but did not run (`running`, `queued`: long reads running and waiting then); call again after `retry_after_seconds`.
+        Branch on `status`, not on the message text:
+        - `empty`: we looked and found nothing. A true negative.
+        - `unavailable`: no data now, or nothing watched the range. Check collection health.
+        - `not_collected`: not collected here. When the reason is the engine, that is permanent: nothing to enable or fix. For a PostgreSQL target use the `get_pg_*` reads.
+        - `precondition`: the one to act on. A setup step on the monitored server is missing, and the message gives the fix. A few also need a service reconnect, and say so.
+        - `error`: the read failed. Retry or report it, never read it as an all-clear.
+        - `invalid`: the request was refused. Correct `hints.parameter` before you resend.
+        - `busy`: correct but not run. Call again after `hints.retry_after_seconds`.
 
-        `window_truncated` true: the window starts before the store's data, not a cut page (`effective_start`, `truncation_note`).
+        PostgreSQL waits: Aurora native > the `pg_wait_sampling` extension > the service-side sampler (`engine_cumulative`, `extension_sampled`, `service_sampled`). Sampled waits are a floor, not parity. Never add instruments.
 
-        ### PostgreSQL wait instruments
+        ## Past windows
 
-        Waits: Aurora native > the `pg_wait_sampling` extension > the service-side sampler. `get_pg_wait_stats` is Aurora's `engine_cumulative`; `get_pg_wait_sampling`'s `instrument`: `extension_sampled` or `service_sampled` (Aurora too, by statement), a floor, not parity. Never add them.
-
-        ### Asking about a past window
-
-        Every tool below that takes `hours_back` also takes `as_of`, an ISO-8601 UTC instant that moves the window's end off "now" (`hours_back` stays the length). Use it for past-time questions, not a wider `hours_back` (a different aggregate).
-
-        - Accepted: full ISO-8601 with an offset, or a bare `2026-08-19` (midnight UTC). An unparseable or future `as_of` is refused, not read as "now"; an older one returns the normal `empty` / `unavailable`.
-        - A stamp with no offset is UTC unless the tool's note puts it on the server's clock.
-        - Latest-snapshot reads: check `captured_at` / `age_seconds`. Reads with `as_of`: newest snapshot at or before it. `get_fleet_overview` has none, `get_store_metrics` only with `table_activity`.
-        - The analysis family takes it: `get_analysis_facts`/`analyze_server` re-run fact collection, anomaly detection and scoring over the anchored window (`analyze_server` with `as_of` is exploratory, does not persist).
-
-        Each finding's `confidence` is an evidence score (0.20 for a lone uncorroborated symptom, never 1.0, rising as the root fact's amplifier checks match and the chain deepens) and `confidence_basis` says in words what it rests on (an ANOMALY_* fact's `baseline_confidence` is the baseline's trustworthiness, not a finding's `confidence`).
+        `as_of` (ISO-8601 UTC) moves the window's end off "now", and `hours_back` stays the length. Use it for past-time questions, not a wider `hours_back`, which is a different aggregate.
 
         ## Workflow
 
-        `list_servers` -> `get_collection_health` -> `analyze_server` (follow each finding's `next_tools`) -> `compare_analysis`/`audit_config` -> `mute_analysis_finding` to silence an accepted pattern. `skipped_cycles`: late cycles (log: `collection_cycle`).
+        `list_servers` -> `get_collection_health` -> `analyze_server` (follow each finding's `next_tools`) -> `compare_analysis`/`audit_config` -> `mute_analysis_finding` to silence an accepted pattern.
         """;
 }

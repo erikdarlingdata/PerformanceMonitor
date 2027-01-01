@@ -76,15 +76,13 @@ internal static class DarlingCoreToolProfile
     /// it an agent on <c>/core</c> is told about tools that fail here as unknown.</summary>
     internal static string CoreNote =>
         $"## This is the /core endpoint\n\nIt serves {Closure.Count} of this server's tools: {string.Join(", ", EntryTools)}, " +
-        "plus every tool an analysis finding's next_tools can name. The tool count below describes the full " +
-        "set on /. A tool this endpoint does not serve fails as an unknown tool, even though " +
-        "get_tool_guide can still describe it. Connect to / for the rest, including every tool that writes to " +
-        "the monitoring store.";
+        "plus every tool an analysis finding's next_tools can name. Any other tool fails as unknown here, even though " +
+        "get_tool_guide describes it. Connect to / for the rest, including every write tool. The tool count below is for /.";
 
     /// <summary>The instructions a <c>/core</c> session serves: <see cref="CoreNote"/>, then the full set's
-    /// instructions unchanged.</summary>
+    /// instructions less the picks this endpoint does not serve.</summary>
     internal static string CoreInstructions(string? fullInstructions) =>
-        string.IsNullOrEmpty(fullInstructions) ? CoreNote : CoreNote + "\n\n" + fullInstructions;
+        string.IsNullOrEmpty(fullInstructions) ? CoreNote : CoreNote + "\n\n" + DarlingMcpInstructions.WithoutUnservedPicks(fullInstructions, Closure.Contains);
 
     /// <summary>
     /// Narrows a session's served tools to the closure. A tool left out is absent from the collection the SDK's <c>tools/call</c>
