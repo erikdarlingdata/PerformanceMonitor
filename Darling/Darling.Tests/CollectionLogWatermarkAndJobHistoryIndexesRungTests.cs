@@ -21,7 +21,7 @@ namespace Darling.Tests;
 /// <c>collect.collection_log (server_id, collector_name, collection_time DESC)</c> for the per-collector
 /// watermark lookup, and <c>idx_job_history_server_run</c> on <c>collect.job_history (server_id,
 /// run_datetime DESC, instance_id DESC)</c> for the Viewer's Job History tab. This file is the RUNG
-/// (ladder, viewer probe) and the schema-after-migrate proof: both indexes exist, plain
+/// (the ladder) and the schema-after-migrate proof: both indexes exist, plain
 /// <c>CREATE INDEX IF NOT EXISTS</c>, idempotent on rerun.
 ///
 /// <para>This file's "I am the top rung" claim moved to <c>AgGroupIdRungTests</c> (V151) now that V151

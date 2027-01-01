@@ -26,7 +26,7 @@ namespace Darling.Tests;
 /// migration-command-timeout window. This file's "I am the top rung" claim moved to that class now that
 /// V154 has landed; this file's own rung/probe facts below keep asserting what stays true forever
 /// (present, in-order, gated behind the arm above it) rather than "is exactly the top". This file is the
-/// RUNG (ladder, viewer probe) and the live schema-after-migrate proof for the <c>_latest</c> index: it
+/// RUNG (the ladder) and the live schema-after-migrate proof for the <c>_latest</c> index: it
 /// exists on a fresh migrate, the purge's plan uses it (no full scan), and the read gate's floor query
 /// uses it too.
 /// </summary>

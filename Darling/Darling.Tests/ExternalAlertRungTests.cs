@@ -25,7 +25,7 @@ namespace Darling.Tests;
 /// <summary>
 /// Pins the rung that adds the external alert tables and <c>config.config_mute_rules.external_source</c> (V180, #5654): the
 /// rung's place in the ladder, the shape of its script (three guarded CREATE TABLEs, two guarded CREATE INDEXes, one guarded
-/// ADD COLUMN, no GRANT, no data moved), the schema-version probe's sentinel and its mapping arm, and the tables' columns,
+/// ADD COLUMN, no GRANT, no data moved), and the tables' columns,
 /// checks and cascades on a fresh store, a re-run, and a store that is one rung behind.
 /// </summary>
 public sealed class ExternalAlertRungTests

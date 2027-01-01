@@ -25,8 +25,7 @@ namespace Darling.Tests;
 /// <summary>
 /// V131 / #3598: <c>config.config_notification_routes</c>, the sparse routes table that lets alert families
 /// land on different channels than the parent <c>config_notification</c> row's. The rung, its trigger, its
-/// ACL, the column parity between the three readers/writers that name its columns, and the viewer probe's
-/// top arm.
+/// ACL, and the column parity between the three readers/writers that name its columns.
 ///
 /// <para>The "I am the top rung" claims this class carried moved to <c>PerfmonCounterTypeRungTests</c> (V132)
 /// when that rung landed, the same handoff this class received from <c>PgLogEventMetricsRungTests</c> (V130).

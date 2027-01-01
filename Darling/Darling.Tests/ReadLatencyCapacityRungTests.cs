@@ -24,7 +24,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// Pins the rung that records what a capacity question needs (V182, #5506): its place in the ladder, the shape of its script,
-/// the probe's sentinel, and on a live store: a store at V181 holding read-latency rows migrates with every row kept (band
+/// and on a live store: a store at V181 holding read-latency rows migrates with every row kept (band
 /// none, zeros), the primary key names the band, a second run changes nothing, a slow read stores its in-flight count and
 /// connection wait, and a read that waits on an exhausted pool records the wait.
 /// </summary>
@@ -73,7 +73,7 @@ public sealed class ReadLatencyCapacityRungTests
     }
 
     /// <summary>A store at V181 that already holds read-latency and slow-read rows takes V182: every row is kept with band none and
-    /// zeros, the key names the band, slow reads gain two NULL columns, the probe maps to 182, and a second run changes nothing.</summary>
+    /// zeros, the key names the band, slow reads gain two NULL columns, and a second run changes nothing.</summary>
     [Fact]
     public async Task AStoreAtV181WithRows_TakesV182_AndKeepsEveryRow()
     {

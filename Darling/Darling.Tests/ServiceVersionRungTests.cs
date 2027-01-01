@@ -23,7 +23,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// Pins the rung that adds <c>config.service_version</c> (V174, #5655): the rung's place in the ladder, the shape of its
-/// script (one guarded CREATE, no GRANT, no data moved), the schema-version probe's sentinel and its mapping arm, and the
+/// script (one guarded CREATE, no GRANT, no data moved), and the
 /// table's columns on a fresh store, a re-run, and a store that is one rung behind.
 /// </summary>
 public sealed class ServiceVersionRungTests
@@ -105,7 +105,7 @@ public sealed class ServiceVersionRungTests
             /* An upgraded store: one rung behind (no table, no version row), then migrated, gets the table. */
             await ExecAsync(connection, "DROP TABLE config.service_version", ct);
             await ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version >= " + ServiceVersionTable.RungVersion, ct);
-            /* V175's sentinel (#5631) is still on disk, so the probe maps the store past this rung; the rung is checked by its own table below. */
+            /* What V175 (#5631) added is still on disk. The rung is checked by its own table below. */
             await PgMigrations.MigrateAsync(connection, ct);
             Assert.Equal(0L, await ScalarAsync(connection, "SELECT count(*) FROM config.service_version", ct));
 

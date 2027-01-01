@@ -20,8 +20,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// V329 (#10163) on a real store: a store at V328 that holds database protection rows takes the new <c>group_database_id</c> column with every
-/// existing row reading NULL, the rung runs again without changing a value written after it, and the Viewer's probe reads the column as the
-/// newest rung. The writer's own round trip of the value is in <c>DatabaseProtectionStoreLiveTests</c>.
+/// existing row reading NULL, and the rung runs again without changing a value written after it. The writer's own round trip of the value is in <c>DatabaseProtectionStoreLiveTests</c>.
 /// </summary>
 public sealed class DatabaseProtectionGroupDatabaseIdLiveTests
 {

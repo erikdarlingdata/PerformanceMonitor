@@ -24,8 +24,8 @@ namespace Darling.Tests;
 /// <c>query_plan_dim</c> reached 127 GB (63% of the store) in its first 22 days of parameter-sniffing
 /// recompile churn (65 distinct XMLs per plan shape per day), with the coupled GC unable to delete a
 /// single row until ~a month AFTER the projected disk-full. The knob gives plan CONTENT its own horizon;
-/// facts keep theirs. These facts pin the rung, the knob's clamps, the cutoff arithmetic in both
-/// directions (bounding when enabled, byte-identical old behavior when disabled), and the viewer probe.
+/// facts keep theirs. These facts pin the rung, the knob's clamps, and the cutoff arithmetic in both
+/// directions (bounding when enabled, byte-identical old behavior when disabled).
 /// </summary>
 /* #1776 own-store: the one live test works inside its own ScratchPostgres database. */
 public sealed class PlanContentRetentionTests

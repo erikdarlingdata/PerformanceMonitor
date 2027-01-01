@@ -73,7 +73,7 @@ public sealed class ResourceGovernorGrantPercentRungTests
             Assert.Equal(DBNull.Value, await CapAsync(connection, 3, ct));
             await ExecAsync(connection, "DELETE FROM collect.resource_governor_stats WHERE server_id = " + TestServerId, ct);
 
-            /* Upgraded: a store at V348 holds a row with no such column, and the probe says so. The rung adds the column over the existing row. */
+            /* Upgraded: a store at V348 holds a row with no such column. The rung adds the column over the existing row. */
             await RungRewindArtifacts.DropSentinelsAboveAsync(connection, 348, ct);
             await ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version >= 349", ct);
             Assert.DoesNotContain("request_max_memory_grant_percent", await ColumnOrderAsync(connection, ct));

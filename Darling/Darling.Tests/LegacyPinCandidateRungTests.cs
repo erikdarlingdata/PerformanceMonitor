@@ -21,8 +21,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// Pins the rung that records which old-format saved passwords were in the store at the upgrade (V167, #5456): its place
-/// in a dense ladder (V168's and V169's rungs sit above it), its owner-only table, the gate on its capture statement, and the schema-version probe's
-/// sentinel. The live fact mints its own scratch store.
+/// in a dense ladder (V168's and V169's rungs sit above it), its owner-only table, and the gate on its capture statement. The live fact mints its own scratch store.
 /// </summary>
 [Collection("live-postgres")]
 public sealed class LegacyPinCandidateRungTests

@@ -21,8 +21,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #6334: the Viewer's known-pattern editor. The form turns the operator's text into an input or the shared
-/// <see cref="KnownPatternInput.Validate"/> refusal; the data service lists, adds, edits and deletes entries through the V214 store
-/// functions; and a store probed below V214 has no editor to offer.
+/// <see cref="KnownPatternInput.Validate"/> refusal, and the data service lists, adds, edits and deletes entries through the V214 store
+/// functions.
 /// </summary>
 public sealed class ViewerKnownPatternEditorTests
 {

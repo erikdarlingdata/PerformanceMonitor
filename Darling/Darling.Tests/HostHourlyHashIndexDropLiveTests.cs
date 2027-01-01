@@ -22,7 +22,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// V322 (#9863) on a real store: the hourly host rollup keeps its unique index and loses <c>idx_query_stats_host_hourly_hash</c>, on a store
-/// the ladder builds from empty and on a store that holds the index and rollup rows at V321, and the Viewer's probe does not read a store below V321 whose index was dropped by hand as V322.
+/// the ladder builds from empty and on a store that holds the index and rollup rows at V321.
 /// A store already stamped V322 that holds the index again loses it at the next start, and a drop that cannot take its lock leaves the start whole. Each test is a behaviour of the migrated store.
 /// </summary>
 public sealed class HostHourlyHashIndexDropLiveTests
@@ -128,7 +128,7 @@ public sealed class HostHourlyHashIndexDropLiveTests
                 + "(1, '2026-11-01 10:00', 'Sales', '0xBB', NULL, 2, 7)", ct);
             var before = await ScalarAsync(connection, RollupFingerprintSql, ct);
 
-            /* The store is stamped at the top rung and an operator puts the index back (the admin.md restore, or by hand), so the rung does not run again and the probe reads the store one version behind. */
+            /* The store is stamped at the top rung and an operator puts the index back (the admin.md restore, or by hand), so the rung does not run again. */
             await ExecAsync(connection, "CREATE INDEX idx_query_stats_host_hourly_hash ON collect.query_stats_host_hourly (server_id, query_hash, bucket)", ct);
             Assert.True(await IndexExistsAsync(connection, HashIndex, ct));
 

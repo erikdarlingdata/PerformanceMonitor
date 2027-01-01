@@ -21,8 +21,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #7656 (V252): the viewer's part of a route's Slack bot channel. The edit dialog opens on the stored id (blank for a new route), Save puts
-/// the trimmed text on the route and refuses a channel name with the one sentence. The clone and the draft keep the id, and the store probe
-/// maps the column to 252. A store below V252 has no column, so the list still opens and every route reads as none.
+/// the trimmed text on the route and refuses a channel name with the one sentence. The clone and the draft keep the id. A store below V252 has no column, so the list still opens and every route reads as none.
 /// </summary>
 /* #1776 own-store: its one live fact mints its own scratch database through ScratchPostgres and touches nothing on the shared
    one, so it is not serialized against the live-postgres collection. */

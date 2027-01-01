@@ -20,7 +20,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #8716: V266 sets fillfactor 80 on <c>collect.query_tag_sightings</c>, so a re-sighting's new row version has room on its page and can be a
-/// HOT update. The rung is metadata only (an existing page keeps its fill), and the Viewer's probe finds it by the table's reloptions.
+/// HOT update. The rung is metadata only (an existing page keeps its fill).
 /// </summary>
 public sealed class QueryTagSightingsFillfactorRungTests
 {

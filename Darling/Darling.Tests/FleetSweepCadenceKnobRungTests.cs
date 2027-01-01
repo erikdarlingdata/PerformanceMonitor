@@ -159,7 +159,7 @@ public sealed class FleetSweepCadenceKnobRungTests
            which is what keeps every earlier ordinal on its column. Not `[^1]`/`[^2]` any more: that
            end-anchored form asserted these are the NEWEST bound columns, which stopped being true when the
            viewer pass appended V126's floor ($67) — the top-of-bind claim moved to
-           SelfDiskWarnGbFloorRungTests the way the probe's top-arm claims hand off between rung files. */
+           SelfDiskWarnGbFloorRungTests. */
         Assert.False(Assert.IsType<NpgsqlParameter<bool>>(command.Parameters[64]).TypedValue);
         Assert.Equal(240, Assert.IsType<NpgsqlParameter<int>>(command.Parameters[65]).TypedValue);
     }

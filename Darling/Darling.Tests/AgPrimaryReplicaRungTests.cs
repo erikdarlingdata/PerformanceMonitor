@@ -57,7 +57,7 @@ public sealed class AgPrimaryReplicaRungTests
             Assert.Equal("NODE1", (string)(await ScalarAsync(connection, "SELECT primary_replica FROM collect.ag_replica_states WHERE server_id = " + TestServerId, ct))!);
             await ExecAsync(connection, "DELETE FROM collect.ag_replica_states WHERE server_id = " + TestServerId, ct);
 
-            /* Upgraded: a store at V201 (the rung just below this one) has no such column, and the probe says so. A row collected then is kept through the rung. */
+            /* Upgraded: a store at V201 (the rung just below this one) has no such column. A row collected then is kept through the rung. */
             await RungRewindArtifacts.DropSentinelsAboveAsync(connection, 201, ct);
             await ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version >= 202", ct);
             Assert.DoesNotContain("primary_replica", await ColumnOrderAsync(connection, ct));

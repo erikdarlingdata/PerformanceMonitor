@@ -32,7 +32,7 @@ namespace Darling.Tests;
 /// <c>StorageVersion</c> constant and the viewer's <c>return</c>, and no test text changes.</para>
 ///
 /// <para>The rule the columns exist for - the reading and the pressure judgement - is pinned where the reader lives,
-/// in <c>StoreToastAndCheckpointerTests</c>. This file is the RUNG: the ladder, the DDL, and the probe.</para>
+/// in <c>StoreToastAndCheckpointerTests</c>. This file is the RUNG: the ladder and the DDL.</para>
 /// </summary>
 [Trait("Stage", "Guard")]
 public sealed class CheckpointLongestSyncRungTests

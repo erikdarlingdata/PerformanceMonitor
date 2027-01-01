@@ -24,7 +24,7 @@ namespace Darling.Tests;
 /// <summary>
 /// Pins the rung that adds <c>rowcount_sum</c> to <c>collect.plan_regression_daily</c> (V175, #5631): the rung's place in the
 /// ladder, the shape of its script (one guarded ADD COLUMN and one stale-marking UPDATE, run only when the column is added),
-/// the schema-version probe's sentinel and its mapping arm, and the behaviour on a fresh store, on a store one rung behind
+/// and the behaviour on a fresh store, on a store one rung behind
 /// that already has built days, and on a re-run.
 /// </summary>
 public sealed class PlanRegressionRowcountRungTests
@@ -117,7 +117,7 @@ public sealed class PlanRegressionRowcountRungTests
         var bodySucceeded = false;
         try
         {
-            /* A fresh install: the column is there, nullable numeric, and the probe maps the store to the newest rung. */
+            /* A fresh install: the column is there, nullable numeric. */
             Assert.Equal(
                 "numeric:YES",
                 await ScalarAsync(connection,

@@ -23,7 +23,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// Pins the rung that adds the Level 1 investigation tables and the agent route columns (V184, #5632 Phase A): its place at
-/// the top of the ladder, the shape of its script, the probe's sentinel, and on a live store: a store at V183 holding a route
+/// the top of the ladder, the shape of its script, and on a live store: a store at V183 holding a route
 /// migrates with the route kept (no agent level, the default limits), the agent CHECK refuses an out-of-range limit, the
 /// journal's once key is unique, and a second run changes nothing.
 /// </summary>

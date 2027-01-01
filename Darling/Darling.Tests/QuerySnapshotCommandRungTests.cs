@@ -24,8 +24,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #10165, V350: <c>collect.query_snapshots.command</c>, the request's <c>sys.dm_exec_requests.command</c>. A fresh store carries the column
-/// last in the table, a store upgraded from V349 gets it added over the rows it already holds (they read NULL), the schema probe answers the
-/// rung, and the view over the table carries the column.
+/// last in the table, a store upgraded from V349 gets it added over the rows it already holds (they read NULL),
+/// and the view over the table carries the column.
 /// </summary>
 public sealed class QuerySnapshotCommandRungTests
 {
@@ -62,7 +62,7 @@ public sealed class QuerySnapshotCommandRungTests
             Assert.Equal("text", await ScalarAsync(connection,
                 "SELECT data_type FROM information_schema.columns WHERE table_schema = 'collect' AND table_name = 'query_snapshots' AND column_name = 'command'", ct));
 
-            /* Upgraded: a store at V349 holds a row with no such column, and the probe says so. The rung adds the column over the existing row. */
+            /* Upgraded: a store at V349 holds a row with no such column. The rung adds the column over the existing row. */
             await RungRewindArtifacts.DropSentinelsAboveAsync(connection, 349, ct);
             await ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version >= 350", ct);
             Assert.DoesNotContain("command", await ColumnOrderAsync(connection, ct));

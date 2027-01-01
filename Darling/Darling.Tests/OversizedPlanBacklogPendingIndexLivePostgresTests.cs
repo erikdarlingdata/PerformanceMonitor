@@ -342,8 +342,8 @@ FROM generate_series(1, $3) AS n;";
     }
 
     /// <summary>
-    /// A store the ladder migrated has the index: on the server alone, partial, so only a pending row is in it. It is the probe's
-    /// sentinel for its rung: with it the probe names the rung, without it the rung below, and running the rung again makes it again.
+    /// A store the ladder migrated has the index: on the server alone, partial, so only a pending row is in it.
+    /// Running the rung again makes it again.
     /// </summary>
     [Fact]
     public async Task AMigratedStore_HasThePendingIndex()

@@ -74,8 +74,6 @@ public partial class SettingsWindow : Window
     /// <summary>The service's paused state as last read from <c>config_service</c>, reflected on the button.</summary>
     private bool _paused;
 
-    /// <summary>Whether the store has the Agent Alert Fired switch (#14043). A Viewer can open a store an older service has not migrated yet.</summary>
-
     /// <summary>Guards the theme combo's SelectionChanged from firing an Apply while <see cref="LoadColorTheme"/>
     /// is seeding the selection.</summary>
     private bool _isLoadingTheme;

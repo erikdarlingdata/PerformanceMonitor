@@ -23,9 +23,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// Pins the rung that adds the Query Store watermark side tables (V178, #5684): its place in the ladder below V179 (#5640) and V180 (#5654), the shape of its
-/// script (guarded creates, the one coverage insert, nothing moved or dropped), the schema-version probe's sentinel and its mapping arm.
-/// V176 (#5638) and V177 (#5641) are on dev below this rung, so V176-V180 are contiguous and the dense-ladder pins hold. The probe
-/// ordinal below counts the probe's columns; it moves up by one for each rung that lands below this one.
+/// script (guarded creates, the one coverage insert, nothing moved or dropped).
+/// V176 (#5638) and V177 (#5641) are on dev below this rung, so V176-V180 are contiguous and the dense-ladder pins hold.
 /// </summary>
 public sealed class QueryStoreWatermarksRungTests
 {

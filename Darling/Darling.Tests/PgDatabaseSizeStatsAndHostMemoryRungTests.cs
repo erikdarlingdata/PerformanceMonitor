@@ -35,13 +35,12 @@ namespace Darling.Tests;
 /// <c>LongRunningQueryExclusionKnobRungTests</c>, V135) moved on again to <c>QsCaptureModeRouteKnobToastRungTests</c>
 /// when V137 (#3796 / #3712 / #3783 — the Query Store capture modes, the route knob's store column and the plan
 /// dimension's TOAST bytes) landed on top of it. What stays is everything true of this rung wherever it sits:
-/// its name, its DDL, its probe sentinel at its own ordinal, and that a store which stopped here maps to
-/// exactly 136.</para>
+/// its name and its DDL.</para>
 ///
 /// <para>The collector's own behaviour (the two privilege tests, templates collected, the NULL-total rule) is
 /// <c>Lite.Tests.PgDatabaseSizeStatsCollectorDefinitionTests</c>; the ingestor's memory arithmetic and the
 /// three-step fallback are <see cref="PgCpuCapacityHeadroomTests"/>. This file is the RUNG: the ladder, the DDL,
-/// the probe, the catalog/dispatch/schedule wiring, the "nothing reads them yet" exit criterion, and the live
+/// the catalog/dispatch/schedule wiring, the "nothing reads them yet" exit criterion, and the live
 /// round trip.</para>
 /// </summary>
 [Trait("Stage", "Guard")]

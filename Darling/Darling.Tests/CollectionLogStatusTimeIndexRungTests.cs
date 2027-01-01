@@ -20,7 +20,7 @@ namespace Darling.Tests;
 /// <c>collect.collection_log (server_id, status, collection_time DESC)</c>, the supporting index for every "last collected" read's
 /// newest-SUCCESS descent (<c>CollectionRunSql.SuccessfulCollectorRun</c> under <c>ORDER BY collection_time DESC LIMIT 1</c>). The
 /// descent's behaviour on a server whose every collector fails is <c>ServerListAndSummaryPlanShapeTests</c>'s to prove; this file pins
-/// the rung itself and its viewer probe sentinel.
+/// the rung itself.
 /// </summary>
 public sealed class CollectionLogStatusTimeIndexRungTests
 {

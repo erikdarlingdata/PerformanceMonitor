@@ -18,11 +18,6 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>#7656: the viewer's probe arm for V252, pinned without a live store.</summary>
-public sealed class SlackRequestThreadProbeTests
-{
-}
-
 /// <summary>
 /// #7656 on a live store: the request thread table (V252 <c>config.investigation_request_threads</c>) round-trips a request's channel and
 /// parent ts, keeps the first writer's row, answers null for a request without one, marks each post once under its once key as a

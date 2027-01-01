@@ -46,7 +46,7 @@ namespace Darling.Tests;
 ///
 /// <para>The collector's gate and reader (a 2016 body has ten ordinals and never names the 2017+ column; the
 /// row stores NULL there) are <c>Lite.Tests.QueryStoreHealthCollectorDefinitionTests</c>; the DuckDB twin's
-/// climb is <c>Lite.Tests.QsCaptureModeRungTests</c>. This file is the RUNG: the ladder, the DDL, the probe,
+/// climb is <c>Lite.Tests.QsCaptureModeRungTests</c>. This file is the RUNG: the ladder, the DDL,
 /// the two writers, and the live round trip.</para>
 ///
 /// <para>It no longer carries the exit criterion's last clause. The rung merged (f2e1816f8) with every one of the
@@ -68,7 +68,7 @@ namespace Darling.Tests;
 /// type, description, web catalogue and both grids in <c>DarlingMcpConfigHistoryToolsSurfaceAndSqlTests</c>
 /// and <c>Lite.Tests.QueryStoreHealthCaptureModePublishTests</c>; the clutter view's null placeholder in
 /// <c>QueryStoreClutterTests</c> and <c>QueryStoreClutterLivePostgresTests</c>; (b), (c) and (d) in #3712's and
-/// #3783's tests when they land. This rung test owns the DDL shape, the ladder, the probe, the writers and the
+/// #3783's tests when they land. This rung test owns the DDL shape, the ladder, the writers and the
 /// Lite twin, not the consumer roster. One arm of that clause does survive, in
 /// <see cref="TheDimensionSweepWritesToastBytes_AndNullLiveBytes_AndNoOtherKindTouchesEither"/>: (d) has no
 /// WRITER in this rung, so the sweep names none of the three checkpointer columns — a writer pin on one file,

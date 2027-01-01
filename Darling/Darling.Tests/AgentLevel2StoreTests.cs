@@ -27,7 +27,7 @@ namespace Darling.Tests;
    rows, so the class is deliberately NOT [Collection("live-postgres")]. */
 
 /// <summary>
-/// Pins the store rung for Level 2 (#5909, Phase B of #5632): its place at the top of the ladder, the probe's sentinel,
+/// Pins the store rung for Level 2 (#5909, Phase B of #5632): its place at the top of the ladder, the
 /// grants in both grant sources (live, as real logins), and on a live store: a route and a request accept level 2 and refuse a level outside
 /// the range, the agent-actions switch reads on on a new and an upgraded store, a change to a threshold override bumps the
 /// config_version beacon, feedback goes with its request, a practice request outlives the request it replays, retention

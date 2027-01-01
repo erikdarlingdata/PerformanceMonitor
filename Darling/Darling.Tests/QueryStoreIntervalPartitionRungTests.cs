@@ -644,7 +644,7 @@ CROSS JOIN LATERAL (SELECT date_trunc('day', now() AT TIME ZONE 'UTC') - interva
             await RewindTableAsync(connection, table, ct);
         }
 
-        /* Every probe sentinel above V170 (V177 and up) goes; the ladder owns each removal (#5950). */
+        /* What every rung above V170 (V177 and up) added goes; the ladder owns each removal (#5950). */
         await RungRewindArtifacts.DropSentinelsAboveAsync(connection, 170, ct);
         /* V176 (#5638): the procedure totals table is above V170 too. */
         await ExecAsync(connection, "DROP TABLE IF EXISTS collect.procedure_stats_totals", ct);
@@ -662,7 +662,7 @@ CROSS JOIN LATERAL (SELECT date_trunc('day', now() AT TIME ZONE 'UTC') - interva
 
     /// <summary>
     /// One table back to its pre-rung shape: detach the legacy table, drop the parent, rename the table and its indexes back, and (latest)
-    /// put V168's trigger back on the plain table. The version rows are the caller's. Also used by the viewer-probe tests that simulate an older store.
+    /// put V168's trigger back on the plain table. The version rows are the caller's. Also used by the tests that simulate an older store.
     /// </summary>
     internal static async Task RewindTableAsync(NpgsqlConnection connection, string table, CancellationToken ct)
     {

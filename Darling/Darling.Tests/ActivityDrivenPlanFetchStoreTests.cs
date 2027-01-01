@@ -19,7 +19,7 @@ namespace Darling.Tests;
 /// plan map's <c>digest</c> goes nullable (the content-less marker for plans whose XML the engine cannot
 /// persist), <c>query_store_text</c> gains <c>query_hash</c> (the Query Store reset detector), and the
 /// retired <c>planwm:</c>/<c>textwm:</c> watermark state rows are deleted wholesale. These facts pin the
-/// rung's place on the ladder, the viewer probe's newest-first arm, and the migration SQL's load-bearing
+/// rung's place on the ladder and the migration SQL's load-bearing
 /// strokes. The fetch behavior itself is pinned in <c>QueryStorePlanFetchTests</c> and exercised live in
 /// the gated Postgres suites.
 /// </summary>

@@ -248,9 +248,8 @@ CROSS JOIN LATERAL (SELECT CAST(1000 + (q * 131 + d * 17 + h * 7) % 90000 AS big
         QueryStoreClosedDayRollup.ResolveServedDaysAsync(store.Connection, null, ServerId, start, end, 30, ct);
 
     /// <summary>
-    /// The rung sits on a dense ladder, makes its four tables empty, runs twice, and the store probe still reads the migrated store as the
-    /// newest version. It does not assert that the rung is the newest: later rungs land on top of it, and a newer rung's sentinel can
-    /// answer for a store that lacks this rung's tables, so the probe's own V283 arm is proved by the ladder's pure probe tests.
+    /// The rung sits on a dense ladder, makes its four tables empty, runs twice, and the migrated store still reads as the
+    /// newest version. It does not assert that the rung is the newest: later rungs land on top of it.
     /// </summary>
     [Fact]
     public async Task TheRungIsOnADenseLadder_MakesItsTablesEmpty_RunsTwice()

@@ -22,7 +22,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #7083 (V236): the viewer's part of a mute rule's action. The edit dialog offers Mute and the daily digest, opens on the stored one (Mute for
-/// a new rule), and Save puts the chosen one on the rule. The probe maps the column to 236, and a rule round-trips through the viewer's insert,
+/// a new rule), and Save puts the chosen one on the rule. A rule round-trips through the viewer's insert,
 /// update and read. A store below V236 still lists its rules and refuses a digest rule with an upgrade message.
 /// </summary>
 /* #1776 own-store: its one live fact mints its own scratch database through ScratchPostgres and touches nothing on the shared

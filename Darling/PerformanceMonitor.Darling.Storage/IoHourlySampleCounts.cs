@@ -130,12 +130,4 @@ DECLARE
     v_parent boolean := false;
 BEGIN{body}END $$;";
     }
-
-    /// <summary>
-    /// The viewer probe's mark for V331: each child exists, or its parent rollup does not. A store without TimescaleDB has no parent and
-    /// creates nothing at V331, so the mark holds there at any version and the viewer map reads it only together with the earlier rungs' marks.
-    /// </summary>
-    public const string ProbeSentinelSql =
-        "(to_regclass('collect.query_stats_io_hourly') IS NULL OR to_regclass('collect.query_stats_io_hour_counts') IS NOT NULL) AND " +
-        "(to_regclass('collect.procedure_stats_io_hourly') IS NULL OR to_regclass('collect.procedure_stats_io_hour_counts') IS NOT NULL)";
 }

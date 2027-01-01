@@ -29,6 +29,11 @@ public sealed partial class ViewerDataService
     private bool _storeVersionKnown;
     private DateTime _storeVersionAskedUtc;
     private string? _loggedStoreVersionProblem;
+    private volatile string? _storeRefusal;
+
+    /// <summary>The message that refused the store, or null. It stands for the life of this data service: a new connection is a new
+    /// service, and that one asks for the version again.</summary>
+    internal string? StoreRefusal => _storeRefusal;
 
     /// <summary>The store schema version this Viewer needs: the newest migration it knows.</summary>
     public static int RequiredStoreSchemaVersion => StorageVersion.SchemaVersion;
@@ -51,13 +56,53 @@ public sealed partial class ViewerDataService
             : null;
     }
 
-    /// <summary>Asks the store for its version and returns the message that refuses it, or null to let the Viewer use it.</summary>
+    /// <summary>The data source of the store. Every read and write opens its connection here, also through an object that holds the
+    /// source itself, so a refused store is closed to all of them.</summary>
+    private NpgsqlDataSource CreateRefusableDataSource(string connectionString)
+    {
+        var builder = PostgresTlsChainPolicy.CreateDataSourceBuilder(connectionString);
+        builder.UsePhysicalConnectionInitializer(
+            _ => ThrowIfRefused(),
+            _ =>
+            {
+                ThrowIfRefused();
+                return Task.CompletedTask;
+            });
+        return builder.Build();
+    }
+
+    private void ThrowIfRefused()
+    {
+        if (_storeRefusal is { } refusal)
+        {
+            throw new ViewerStoreRefusedException(refusal);
+        }
+    }
+
+    private void RefuseStore(string refusal)
+    {
+        _storeRefusal = refusal;
+
+        /* The initializer runs only on a new connection, so the pooled ones have to go. One that is in use closes when it is returned. */
+        _dataSource.Clear();
+    }
+
+    /// <summary>Asks the store for its version and returns the message that refuses it, or null to let the Viewer use it.
+    /// A refused store is not asked again.</summary>
     internal async Task<string?> CheckStoreVersionAsync(DateTime nowUtc, CancellationToken cancellationToken = default)
     {
-        _storeVersionAskedUtc = nowUtc;
-        var read = await ReadStoreVersionAsync(cancellationToken);
-        _storeVersionKnown = read.Version is not null || read.FunctionMissing;
-        return StoreVersionRefusal(read);
+        if (_storeRefusal is null)
+        {
+            _storeVersionAskedUtc = nowUtc;
+            var read = await ReadStoreVersionAsync(cancellationToken);
+            _storeVersionKnown = read.Version is not null || read.FunctionMissing;
+            if (StoreVersionRefusal(read) is { } refusal)
+            {
+                RefuseStore(refusal);
+            }
+        }
+
+        return _storeRefusal;
     }
 
     /// <summary><see cref="CheckStoreVersionAsync"/> again when the last answer was unknown and is

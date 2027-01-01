@@ -340,7 +340,7 @@ public sealed class PersonDirectoryLiveTests
         });
     }
 
-    /// <summary>The rung rewinds (its rewind artifact drops the three tables) and a re-run creates them again; the probe reads the store as the top.</summary>
+    /// <summary>The rung rewinds (its rewind artifact drops the three tables) and a re-run creates them again.</summary>
     [Fact]
     public async Task TheRung_Rewinds_AndReRuns()
     {

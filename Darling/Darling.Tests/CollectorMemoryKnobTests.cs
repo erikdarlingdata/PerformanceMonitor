@@ -20,7 +20,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// Pins the V59 collector memory knobs (#2164 query_store text budget + #2170 fleet sweep width): the
-/// migration's identity and behavior-preserving defaults, the read clamps, the probe/gate rung, the
+/// migration's identity and behavior-preserving defaults, the read clamps, the
 /// context override the shared read loop honors, and the invariant that binds the two — peak transient
 /// memory is their product, which is why they ship on one rung.
 /// </summary>

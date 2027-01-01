@@ -163,7 +163,7 @@ public sealed class InstanceEventAlertSwitchesLiveTests
             Assert.Equal(PgMigrations.Scripts.Count(m => m.Version >= 271), applied);
 
             await using var viewer = new ViewerDataService(scratch.ConnectionString);
-            /* The store has climbed the whole ladder, so the probe names the newest rung. */
+            /* The store has climbed the whole ladder, so its version is the newest rung. */
             Assert.Equal(PgMigrations.Scripts[^1].Version, (await viewer.ReadStoreVersionAsync(ct)).Version);
             var row = await viewer.GetAlertSettingsAsync(ct);
             Assert.NotNull(row);

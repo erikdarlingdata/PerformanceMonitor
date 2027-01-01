@@ -37,8 +37,8 @@ namespace Darling.Tests;
 /// rung wherever it sits.</para>
 ///
 /// <para>The rule the column exists for — the per-checkpoint average and the pressure judgement — is pinned
-/// where the reader lives, in <c>StoreToastAndCheckpointerTests</c>. This file is the RUNG: the ladder, the
-/// DDL, and the probe.</para>
+/// where the reader lives, in <c>StoreToastAndCheckpointerTests</c>. This file is the RUNG: the ladder and the
+/// DDL.</para>
 /// </summary>
 [Trait("Stage", "Guard")]
 public sealed class CheckpointsTimedRungTests

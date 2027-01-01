@@ -20,7 +20,7 @@ namespace Darling.Tests;
 /// latest Query Store snapshot per interval, its per-server coverage, and the replay record for a batch whose apply
 /// failed. The writer, the reads and the retention are pinned where they live
 /// (<see cref="QueryStoreIntervalLatestWriterTests"/>, <see cref="PlanRegressionIntervalTableEquivalenceTests"/>);
-/// this file is the RUNG: the ladder, the DDL, and the viewer probe.
+/// this file is the RUNG: the ladder and the DDL.
 ///
 /// <para>This file took over the "I am the top rung" claims that moved off <see cref="CollectionCaveatsRungTests"/>
 /// (V141) when this rung landed, and handed them on to V144

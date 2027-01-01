@@ -21,8 +21,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// V247 (#7639): <c>config.config_monitored_servers.xe_session_databases</c>, the per-server list of databases that get Extended Events
-/// sessions on Azure SQL Database. The column exists on a fresh store and on a store upgraded from the rung below, a server registered
-/// before the rung reads an empty list (every database), and the viewer probe reads the rung as applied.
+/// sessions on Azure SQL Database. The column exists on a fresh store and on a store upgraded from the rung below, and a server registered
+/// before the rung reads an empty list (every database).
 /// </summary>
 public sealed class XeSessionDatabasesRungTests
 {

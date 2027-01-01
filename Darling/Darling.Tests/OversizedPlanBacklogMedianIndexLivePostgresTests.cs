@@ -75,7 +75,7 @@ FROM collect.oversized_plan_backlog
 GROUP BY collector_name
 ORDER BY collector_name;";
 
-    /// <summary>A store the ladder migrated has both indexes on their two columns, the first is the probe's sentinel for the rung, and
+    /// <summary>A store the ladder migrated has both indexes on their two columns, and
     /// running the rung again is harmless.</summary>
     [Fact]
     public async Task AMigratedStore_HasTheTwoMedianIndexes()
@@ -89,7 +89,7 @@ ORDER BY collector_name;";
 
         Assert.Equal(new[] { "server_id", "observed_bytes" }, await KeyColumnsAsync(connection, ServerIndex, ct));
         Assert.Equal(new[] { "collector_name", "observed_bytes" }, await KeyColumnsAsync(connection, CollectorIndex, ct));
-        // Newer rungs move the probe past this one: drop their sentinels so the probe names this rung.
+        // What the newer rungs added goes first.
         await RungRewindArtifacts.DropSentinelsAboveAsync(connection, RungVersion, ct);
 
         await RungRewindArtifacts.DropSentinelsAboveAsync(connection, RungVersion - 1, ct);

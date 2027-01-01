@@ -27,7 +27,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #8567: the sweep's purge of the rows it dropped unfetched (<see cref="OversizedPlanBacklog.PurgeDroppedSql"/>) reads an
 /// index that holds those rows alone, so a pass reads the rows it deletes and not every row the server has waiting. The
-/// index is rung V258 and the viewer probe's sentinel for it. Every time here is a fixed instant passed as a parameter.
+/// index is rung V258. Every time here is a fixed instant passed as a parameter.
 /// </summary>
 public sealed class OversizedPlanBacklogDroppedIndexLivePostgresTests
 {
@@ -90,8 +90,7 @@ WHERE server_id = $1;";
 
     /// <summary>
     /// A store the ladder migrated has the index: on the server and then the drop stamp, and partial, so a waiting row is
-    /// not in it. The index is the probe's sentinel for its rung: with it the probe names the rung, without it the rung
-    /// below, and running the rung again makes it again.
+    /// not in it. Running the rung again makes it again.
     /// </summary>
     [Fact]
     public async Task AMigratedStore_HasTheDroppedRowIndex()
@@ -111,7 +110,7 @@ WHERE server_id = $1;";
         Assert.True(index.IsValid);
         Assert.False(index.IsUnique);
 
-        /* The probe maps the newest sentinel present, so the sentinels of any rung above this one go first. */
+        /* What any rung above this one added goes first. */
         await RungRewindArtifacts.DropSentinelsAboveAsync(connection, RungVersion, ct);
 
         await RungRewindArtifacts.DropSentinelsAboveAsync(connection, RungVersion - 1, ct);

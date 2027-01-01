@@ -39,7 +39,7 @@ namespace Darling.Tests;
 /// store's own interval and self-alert in <see cref="StoreToastAndCheckpointerTests"/>, the monitored-target fact, the
 /// window read and the tool in <see cref="PgTargetWriteTests"/>, the collector's SQL in
 /// <c>Lite.Tests.PgWriteStatsCollectorDefinitionTests</c>. This file is the RUNG: the ladder, the DDL, the V88
-/// restatement, the probe, and the live climb with both writers.</para>
+/// restatement, and the live climb with both writers.</para>
 /// </summary>
 [Trait("Stage", "Guard")]
 public sealed class PostmasterStartTimeRungTests

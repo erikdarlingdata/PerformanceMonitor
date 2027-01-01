@@ -26,7 +26,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// Pins the rung that records who made each read (V183, #5793): its place at the top of the ladder, the shape of its script,
-/// the probe's sentinel, and on a live store: a store at V182 holding rows migrates with every row kept (caller NULL, count
+/// and on a live store: a store at V182 holding rows migrates with every row kept (caller NULL, count
 /// 0), a second run changes nothing, a slow read stores its caller and get_slow_reads returns it, get_read_latency returns
 /// distinct_callers, and no column of either table is named like personal data.
 /// </summary>
@@ -58,7 +58,7 @@ public sealed class ReadCallerRungTests
     }
 
     /// <summary>A store at V182 that already holds read-latency and slow-read rows takes V183: every row is kept with a NULL
-    /// caller and a count of 0, the probe maps to 183, and a second run changes nothing.</summary>
+    /// caller and a count of 0, and a second run changes nothing.</summary>
     [Fact]
     public async Task AStoreAtV182WithRows_TakesV183_AndKeepsEveryRow()
     {

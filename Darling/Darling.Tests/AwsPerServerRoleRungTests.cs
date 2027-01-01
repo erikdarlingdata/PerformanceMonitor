@@ -17,7 +17,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// V169: the per-server AWS role on <c>config.config_monitored_servers</c> (#5452). The static pins: the rung's place in
-/// the ladder and its shape, the viewer's version probe, the column ACL, and the self-managed script's copy of the edit
+/// the ladder and its shape, the column ACL, and the self-managed script's copy of the edit
 /// function, its wrapper and the trigger rule. The store behaviour is in <see cref="AwsPerServerRoleLiveTests"/>.
 ///
 /// <para>This file carries the "I am the top rung" claims, which move to the next rung's tests when one lands above it.</para>

@@ -26,7 +26,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #10165, V352: <c>config.config_alert_settings.long_running_job_max_minutes</c>. A fresh store carries the column as an integer that defaults to 0
-/// (the limit is off), a store upgraded from V351 gets it added, and the schema probe answers the rung.
+/// (the limit is off), and a store upgraded from V351 gets it added.
 /// </summary>
 public sealed class LongRunningJobMaxMinutesRungTests
 {
@@ -55,7 +55,7 @@ public sealed class LongRunningJobMaxMinutesRungTests
             await PgMigrations.MigrateAsync(connection, ct);
             Assert.Equal("integer|0|NO", await ColumnFactsAsync(connection, ct));
 
-            /* A store at V351 has no such column, and the probe says so. */
+            /* A store at V351 has no such column. */
             await RungRewindArtifacts.DropSentinelsAboveAsync(connection, 351, ct);
             await ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version >= 352", ct);
             Assert.Null(await ColumnFactsAsync(connection, ct));

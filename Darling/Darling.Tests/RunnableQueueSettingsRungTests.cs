@@ -26,7 +26,7 @@ namespace Darling.Tests;
 /// <summary>
 /// Pins the rung that adds the Runnable Queue alert's three settings to <c>config.config_alert_settings</c>
 /// (V177, #5641): the rung's place in the ladder, the shape of its script (three guarded ADD COLUMNs with NOT NULL
-/// defaults equal to the evaluator's), the schema-version probe's sentinel and its mapping arm, and the behaviour on
+/// defaults equal to the evaluator's), and the behaviour on
 /// a fresh store, on a store one rung behind that holds a settings row, and on a re-run.
 /// </summary>
 public sealed class RunnableQueueSettingsRungTests
@@ -95,8 +95,7 @@ public sealed class RunnableQueueSettingsRungTests
                 + " | runnable_queue_enabled:boolean:NO:true"
                 + " | runnable_queue_warning_per_scheduler:integer:NO:8";
 
-            /* A fresh install: the three columns are there, NOT NULL, with the evaluator's defaults, and the probe maps
-               the store to the newest rung. */
+            /* A fresh install: the three columns are there, NOT NULL, with the evaluator's defaults. */
             Assert.Equal(Expected, await ScalarAsync(connection, ColumnsSql, ct));
             Assert.Equal(StorageVersion.SchemaVersion, Convert.ToInt32(await ScalarAsync(connection, "SELECT max(version) FROM darling_schema_version", ct), CultureInfo.InvariantCulture));
 

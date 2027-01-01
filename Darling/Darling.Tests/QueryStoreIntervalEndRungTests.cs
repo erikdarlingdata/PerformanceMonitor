@@ -30,7 +30,7 @@ namespace Darling.Tests;
 /// follows a quiet one divided by the gap plus its own length. This rung only stores the end. No DEFAULT, no
 /// backfill (nothing can reconstruct it for rows already stored), no new table, no read changes.
 ///
-/// <para>This file is the RUNG: the ladder, the DDL, the collector and compose carry, the viewer probe, and the
+/// <para>This file is the RUNG: the ladder, the DDL, the collector and compose carry, and the
 /// live schema-after-migrate proof, including that a store which climbs from V154 ends up with the same physical
 /// column order as a fresh one (both bulk writers are positional). The collector's SQL and reader are
 /// <c>Lite.Tests/QueryStoreCollectorDefinitionTests</c>; Lite's twin is <c>Lite.Tests/QueryStoreIntervalEndRungTests</c>.</para>

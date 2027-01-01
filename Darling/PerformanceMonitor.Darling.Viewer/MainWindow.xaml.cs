@@ -49,6 +49,9 @@ public partial class MainWindow : Window
     private DispatcherTimer? _refreshTimer;
     private bool _storeUnavailable;
 
+    /// <summary>True once the data service refused the store. Unlike <see cref="_storeUnavailable"/>, no later read clears it.</summary>
+    private bool StoreRefused => _dataService?.StoreRefusal is not null;
+
     /// <summary>Cancelled when the window closes, which ends the connection attempts.</summary>
     private readonly CancellationTokenSource _closing = new();
 
@@ -834,6 +837,10 @@ public partial class MainWindow : Window
         {
             var rows = await _dataService.GetAlertHistoryAsync(
                 DateTime.UtcNow - s_alertPollWindow, serverId: null, limit: 500);
+            if (StoreRefused)
+            {
+                return;
+            }
 
             /* Per-server badges: always, independent of the toast master switch. */
             UpdateServerAttention(rows);
@@ -1244,7 +1251,7 @@ public partial class MainWindow : Window
 
     private async Task LoadServersAsync(bool preserveSelection = false)
     {
-        if (_dataService is null)
+        if (_dataService is null || StoreRefused)
         {
             return;
         }
@@ -1256,7 +1263,7 @@ public partial class MainWindow : Window
                collect.servers facts by the shared server_id, so a viewer add/remove/enable is reflected at
                once. Stamp the viewer's favorite pins (matched by server id) and sort favorites-first. */
             var servers = ApplyFavoritesAndSort(await (ReadServers?.Invoke() ?? _dataService.GetManagedServersAsync()));
-            if (!_serversOrder.Show(load))
+            if (StoreRefused || !_serversOrder.Show(load))
             {
                 return;
             }
@@ -1357,6 +1364,11 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            if (StoreRefused)
+            {
+                return;
+            }
+
             if (!_serversOrder.IsNewest(load))
             {
                 ViewerLogger.Warn("MainWindow", "An older server list load failed: " + ex.Message);
@@ -1389,7 +1401,7 @@ public partial class MainWindow : Window
     /// </summary>
     private async Task RefreshVisibleAsync()
     {
-        if (_dataService is null)
+        if (_dataService is null || StoreRefused)
         {
             return;
         }
@@ -1654,6 +1666,11 @@ public partial class MainWindow : Window
     /// with no tab, the line shows at once.</summary>
     private void SetTabStatus(TabItem? tab, string message)
     {
+        if (StoreRefused)
+        {
+            return;
+        }
+
         if (tab is null)
         {
             StatusText.Text = message;

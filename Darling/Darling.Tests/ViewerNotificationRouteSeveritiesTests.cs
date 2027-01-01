@@ -18,7 +18,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #6928 (V229): the viewer's part of the route severity filter. The store-version probe maps the new column to 229, the list names
+/// #6928 (V229): the viewer's part of the route severity filter. The list names
 /// the filter in words, and a route's choice round-trips through the viewer's insert, update and sealed save. A store below V229 has no
 /// column, so the list still opens and every route reads as Both.
 /// </summary>

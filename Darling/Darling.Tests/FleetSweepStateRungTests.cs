@@ -34,8 +34,8 @@ namespace Darling.Tests;
 /// Keeping a copy of those would assert this rung is still the top, which is how the NEXT rung's
 /// build goes red — the note every demoted file in this line leaves for its successor.</para>
 ///
-/// <para>The live half — the DDL parsing, the writer's single transaction, the upsert's birth-record
-/// preservation, and the probe's arity against a real store — runs in
+/// <para>The live half — the DDL parsing, the writer's single transaction, and the upsert's birth-record
+/// preservation — runs in
 /// <c>FleetSweepStoreLivePostgresTests</c>, split out per the LivePostgresCollectionHygieneTests
 /// shape so these pure pins never pay for a store connection.</para>
 /// </summary>

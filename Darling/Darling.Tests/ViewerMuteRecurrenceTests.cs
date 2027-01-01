@@ -18,7 +18,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #7040 (V231): the viewer's part of the recurring mute rule. The probe maps the schedule column to 231, the dialog's fields become a
+/// #7040 (V231): the viewer's part of the recurring mute rule. The dialog's fields become a
 /// checked schedule (a one-off rule never carries the zone the box starts with), the list column says whether a window is open, and a
 /// rule round-trips through the viewer's insert, update and read. A store below V231 has no schedule columns, so the list still reads and
 /// the viewer writes none.

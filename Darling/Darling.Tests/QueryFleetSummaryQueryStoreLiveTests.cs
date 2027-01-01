@@ -312,8 +312,8 @@ public sealed class QueryFleetSummaryQueryStoreLiveTests
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             Assert.True(await IndexExistsAsync(connection, ct), "a fresh store has the (query_hash, bucket) index");
 
-            /* A store at V245: the index and the stamp are gone, and the artifacts of every later rung with them (the probe's newest sentinels
-               are theirs, so a store at V245 has none of them), the probe reads rung 245, and the migration puts every rung above 245 back.
+            /* A store at V245: the index and the stamp are gone, and the artifacts of every later rung with them,
+               and the migration puts every rung above 245 back.
                Rewound newest first, and the expected count is the ladder's own, so a rung added later moves neither list by hand. */
             await RungRewindArtifacts.DropSentinelsAboveAsync(connection, 245, ct);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM darling_schema_version WHERE version >= 246");

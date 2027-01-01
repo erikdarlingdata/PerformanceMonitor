@@ -19,8 +19,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// Pins the Darling rung that adds the tables for the service's published password key (V165, #5366): the rung's place
-/// in the ladder (always the NEWEST rung, written as <c>Scripts[^1]</c> so the next rung needs no edit here), the shape of
-/// its script, and the schema-version probe's newest sentinel. The live fact mints its own scratch store.
+/// in the ladder (always the NEWEST rung, written as <c>Scripts[^1]</c> so the next rung needs no edit here) and the shape of
+/// its script. The live fact mints its own scratch store.
 /// </summary>
 [Collection("live-postgres")]
 public sealed class PasswordKeyRungTests

@@ -30,8 +30,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// Pins the rung that scopes a notification route to a server or a tag (V181, #5750): its place in the ladder, the shape of its
-/// script (two nullable columns, two guarded CHECKs, the reload triggers on the two tag tables, no foreign key, no GRANT), the
-/// probe's sentinel, and on a live store: both scopes refused, a fleet-wide <c>*</c> refused, a scoped <c>*</c> accepted, a stored row
+/// script (two nullable columns, two guarded CHECKs, the reload triggers on the two tag tables, no foreign key, no GRANT), and
+/// on a live store: both scopes refused, a fleet-wide <c>*</c> refused, a scoped <c>*</c> accepted, a stored row
 /// untouched, the loader's expansion of a tag subtree, an orphan kept as written, a tag edit reloading, a failed tag read closing, and
 /// the MCP read's scope fields.
 /// </summary>

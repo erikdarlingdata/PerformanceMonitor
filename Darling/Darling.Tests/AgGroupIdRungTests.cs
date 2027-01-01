@@ -22,7 +22,7 @@ namespace Darling.Tests;
 /// Pins Darling rung V151 (#4475): <c>group_id</c>, a text column on both <c>collect.ag_replica_states</c>
 /// and <c>collect.ag_database_replica_states</c> that carries <c>sys.availability_groups.group_id</c>, the
 /// same GUID (stored as a 36-character string) on every replica of one physical Availability Group. This
-/// file is the RUNG (ladder, viewer probe) and the schema-after-migrate proof: both columns exist on a
+/// file is the RUNG (the ladder) and the schema-after-migrate proof: both columns exist on a
 /// fresh migrate, the ALTER succeeds on a store whose chunks are already compressed, a pre-V151 row reads
 /// <c>group_id IS NULL</c> rather than erroring, and an INSERT in the collector's own column order round
 /// trips a GUID string end to end.

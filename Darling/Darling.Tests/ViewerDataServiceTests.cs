@@ -387,8 +387,8 @@ public sealed class ViewerReadOnlyTests
 }
 
 /// <summary>
-/// The connect-time schema-skew gate (finding B1): the viewer probes the store's effective version via
-/// <c>information_schema</c> (the owner-only <c>darling_schema_version</c> table can't be read) and blocks a
+/// The connect-time schema-skew gate (finding B1): the viewer reads the applied migration ids through
+/// <c>collect.darling_store_versions()</c> (the owner-only <c>darling_schema_version</c> table can't be read) and blocks a
 /// store behind the version this build needs, instead of letting a control-plane write throw a raw 42703.
 /// </summary>
 public sealed class ViewerSchemaVersionGateTests

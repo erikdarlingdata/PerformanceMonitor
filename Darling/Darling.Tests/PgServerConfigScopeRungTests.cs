@@ -49,13 +49,12 @@ namespace Darling.Tests;
 /// <para>This file carried the "I am the top rung" claims that moved off
 /// <see cref="QsCaptureModeRouteKnobToastRungTests"/> (V137) when this rung landed, and handed them on to
 /// <see cref="PostmasterStartTimeRungTests"/> (V139, #3955) when that one did. What stays is everything true of
-/// this rung wherever it sits: its name, its DDL, its probe sentinel at its own ordinal, and that a store which
-/// stopped here maps to exactly 138.</para>
+/// this rung wherever it sits: its name and its DDL.</para>
 ///
 /// <para>The collector's <c>pg_settings</c> behaviour and its two original reads are
 /// <see cref="PgServerConfigTests"/> (V102); the page contract and the snapshot counts are
 /// <c>McpPageContractTests</c>. This file is the RUNG: the ladder, the DDL, the V102 restatement, the
-/// collector's payload tail and UNION, the probe, and the live round trip through
+/// collector's payload tail and UNION, and the live round trip through
 /// <c>get_pg_server_config</c>.</para>
 /// </summary>
 [Trait("Stage", "Guard")] // #5798: needs no store, so the guard stage runs it on every pull request

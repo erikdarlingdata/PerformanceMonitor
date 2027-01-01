@@ -510,7 +510,7 @@ public sealed partial class ViewerDataService : IAsyncDisposable
         /* #4479: the managed derivation already carries ApplicationName (ViewerSettings.BuiltApplicationName,
            set on the builder there, #9436); this is the BYO connection string's turn — set-if-absent, so an
            operator's own ApplicationName on a bring-your-own store wins. */
-        _dataSource = PostgresTlsChainPolicy.CreateDataSource(
+        _dataSource = CreateRefusableDataSource(
             DarlingStoreConnection.PinStoreSession(NameStoreConnection(effectiveConnectionString)));
         StoreIsOnThisMachine = StoreHostIsLoopback(connectionString);
         StoreConnectionIdentity = ViewerPasswordKey.StoreIdentityOf(connectionString);
@@ -724,6 +724,9 @@ public sealed class ViewerStoreUnreachableException : Exception
     {
     }
 }
+
+/// <summary>A read or write on a store this Viewer refused. The message is the refusal the shell shows.</summary>
+public sealed class ViewerStoreRefusedException(string refusal) : Exception(refusal);
 
 /// <summary>
 /// A control-plane write referenced a column or table the store has not migrated in yet (Postgres 42703 or 42P01). Thrown by the

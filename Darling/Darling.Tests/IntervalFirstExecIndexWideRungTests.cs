@@ -23,7 +23,7 @@ namespace Darling.Tests;
 /// <c>query_store_interval_wide</c> (V145) \u2014 V153's (<c>IntervalFirstExecIndexRungTests</c>) twin for the
 /// per-interval Query Store table this rung's SQL leaves alone. Split into its own rung so each index
 /// build gets its own <c>MigrationCommandTimeoutSeconds</c> window rather than sharing one between the
-/// two tables. This file is the RUNG (ladder, viewer probe) and the live schema-after-migrate proof: the
+/// two tables. This file is the RUNG (the ladder) and the live schema-after-migrate proof: the
 /// index exists on a fresh migrate, and the read gate's floor query uses it.
 /// </summary>
 /* #1776 own-store: each fact mints its own scratch database through ScratchPostgres and never touches the

@@ -26,7 +26,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #8570: rung V267 puts <c>ix_plan_regression_daily_server_day (server_id, day)</c> on the per-day plan totals, so a read that names one
-/// server and a set of days and no query walks two narrow columns instead of the unique key's seven. The probe finds the rung by the index.
+/// server and a set of days and no query walks two narrow columns instead of the unique key's seven.
 /// </summary>
 public sealed class PlanRegressionDailyServerDayIndexLiveTests
 {
@@ -36,7 +36,7 @@ public sealed class PlanRegressionDailyServerDayIndexLiveTests
 
     private const string Skip = "Set DARLING_TEST_PG to a Postgres connection string to run the live #8570 per-day totals index tests (they mint their own scratch databases).";
 
-    /// <summary>A store the ladder migrated has the index on its two columns, the probe names the rung by it, and running the rung again
+    /// <summary>A store the ladder migrated has the index on its two columns, and running the rung again
     /// after a rewind builds it again.</summary>
     [Fact]
     public async Task AMigratedStore_HasTheIndex()
@@ -49,7 +49,7 @@ public sealed class PlanRegressionDailyServerDayIndexLiveTests
         await using var connection = await MigratedConnectionAsync(scratch, ct);
 
         Assert.Equal(new[] { "server_id", "day" }, await KeyColumnsAsync(connection, ct));
-        // Newer rungs move the probe past this one: drop their sentinels so the probe names this rung.
+        // What the newer rungs added goes first.
         await RungRewindArtifacts.DropSentinelsAboveAsync(connection, RungVersion, ct);
 
         await RungRewindArtifacts.DropSentinelsAboveAsync(connection, RungVersion - 1, ct);

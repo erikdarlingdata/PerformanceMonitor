@@ -22,8 +22,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #6979 (V233): the viewer's part of the route report notice setting. The edit dialog offers the three choices in plain words, opens on the
-/// stored one (Off for a new route), and Save puts the chosen one on the route. The list names the setting, the clone and the draft keep it,
-/// and the store probe maps the column to 233. A store below V233 has no column, so the list still opens and every route reads as Off.
+/// stored one (Off for a new route), and Save puts the chosen one on the route. The list names the setting, and the clone and the draft keep it. A store below V233 has no column, so the list still opens and every route reads as Off.
 /// </summary>
 /* #1776 own-store: its one live fact mints its own scratch database through ScratchPostgres and touches nothing on the shared
    one, so it is not serialized against the live-postgres collection. */

@@ -30,7 +30,7 @@ namespace Darling.Tests;
 /// are levels. Until this rung the collector differenced every counter it read, so <c>Total Server Memory (KB)</c>
 /// was delta'd like <c>Batch Requests/sec</c> and a FALLING level presented to the shared calculator as a counter
 /// reset (#3540 A7: "a falling gauge = fake counter reset"); the viewers classified by a name-suffix proxy (#3702)
-/// because the row could not tell them. The rung, the passthrough refresh, the viewer probe's top arm, the
+/// because the row could not tell them. The rung, the passthrough refresh, the
 /// Darling readers that now select the type, and the MCP payloads that publish it.
 ///
 /// <para>The "I am the top rung" claims this class carried moved to <c>PgNumbackendsAndSampledMsRungTests</c>

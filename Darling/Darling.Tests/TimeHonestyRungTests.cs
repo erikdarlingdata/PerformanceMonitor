@@ -30,8 +30,8 @@ namespace Darling.Tests;
 /// <c>time_zone_id</c> on <c>collect.server_properties</c>, the engine's own zone beside the offset V16 added.
 /// Two lies retired: a server-LOCAL sample stamp that every UTC-window reader had to de-skew by a derived
 /// offset (an hour wrong across a DST transition, silently), and an OFFSET that cannot say which side of a
-/// transition an instant fell on where a ZONE can. The rung, the one passthrough refresh, the viewer probe's top
-/// arm, the two windowed CPU readers that now prefer the stored UTC instant, the latest-row reads (three that
+/// transition an instant fell on where a ZONE can. The rung, the one passthrough refresh,
+/// the two windowed CPU readers that now prefer the stored UTC instant, the latest-row reads (three that
 /// order on the local stamp as a within-batch tiebreak and never name the twin; the CPU alert gate's, which since
 /// #3744 projects the twin as the gate's identity beside the local stamp it still orders on), and the
 /// <c>get_server_properties</c> payload that publishes the clock pair.
@@ -39,8 +39,7 @@ namespace Darling.Tests;
 /// <para>The "I am the top rung" claims this file carried when it landed (moved here off
 /// <c>PgNumbackendsAndSampledMsRungTests</c>, V133) moved on again to <c>LongRunningQueryExclusionKnobRungTests</c>
 /// when V135 (#3653 A5, Q5 — the Long-Running Query opt-out knob's store home) landed on top of it. What stays
-/// is everything true of this rung wherever it sits: its name, its DDL, its probe sentinel at its own ordinal,
-/// and that a store which stopped here maps to exactly 134.</para>
+/// is everything true of this rung wherever it sits: its name and its DDL.</para>
 ///
 /// <para>The collectors' write shapes (the UTC twin projected LAST on every arm off <c>SYSUTCDATETIME()</c> with
 /// <c>sample_time</c> unchanged; the zone read in its own version/edition-gated <c>sp_executesql</c> batch inside

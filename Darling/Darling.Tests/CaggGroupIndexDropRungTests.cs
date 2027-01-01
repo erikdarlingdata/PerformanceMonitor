@@ -19,7 +19,7 @@ namespace Darling.Tests;
 /// Pins Darling rung V152 (#4503): the six Query Store rollups' auto-created two-key group index (first
 /// key one of the rung's drop-list columns, second key <c>bucket</c>) is dropped by catalog shape rather
 /// than by a built name, and the six rollups now carry <c>create_group_indexes = false</c> so a fresh
-/// store never grows the index in the first place. This file is the RUNG (ladder, viewer probe) only —
+/// store never grows the index in the first place. This file is the RUNG (the ladder) only —
 /// the live schema-after-migrate proof (both the drop on an already-migrated store and a fresh store
 /// never creating it) is <c>CaggGroupIndexDropLiveTests</c>.
 ///

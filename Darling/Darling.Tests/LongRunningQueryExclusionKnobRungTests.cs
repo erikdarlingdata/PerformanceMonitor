@@ -24,8 +24,8 @@ namespace Darling.Tests;
 /// Pins the Long-Running Query opt-out knob's Darling STORE home (#3653 A5, ruling Q5, as the production-read
 /// addendum shaped it): the V135 rung that adds the two <c>text[]</c> columns
 /// <c>long_running_query_excluded_program_name_prefixes</c> / <c>long_running_query_excluded_logins</c> to the
-/// singleton <c>config_alert_settings</c> row with the read's SEEDED DEFAULTS as their column default, the viewer
-/// probe's top arm, and every surface that reads or writes them — the service's seed and read, the MCP
+/// singleton <c>config_alert_settings</c> row with the read's SEEDED DEFAULTS as their column default, and
+/// every surface that reads or writes them — the service's seed and read, the MCP
 /// read/report/accept trio, the viewer's select/upsert/bind/reader and its Settings window. The shape is
 /// <see cref="SelfDiskWarnGbFloorRungTests"/>'s (V126), one knob on, for a knob that is TWO LISTS and not a
 /// number, and whose default is not empty.
@@ -33,8 +33,7 @@ namespace Darling.Tests;
 /// <para>The "I am the top rung" claims this file carried when it landed (moved here off <c>TimeHonestyRungTests</c>,
 /// V134) moved on again to <c>PgDatabaseSizeAndHostMemoryRungTests</c> when V136 (#3691 — the per-database size
 /// series and the Performance Insights host-memory table) landed on top of it. What stays is everything true of
-/// this rung wherever it sits: its name, its DDL, its probe sentinel at its own ordinal, and that a store which
-/// stopped here maps to exactly 135.</para>
+/// this rung wherever it sits: its name and its DDL.</para>
 ///
 /// <para>The engine side — the prefix / exact match rule, the seeds themselves, the two per-arm counts, both
 /// SKUs' reads — is <see cref="LongRunningQueryExclusionsTests"/> and <c>AlertEngineTests</c>, and landed one PR

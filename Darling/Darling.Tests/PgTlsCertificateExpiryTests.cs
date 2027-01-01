@@ -116,7 +116,7 @@ public sealed class PgTlsCertificateExpiryTests
         }
 
         Assert.Equal(387, PgServerCertificateTable.Version);
-        /* The viewer reads the applied rung ids through collect.darling_store_versions() (#12180), so a migrated store is at the ladder's top (a rung above V387 may land) with no probe sentinel: the sentinel map is frozen at V385. */
+        /* The viewer reads the applied rung ids through collect.darling_store_versions() (#12180), so a migrated store is at the ladder's top (a rung above V387 may land). */
         await using (var viewer = new ViewerDataService(scratch.ConnectionString))
         {
             Assert.Equal(StorageVersion.SchemaVersion, (await viewer.ReadStoreVersionAsync(ct)).Version);
