@@ -66,12 +66,13 @@ public static class PostmasterRestart
         + "AND postmaster_start_time < LAG(collection_time) OVER series, false)";
 
     /// <summary>
-    /// The CTE <c>node_changes</c>: each pair of <c>pg_write_stats</c> samples that is a step to another node (<see cref="OtherNodeSql"/>),
-    /// for a read whose own samples carry no start time. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC). Used with <see cref="NotAcrossNodesSql"/>.
+    /// The CTE <c>node_changes</c>: one row whose <c>spans</c> holds the time between each pair of <c>pg_write_stats</c> samples that is a step to
+    /// another node (<see cref="OtherNodeSql"/>), NULL when there is none. For a read whose own samples carry no start time.
+    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC). Used with <see cref="NotAcrossNodesSql"/>.
     /// </summary>
     public const string NodeChangesCte = @"node_changes AS MATERIALIZED (
     /* The extra day finds the sample before the window. */
-    SELECT previous_sample, changed_by
+    SELECT range_agg(tsrange(previous_sample, changed_by)) AS spans
     FROM (
         SELECT
             collection_time AS changed_by,
@@ -88,11 +89,12 @@ public static class PostmasterRestart
 )";
 
     /// <summary>
-    /// The step from <c>s.previous_time</c> to <c>s.collection_time</c> does not span a row of <see cref="NodeChangesCte"/>. True for a first
-    /// sample, whose <c>previous_time</c> is NULL.
+    /// The step from <c>s.previous_time</c> to <c>s.collection_time</c> does not touch a span of <see cref="NodeChangesCte"/>. True for a first
+    /// sample, whose <c>previous_time</c> is NULL. The multirange is searched by halves: an endpoint that answers from several nodes in turn has
+    /// a change at nearly every sample, and a join would compare each step with all of them (#14456).
     /// </summary>
     public const string NotAcrossNodesSql =
-        "NOT EXISTS (SELECT 1 FROM node_changes AS n WHERE s.collection_time > n.previous_sample AND s.previous_time < n.changed_by)";
+        "(s.previous_time IS NULL OR NOT coalesce(tsrange(s.previous_time, s.collection_time) && (SELECT spans FROM node_changes), false))";
 
     /// <summary>
     /// The same from a <c>stats_reset</c> column: the stamp moved to a time before the previous sample. A reset on one server always
