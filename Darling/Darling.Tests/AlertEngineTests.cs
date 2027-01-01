@@ -4514,6 +4514,8 @@ public sealed class AlertEngineTests
         const int server = 1;
         var h = new Harness();
         h.Settings.LongRunningQueryEnabled = true;
+        /* Longer than any case here: a repeat that is due can clear the alert earlier. */
+        h.Settings.CooldownMinutes = 120;
         var engine = h.Build();
         var reach = new PerformanceMonitor.Collectors.SnapshotPassReach();
         var start = h.Now;

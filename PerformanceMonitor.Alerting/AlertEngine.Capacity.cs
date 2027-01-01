@@ -98,7 +98,10 @@ public sealed partial class AlertEngine
                 _settings.ExcludedDatabases,
                 exclusions,
                 cancellationToken: ct);
-            var longRunning = read.Sessions;
+            /* A capture stays in the read for minutes after a later run found its query gone. An ended alert's capture is no new incident. */
+            var longRunning = _endedLongRunningQueryCapture.TryGetValue(key, out var endedCapture)
+                ? read.Sessions.Where(q => q.NewestSampleUtc is not { } capture || capture > endedCapture).ToList()
+                : read.Sessions;
             readClock.Restart();
 
             /* #2362: observe every sweep, OUTSIDE the fire branch — the #2216 reasoning, which applies
@@ -122,6 +125,7 @@ public sealed partial class AlertEngine
                 if (standingFire is not null)
                 {
                     openedAt = standingFire.FireAtUtc;
+                    _toldLongRunningQueryAlert[key] = true;
                     _lastLongRunningQueryAlert[key] = standingFire.FireAtUtc;
                 }
 
@@ -132,7 +136,37 @@ public sealed partial class AlertEngine
                 }
             }
 
-            if (longRunning.Count > 0)
+            /* A repeat asks what the clear asks (#14417). A session without a capture time cannot be judged, so it repeats. */
+            var repeatDue = longRunning.Count > 0
+                && _toldLongRunningQueryAlert.ContainsKey(key)
+                && !suppressed
+                && CooldownElapsed(_lastLongRunningQueryAlert, key, now, alertCooldown)
+                && longRunning.TrueForAll(q => q.NewestSampleUtc is not null);
+            LongRunningQueryStanding.Verdict? standing = null;
+            if (openedAt is { } openSince && (longRunning.Count == 0 || repeatDue))
+            {
+                /* #13779: no row can also mean that nothing read the query's database. The capture that opened the alert can be older than the alert. */
+                var last = await _readAdapter.GetLongRunningQueryLastCapturesAsync(
+                    key,
+                    openSince.AddMinutes(-SnapshotPassReach.LastCaptureMinutes),
+                    now,
+                    lrqThresholdMinutes,
+                    _settings.LongRunningQueryExcludeSpServerDiagnostics,
+                    _settings.LongRunningQueryExcludeWaitFor,
+                    _settings.LongRunningQueryExcludeBackups,
+                    _settings.LongRunningQueryExcludeMiscWaits,
+                    _settings.LongRunningQueryExcludeCdc,
+                    _settings.ExcludedDatabases,
+                    exclusions,
+                    ct);
+                readClock.Restart();
+                /* A repeat judges the sessions of both reads. The second can leave out a database that no pass of this process has read, and the
+                   first does not hold a capture that arrived between the two. */
+                standing = LongRunningQueryStanding.Judge(repeatDue ? last with { Sessions = [.. last.Sessions, .. longRunning] } : last, now);
+            }
+
+            var readPast = repeatDue && standing is { StaysOpen: false, Reason: null };
+            if (longRunning.Count > 0 && !readPast)
             {
                 /* A silenced server sends nothing, so after a failed history read the next check still has to read what was sent. */
                 if (historyRead || !suppressed)
@@ -269,28 +303,17 @@ public sealed partial class AlertEngine
                         NumericThresholdValue: lrqThresholdMinutes,
                         Muted: mute.Muted, Hold: mute.Hold, Severity: lrqContext?.SeverityOverride,
                         ShortMessage: $"Session #{worst.SessionId} running {elapsedMinutes}m{previewSuffix}"), ct);
-                    AfterFire("Long-Running Query", _lastLongRunningQueryAlert, key, now, alertCooldown, delivery);
+                    if (!AfterFire("Long-Running Query", _lastLongRunningQueryAlert, key, now, alertCooldown, delivery)
+                        && !FailedSendBackoff.HeldByCooldown(delivery))
+                    {
+                        _toldLongRunningQueryAlert[key] = true;
+                    }
+
                     readClock.Restart();
                 }
             }
-            else if (openedAt is { } openSince)                                     /* :395 */
+            else if (standing is not null)                                          /* :395 */
             {
-                /* #13779: no row can also mean that nothing read the query's database. The capture that opened the alert can be older than the alert. */
-                var last = await _readAdapter.GetLongRunningQueryLastCapturesAsync(
-                    key,
-                    openSince.AddMinutes(-SnapshotPassReach.LastCaptureMinutes),
-                    now,
-                    lrqThresholdMinutes,
-                    _settings.LongRunningQueryExcludeSpServerDiagnostics,
-                    _settings.LongRunningQueryExcludeWaitFor,
-                    _settings.LongRunningQueryExcludeBackups,
-                    _settings.LongRunningQueryExcludeMiscWaits,
-                    _settings.LongRunningQueryExcludeCdc,
-                    _settings.ExcludedDatabases,
-                    exclusions,
-                    ct);
-                readClock.Restart();
-                var standing = LongRunningQueryStanding.Judge(last, now);
                 if (standing.StaysOpen)
                 {
                     _checkFailures.Succeeded((key, "long-running queries"));
@@ -298,6 +321,12 @@ public sealed partial class AlertEngine
                 }
 
                 _openLongRunningQueryAlert[key] = null;
+                _toldLongRunningQueryAlert.TryRemove(key, out _);
+                if (longRunning.Max(q => q.NewestSampleUtc) is { } ended)
+                {
+                    _endedLongRunningQueryCapture[key] = ended;
+                }
+
                 await ClearOccurrencesAsync(key, LongRunningQueryWatermarkMetric);                          /* :397 */
                 readClock.Restart();
                 await ClearAsync(new AlertResolution(
