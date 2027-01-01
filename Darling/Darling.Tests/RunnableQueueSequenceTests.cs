@@ -158,9 +158,9 @@ public sealed class RunnableQueueSequenceTests
     }
 
     /// <summary>Runs both and returns the first difference, or null.</summary>
-    private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, int cooldownMinutes)
+    private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, int cooldownMinutes, Harness? h = null)
     {
-        var h = new Harness();
+        h ??= new Harness();
         var w = new World { Now = h.Now };
         h.Settings.CooldownMinutes = cooldownMinutes;
         h.Settings.CpuEnabled = false;
@@ -349,4 +349,32 @@ public sealed class RunnableQueueSequenceTests
     [InlineData(Paged + " queue:2 queue:2 queue:2 queue:2 queue:9 queue:9 queue:9 queue:9 queue:9 queue:40 queue:40")]
     public async Task AShortSequence_AgreesWithTheRules(string steps) =>
         Assert.Null(await RunAsync(Parse(steps), cooldownMinutes: 30));
+
+    [Fact]
+    public async Task TheEndAfterFailedReads_DoesNotClaimThatTheDataIsMissing()
+    {
+        var (noData, failed) = (new Harness(), new Harness());
+        Assert.Null(await RunAsync(Parse(Paged + " pass:15 pass:31"), cooldownMinutes: 30, noData));
+        Assert.Null(await RunAsync(Parse(Paged + " readfails pass:15 pass:15"), cooldownMinutes: 30, failed));
+
+        var (withoutData, afterFailures) = (Assert.Single(noData.Resolutions), Assert.Single(failed.Resolutions));
+        Assert.True(withoutData.NotRechecked);
+        Assert.True(afterFailures.NotRechecked);
+        Assert.NotEqual(withoutData.Message, afterFailures.Message);
+    }
+
+    [Fact]
+    public async Task ACriticalAfterAHeldWarning_PassesTheChannelCooldownOfAPageFromBeforeTheRestart()
+    {
+        var h = new Harness();
+        const string steps = Paged + " queue:2 queue:2 queue:2 queue:2 queue:2 restart"
+            + " queue:9 queue:9 queue:9 queue:9 queue:9 queue:9 queue:40 queue:40";
+        Assert.Null(await RunAsync(Parse(steps), cooldownMinutes: 30, h));
+
+        Assert.Single(h.Resolutions);
+        Assert.Contains(h.Deliverer.Outcomes, o => o.Hold is not null);
+        var page = h.Deliverer.Outcomes[^1];
+        Assert.Equal(AlertSeverityLevel.Critical, page.Severity);
+        Assert.True(page.Context!.EscalationBypassesCooldown);
+    }
 }

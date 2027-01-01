@@ -17,13 +17,13 @@ namespace PerformanceMonitor.Alerting;
 /// delivers nothing. <see cref="Close"/> ends the incident. If every channel failed, the site calls <see cref="Restore"/> so the
 /// retry still escalates.</para>
 /// <para>The tier is in memory, so the engine seeds it once per server key per process, at the start of that server's sweep, from
-/// <c>IAlertHistoryStore.GetLastFiredTierAsync</c> (#5715): the newest fire of each family metric inside its cooldown, applied
+/// <c>IAlertHistoryStore.GetLastFiredTierAsync</c> (#5715): the newest fire of each family metric inside its seed window, applied
 /// with <see cref="Restore"/> when <see cref="IsTouched"/> is false. The read returns null with no such fire, when a resolution
 /// row is as new or newer, and for a fire whose every channel failed. A muted fire counts. A failed read seeds nothing, is logged
 /// and counted, and retries next sweep.</para>
 /// <para>Only a Warning seeds: a seeded Critical can never create an escalation (<c>tier &gt; highest</c>) and, as
 /// <see cref="Record"/> keeps the higher tier, could only cancel the next one. Only rows older than the engine start count
-/// (exclusive). Seeding a key stops at the first of a successful read, a local touch, or one cooldown since engine start. Lite
+/// (exclusive). Seeding a key stops at the first of a successful read, a local touch, or one seed window since engine start. Lite
 /// writes no resolution rows, so a Warning cleared inside the window still seeds there, and the next incident's first Critical
 /// goes out at once.</para>
 /// <para>One instance per alert family, held by the engine: <see cref="IsEscalation"/> before the cooldown test,
