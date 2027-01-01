@@ -111,6 +111,68 @@ public sealed class ConfigAuditGuidanceTests
         Assert.Contains("'max server memory (MB)', 511", advice.Remediation, StringComparison.Ordinal);
     }
 
+    /// <summary>#14428: a cap at or above physical RAM scores what the unlimited default scores and roots a finding. A cap under the RAM,
+    /// an unknown RAM (0) and an Azure SQL Database, with or without a vCore count, do not.</summary>
+    [Theory]
+    [InlineData(200_000, 100_000, "box", true)]
+    [InlineData(100_000, 100_000, "box", true)]
+    [InlineData(96_000, 100_000, "box", false)]
+    [InlineData(200_000, 0, "box", false)]
+    [InlineData(200_000, 100_000, "azure-vcore", false)]
+    [InlineData(200_000, 100_000, "azure-dtu", false)]
+    public void MaxMemoryAtOrAboveRam_ScoresAsTheUnlimitedDefault(double cap, double totalMb, string platform, bool flagged)
+    {
+        var maxMemory = ScoredMaxMemory(cap, totalMb, platform, out var stories);
+        var unlimited = ScoredMaxMemory(FactRemediation.UnconfiguredMaxMemoryMb, totalMb, "box", out _);
+
+        Assert.True(unlimited.BaseSeverity > 0);
+        Assert.Equal(flagged ? unlimited.BaseSeverity : 0, maxMemory.BaseSeverity);
+        Assert.Equal(flagged, stories.Any(s => s.RootFactKey == "CONFIG_MAX_MEMORY_MB"));
+    }
+
+    private static Fact ScoredMaxMemory(double cap, double totalMb, string platform, out List<AnalysisStory> stories)
+    {
+        var maxMemory = new Fact { Source = "config", Key = "CONFIG_MAX_MEMORY_MB", Value = cap };
+        var facts = new List<Fact> { maxMemory };
+        if (totalMb > 0)
+            facts.Add(new() { Source = "memory", Key = "MEMORY_TOTAL_PHYSICAL_MB", Value = totalMb });
+        if (platform == "azure-vcore")
+            facts.Add(new()
+            {
+                Source = "config", Key = "SERVER_HARDWARE", Value = 8,
+                Metadata = new Dictionary<string, double> { ["vcore_count"] = 8 },
+            });
+        if (platform == "azure-dtu")
+            facts.Add(new() { Source = "config", Key = "SERVER_EDITION", Value = 5 });
+
+        new FactScorer().ScoreAll(facts);
+        stories = new InferenceEngine(new RelationshipGraph()).BuildStories(facts);
+        return maxMemory;
+    }
+
+    /// <summary>#14428: the card for a cap above RAM states both figures and never calls the setting unconfigured or a default.</summary>
+    [Fact]
+    public void MaxMemoryFactCard_WithACapAboveRam_StatesBothFigures_AndNoDefault()
+    {
+        var facts = new Dictionary<string, Fact>
+        {
+            ["MEMORY_TOTAL_PHYSICAL_MB"] = new() { Source = "memory", Key = "MEMORY_TOTAL_PHYSICAL_MB", Value = 65_536 },
+            ["CONFIG_MAX_MEMORY_MB"] = new() { Source = "config", Key = "CONFIG_MAX_MEMORY_MB", Value = 98_304 },
+        };
+
+        var advice = FactAdvice.Compose("CONFIG_MAX_MEMORY_MB", facts)!;
+
+        foreach (var text in new[] { advice.Headline, advice.Investigation })
+        {
+            Assert.Contains(98_304.ToString("N0"), text, StringComparison.Ordinal);
+            Assert.Contains(65_536.ToString("N0"), text, StringComparison.Ordinal);
+        }
+        var card = $"{advice.Headline} {advice.Investigation} {advice.Remediation}";
+        Assert.DoesNotContain("unconfigured", card, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("default", card, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("'max server memory (MB)', 58982", advice.Remediation, StringComparison.Ordinal);
+    }
+
     /// <summary>#7699 item 6: " of N MB physical RAM" read as if the unlimited default were the size of the server. A set cap keeps the
     /// "of" wording; the unlimited default states the RAM as a fact about the server.</summary>
     [Theory]
