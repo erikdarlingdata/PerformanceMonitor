@@ -538,8 +538,6 @@ public static partial class PgTargetAdvice
         var sb = new StringBuilder(600);
         sb.Append(ExemplarSentenceMarker)
           .Append(DbCount(summary.LogCaptured)).Append(summary.LogCaptured == 1 ? " report" : " reports").Append(" captured");
-        if (summary.ReportsCaptured != summary.LogCaptured)
-            sb.Append(" (").Append(DbCount(summary.ReportsCaptured)).Append(" distinct once the overlapping log tail is de-duplicated)");
         sb.Append(" against ").Append(counted).Append(" the engine counted, in ")
           .Append(DbCount(summary.DistinctShapes)).Append(summary.DistinctShapes == 1 ? " shape" : " distinct shapes");
         /* The reading of the shape count: one shape over several reports is a recurring pattern; as many shapes
@@ -616,8 +614,8 @@ public static partial class PgTargetAdvice
 /// <summary>
 /// The deadlock exemplar drill-down's findings (#3691), so the advice words and numbers share one object.
 /// <paramref name="EngineCounted"/> is the root fact's counter delta (null without metadata). <paramref name="LogCaptured"/>
-/// is the captured rows for the window, from <paramref name="LogCapturedSource"/>. <paramref name="ReportsCaptured"/> counts
-/// distinct <c>deadlock_hash</c>. <paramref name="Exemplars"/> are the most recurrent <paramref name="DistinctShapes"/> groups.
+/// is the captured reports for the window, from <paramref name="LogCapturedSource"/>. <paramref name="ReportsCaptured"/> is
+/// the drill-down read's own count of them. <paramref name="Exemplars"/> are the most recurrent <paramref name="DistinctShapes"/> groups.
 /// </summary>
 public sealed record PgTargetDeadlockExemplarSummary(
     int? EngineCounted,

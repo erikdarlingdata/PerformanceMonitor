@@ -69,9 +69,9 @@ public sealed partial class PgTargetDrillDownCollector
     /// <summary>
     /// The window's deadlock reports grouped into shapes, ranked by recurrence. <c>$1</c> server_id, <c>$2</c>/<c>$3</c>
     /// window (naive UTC), <c>$4</c> shape cap. Text comes back whole (#5320): caps are applied after normalizing.
-    /// <para>A shape is <c>(participant_count, lock_modes, resources)</c>, not <c>deadlock_hash</c>, which covers
-    /// timestamp and pids and would count each report as a shape. <c>count(DISTINCT deadlock_hash)</c> is the
-    /// recurrence and <c>count(*)</c> also counts <c>pg_read_file</c> tail re-reads.</para>
+    /// <para><c>deadlock_hash</c> covers timestamp and pids, so it identifies a report, not a shape. Transaction numbers
+    /// and tuple positions are new each time a deadlock repeats, so the shape key leaves them out (#14455).
+    /// <c>count(*)</c> also counts <c>pg_read_file</c> tail re-reads.</para>
     /// <para>Windowed on <c>COALESCE(occurred_at, collection_time)</c>, as the rate fact and grid are. <c>$5</c>
     /// (<see cref="PerformanceMonitor.Darling.Storage.EventWindowFloor"/>) bounds <c>collection_time</c> below only, so a
     /// late report still counts.</para>
@@ -80,7 +80,29 @@ public sealed partial class PgTargetDrillDownCollector
     /// (#4005, <c>latest_hash_is_raw</c>). <c>OVER ()</c> puts the window totals on every row of the capped result.</para>
     /// </summary>
     public const string PgTargetDeadlockExemplarsSql = @"
-WITH shapes AS (
+WITH keyed AS (
+    SELECT
+        participant_count,
+        lock_modes,
+        regexp_replace(
+            regexp_replace(
+                regexp_replace(resources, 'tuple \([0-9]+,[0-9]+\) of', 'tuple of', 'g'),
+                'transaction -?[0-9]+(/[0-9]+)?', 'transaction', 'g'),
+            '(?<!virtual )transaction(, transaction)+', 'transactions', 'g') AS resources,
+        regexp_replace(victim_statement, '\s+', ' ', 'g')                   AS victim_key,
+        deadlock_hash,
+        victim_pid,
+        victim_statement,
+        graph_text,
+        occurred_at,
+        collection_time
+    FROM pg_deadlocks
+    WHERE server_id = $1
+    AND   COALESCE(occurred_at, collection_time) >= $2
+    AND   COALESCE(occurred_at, collection_time) <= $3
+    AND   collection_time >= $5
+),
+shapes AS (
     SELECT
         participant_count,
         lock_modes,
@@ -94,12 +116,8 @@ WITH shapes AS (
         (array_agg(victim_statement  ORDER BY occurred_at DESC NULLS LAST, collection_time DESC))[1] AS latest_victim_statement,
         (array_agg(graph_text        ORDER BY occurred_at DESC NULLS LAST, collection_time DESC))[1] AS latest_graph_text,
         (array_agg(occurred_at       ORDER BY occurred_at DESC NULLS LAST, collection_time DESC))[1] AS latest_occurred_at
-    FROM pg_deadlocks
-    WHERE server_id = $1
-    AND   COALESCE(occurred_at, collection_time) >= $2
-    AND   COALESCE(occurred_at, collection_time) <= $3
-    AND   collection_time >= $5
-    GROUP BY participant_count, lock_modes, resources
+    FROM keyed
+    GROUP BY participant_count, lock_modes, resources, victim_key
 )
 SELECT
     participant_count,
@@ -117,7 +135,6 @@ SELECT
     length(latest_graph_text)                            AS graph_text_length,
     CAST(count(*) OVER () AS integer)                    AS distinct_shapes,
     CAST(SUM(reports) OVER () AS integer)                AS total_reports,
-    CAST(SUM(rows_captured) OVER () AS integer)          AS total_rows,
     latest_occurred_at,
     /* Whether the latest report's hash is over its raw graph (#4005), tested on the whole graph before the
        cut: PgDeadlockLogParser.RawGraphHashSql, spelled out because this is a constant; a test holds the two
@@ -141,7 +158,7 @@ LIMIT $4";
     private async partial Task CollectDeadlockExemplarsAsync(AnalysisFinding finding, AnalysisContext context)
     {
         var exemplars = new List<PgTargetDeadlockExemplar>(DeadlockExemplarCap);
-        int distinctShapes = 0, totalReports = 0, totalRows = 0;
+        int distinctShapes = 0, totalReports = 0;
 
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisDrillDown, context.CancellationToken);
         using var cmd = new NpgsqlCommand(PgTargetDeadlockExemplarsSql, connection) { CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds };
@@ -159,7 +176,6 @@ LIMIT $4";
             {
                 distinctShapes = reader.IsDBNull(13) ? 0 : Convert.ToInt32(reader.GetValue(13));
                 totalReports = reader.IsDBNull(14) ? 0 : Convert.ToInt32(reader.GetValue(14));
-                totalRows = reader.IsDBNull(15) ? 0 : Convert.ToInt32(reader.GetValue(15));
 
                 /* Normalized, then cut to the caps (#4005), as DarlingPgDeadlockReader normalizes every read (a row stored
                    before #4005 holds its SQL raw). In that order because a cut first can land inside a literal and the lexer
@@ -194,8 +210,8 @@ LIMIT $4";
                         ? null
                         : DarlingPgDeadlockReader.IdentityOf(
                             latestHash,
-                            !reader.IsDBNull(17) && reader.GetBoolean(17),
-                            reader.IsDBNull(16) ? default : reader.GetDateTime(16),
+                            !reader.IsDBNull(16) && reader.GetBoolean(16),
+                            reader.IsDBNull(15) ? default : reader.GetDateTime(15),
                             latestPid ?? 0),
                     VictimPid: latestPid,
                     VictimStatement: victimStatement,
@@ -220,7 +236,7 @@ LIMIT $4";
         var factStampedCapture = metadata is not null && metadata.TryGetValue(PgTargetScorer.DeadlockExemplarCountKey, out var stamped) ? (int?)(int)stamped : null;
         var summary = new PgTargetDeadlockExemplarSummary(
             EngineCounted: engineCounted is { } c ? (int)Math.Round(c) : null,
-            LogCaptured: factStampedCapture ?? totalRows,
+            LogCaptured: factStampedCapture ?? totalReports,
             LogCapturedSource: factStampedCapture is not null
                 ? $"{PgTargetFactKeys.DeadlockRate}.{PgTargetScorer.DeadlockExemplarCountKey}"
                 : "drill-down read of pg_deadlocks",
@@ -233,7 +249,6 @@ LIMIT $4";
             engine_counted = summary.EngineCounted,
             log_captured = summary.LogCaptured,
             log_captured_source = summary.LogCapturedSource,
-            /* Distinct deadlock_hash — the tail re-read de-duplicated; equal to log_captured off pg_read_file. */
             reports_captured = summary.ReportsCaptured,
             distinct_shapes = summary.DistinctShapes,
             exemplars_shown = exemplars.Count,
@@ -258,7 +273,7 @@ LIMIT $4";
                 graph_text_lines_total = e.GraphTextLinesTotal,
                 graph_text_truncated = e.GraphTextTruncated,
             }).ToList(),
-            shape_note = "A shape is (participant_count, lock_modes, resources); deadlock_hash identifies one REPORT (pids included), so recurrence is reports per shape, not distinct hashes.",
+            shape_note = "A shape is (participant_count, lock_modes, resources without transaction numbers and tuple positions, victim statement); deadlock_hash identifies one REPORT (pids included), so recurrence is reports per shape, not distinct hashes.",
             /* #4005: what tells a stored finding from one written before its SQL was normalized, which
                NormalizeStoredDeadlockExemplars rewrites on the way out. A statement this build cut to its cap
                can end inside a `'?'`, and read again it would be withheld, so this one is left as written. */

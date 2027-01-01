@@ -560,8 +560,8 @@ public sealed class PgDeadlockRemaskTests
         Assert.Equal(capturedD.VictimStatement, mergedD.VictimStatement);
 
         /* The drill-down's shapes, read by its own SQL and normalized as it normalizes them, are the same: B's is
-           a raw report before and a rewritten one after. Its report counts are not compared, because D's two
-           sightings are one report now. */
+           a raw report before and a rewritten one after. Neither its report counts nor a repeated shape is compared:
+           D's raw and masked sightings have two hashes and two statements until the pass makes them one. */
         Assert.Equal(readsBefore.DrillDown, readsAfter.DrillDown);
         Assert.Equal(newFormatBefore, await DumpAsync(connection, $"SELECT victim_statement, graph_text, deadlock_hash FROM pg_deadlocks WHERE deadlock_hash = '{capturedC.DeadlockHash}'", ct));
 
@@ -1851,7 +1851,7 @@ FROM generate_series(1, $6) AS g", connection);
         command.Parameters.AddWithValue(ServerId);
         command.Parameters.AddWithValue(now.AddDays(-10));
         command.Parameters.AddWithValue(now);
-        command.Parameters.AddWithValue(PgTargetDrillDownCollector.DeadlockExemplarCap);
+        command.Parameters.AddWithValue(50);
         command.Parameters.AddWithValue(EventWindowFloor.For(now.AddDays(-10)));
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
@@ -1863,7 +1863,7 @@ FROM generate_series(1, $6) AS g", connection);
         }
 
         drill.Sort(StringComparer.Ordinal);
-        return new Reads(summary, details, string.Join("\n", drill));
+        return new Reads(summary, details, string.Join("\n", drill.Distinct(StringComparer.Ordinal)));
     }
 
     private static async Task<(int Alerts, int Findings, int Reports, int Failed)> RunPassAsync(NpgsqlConnection connection, CancellationToken ct)
