@@ -121,7 +121,8 @@ public sealed class HeadroomPlanRiskSpillReachLiveTests
 
             Assert.Equal(2, pastFloor.QueriesChecked);
             Assert.Equal(allRaw.Queries.Select(q => (q.Rank, q.QueryHash, q.CpuMs)), pastFloor.Queries.Select(q => (q.Rank, q.QueryHash, q.CpuMs)));
-            Assert.Equal(allRaw.Sentence, pastFloor.Sentence);
+            static string Checked(PlanRiskResult read) => Assert.Single(read.Assumptions, a => a.Key == "top_queries_only").Sentence;
+            Assert.Equal(Checked(allRaw), Checked(pastFloor));
         });
     }
 }
