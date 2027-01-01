@@ -784,7 +784,7 @@ public sealed partial class AlertEngine
         {
             _lastAttentionEvaluation[key] = now;
             _attentionStandingRate[key] = fire.CurrentValue;
-            _openEventSources[(key, AttentionEvaluator.MetricName)] = [new AlertEventSource([], 1, DateTime.MinValue, now, Unknown: true)];
+            _openEventSources[(key, AttentionEvaluator.MetricName)] = [new AlertEventSource([], 1, DateTime.MinValue, _engineStartUtc, Unknown: true)];
         }
     }
 
