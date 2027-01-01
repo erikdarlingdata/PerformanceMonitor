@@ -43,8 +43,8 @@ public static partial class PgTargetAdvice
             "and pg_stat_statements' per-call mean execution time stepped up across the moment the second plan first " +
             "appeared: mean after the flip against mean before it, over the stored deltas on each side. Either reading " +
             "alone is not a regression: a plan can change without cost, and a mean can rise with a busier hour; the two " +
-            "together at the same moment are. Every bar the step was graded on (the ratio, the absolute per-call delta, the " +
-            "call floor on each side) is chosen, not measured (threshold_lineage = 0). A plan that was never captured is " +
+            "together at the same moment are. The step is graded on the ratio, the absolute per-call delta and the " +
+            "call floor on each side. A plan that was never captured is " +
             "not evidence of anything: auto_explain logs only executions slower than auto_explain.log_min_duration, so " +
             "absence means 'not slow enough to log', never 'no plan change'. queryid is stable within a PostgreSQL major " +
             "and is re-keyed by a major upgrade (or a compute_query_id change), so this finding's occurrence history " +
@@ -67,8 +67,8 @@ public static partial class PgTargetAdvice
             "and one equal to anything else are two different selectivities, and the planner is right to choose two " +
             "plans, the cost is that one of them is wrong for the other's parameters. This is a convention-class card " +
             "(it names a mechanism, not a fire) and sits under the story threshold unless PG_PLAN_REGRESSION fired on the " +
-            "same statement in the window. Both bars (the hash count, the skew frequency) are chosen, not measured " +
-            "(threshold_lineage = 0). queryid is re-keyed by a major upgrade, so occurrence history restarts there.",
+            "same statement in the window. It is graded on the hash count and the skew frequency. " +
+            "queryid is re-keyed by a major upgrade, so occurrence history restarts there.",
         Remediation:
             "get_pg_column_stats shows the column's top_value_frequency and n_distinct; get_pg_predicate_stats shows how " +
             "often the predicate was evaluated and where the planner's estimate was worst; get_pg_plans lists every plan " +
@@ -112,8 +112,8 @@ public static partial class PgTargetAdvice
             "once a day, so the card fires only on all three, and even then as an advisory: it does not know the " +
             "relation's write rate or the storage budget, which decide whether an access path would pay for itself. " +
             "The captures-per-hour figure is a LOWER BOUND: auto_explain logs only executions slower than " +
-            "auto_explain.log_min_duration, so every scan that finished under the threshold is invisible here. Every bar " +
-            "(the selectivity, the size, the rate) is chosen, not measured (threshold_lineage = 0). queryid is re-keyed " +
+            "auto_explain.log_min_duration, so every scan that finished under the threshold is invisible here. The card is " +
+            "graded on the selectivity, the size and the rate. queryid is re-keyed " +
             "by a major upgrade, so occurrence history restarts there.",
         Remediation:
             "get_pg_plans shows the captured plan with the Seq Scan node, its row estimate against actual rows, and the " +
@@ -196,7 +196,7 @@ public static partial class PgTargetAdvice
         if (PgTargetScorer.SameStatementFired(factsByKey, PgTargetFactKeys.PlanRegression, PgTargetFactKeys.ParameterSensitivity)
             && factsByKey.TryGetValue(PgTargetFactKeys.ParameterSensitivity, out var sensitivity))
             inv.Append(CultureInfo.InvariantCulture, $" PG_PARAMETER_SENSITIVITY names the likely mechanism: a predicate column of this statement has a top value covering {sensitivity.Value * 100:0}% of its table.");
-        inv.Append(" The ratio, the per-call delta and the call floor it was graded on are chosen, not measured (threshold_lineage = 0). Absence of a captured plan means 'not slow enough to log', never 'no plan change'. queryid is re-keyed by a major upgrade (or a compute_query_id change), so occurrence history restarts at one across it.");
+        inv.Append(" It is graded on the ratio, the per-call delta and the call floor. Absence of a captured plan means 'not slow enough to log', never 'no plan change'. queryid is re-keyed by a major upgrade (or a compute_query_id change), so occurrence history restarts at one across it.");
 
         var rem = new StringBuilder();
         rem.Append(CultureInfo.InvariantCulture, $"get_pg_plans for queryid {queryId} shows both plans and when each first appeared; get_pg_top_queries has the statement's text. ");
@@ -263,7 +263,7 @@ public static partial class PgTargetAdvice
             inv.Append(CultureInfo.InvariantCulture, $" PG_PLAN_REGRESSION fired on this statement in the same window ({regression.Metadata.GetValueOrDefault(PgTargetScorer.PlanMeanMsBeforeKey):#,##0.#} ms → {regression.Metadata.GetValueOrDefault(PgTargetScorer.PlanMeanMsAfterKey):#,##0.#} ms per call): the variance cost something, which is what lifts this card over the story threshold.");
         else
             inv.Append(" No regression fired on this statement in the window, so this is a mechanism named, not a cost measured: it sits under the story threshold.");
-        inv.Append(" The hash count and the skew frequency it was graded on are chosen, not measured (threshold_lineage = 0). queryid is re-keyed by a major upgrade, so occurrence history restarts there.");
+        inv.Append(" It is graded on the hash count and the skew frequency. queryid is re-keyed by a major upgrade, so occurrence history restarts there.");
 
         var rem = new StringBuilder();
         rem.Append("get_pg_column_stats shows the column's top_value_frequency and n_distinct; get_pg_predicate_stats shows the predicate's evaluations and estimate error; get_pg_plans lists every plan hash captured for the statement; get_pg_top_queries has its text. ");
@@ -297,7 +297,7 @@ public static partial class PgTargetAdvice
         var noun = keyed && !string.IsNullOrEmpty(anomaly.ObjectName)
             ? "Statement queryid " + anomaly.ObjectName + "'s mean execution time per call"
             : "The server-wide mean execution time per statement call";
-        var block = ComposeDeviation(anomaly, fallback, noun, "peak_mean_ms", v => v.ToString("0.#", CultureInfo.InvariantCulture) + " ms");
+        var block = ComposeDeviation(anomaly, fallback, noun, "peak_mean_ms", FormatMs);
         if (ReferenceEquals(block, fallback) || !keyed)
             return block;
 
@@ -340,9 +340,7 @@ public static partial class PgTargetAdvice
                     "pg_statement_stats collection) was judged against THAT STATEMENT's own hour-of-week baseline of the " +
                     "same quantity over the last 30 days. Both the peak and the window's mean had to clear the bar, so one " +
                     "slow minute does not fire it, and a statement with no trustworthy history of its own is recorded and " +
-                    "never graded. The fleet read behind this shape: across fifty PostgreSQL clusters the SERVER-WIDE " +
-                    "per-call mean never reached three times its hour-of-week normal in a week, while a single statement's " +
-                    "own series reaches ninety times, a per-statement step dilutes to nothing in a server's mean, so the " +
+                    "never graded. A single statement's step is diluted in the server-wide mean, so the " +
                     "deviation is asked of the statement. PG_PLAN_REGRESSION grades what the flip cost per call; this is " +
                     "the statistical reading of the same step, and the two share one story when they name one statement." +
                     s_anomalyHedge,
@@ -361,8 +359,7 @@ public static partial class PgTargetAdvice
                 "and the window's mean had to clear the bar, so one slow minute does not fire it. This is the FALLBACK " +
                 "reading, used because no statement whose plan changed in this window has enough of its own history to be " +
                 "judged against: it says the server's statements got slower per call than this hour usually sees, not " +
-                "which one, and a fleet read of fifty clusters found this series blunt (a single statement's step barely " +
-                "moves it), so treat it as a pointer, not a verdict. PG_PLAN_REGRESSION names the statement whose plan " +
+                "which one. A single statement's step barely moves this series, so treat it as a pointer, not a verdict. PG_PLAN_REGRESSION names the statement whose plan " +
                 "flipped, and this anomaly folds into that story when both fire; alone it is as likely a heavier parameter " +
                 "mix or a colder cache as a plan change." + s_anomalyHedge,
             Remediation:
@@ -483,7 +480,7 @@ public static partial class PgTargetAdvice
             inv.Append(" PG_BAD_ACTOR fired for the same queryid: the statement doing this scan also holds a large share of the window's execution time, so the scan has a measured cost this window.");
         if (PgTargetScorer.SeqScanTopStatementRegressed(factsByKey) && factsByKey.TryGetValue(PgTargetFactKeys.PlanRegression, out var regression))
             inv.Append(CultureInfo.InvariantCulture, $" PG_PLAN_REGRESSION fired on the same queryid ({regression.Metadata.GetValueOrDefault(PgTargetScorer.PlanMeanMsBeforeKey):#,##0.#} ms → {regression.Metadata.GetValueOrDefault(PgTargetScorer.PlanMeanMsAfterKey):#,##0.#} ms per call): the statement's plan changed and got slower in the window the scan was captured.");
-        inv.Append(" This is an advisory-class card: it grades a shape, not a cost, and does not know the relation's write rate or the storage budget. The selectivity, the size and the rate it was graded on are chosen, not measured (threshold_lineage = 0). queryid is re-keyed by a major upgrade, so occurrence history restarts there.");
+        inv.Append(" This is an advisory-class card: it grades a shape, not a cost, and does not know the relation's write rate or the storage budget. It is graded on the selectivity, the size and the rate. queryid is re-keyed by a major upgrade, so occurrence history restarts there.");
 
         var rem = new StringBuilder();
         rem.Append(CultureInfo.InvariantCulture, $"get_pg_plans for queryid {queryId} shows the captured plan with the Seq Scan node and its Filter (literals redacted); get_pg_predicate_stats shows the predicate columns, their evaluations and estimate error; get_pg_top_queries has the statement's text, calls and mean time; get_pg_table_bloat has {relation}'s size and dead-tuple share. ");

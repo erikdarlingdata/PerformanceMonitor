@@ -560,8 +560,8 @@ public sealed class PgTargetQueriesTests
         Assert.Contains("wrote 1,912 temp blocks", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("No statement in this pass was beyond its own hour-of-week normal, so this card is context", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("or it has no trustworthy own-normal yet (first seen; a young store)", block.Investigation, StringComparison.Ordinal);
-        /* The absolute share, named as routine context with the measured figures. */
-        Assert.Contains("The absolute share (at or above 60%) is context: on the measured fleet a top statement's share of a busy hour is at or above 25% 85% of the time and at or above 60% 44% of the time, routine", block.Investigation, StringComparison.Ordinal);
+        /* The absolute share, named as routine context. */
+        Assert.Contains("The absolute share (at or above 60%) is context", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("re-keyed by a major upgrade", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("occurrence history restarts at one", block.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("threshold_lineage = 1", block.Investigation, StringComparison.Ordinal);

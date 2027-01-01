@@ -71,7 +71,7 @@ public sealed class PgLogExhaustionScoringTests
         Assert.Equal(0, fired.Metadata["threshold_lineage"]);
 
         var advice = Advise(fired);
-        Assert.Contains("unmeasured", advice.Investigation, StringComparison.Ordinal);
+        Assert.Contains("20 in any one minute", advice.Investigation, StringComparison.Ordinal);
         Assert.Contains("%h", advice.Investigation, StringComparison.Ordinal);
         var withAddresses = Advise(Make(PgTargetFactKeys.PgLogAuthBurst, 25, (PgTargetScorer.LogAuthMaxPerMinuteKey, 20),
             (PgTargetScorer.LogAuthWithAddressKey, 24), (PgTargetScorer.LogAuthAddressesKey, 3))).Investigation;

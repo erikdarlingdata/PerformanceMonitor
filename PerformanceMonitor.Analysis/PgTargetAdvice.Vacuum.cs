@@ -502,8 +502,8 @@ public static partial class PgTargetAdvice
         {
             inv.Append($"Attribution, separately: {CountText.Plural((long)distinctHolders, "distinct holder")} won captures of the run, client backends {HolderShare(m.GetValueOrDefault(PgTargetScorer.XminWinnerBackendShareKey))}, replication slots {HolderShare(m.GetValueOrDefault(PgTargetScorer.XminWinnerSlotShareKey))}, standby feedback {HolderShare(m.GetValueOrDefault(PgTargetScorer.XminWinnerStandbyShareKey))}, prepared transactions {HolderShare(m.GetValueOrDefault(PgTargetScorer.XminWinnerPreparedShareKey))}. ");
             inv.Append(attributed
-                ? $"{holder} won {PercentText.Of(modalShare)} of the run, at or past the {PercentText.Of(PgTargetScorer.XminHolderDominanceShare)} share this finding needs before it names a holder (a chosen line, not a measured one (threshold_lineage = 0), and it gates only the NAME, never the grade), so the remedy below is its kind's. "
-                : $"No holder reached the {PercentText.Of(PgTargetScorer.XminHolderDominanceShare)} share this finding needs before naming one (a chosen line, not a measured one (threshold_lineage = 0) gating only the name, never the grade); the largest won {PercentText.Of(modalShare)}, so the fact names none. ");
+                ? $"{holder} won {PercentText.Of(modalShare)} of the run, at or past the {PercentText.Of(PgTargetScorer.XminHolderDominanceShare)} share this finding needs before it names a holder, so the remedy below is its kind's. The share gates only the name, never the grade. "
+                : $"No holder reached the {PercentText.Of(PgTargetScorer.XminHolderDominanceShare)} share this finding needs before naming one. The largest won {PercentText.Of(modalShare)}, so the fact names none. The share gates only the name, never the grade. ");
         }
         inv.Append($"The latest capture's winner was {(latestSource == "unknown" ? "not attributable to a kind" : KindPhrase(latestSource))}, {Fmt(age)} transactions back, {sinceLast:0} min before the window end. ");
         if (freezeMaxAge > 0)
@@ -987,7 +987,7 @@ public static partial class PgTargetAdvice
         }
         else
             inv.Append("No single worker stands out as the cause, so the pool is likely too small for the number of tables that need work. ");
-        inv.Append("Unmeasured bars: a finding needs 10 samples, graded 0.5 at 30 minutes and 1.0 at 4 hours (threshold_lineage = 0). get_pg_autovacuum_workers lists each worker with its table, phase and progress.");
+        inv.Append("A finding needs 10 samples and is graded 0.5 at 30 minutes and 1.0 at 4 hours. get_pg_autovacuum_workers lists each worker with its table, phase and progress.");
 
         var rem = new StringBuilder();
         var major = facts.TryGetValue(PgTargetFactKeys.ServerMajorVersion, out var reg) && reg.Value >= 1 ? reg.Value : 0;
@@ -1046,7 +1046,7 @@ public static partial class PgTargetAdvice
             "The share of autovacuum_max_workers slots busy per readable one-minute sample was well above its own hour-of-week norm over the past " +
             "30 days, in the peak and in the window's mean. Samples taken by a login that cannot see other backends are left out of the window and " +
             "of the baseline, not counted as idle. A server whose workers are idle on both sides never fires, and a share under half the slots " +
-            "is ordinary vacuum traffic. Both bars are chosen, not measured (threshold_lineage = 0).",
+            "is ordinary vacuum traffic.",
         Remediation:
             "Find what changed. More tables past their own trigger line (get_pg_autovacuum_health), a bulk load or a large delete that left dead " +
             "tuples behind, or a setting change (autovacuum_max_workers, the cost limit and delay, a table's reloptions) each shift the busy share. " +
@@ -1114,7 +1114,7 @@ public static partial class PgTargetAdvice
             inv.Append("It is an anti-wraparound run: the engine started it because the table's oldest unfrozen transaction age passed autovacuum_freeze_max_age, and it does not give way to conflicting locks. ");
         if (runs > 1)
             inv.Append($"The window holds {Fmt(runs)} runs on this relation{(wrap ? ", so the vacuum restarted and the earlier work was repeated" : string.Empty)}. ");
-        inv.Append("Unmeasured bars: graded 0.5 at 1 hour and 1.0 at 12 hours (threshold_lineage = 0).");
+        inv.Append("The run is graded 0.5 at 1 hour and 1.0 at 12 hours.");
 
         var rem = new StringBuilder();
         var lines = new StringBuilder();
@@ -1159,7 +1159,7 @@ public static partial class PgTargetAdvice
         $"An autovacuum worker has been summarizing the BRIN index {index}{db} for {FmtHours(hours)}",
         $"One worker (pid {m.GetValueOrDefault(PgTargetScorer.LongRunPidKey):0}) has been in the same transaction for {FmtHours(hours)} and was still running at the newest sample. " +
         "It is adding new block ranges to the index, work that the index's autosummarize setting asks for. It is not vacuuming a table. " +
-        "Unmeasured bars: graded 0.5 at 1 hour and 1.0 at 12 hours (threshold_lineage = 0).",
+        "The run is graded 0.5 at 1 hour and 1.0 at 12 hours.",
         "Let it finish. It does not block reads or writes of the index's table. A schema change or a manual vacuum of that table that waits for its lock cancels it after deadlock_timeout, because it is not an anti-wraparound run. " +
         "The autovacuum cost settings belong to a table and not to an index, so there is no setting to change here. " +
         "If it does not end, see what the worker waits for (get_pg_blocking, get_pg_wait_stats).");

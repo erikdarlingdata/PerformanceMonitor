@@ -41,7 +41,7 @@ public static partial class PgTargetAdvice
         Investigation:
             $"Sequential scans read a table of at least {FmtBytes(PgTargetScorer.SeqScanLargeRelationBytes)} from start to end again and again, at least " +
             $"{TableScansLine}. Full reads are the rows its scans read divided by its live rows, from " +
-            "hourly samples. Both bars are chosen, not measured. " + TableScansUnknowns + TableScansFindStatement.TrimEnd(),
+            "hourly samples. " + TableScansUnknowns + TableScansFindStatement.TrimEnd(),
         Remediation: TableScansRemediation);
 
     private static AdviceBlock ComposeTableScans(Fact fact)
@@ -75,7 +75,7 @@ public static partial class PgTargetAdvice
         inv.Append("The row count is the planner's estimate, and a statistics reset between two samples is counted as no reads. ");
 
         inv.Append(PgTargetScorer.TableScansOverTheBars(m)
-            ? $"A finding needs at least {TableScansLine}, for a table of at least {FmtBytes(PgTargetScorer.SeqScanLargeRelationBytes)}. Both bars are chosen, not measured. "
+            ? $"A finding needs at least {TableScansLine}, for a table of at least {FmtBytes(PgTargetScorer.SeqScanLargeRelationBytes)}. "
             : $"A finding needs at least {TableScansLine}, so this is context and not a finding. ");
 
         var others = fact.Ranked.Skip(1)
