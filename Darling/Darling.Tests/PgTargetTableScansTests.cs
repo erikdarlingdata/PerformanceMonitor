@@ -239,11 +239,14 @@ public sealed class PgTargetTableScansTests
 
         /* 60 scans read 900 times the estimated rows: the card gives the scans and the rows, and claims no full reads. */
         Assert.Contains("read whole", card.Headline, StringComparison.Ordinal);
+        Assert.DoesNotContain("up to 25 GB", card.Investigation, StringComparison.Ordinal);
         fact.Metadata[PgTargetScorer.TableScansRowsReadKey] = 900_000_000;
+        fact.Ranked[1] = fact.Ranked[1] with { Figures = new Dictionary<string, double>(fact.Ranked[1].Figures!) { [PgTargetScorer.TableScansRowsReadKey] = 900_000_000 } };
         var capped = PgTargetAdvice.Compose(PgTargetFactKeys.TableScans, new[] { fact }.ToFactLookup())!;
         Assert.Contains("60", capped.Headline, StringComparison.Ordinal);
         Assert.DoesNotContain("read whole", capped.Headline, StringComparison.Ordinal);
         Assert.Contains("900,000,000", capped.Investigation, StringComparison.Ordinal);
+        Assert.Contains("up to 25 GB", capped.Investigation, StringComparison.Ordinal);
     }
 
     /// <summary>orders is the subject, events the second table, quiet is under the bars. The last two have 1 GB and no index counter.</summary>

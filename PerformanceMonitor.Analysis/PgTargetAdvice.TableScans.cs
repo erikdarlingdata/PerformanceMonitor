@@ -59,8 +59,7 @@ public static partial class PgTargetAdvice
         var bytesPerHour = FmtBytes(m.GetValueOrDefault(PgTargetScorer.TableScansBytesPerHourKey));
         var liveRows = m.GetValueOrDefault(PgTargetScorer.TableScansLiveRowsKey);
         var rowsRead = m.GetValueOrDefault(PgTargetScorer.TableScansRowsReadKey);
-        /* The read caps the full reads at the scans that ran. Then the figure is a scan count and an upper limit, not a measured share. */
-        var capped = liveRows > 0 && rowsRead / liveRows > reads;
+        var capped = TableScansAreCapped(m);
 
         var headline = capped
             ? $"{fact.ObjectName}{db} ({FmtBytes(heap)}) was scanned {FmtReads(reads)} times in {FmtHours(hours)}, {FmtReads(perHour)} times and up to {bytesPerHour} an hour"
@@ -81,7 +80,7 @@ public static partial class PgTargetAdvice
 
         var others = fact.Ranked.Skip(1)
             .Where(r => PgTargetScorer.TableScansOverTheBars(r.Figures))
-            .Select(r => $"{r.ObjectName}{(string.IsNullOrEmpty(r.DatabaseName) ? string.Empty : $" in {r.DatabaseName}")} ({FmtBytes(r.Figures!.GetValueOrDefault(PgTargetScorer.TableScansHeapBytesKey))}, {FmtReads(r.Figures!.GetValueOrDefault(PgTargetScorer.TableScansReadsPerHourKey))} times and {FmtBytes(r.Value)} an hour)")
+            .Select(r => $"{r.ObjectName}{(string.IsNullOrEmpty(r.DatabaseName) ? string.Empty : $" in {r.DatabaseName}")} ({FmtBytes(r.Figures!.GetValueOrDefault(PgTargetScorer.TableScansHeapBytesKey))}, {FmtReads(r.Figures!.GetValueOrDefault(PgTargetScorer.TableScansReadsPerHourKey))} times and {(TableScansAreCapped(r.Figures!) ? "up to " : string.Empty)}{FmtBytes(r.Value)} an hour)")
             .ToList();
         if (others.Count > 0)
             inv.Append($"{Fmt(m.GetValueOrDefault(PgTargetScorer.TableScansTablesClearingKey))} tables are over both bars, this one and: {string.Join(", ", others)}. ");
@@ -89,6 +88,13 @@ public static partial class PgTargetAdvice
         inv.Append(TableScansUnknowns).Append(TableScansFindStatement);
 
         return new AdviceBlock(headline, inv.ToString().TrimEnd(), TableScansRemediation);
+    }
+
+    /// <summary>The read caps the full reads at the scans that ran. Then the figure is a scan count and an upper limit, not a measured share.</summary>
+    private static bool TableScansAreCapped(IReadOnlyDictionary<string, double> figures)
+    {
+        var liveRows = figures.GetValueOrDefault(PgTargetScorer.TableScansLiveRowsKey);
+        return liveRows > 0 && figures.GetValueOrDefault(PgTargetScorer.TableScansRowsReadKey) / liveRows > figures.GetValueOrDefault(PgTargetScorer.TableScansReadsKey);
     }
 
     private static string FmtReads(double value) => value >= 10 ? Fmt(value) : value.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
