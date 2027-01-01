@@ -245,7 +245,7 @@ public class BlockingWaitDuckDbTests : IClassFixture<SharedDuckDbFixture>, IDisp
         using var cmd = _conn!.CreateCommand();
         cmd.CommandText = "WITH " + BlockingWaits.WaitsCteSql(BlockingWaits.SqlDialect.DuckDb, "waits",
                 "SELECT blocked_spid, blocking_spid, event_time, wait_time_ms FROM blocked_process_reports", reportCount: true)
-            + " SELECT SUM(wait_reports) FROM waits";
+            + " SELECT MAX(wait_reports) FROM waits";
         Assert.Equal(2L, Convert.ToInt64(await cmd.ExecuteScalarAsync()));
     }
 
