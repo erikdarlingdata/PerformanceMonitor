@@ -1385,6 +1385,8 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         new(422, null, "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS agent_alert_fired_enabled;"),
         // V423 (#14177): the first compile time of a Query Store text, no probe sentinel. The rewind drops the column.
         new(423, null, "ALTER TABLE IF EXISTS collect.query_store_text DROP COLUMN IF EXISTS first_compiled;"),
+        // V424 (#14506): the server's start time on a pg_database_stats row, no probe sentinel. The rewind drops the column.
+        new(424, null, "ALTER TABLE IF EXISTS collect.pg_database_stats DROP COLUMN IF EXISTS postmaster_start_time;"),
         // V419 (#14039): the agent identity tables, no probe sentinel. The rewind drops them.
         new(419, null, "DROP TABLE IF EXISTS collect.agent_permission_snapshots; DROP TABLE IF EXISTS collect.agent_permission_changes; DROP TABLE IF EXISTS collect.agent_alert_marks; DROP TABLE IF EXISTS config.agent_identities;"),
         // V418 (#13613): the two stored top list tables, no probe sentinel. The rewind drops them.

@@ -169,7 +169,7 @@ FROM
 (
     SELECT
         collection_time,
-        CASE WHEN NOT " + PostmasterRestart.OtherNodeByStatsResetSql + @" THEN deadlocks - LAG(deadlocks) OVER series END AS raw_delta
+        CASE WHEN NOT " + PostmasterRestart.OtherNodeDatabaseSql + @" THEN deadlocks - LAG(deadlocks) OVER series END AS raw_delta
     FROM pg_database_stats
     WHERE server_id = $1
     AND   collection_time >= $2
