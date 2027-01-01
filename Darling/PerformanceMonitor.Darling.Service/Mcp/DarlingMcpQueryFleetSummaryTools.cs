@@ -1207,7 +1207,7 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
     public static Task<string> GetQueryFleetSummary(
         NpgsqlDataSource postgres,
         [Description("The query_hash value from get_top_queries_by_cpu, get_query_store_top or a plan. For a PostgreSQL statement, its statement_fingerprint from get_pg_top_queries.")] string query_hash,
-        [Description("Hours of history. Default 168.")] int hours_back = DefaultHoursBack,
+        [Description("Hours of history. Default 168.")] [HoursBackLimit(WebReadReach.RollupTrendHours)] int hours_back = DefaultHoursBack,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Maximum server and database rows, ranked by CPU. Default 50, most 200.")] int limit = DefaultLimit,
         CancellationToken cancellationToken = default) =>

@@ -61,7 +61,7 @@ public sealed class DarlingMcpPgHostStatsTools
     public static async Task<string> GetPgHostStats(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Hours of snapshots ending at as_of (default 24, most 168).")] int hours_back = DefaultHoursBack,
+        [Description("Hours of snapshots ending at as_of (default 24).")] [HoursBackLimit(MaxHoursBack)] int hours_back = DefaultHoursBack,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         CancellationToken cancellationToken = default)
     {

@@ -56,7 +56,7 @@ public sealed class DarlingMcpPgCronTools
     public static async Task<string> GetPgCronJobs(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Hours of runs ending at as_of (default 24).")] int hours_back = DefaultHoursBack,
+        [Description("Hours of runs ending at as_of (default 24).")] [HoursBackLimit(MaxHoursBack)] int hours_back = DefaultHoursBack,
         [Description("Only jobs with at least one failed run in the window. Default false.")] bool failed_only = false,
         [Description("Maximum jobs to list, failing first. Default and most 100.")] int limit = MaxListed,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
