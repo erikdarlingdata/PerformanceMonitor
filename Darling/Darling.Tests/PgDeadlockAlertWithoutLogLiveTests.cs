@@ -108,9 +108,14 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
         await life.PassAsync();
         await life.PassAsync();
         Assert.Equal(0, await life.ClearsAsync());
+
+        /* The restart opens the cooldown. The sent rises are gone, so the new one is a new deadlock. */
+        life.Restart();
         await life.LogRunAsync("pg_deadlocks", 1, "SUCCESS", null);
         await life.PassAsync();
         Assert.Equal(0, await life.ClearsAsync());
+        Assert.Equal(2, await life.FiresAsync());
+        Assert.Contains("appdb: 1", life.Posts[^1], StringComparison.Ordinal);
     });
 
     [Fact]
