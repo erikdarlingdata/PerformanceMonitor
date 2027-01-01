@@ -122,6 +122,9 @@ public sealed class McpPayloadContractCensusTests
         ("DarlingMcpInvestigationFeedbackTools.cs", "start_practice_request"),
         ("DarlingMcpInvestigationFeedbackTools.cs", "save_environment_profile"),
         ("DarlingMcpInvestigationFeedbackTools.cs", "record_investigation_feedback"),
+        /* #14527: a write during a pending restore answers "unavailable" with the steps to finish the restore. */
+        ("McpAnalysisTools.cs", "mute_analysis_finding"),
+        ("McpAnalysisTools.cs", "unmute_analysis_finding"),
     ];
 
     /// <summary>
