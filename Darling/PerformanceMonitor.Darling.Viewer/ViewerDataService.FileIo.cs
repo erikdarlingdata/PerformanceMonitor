@@ -308,9 +308,10 @@ public sealed partial class ViewerDataService
         var windowMinutes = Math.Max(1, (int)Math.Ceiling((endUtc - startUtc).TotalMinutes));
         var bucketMinutes = TrendBuckets.AutoMinutes(windowMinutes, 1, TrendBudget.Chart.AutoPoints);
 
-        await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await SetFileIoTrendPlanAsync(connection, transaction, cancellationToken);
+        var readToken = ViewerReadScope.Effective(cancellationToken);
+        await using var connection = await _dataSource.OpenConnectionAsync(readToken);
+        await using var transaction = await connection.BeginTransactionAsync(readToken);
+        await SetFileIoTrendPlanAsync(connection, transaction, readToken);
 
         await using var command = new NpgsqlCommand(FileIoLatencyTrendSql, connection, transaction);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
@@ -384,9 +385,10 @@ public sealed partial class ViewerDataService
         var windowMinutes = Math.Max(1, (int)Math.Ceiling((endUtc - startUtc).TotalMinutes));
         var bucketMinutes = TrendBuckets.AutoMinutes(windowMinutes, 1, TrendBudget.Chart.AutoPoints);
 
-        await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await SetFileIoTrendPlanAsync(connection, transaction, cancellationToken);
+        var readToken = ViewerReadScope.Effective(cancellationToken);
+        await using var connection = await _dataSource.OpenConnectionAsync(readToken);
+        await using var transaction = await connection.BeginTransactionAsync(readToken);
+        await SetFileIoTrendPlanAsync(connection, transaction, readToken);
 
         await using var command = new NpgsqlCommand(FileIoOverviewLatencyTrendSql, connection, transaction);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
@@ -439,9 +441,10 @@ public sealed partial class ViewerDataService
         var windowMinutes = Math.Max(1, (int)Math.Ceiling((endUtc - startUtc).TotalMinutes));
         var bucketMinutes = TrendBuckets.AutoMinutes(windowMinutes, 1, TrendBudget.Chart.AutoPoints);
 
-        await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await SetFileIoTrendPlanAsync(connection, transaction, cancellationToken);
+        var readToken = ViewerReadScope.Effective(cancellationToken);
+        await using var connection = await _dataSource.OpenConnectionAsync(readToken);
+        await using var transaction = await connection.BeginTransactionAsync(readToken);
+        await SetFileIoTrendPlanAsync(connection, transaction, readToken);
 
         await using var command = new NpgsqlCommand(FileIoThroughputTrendSql, connection, transaction);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
