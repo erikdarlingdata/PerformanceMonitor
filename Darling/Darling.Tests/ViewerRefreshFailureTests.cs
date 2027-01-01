@@ -18,6 +18,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
 using Xunit;
 
 namespace Darling.Tests;

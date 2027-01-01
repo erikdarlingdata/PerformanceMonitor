@@ -14,6 +14,7 @@ using System.Threading.Tasks;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Analysis.Recommendations;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Database;

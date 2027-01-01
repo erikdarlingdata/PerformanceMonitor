@@ -432,7 +432,7 @@
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*"/>
                                 </Grid.RowDefinitions>
-                                <controls:TimeRangeSlicerControl x:Name="ActiveQueriesSlicer" Grid.Row="0" EmptyMessage="{Binding ElementName=ActiveQueriesEmptyMessage}"/>
+                                <ui:TimeRangeSlicerControl x:Name="ActiveQueriesSlicer" Grid.Row="0" EmptyMessage="{Binding ElementName=ActiveQueriesEmptyMessage}"/>
                                 <!-- #8197: the one empty sentence, in the grid area, while the slicer above it is collapsed. -->
                                 <TextBlock x:Name="ActiveQueriesEmptyMessage" Grid.Row="2" Margin="0,36,0,0" Panel.ZIndex="5" Style="{DynamicResource EmptyHint}"/>
                                 <StackPanel Grid.Row="1">
@@ -569,7 +569,7 @@
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*"/>
                                 </Grid.RowDefinitions>
-                                <controls:TimeRangeSlicerControl x:Name="QueryStatsSlicer" Grid.Row="0" EmptyMessage="{Binding ElementName=QueryStatsEmptyMessage}"/>
+                                <ui:TimeRangeSlicerControl x:Name="QueryStatsSlicer" Grid.Row="0" EmptyMessage="{Binding ElementName=QueryStatsEmptyMessage}"/>
                                 <!-- #8197: the one empty sentence, in the grid area, while the slicer above it is collapsed. -->
                                 <TextBlock x:Name="QueryStatsEmptyMessage" Grid.Row="2" Margin="0,36,0,0" Panel.ZIndex="5" Style="{DynamicResource EmptyHint}"/>
                                 <TextBlock x:Name="QueryStatsComparisonEmptyText" Grid.Row="2" Margin="0,36,0,0" Panel.ZIndex="5" Visibility="Collapsed" Style="{DynamicResource EmptyHint}"/>
@@ -856,7 +856,7 @@
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*"/>
                                 </Grid.RowDefinitions>
-                                <controls:TimeRangeSlicerControl x:Name="ProcStatsSlicer" Grid.Row="0" EmptyMessage="{Binding ElementName=ProcStatsEmptyMessage}"/>
+                                <ui:TimeRangeSlicerControl x:Name="ProcStatsSlicer" Grid.Row="0" EmptyMessage="{Binding ElementName=ProcStatsEmptyMessage}"/>
                                 <!-- #8197: the one empty sentence, in the grid area, while the slicer above it is collapsed. -->
                                 <TextBlock x:Name="ProcStatsEmptyMessage" Grid.Row="2" Margin="0,36,0,0" Panel.ZIndex="5" Style="{DynamicResource EmptyHint}"/>
                                 <TextBlock x:Name="ProcStatsComparisonEmptyText" Grid.Row="2" Margin="0,36,0,0" Panel.ZIndex="5" Visibility="Collapsed" Style="{DynamicResource EmptyHint}"/>
@@ -1077,7 +1077,7 @@
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*"/>
                                 </Grid.RowDefinitions>
-                                <controls:TimeRangeSlicerControl x:Name="QueryStoreSlicer" Grid.Row="0" EmptyMessage="{Binding ElementName=QueryStoreEmptyMessage}"/>
+                                <ui:TimeRangeSlicerControl x:Name="QueryStoreSlicer" Grid.Row="0" EmptyMessage="{Binding ElementName=QueryStoreEmptyMessage}"/>
                                 <!-- #8197: the one empty sentence, in the grid area, while the slicer above it is collapsed. -->
                                 <TextBlock x:Name="QueryStoreEmptyMessage" Grid.Row="2" Margin="0,36,0,0" Panel.ZIndex="5" Style="{DynamicResource EmptyHint}"/>
                                 <TextBlock x:Name="QueryStoreComparisonEmptyText" Grid.Row="2" Margin="0,36,0,0" Panel.ZIndex="5" Visibility="Collapsed" Style="{DynamicResource EmptyHint}"/>
@@ -2334,7 +2334,7 @@
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*"/>
                                 </Grid.RowDefinitions>
-                                <controls:TimeRangeSlicerControl x:Name="BlockingSlicer" Grid.Row="0" EmptyMessage="{Binding ElementName=BlockingEmptyMessage}"/>
+                                <ui:TimeRangeSlicerControl x:Name="BlockingSlicer" Grid.Row="0" EmptyMessage="{Binding ElementName=BlockingEmptyMessage}"/>
                                 <!-- #8197: the one empty sentence, in the grid area, while the slicer above it is collapsed. -->
                                 <TextBlock x:Name="BlockingEmptyMessage" Grid.Row="2" Margin="0,36,0,0" Panel.ZIndex="5" Style="{DynamicResource EmptyHint}"/>
                                 <StackPanel Grid.Row="1">
@@ -2471,7 +2471,7 @@
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*"/>
                                 </Grid.RowDefinitions>
-                                <controls:TimeRangeSlicerControl x:Name="DeadlockSlicer" Grid.Row="0" EmptyMessage="{Binding ElementName=DeadlockEmptyMessage}"/>
+                                <ui:TimeRangeSlicerControl x:Name="DeadlockSlicer" Grid.Row="0" EmptyMessage="{Binding ElementName=DeadlockEmptyMessage}"/>
                                 <!-- #8197: the one empty sentence, in the grid area, while the slicer above it is collapsed. -->
                                 <TextBlock x:Name="DeadlockEmptyMessage" Grid.Row="2" Margin="0,36,0,0" Panel.ZIndex="5" Style="{DynamicResource EmptyHint}"/>
                                 <StackPanel Grid.Row="1">

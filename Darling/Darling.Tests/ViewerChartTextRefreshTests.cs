@@ -16,6 +16,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -198,6 +199,74 @@ public sealed class ViewerChartTextRefreshTests
         Assert.True(overlaps.Count == 0, $"colour bar labels touch at {width}x{height} in {theme}: " + string.Join("; ", overlaps));
     }
 
+    /// <summary>A strip already drawn takes the new theme's colours, with no redraw.</summary>
+    [Fact]
+    public void ADrawnSlicer_FollowsAThemeChange()
+    {
+        static Color Theme(string key) => ((SolidColorBrush)Application.Current.FindResource(key)).Color;
+        var (drawn, expected) = StaTestThread.Run(() => WithTheme("Dark", () =>
+        {
+            var slicer = new TimeRangeSlicerControl();
+            var window = new Window { Content = slicer, Width = 900, Height = 220, Left = 0, Top = 0 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                var start = new DateTime(2026, 3, 10, 0, 0, 0, DateTimeKind.Utc);
+                slicer.LoadData(Enumerable.Range(0, 24).Select(i => new TimeSliceBucket { BucketTime = start.AddHours(i), Value = i + 1 }).ToList(), "Sessions");
+                ClippedTextProbe.Settle(window);
+                return WithTheme("Light", () =>
+                {
+                    ClippedTextProbe.Settle(window);
+                    var canvas = (Canvas)slicer.FindName("SlicerCanvas");
+                    var paths = canvas.Children.OfType<System.Windows.Shapes.Path>().ToList();
+                    Brush?[] brushes =
+                    [
+                        paths.Single(p => p.Stroke is null).Fill,
+                        paths.Single(p => p.Stroke is not null).Stroke,
+                        canvas.Children.OfType<TextBlock>().First().Foreground,
+                        canvas.Children.OfType<System.Windows.Shapes.Rectangle>().Last().Fill,
+                    ];
+                    string[] keys = ["SlicerChartFillBrush", "SlicerChartLineBrush", "SlicerLabelBrush", "SlicerHandleBrush"];
+                    return (brushes.Select(b => ((SolidColorBrush)b!).Color).ToArray(), keys.Select(Theme).ToArray());
+                });
+            }
+            finally
+            {
+                window.Close();
+            }
+        }));
+
+        Assert.Equal(expected, drawn);
+    }
+
+    /// <summary>Each of the tab's strips words its times in the active server's clock in Server time mode.</summary>
+    [Fact]
+    public void TheTabsSlicers_TakeTheViewersDisplayZone()
+    {
+        var mode = ViewerTimeHelper.CurrentDisplayMode;
+        var clock = ViewerTimeHelper.ActiveServerClock;
+        try
+        {
+            var offsets = StaTestThread.Run(() => WithTheme("Dark", () =>
+            {
+                var tab = new ViewerServerTab(
+                    new ViewerDataService("Host=127.0.0.1;Port=1;Database=darling;Username=darling"),
+                    new DarlingServer(1, "slicer-zone", "slicer-zone", true, null));
+                ViewerTimeHelper.ActiveServerClock = ServerClock.FixedOffset(330);
+                ViewerTimeHelper.CurrentDisplayMode = TimeDisplayMode.ServerTime;
+                return new[] { "ActiveQueriesSlicer", "QueryStatsSlicer", "ProcStatsSlicer", "QueryStoreSlicer", "BlockingSlicer", "DeadlockSlicer" }
+                    .Select(name => ((TimeRangeSlicerControl)tab.FindName(name)).DisplayZone?.Invoke().BaseUtcOffset.TotalMinutes).ToArray();
+            }));
+
+            Assert.All(offsets, offset => Assert.Equal(330d, offset));
+        }
+        finally
+        {
+            ViewerTimeHelper.CurrentDisplayMode = mode;
+            ViewerTimeHelper.ActiveServerClock = clock;
+        }
+    }
+
     [Theory]
     [MemberData(nameof(ThemesAndWindows))]
     public void TheSlicersLabels_FallOnRoundWallClockSteps_InEveryDisplayZone(string theme, int width, int height)
@@ -207,7 +276,7 @@ public sealed class ViewerChartTextRefreshTests
         {
             var readings = StaTestThread.Run(() => WithTheme(theme, () =>
             {
-                var slicer = new TimeRangeSlicerControl();
+                var slicer = new TimeRangeSlicerControl { DisplayZone = ViewerTimeHelper.CurrentDisplayZone };
                 var window = new Window { Content = slicer, Width = width, Height = 220, Left = 0, Top = 0 };
                 StaTestThread.ShowOffScreen(window);
                 try

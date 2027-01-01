@@ -37,7 +37,7 @@ public sealed record StripRuns(IReadOnlyList<DateTime> Looked, IReadOnlyList<Dat
 }
 
 /// <summary>
-/// #6651 (#6667): the time-range strip's gap rule, shared by the Darling Viewer's and Lite's <c>TimeRangeSlicerControl</c>.
+/// #6651 (#6667): the time-range strip's gap rule, used by <see cref="TimeRangeSlicerControl"/>.
 /// <see cref="TimeSeriesGaps"/> breaks the ScottPlot lines. This decides where the strip's own line and area stop.
 /// </summary>
 public static class StripGaps

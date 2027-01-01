@@ -13,6 +13,7 @@ using System.Windows;
 using System.Windows.Shapes;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
 using Xunit;
 
 namespace Darling.Tests;
