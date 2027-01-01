@@ -60,8 +60,13 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
         await life.PassAsync();
         Assert.Equal(1, await life.FiresAsync());
 
+        /* No collector ran for an hour. Runs of the log collector alone do not show that the counter stopped rising. */
         await life.AgeAsync(65);
-        await life.LogRunAsync("pg_deadlocks", 1, "PERMISSIONS", Reason);
+        await life.PassAsync();
+        await life.LogRunAsync("pg_deadlocks", 4, "SUCCESS", null);
+        await life.PassAsync();
+        await life.LogRunAsync("pg_deadlocks", 1, "SUCCESS", null);
+        await life.PassAsync();
         await life.PassAsync();
         Assert.Equal(0, await life.ClearsAsync());
 
