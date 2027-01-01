@@ -485,6 +485,9 @@ public sealed partial class AlertEngine
     /// <see cref="IAlertStateStore"/> so a host restart cannot repeat an alert.</summary>
     private readonly ConcurrentDictionary<string, InstanceEventFired> _instanceEventFired = new();
 
+    /// <summary>Per event, the retry clock of an Instance Restarted or Memory Dumps send that reached no channel (<see cref="AfterFire"/>).</summary>
+    private readonly ConcurrentDictionary<(string ServerKey, string Metric, int Mark), DateTime> _instanceEventRetries = new();
+
     /// <summary>#8890: per server and source, the newest collection time the Severe Error check judged, seeded once from <see cref="IAlertStateStore"/> so a
     /// host restart cannot repeat an error.</summary>
     private readonly ConcurrentDictionary<(string ServerKey, SevereErrorSources Source), SevereErrorFired> _severeErrorFired = new();
@@ -493,7 +496,7 @@ public sealed partial class AlertEngine
     private readonly ConcurrentDictionary<(string ServerKey, int ErrorNumber), DateTime> _lastSevereErrorAlert = new();
 
     /// <summary>#8890: per server and error number, the errors that arrived while the number was inside its cooldown. The next message for the number carries
-    /// them, and they go out on their own when the cooldown ends with no newer error. In memory only: a host restart drops them.</summary>
+    /// them, and they go out on their own when the cooldown ends with no newer error. In memory only: after a host restart they are read again from the store.</summary>
     private readonly ConcurrentDictionary<(string ServerKey, int ErrorNumber), List<SevereErrorEventInfo>> _heldSevereErrors = new();
 
     private readonly ConcurrentDictionary<string, DateTime> _lastForcePlanAlert = new();
@@ -727,7 +730,7 @@ public sealed partial class AlertEngine
         bool failedJobConditionPresent = await CheckFailedJobsAsync(snapshot, key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
         await CheckDatabaseStateAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
         await CheckForcePlanFailuresAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
-        await CheckInstanceEventsAsync(snapshot, key, serverName, snapshot.ServerId, suppressed, ct);
+        await CheckInstanceEventsAsync(snapshot, key, serverName, snapshot.ServerId, alertCooldown, suppressed, ct);
         await CheckSevereErrorsAsync(snapshot, key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
 
         return new AlertSweepResult(true, lowDiskConditionPresent, failedJobConditionPresent);
