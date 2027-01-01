@@ -30,6 +30,13 @@ public static class ConfigAuditGuidance
     public static int SuggestedMaxMemoryMb(double totalMb) =>
         totalMb <= 0 ? 0 : (int)(totalMb - OsReserveMb(totalMb));
 
+    /// <summary>
+    /// True when max server memory limits nothing: the unlimited default, or a cap at or above physical RAM
+    /// (<paramref name="totalMb"/>, 0 when unknown).
+    /// </summary>
+    public static bool CapLimitsNothing(double maxMemoryMb, double totalMb) =>
+        maxMemoryMb == FactRemediation.UnconfiguredMaxMemoryMb || (totalMb > 0 && maxMemoryMb >= totalMb);
+
     /// <summary>The rule in words, for a server whose RAM was not collected.</summary>
     public const string ReserveRule =
         "the larger of 4 GB and 10% of RAM, but never more than half of RAM";

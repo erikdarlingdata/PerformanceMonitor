@@ -80,6 +80,15 @@ public class FactScorer
             && FactRemediation.RecommendedMaxdop(FactRemediation.MaxdopBasisFrom(facts.ToFactLookup()).Cores) is null)
             maxdopFact.BaseSeverity = 0;
 
+        // #14428: a cap at or above the RAM limits nothing, as the default does. The RAM is on another fact.
+        // An Azure SQL Database is left out: the option cannot be set there.
+        var maxMemoryFact = facts.Find(f => f.Key == "CONFIG_MAX_MEMORY_MB");
+        if (maxMemoryFact is not null
+            && ConfigAuditGuidance.CapLimitsNothing(
+                maxMemoryFact.Value, facts.Find(f => f.Key == "MEMORY_TOTAL_PHYSICAL_MB")?.Value ?? 0)
+            && !FactRemediation.IsAzureSqlDatabase(facts.ToFactLookup()))
+            maxMemoryFact.BaseSeverity = UnlimitedMaxMemorySeverity;
+
         // Build lookup for amplifier evaluation (include context facts that amplifiers reference)
         var contextSources = new HashSet<string>
             { "config", "cpu", "io", "tempdb", "memory", "queries", "perfmon",
@@ -405,6 +414,9 @@ public class FactScorer
         };
     }
 
+    /// <summary>Base severity of a max server memory setting that limits nothing: the default, or a cap at or above the RAM.</summary>
+    private const double UnlimitedMaxMemorySeverity = 0.4;
+
     /// <summary>
     /// Config advisories score only when bad, so audit_config still sees every CONFIG_* fact but only bad ones root a card
     /// (InferenceEngine.ConfigAdvisoryRootKeys). Other config facts are amplifiers with no base severity.
@@ -432,7 +444,7 @@ public class FactScorer
 
             // max server memory left at the 2 PB default = SQL can take all RAM, starving the OS.
             case "CONFIG_MAX_MEMORY_MB":
-                return fact.Value == 2147483647 ? 0.4 : 0.0;
+                return fact.Value == FactRemediation.UnconfiguredMaxMemoryMb ? UnlimitedMaxMemorySeverity : 0.0;
 
             // min server memory pinned near max — emitted by the collector ONLY when bad, so any
             // presence of this fact is a flag.
