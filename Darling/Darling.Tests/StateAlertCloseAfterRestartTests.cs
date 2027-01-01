@@ -561,6 +561,53 @@ public sealed class StateAlertCloseAfterRestartTests
         Assert.Empty(h.History.Records);
     }
 
+    /// <summary>A look that scanned <paramref name="scanned"/> only, one identity column in each.</summary>
+    private static IdentityCapacityRead Identities(DateTime now, string? omitted, params (string Name, double Percent)[] scanned) => new(
+        scanned.Select(d => new IdentityColumnFact(d.Name, "dbo", "Orders", "Id", "int", 10, null, null, null, d.Percent, now, null, null)).ToArray(),
+        scanned.Select(d => new IdentityScannedDatabase(d.Name, now)).ToArray(),
+        OmittedDatabases: omitted is null ? null : new[] { omitted });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnIdentityAlert_WaitsAfterARestart_ForEveryDatabaseItNamed_AndClosesOnce(bool dropped)
+    {
+        var h = NewHarness();
+        await h.Build().ApplyIdentityCapacityAsync(ServerId, Name, Identities(h.Now, null, ("Sales", 99), ("Hr", 80)), Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = h.Now.AddHours(1);
+        var restarted = h.Build();
+        await restarted.ApplyIdentityCapacityAsync(ServerId, Name, Identities(h.Now, null, ("Sales", 10)), Ct);
+        await restarted.ApplyIdentityCapacityAsync(ServerId, Name, Identities(h.Now, null, ("Sales", 10)), Ct);
+        Assert.Empty(h.History.Records);
+
+        var last = dropped ? Identities(h.Now, "Hr", ("Sales", 10)) : Identities(h.Now, null, ("Sales", 10), ("Hr", 10));
+        await restarted.ApplyIdentityCapacityAsync(ServerId, Name, last, Ct);
+        await restarted.ApplyIdentityCapacityAsync(ServerId, Name, last, Ct);
+        Assert.Equal("Identity Capacity Cleared", Assert.Single(h.History.Records).MetricName);
+        Assert.Single(h.Deliverer.Outcomes);
+    }
+
+    /// <summary>The held alert is not sent again at the same severity, and a warning that became critical is.</summary>
+    [Theory]
+    [InlineData(99, 1)]
+    [InlineData(80, 2)]
+    public async Task AnIdentityAlertHeldAfterARestart_IsSentAgain_OnlyWhenItGotWorse(double before, int sent)
+    {
+        var h = NewHarness();
+        await h.Build().ApplyIdentityCapacityAsync(ServerId, Name, Identities(h.Now, null, ("Sales", before)), Ct);
+        var row = await StoredRowAsync(Assert.Single(h.Deliverer.Outcomes), h.Now);
+        h.History.StandingFor = (_, _) => new AlertHistoryStanding(new[] { row }, Array.Empty<AlertHistoryClear>());
+
+        h.Now = h.Now.AddMinutes(1);
+        var restarted = h.Build();
+        await restarted.ApplyIdentityCapacityAsync(ServerId, Name, Identities(h.Now, null, ("Hr", 10)), Ct);
+        await restarted.ApplyIdentityCapacityAsync(ServerId, Name, Identities(h.Now, null, ("Sales", 99), ("Hr", 10)), Ct);
+        Assert.Empty(h.History.Records);
+        Assert.Equal(sent, h.Deliverer.Outcomes.Count);
+    }
+
     [Fact]
     public async Task AnOverdueAlertSeededAfterARestart_Closes_WhenOnlyADatabaseItNeverNamedIsUnread()
     {
