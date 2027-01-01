@@ -629,6 +629,7 @@ DO UPDATE SET expected_state = EXCLUDED.expected_state, is_user_override = true,
         /* #2208: an upsert, so the WRITE lock, and the timeout surfaces for the same reason as the override
            write above — this is the operator pressing a button. */
         using var connection = await OpenUserWriteConnectionAsync();
+        PreservedTableRestore.ThrowIfRestorePending(_duckDb.ArchivePath, PreservedTableRestore.ExpectedStateTable);
         /* Chosen under the write lock this write holds, so the archive-and-reset cannot empty it in between. */
         var src = (await ChooseDatabaseStatesSourceAsync(connection, serverId)).Table;
         using var command = connection.CreateCommand();

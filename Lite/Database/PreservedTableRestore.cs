@@ -36,6 +36,9 @@ internal static class PreservedTableRestore
     /// <summary>The table whose rows have no primary key, so a conflict-ignoring insert cannot skip duplicates.</summary>
     private const string KeylessTable = "dismissed_archive_alerts";
 
+    /// <summary>The table that holds both a user's overrides and the defaults the alert sweep seeds.</summary>
+    internal const string ExpectedStateTable = "config_database_state_expected";
+
     /// <summary>
     /// The reset's export marker, at the top of the archive folder: it names the archive files a reset wrote
     /// before it empties the database. Its presence means the reset has not started.
@@ -156,7 +159,7 @@ internal static class PreservedTableRestore
     /// <summary>
     /// Puts one preserved table's rows back, ignoring conflicts: a restore repeated after a crash must not duplicate rows, and
     /// "restore only if the table is empty" would drop every preserved row after an in-process failure followed by live writes.
-    /// A row already there (the live, newer one) wins.
+    /// A row already there (the live, newer one) wins, except an expected database state the alert sweep seeded over a saved override.
     /// </summary>
     internal static async Task RestoreTableAsync(DuckDBConnection connection, string table, string parquetPath)
     {
@@ -170,6 +173,19 @@ SELECT p.* FROM read_parquet('{escaped}') AS p
 WHERE NOT EXISTS (
     SELECT 1 FROM {KeylessTable} AS d
     WHERE d.alert_time = p.alert_time AND d.server_id = p.server_id AND d.metric_name = p.metric_name)";
+        }
+        else if (table == ExpectedStateTable)
+        {
+            /* The alert sweep seeds a default for every database with no row, so it fills this table while a restore is pending. */
+            cmd.CommandText = $@"INSERT INTO {ExpectedStateTable} BY NAME
+SELECT * FROM read_parquet('{escaped}')
+ON CONFLICT (server_id, database_name) DO UPDATE SET
+    expected_state = EXCLUDED.expected_state,
+    is_user_override = EXCLUDED.is_user_override,
+    updated_at = EXCLUDED.updated_at,
+    last_alerted_state = EXCLUDED.last_alerted_state,
+    last_alerted_at = EXCLUDED.last_alerted_at
+WHERE EXCLUDED.is_user_override AND NOT {ExpectedStateTable}.is_user_override";
         }
         else
         {

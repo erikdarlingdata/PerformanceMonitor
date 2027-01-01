@@ -9,6 +9,7 @@ using Darling.Tests;
 using DuckDB.NET.Data;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
@@ -944,6 +945,62 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
 
         await _duckDb.InitializeAsync();
         Assert.True(await store.ApproveNoteAsync(1, "person:tester", TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task FailedExpectedStateRestore_KeepsASavedOverrideOverTheSweepsSeed_AndRefusesAReset()
+    {
+        await SeedAsync(
+            $"INSERT INTO config_database_state_expected (server_id, database_name, expected_state, is_user_override, updated_at) VALUES (1, 'Parked', 'IGNORE', true, {Ts(T1)})",
+            $"INSERT INTO config_database_state_expected (server_id, database_name, expected_state, is_user_override, updated_at) VALUES (1, 'Auto', 'OFFLINE', false, {Ts(T1)})",
+            $"INSERT INTO config_database_state_expected (server_id, database_name, expected_state, is_user_override, updated_at) VALUES (1, 'Chosen', 'OFFLINE', true, {Ts(T1)})");
+        await ResetWithFailedRestoreAsync("config_database_state_expected");
+
+        var snapshot = Ts(DateTime.UtcNow);
+        string State(int id, string name) =>
+            "INSERT INTO database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) "
+            + $"VALUES ({id}, {snapshot}, 1, 'srv', '{name}', {id}, 'ONLINE', false)";
+        await ExecAsync(State(1, "Parked"), State(2, "Auto"), State(3, "Chosen"));
+        var data = new LocalDataService(_duckDb);
+        await data.GetDatabaseStateDeviationsAsync(1);
+        Assert.Equal(3, await CountAsync("SELECT COUNT(*) FROM config_database_state_expected WHERE NOT is_user_override AND expected_state = 'ONLINE'"));
+        await data.SetDatabaseStateExpectedAsync(1, "Chosen", "STANDBY");
+        await Assert.ThrowsAsync<PendingRestoreException>(() => data.ResetDatabaseStateExpectedToCurrentAsync(1, "Parked"));
+
+        await _duckDb.InitializeAsync();
+
+        Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM config_database_state_expected WHERE database_name = 'Parked' AND is_user_override AND expected_state = 'IGNORE'"));
+        Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM config_database_state_expected WHERE database_name = 'Auto' AND NOT is_user_override AND expected_state = 'ONLINE'"));
+        Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM config_database_state_expected WHERE database_name = 'Chosen' AND is_user_override AND expected_state = 'STANDBY'"));
+    }
+
+    [Fact]
+    public async Task FailedNoteRestore_RefusesAReportWithANote_ThenRestartRestoresTheSavedNote()
+    {
+        await SeedAsync(
+            $"INSERT INTO investigation_notes (note_id, note_text, author, state, created_at, expires_at) VALUES (1, 'saved', 'agent:a', 'approved', {Ts(T1)}, {Ts(T2)})");
+        await ResetWithFailedRestoreAsync("investigation_notes");
+
+        var ct = TestContext.Current.CancellationToken;
+        var store = new DuckDbInvestigationStore(_duckDb);
+        var id = (await store.OpenOrJoinAsync(
+            new InvestigationAlert(1, 7, "srv-7", "blocking", "Blocking", DateTime.UtcNow, ["7:Blocking"], null, 20, 100, LeaseMinutes: 15, ExpiryMinutes: 240), ct)).RequestId!.Value;
+        var claim = (await store.ClaimAsync(id, "agent-a", ct)).ClaimId!.Value;
+        async Task<JsonElement> SubmitAsync(string? note)
+        {
+            using var answer = JsonDocument.Parse(await McpInvestigationTools.SubmitAsync(store, id.ToString(), claim.ToString(), 1, "real", "a chain",
+                "[{\"tool\":\"get_blocking\",\"arguments\":{},\"key_numbers\":\"412 s\",\"basis\":\"verified\"}]", "summary", note, null, ct));
+            return answer.RootElement.Clone();
+        }
+
+        var refused = await SubmitAsync("new");
+        Assert.Equal("unavailable", refused.GetProperty("status").GetString());
+        Assert.Contains(Path.Combine(_archiveDir, PendingMarkerName), refused.GetProperty("message").GetString());
+        Assert.Equal(0, await CountAsync("SELECT COUNT(*) FROM investigation_reports"));
+        Assert.Equal("reported", (await SubmitAsync(null)).GetProperty("status").GetString());
+
+        await _duckDb.InitializeAsync();
+        Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM investigation_notes WHERE note_id = 1 AND note_text = 'saved'"));
     }
 
     private async Task ResetWithFailedRestoreAsync(string table)

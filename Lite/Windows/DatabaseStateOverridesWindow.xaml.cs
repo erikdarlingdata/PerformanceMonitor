@@ -16,6 +16,7 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Helpers;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Services;
 
@@ -362,6 +363,8 @@ public partial class DatabaseStateOverridesWindow : Window
         {
             return;
         }
+
+        if (PendingRestoreNotice.Refuse(PreservedTableRestore.ExpectedStateTable, this)) return;
 
         SetWriteInFlight(true, $"resetting {row.DatabaseName}");
         try
