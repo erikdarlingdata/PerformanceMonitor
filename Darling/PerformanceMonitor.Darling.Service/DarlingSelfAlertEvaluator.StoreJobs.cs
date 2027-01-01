@@ -813,6 +813,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
             if (Mcp.DarlingStoreMetricsReader.ToastFacts.IsSlack(file, pct))
             {
                 _activeToastSlack[key] = true;
+                await SeedStandingStateAsync(
+                    _lastToastSlackAlert, key, key, StoreKey(ToastSlackKeyPrefix + key), ToastSlackMetric, cancellationToken);
                 if (!LastFiredStamp.TryGet(_lastToastSlackAlert, key, now, out var last) || now - last >= ToastSlackRefire)
                 {
                     _lastToastSlackAlert[key] = now;
@@ -847,7 +849,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     AfterSelfFire(ToastSlackMetric, _lastToastSlackAlert, key, now, ToastSlackRefire, delivery);
                 }
             }
-            else if (await EpisodeEndedAsync(_activeToastSlack, key, ToastSlackMetric, StoreKey(ToastSlackKeyPrefix + key), cancellationToken))
+            else if (SawStateClear(ToastSlackMetric, key)
+                && await EpisodeEndedAsync(_activeToastSlack, key, ToastSlackMetric, StoreKey(ToastSlackKeyPrefix + key), cancellationToken))
             {
                 /* #12628: the next occurrence is a new entry, so it is not held back by this one's daily re-fire. */
                 _lastToastSlackAlert.TryRemove(key, out _);
@@ -894,6 +897,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         if (holds)
         {
             _activePlanContent[PlanContentDefaultKey] = true;
+            await SeedStandingStateAsync(
+                _lastPlanContentDefaultAlert, PlanContentDefaultKey, PlanContentDefaultKey, StoreKey(PlanContentDefaultKey), PlanContentDefaultRowsMetric, cancellationToken);
             if (!LastFiredStamp.TryGet(_lastPlanContentDefaultAlert, PlanContentDefaultKey, now, out var last) || now - last >= PlanContentRefire)
             {
                 _lastPlanContentDefaultAlert[PlanContentDefaultKey] = now;
@@ -915,7 +920,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 AfterSelfFire(PlanContentDefaultRowsMetric, _lastPlanContentDefaultAlert, PlanContentDefaultKey, now, PlanContentRefire, delivery);
             }
         }
-        else if (await EpisodeEndedAsync(_activePlanContent, PlanContentDefaultKey, PlanContentDefaultRowsMetric, StoreKey(PlanContentDefaultKey), cancellationToken))
+        else if (SawStateClear(PlanContentDefaultRowsMetric, PlanContentDefaultKey)
+            && await EpisodeEndedAsync(_activePlanContent, PlanContentDefaultKey, PlanContentDefaultRowsMetric, StoreKey(PlanContentDefaultKey), cancellationToken))
         {
             _lastPlanContentDefaultAlert.TryRemove(PlanContentDefaultKey, out _);
             await RecordResolutionAsync(new AlertResolution(
@@ -940,6 +946,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         if (held > 0)
         {
             _activePlanContent[PlanContentExpiryKey] = true;
+            await SeedStandingStateAsync(
+                _lastPlanContentExpiryAlert, PlanContentExpiryKey, PlanContentExpiryKey, StoreKey(PlanContentExpiryKey), PlanContentExpiryHeldMetric, cancellationToken);
             if (!LastFiredStamp.TryGet(_lastPlanContentExpiryAlert, PlanContentExpiryKey, now, out var last) || now - last >= PlanContentRefire)
             {
                 _lastPlanContentExpiryAlert[PlanContentExpiryKey] = now;
@@ -962,7 +970,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 AfterSelfFire(PlanContentExpiryHeldMetric, _lastPlanContentExpiryAlert, PlanContentExpiryKey, now, PlanContentRefire, delivery);
             }
         }
-        else if (await EpisodeEndedAsync(_activePlanContent, PlanContentExpiryKey, PlanContentExpiryHeldMetric, StoreKey(PlanContentExpiryKey), cancellationToken))
+        else if (SawStateClear(PlanContentExpiryHeldMetric, PlanContentExpiryKey)
+            && await EpisodeEndedAsync(_activePlanContent, PlanContentExpiryKey, PlanContentExpiryHeldMetric, StoreKey(PlanContentExpiryKey), cancellationToken))
         {
             _lastPlanContentExpiryAlert.TryRemove(PlanContentExpiryKey, out _);
             await RecordResolutionAsync(new AlertResolution(
@@ -987,6 +996,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         if (deleted > 0)
         {
             _activePlanContent[PlanContentDanglingKey] = true;
+            /* No time is taken over from the history: the count is in memory only, so after a start it is always a new sweep's. */
             if (!LastFiredStamp.TryGet(_lastPlanContentDanglingAlert, PlanContentDanglingKey, now, out var last) || now - last >= PlanContentRefire)
             {
                 _lastPlanContentDanglingAlert[PlanContentDanglingKey] = now;

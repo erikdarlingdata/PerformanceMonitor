@@ -374,8 +374,8 @@ public sealed partial class AlertEngine
 
     private readonly ConcurrentDictionary<string, bool> _activePoisonWaitAlert = new();
 
-    /* When the open Long-Running Query alert began, absent when none is open (#13779). */
-    private readonly ConcurrentDictionary<string, DateTime> _openLongRunningQueryAlert = new();
+    /* When the open Long-Running Query alert began, null when none is open, absent until the alert history is read (#13779). */
+    private readonly ConcurrentDictionary<string, DateTime?> _openLongRunningQueryAlert = new();
 
     private readonly ConcurrentDictionary<string, bool> _activeLowDiskAlert = new();
 
@@ -406,9 +406,8 @@ public sealed partial class AlertEngine
        fire when it elapses). A file that leaves the breached set loses its entry, and the server's recovery
        clears the map, so a later episode starts with no memory exactly as the cooldown clock does.
 
-       In-memory only, like the forced-plan memory it copies: a restart empties it, so the first pass after
-       one may re-fire once for an observation still in the window — which is exactly what the cooldown
-       clock, also emptied, already did before #3636, so the guard never makes a restart noisier than it was. */
+       In memory. After a restart the first pass fills it from the alert history (#7068), so an observation is sent
+       a second time only when that history cannot be read. */
     private readonly ConcurrentDictionary<string, Dictionary<string, DateTime>> _lastAlertedFileGrowthObservation = new();
 
     /* #13788: per server, the databases of the files that breached at the newest check, so the resolution can tell a
@@ -706,7 +705,12 @@ public sealed partial class AlertEngine
         await CheckRunnableQueueAsync(snapshot, key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckWaitPileupAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckAttentionAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
-        await CheckLongRunningQueriesAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
+        /* A PostgreSQL server's own check writes the same alert under the same key, so its open alert is not this one's to end. */
+        if (!snapshot.IsPostgreSql)
+        {
+            await CheckLongRunningQueriesAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
+        }
+
         await CheckTempDbSpaceAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckTempDbLogSpaceAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckTempDbGrowthFitAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);

@@ -1176,14 +1176,11 @@ public sealed partial class AlertEngine
     private async Task SeedOpenForcePlansAsync(
         string key, DateTime now, Dictionary<string, ForcePlanActivePlan> active, Dictionary<string, ForcePlanFailureInfo> current, CancellationToken ct)
     {
-        var guard = ForcePlanTokens.MetricName + "|" + key;
-        if (_observationGuardSeeded.ContainsKey(guard)
-            || await ReadStandingAsync(key, ForcePlanTokens.MetricName, "Forced Plan Failing Resolved", ct) is not { } standing)
+        if (await ReadFirstAnsweredStandingAsync(key, ForcePlanTokens.MetricName, "Forced Plan Failing Resolved", ct) is not { } standing)
         {
             return;
         }
 
-        _observationGuardSeeded[guard] = true;
         var judged = new HashSet<string>(StringComparer.Ordinal);
         foreach (var fire in standing.Fires)
         {
