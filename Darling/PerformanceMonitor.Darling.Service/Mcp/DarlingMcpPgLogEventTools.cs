@@ -351,7 +351,7 @@ public sealed class DarlingMcpPgLogEventTools
     public static async Task<string> GetPgLogSummary(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Hours of history to analyze, at most 168. Default 24.")] int hours_back = 24,
+        [Description("Hours of history to analyze. Default 24.")] int hours_back = 24,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Exact database name.")] string? database = null,
         [Description("Exact application name.")] string? application = null,
@@ -367,7 +367,7 @@ public sealed class DarlingMcpPgLogEventTools
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
 
-        var validation = DarlingReadWindow.Validate(hours_back, as_of, 168, out var windowEnd);
+        var validation = DarlingReadWindow.Validate(hours_back, as_of, McpHelpers.MaxHoursBack, out var windowEnd);
         if (validation != null) return validation;
 
         if (top is < 1 or > 25) return McpHelpers.Refusal("top", $"top {top} is out of range. Use 1 to 25.");

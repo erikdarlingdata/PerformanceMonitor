@@ -95,7 +95,7 @@ public sealed partial class DarlingMcpDataTools
     public static Task<string> GetCollectionLog(
         NpgsqlDataSource postgres,
         [Description("Server name or display name. Omit or pass \"*\" for the WHOLE FLEET (every enabled server's runs, merged; see tool guide): differs from the reserved name (fleet).")] string? server_name = null,
-        [Description("Hours of history. Default 24. No upper bound (this read exists to look further back than the 168-hour reads allow); a negative or zero value is refused rather than read as its absolute value.")] int hours_back = 24,
+        [Description("Hours of history. Default 24. No upper bound (this read exists to look further back than the 168-hour reads allow); a negative or zero value is refused rather than read as its absolute value.")] [HoursBackLimit(HoursBackLimitAttribute.None)] int hours_back = 24,
         [Description("Maximum rows to return, applied after the filters. Default 58 for one server; the fleet-wide form (server_name omitted or \"*\") defaults lower: see tool guide.")] int? limit = null,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         /*

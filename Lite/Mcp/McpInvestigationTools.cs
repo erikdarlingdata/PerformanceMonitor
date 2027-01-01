@@ -504,7 +504,7 @@ public sealed class McpInvestigationTools
         InvestigationBriefComposer composer,
         [Description("Server name. Omit for all.")] string? server_name = null,
         [Description("One request, with its brief. Omit for the window.")] string? request_id = null,
-        [Description("1-168. Default 24. Ignored with request_id.")] int hours_back = 24,
+        [Description("Default 24. Ignored with request_id.")] int hours_back = 24,
         CancellationToken cancellationToken = default) =>
         await ReportsAsync(serverManager, store, composer.Mode, server_name, request_id, hours_back, cancellationToken, await composer.KeyAsync(cancellationToken), McpResponseBudget.DefaultBytes);
 

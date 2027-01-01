@@ -56,7 +56,7 @@ public sealed class DarlingMcpPgIndexGapsTools
     public static async Task<string> GetPgIndexGaps(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Hours of captures ending at as_of (default 48). The newest capture in the window is the answer.")] int hours_back = DefaultHoursBack,
+        [Description("Hours of captures ending at as_of (default 48). The newest capture in the window is the answer.")] [HoursBackLimit(MaxHoursBack)] int hours_back = DefaultHoursBack,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         [Description("Limit to one kind: duplicate_index, overlapping_index or fk_without_index. Omit for all.")] string? kind = null,
         [Description("Maximum findings to list. Default 25, most 100. The summary counts every finding.")] int limit = DefaultListed,

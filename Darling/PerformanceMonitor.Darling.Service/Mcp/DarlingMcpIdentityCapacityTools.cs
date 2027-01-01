@@ -57,7 +57,7 @@ public sealed class DarlingMcpIdentityCapacityTools
     public static Task<string> GetIdentityCapacity(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Hours of scans ending at as_of (default 168). The rate compares each column's newest value with its oldest in this window.")] int hours_back = DefaultHoursBack,
+        [Description("Hours of scans ending at as_of (default 168). The rate compares each column's newest value with its oldest in this window.")] [HoursBackLimit(MaxHoursBack)] int hours_back = DefaultHoursBack,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         [Description("Maximum columns to list, fullest first. Default and most 200.")] int limit = MaxListed,
