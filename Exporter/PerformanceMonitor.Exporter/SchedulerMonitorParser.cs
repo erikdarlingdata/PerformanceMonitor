@@ -4,8 +4,7 @@ using System.Xml.Linq;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// One row of CPU-scheduler utilization, shredded from a
-/// <c>scheduler_monitor_system_health_ring_buffer_recorded</c> event's &lt;data&gt; children.
+/// The raw counters of one scheduler monitor event, as <c>system_health_cpu</c> exports them.
 /// </summary>
 public sealed record SchedulerMonitorCpuRecord
 {
@@ -20,15 +19,12 @@ public sealed record SchedulerMonitorCpuRecord
 }
 
 /// <summary>
-/// Parses a <c>scheduler_monitor_system_health_ring_buffer_recorded</c> event. Its &lt;data&gt; set is id, timestamp,
-/// process_utilization, system_idle, user_mode_time, kernel_mode_time, page_faults, working_set_delta, memory_utilization
-/// and call_stack. It never carries the scheduler_id/cpu_id/status fields the vendored <c>SystemHealthParser.ParseSchedulerIssue</c>
-/// expects (erikdarlingdata/PerformanceMonitor#4452), so this event needs its own reader.
+/// Reads the counters of a scheduler monitor event in the units the event carries. The shared
+/// <see cref="PerformanceMonitor.Common.SystemHealthParser.ParseSchedulerIssue"/> converts them (bytes to MB, 100 ns units to
+/// ms) and leaves out the record id, and the exported columns hold the raw values.
 /// </summary>
 public static class SchedulerMonitorParser
 {
-    public const string EventType = "scheduler_monitor_system_health_ring_buffer_recorded";
-
     private static readonly XmlReaderSettings ReaderSettings = SystemHealthXml.CreateReaderSettings();
 
     /// <summary>Parses the event XML. Returns null for null/blank or unparseable XML (never throws).</summary>
@@ -46,8 +42,8 @@ public static class SchedulerMonitorParser
             ProcessUtilization = ParseLong(DataValue(ev, "process_utilization")),
             SystemIdle = ParseLong(DataValue(ev, "system_idle")),
             MemoryUtilization = ParseLong(DataValue(ev, "memory_utilization")),
-            UserModeTime = ParseLong(DataValue(ev, "user_mode_time")),
-            KernelModeTime = ParseLong(DataValue(ev, "kernel_mode_time")),
+            UserModeTime = ParseUnsigned(DataValue(ev, "user_mode_time")),
+            KernelModeTime = ParseUnsigned(DataValue(ev, "kernel_mode_time")),
             PageFaults = ParseLong(DataValue(ev, "page_faults")),
             WorkingSetDelta = ParseLong(DataValue(ev, "working_set_delta")),
         };
@@ -76,6 +72,12 @@ public static class SchedulerMonitorParser
         ev.Elements("data")
             .FirstOrDefault(d => string.Equals((string?)d.Attribute("name"), name, StringComparison.Ordinal))
             ?.Element("value")?.Value;
+
+    /// <summary>An unsigned 64-bit value. One above <see cref="long.MaxValue"/> is negative, as in the shared parser.</summary>
+    private static long? ParseUnsigned(string? s) =>
+        ulong.TryParse(s, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var v)
+            ? unchecked((long)v)
+            : null;
 
     private static long? ParseLong(string? s) =>
         long.TryParse(s, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var v)
