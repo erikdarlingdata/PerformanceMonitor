@@ -374,8 +374,8 @@ public sealed partial class AlertEngine
 
     private readonly ConcurrentDictionary<string, bool> _activePoisonWaitAlert = new();
 
-    /* When the open Long-Running Query alert began, absent when none is open (#13779). */
-    private readonly ConcurrentDictionary<string, DateTime> _openLongRunningQueryAlert = new();
+    /* When the open Long-Running Query alert began, null when none is open, absent until the alert history is read (#13779). */
+    private readonly ConcurrentDictionary<string, DateTime?> _openLongRunningQueryAlert = new();
 
     private readonly ConcurrentDictionary<string, bool> _activeLowDiskAlert = new();
 
@@ -705,7 +705,12 @@ public sealed partial class AlertEngine
         await CheckRunnableQueueAsync(snapshot, key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckWaitPileupAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckAttentionAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
-        await CheckLongRunningQueriesAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
+        /* A PostgreSQL server's own check writes the same alert under the same key, so its open alert is not this one's to end. */
+        if (!snapshot.IsPostgreSql)
+        {
+            await CheckLongRunningQueriesAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
+        }
+
         await CheckTempDbSpaceAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckTempDbLogSpaceAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckTempDbGrowthFitAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
