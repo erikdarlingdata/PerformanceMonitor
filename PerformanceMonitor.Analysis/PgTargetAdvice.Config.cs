@@ -298,8 +298,8 @@ public static partial class PgTargetAdvice
                 "JIT is on by default through " +
                 "PostgreSQL 18 and compiles a statement whose planner cost passes `jit_above_cost`, so a short statement with a large cost estimate " +
                 "pays the compile time on every execution and nothing else in the statistics shows it. `get_pg_top_queries` gives each statement's " +
-                $"`jit_time_ms` and `jit_pct_of_exec_time`. The bars ({(JitShareFinding.MinShare * 100).ToString("0", CultureInfo.InvariantCulture)}% of execution time and at least " +
-                $"{(JitShareFinding.MinJitMs / 1000).ToString("0", CultureInfo.InvariantCulture)} s of JIT time) are chosen, not measured.",
+                $"`jit_time_ms` and `jit_pct_of_exec_time`. The bars are {(JitShareFinding.MinShare * 100).ToString("0", CultureInfo.InvariantCulture)}% of execution time and at least " +
+                $"{(JitShareFinding.MinJitMs / 1000).ToString("0", CultureInfo.InvariantCulture)} s of JIT time.",
             Remediation:
                 "Raise `jit_above_cost` (the default is 100000) so this statement's plan cost no longer passes it, or turn `jit` off for the role or " +
                 "database that runs it (a role-level or database-level SET of `jit = off`). Both are reloadable and need no restart. " +
