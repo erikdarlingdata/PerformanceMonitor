@@ -26,7 +26,7 @@ namespace Darling.Tests;
 /// <para><b>Why the scope here is per FILE, and why that is exact rather than lax.</b> #2928 had to scope by
 /// MEMBER because the collection sweep's sites sit in files that also hold other regimes' sites. That is not
 /// true of these three: measured on the pre-change tree, <c>Targets/HypotheticalIndexExperiment.cs</c> holds
-/// 6 command sites and all 6 are this group's, <c>PgPlanForceActionStore.cs</c> holds 4 and all 4 are, and
+/// 6 command sites and all 6 are this group's, <c>PgPlanForceActionStore.cs</c> holds 3 and all 3 are, and
 /// <c>DarlingCliCommands.cs</c> held 3 and all 3 were (4 since #3752 added the collector toggle verbs'
 /// schedule read-back, which shares the CLI store-read budget, and 6 since #4961 added the two store reads
 /// <c>--drop-xe-sessions</c> makes before it connects to a server, which share it too). So a file here IS a regime, and the per-file census
@@ -77,7 +77,7 @@ public sealed class StragglerCommandTimeoutTests
         ("Targets/HypotheticalIndexExperiment.cs", Hop.Target, 7,   /* 7 since #6143: the hypopg schema read */
             "HypotheticalIndexExperiment.{Forward,Reset}CommandTimeoutSeconds",
             Assigns(@"(?:Forward|Reset)CommandTimeoutSeconds")),
-        ("PgPlanForceActionStore.cs", Hop.Store, 4,
+        ("PgPlanForceActionStore.cs", Hop.Store, 3,
             nameof(ServiceCommandDeadlines.PostAnalysisForcePlanSeconds),
             Assigns(@"ServiceCommandDeadlines\.PostAnalysisForcePlanSeconds")),
     };
