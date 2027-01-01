@@ -27,12 +27,12 @@ public sealed partial class AlertEngine
 
     private readonly (string Metric, string ResolutionTitle, bool CountMuted, bool TierlessRowIsWarning, TierEscalation Escalation)[] _escalationSeedFamilies;
 
-    /// <summary>#7068: the history reader that tells a worsening-gated alert (Volume Free Space, Version Store (PVS)) its
+    /// <summary>#7068: the history reader that tells an alert such as Volume Free Space or Long-Running Query its
     /// incident is already open after a restart; null leaves that state in memory only.</summary>
     private readonly Func<OpenFireQuery, CancellationToken, Task<AlertHistoryStanding>>? _openFireReader;
 
     /// <summary>
-    /// #7068: the fire row of an incident open when this engine started, for the first sweep that finds the condition. Without
+    /// #7068: the fire row of an incident open when this engine started, read on the first sweep, with or without the condition. Without
     /// it a restart mid-condition would write a fresh history row and send again. <c>Fire</c> is null when no open fire is known, and
     /// <c>Read</c> is false when the read failed. The caller applies it only when it names the volume or database being judged.
     /// </summary>
@@ -70,13 +70,12 @@ public sealed partial class AlertEngine
         }
     }
 
-    /// <summary>#7068: the metrics (with their server key) whose observation guard has been seeded, or has seen the condition clear, this process.</summary>
+    /// <summary>#7068: the metrics (with their server key) whose history has been read at the start, or has seen the condition clear, this process.</summary>
     private readonly ConcurrentDictionary<string, bool> _observationGuardSeeded = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// #7068: the open fire of a per-observation alert (Force Plan Failures, Database File Growth) for the first sweep of this
-    /// process that finds the condition, else null. Without it a restart reads every standing plan or file as news. Each is
-    /// judged by the newest open row that names it (<see cref="AlertHistoryStanding.OpenFor"/>).
+    /// #7068: the history of an alert for the first sweep of this process that finds the condition, else null. Without it a
+    /// restart reads the standing condition as news.
     /// </summary>
     private async Task<AlertHistoryStanding?> ReadFirstStandingAsync(
         string key, string metric, string resolutionTitle, CancellationToken ct, bool countMuted = true) =>
@@ -84,13 +83,29 @@ public sealed partial class AlertEngine
             ? await ReadStandingAsync(key, metric, resolutionTitle, ct, countMuted)
             : null;
 
-    /// <summary>#7068: the condition did not stand on this sweep, so a row left open in the history from before this process
-    /// is not its own (a clear while the service was down writes none). Returns true so it can lead the clear branch's condition.</summary>
-    private bool NoteObservationClear(string key, string metric)
+    /// <summary><see cref="ReadFirstStandingAsync"/> for a check that must see the history even when nothing stands: a failed read
+    /// does not count as the first, so the next check reads again.</summary>
+    private async Task<AlertHistoryStanding?> ReadFirstAnsweredStandingAsync(string key, string metric, string resolutionTitle, CancellationToken ct)
     {
-        _observationGuardSeeded.TryAdd(metric + "|" + key, true);
-        return true;
+        var guard = metric + "|" + key;
+        if (_observationGuardSeeded.ContainsKey(guard))
+        {
+            return null;
+        }
+
+        var standing = await ReadStandingAsync(key, metric, resolutionTitle, ct);
+        if (standing is not null)
+        {
+            _observationGuardSeeded.TryAdd(guard, true);
+        }
+
+        return standing;
     }
+
+    /// <summary>#7068: the condition did not stand on this sweep, so a row left open in the history from before this process
+    /// is not its own (a clear while the service was down writes none).</summary>
+    private void NoteObservationClear(string key, string metric) =>
+        _observationGuardSeeded.TryAdd(metric + "|" + key, true);
 
     /// <summary>#7068: true when the fire row's context carries the dedup key of the volume or database now being judged.</summary>
     private static bool FireNamesIncident(AlertHistoryFire fire, IReadOnlyList<AlertIncident> incidents) =>
@@ -343,12 +358,16 @@ public sealed partial class AlertEngine
         }
     }
 
+    /* A Deadlocks episode pages once and can stay open far longer than a cooldown, and only its tier lets the rise to Critical out. */
+    private static readonly TimeSpan s_deadlockTierSeedWindow = TimeSpan.FromDays(30);
+
     /// <summary>
     /// Seeds the <see cref="TierEscalation"/> instances from the alert history, once per server key per process (#5715 part B).
     /// Without it a restart mid-incident forgets a delivered Warning, and seeded cooldowns hold the first Critical for the rest of
     /// the Warning's window.
-    /// <para>The window is the family's cooldown, and only a Warning row older than <c>_engineStartUtc</c> seeds. It ends when a read
-    /// succeeds, the process touches the key (<see cref="TierEscalation.IsTouched"/>) or one cooldown passes. A failed read is
+    /// <para>The window is the family's cooldown (<see cref="s_deadlockTierSeedWindow"/> for Deadlocks), and only a Warning row older
+    /// than <c>_engineStartUtc</c> seeds. It ends when a read succeeds, the process touches the key
+    /// (<see cref="TierEscalation.IsTouched"/>) or the window holds no row from before the start. A failed read is
     /// logged, counted and retried next sweep. Only cancellation propagates.</para>
     /// </summary>
     private async Task EnsureEscalationSeededAsync(string key, DateTime now, TimeSpan alertCooldown, CancellationToken ct)
@@ -358,19 +377,19 @@ public sealed partial class AlertEngine
             return;
         }
 
-        var sinceUtc = now - alertCooldown;
         foreach (var (metric, resolutionTitle, countMuted, tierlessRowIsWarning, escalation) in _escalationSeedFamilies)
         {
+            var sinceUtc = now - (metric == DeadlockWatermarkMetric ? s_deadlockTierSeedWindow : alertCooldown);
             if (_escalationSeeded.ContainsKey((key, metric)))
             {
                 continue;
             }
 
             /* The seed for (key, family) ends at the first of: a read succeeds; this process Recorded or Closed the key
-               (an incident it already ran or finished, which a late success must not reach into); one cooldown since the
+               (an incident it already ran or finished, which a late success must not reach into); one window since the
                engine started (every row from before it is now outside the window, so a read could only return nothing).
                That also bounds the retry when the store is unreachable. */
-            if (escalation.IsTouched(key) || now - _engineStartUtc >= alertCooldown)
+            if (escalation.IsTouched(key) || _engineStartUtc <= sinceUtc)
             {
                 _escalationSeeded[(key, metric)] = true;
                 continue;
