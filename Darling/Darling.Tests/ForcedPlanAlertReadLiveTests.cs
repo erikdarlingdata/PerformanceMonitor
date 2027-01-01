@@ -13,6 +13,8 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -78,6 +80,20 @@ public sealed class ForcedPlanAlertReadLiveTests
         Assert.All(failures, f => Assert.Equal("", f.ForcingType));
         Assert.All(failures, f => Assert.Equal(DateTimeKind.Utc, f.ObservedAtUtc!.Value.Kind));
     });
+
+    /// <summary>The alert clears by the collector's own record of the databases it read, so that record exists.</summary>
+    [Fact]
+    public void TheForcedPlanCollector_RecordsTheDatabasesItRead()
+    {
+        var name = QueryStoreForcedPlansCollector.Instance.Name;
+        var at = new DateTime(2026, 1, 5, 12, 0, 0, DateTimeKind.Unspecified);
+        SnapshotPassReach.For(name)?.PassEnded(ServerId, ["Sales", "Stock"], ["Sales"], at, storedRows: true);
+
+        var reads = Assert.Single(CollectorReads.Of(ServerId, [name], (_, _) => 5));
+        Assert.Equal(at, reads.NewestRun);
+        Assert.Equal(at, reads.DatabaseReads!["Sales"]);
+        Assert.Null(reads.DatabaseReads["Stock"]);
+    }
 
     /// <summary>Thirty days of captures of twelve servers: the read seeks its server and window in the table's own index.</summary>
     [Fact]

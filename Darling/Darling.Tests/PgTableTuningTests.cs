@@ -66,7 +66,7 @@ public sealed class PgTableTuningTests
         var idempotentCreates = CountMatches(sql, @"\bCREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\b");
         Assert.True(allCreates > 0, "the start list creates no index at all, so the idempotency comparison below would be vacuous");
         Assert.Equal(allCreates, idempotentCreates);   /* a plain CREATE INDEX re-run fails on a store that already has it */
-        Assert.Equal(8, CountOccurrences(sql, "DROP INDEX IF EXISTS"));         /* #9171 the narrow database_states index, dropped once the cover is valid; #10440 and #10445 the time-led query_stats and procedure_stats restart-row indexes, each dropped once its server-led one is valid; #4247: the two handle indexes + the three composer covering indexes */
+        Assert.Equal(9, CountOccurrences(sql, "DROP INDEX IF EXISTS"));         /* #14436 the forcing index; #9171 the narrow database_states index, dropped once the cover is valid; #10440 and #10445 the time-led query_stats and procedure_stats restart-row indexes, each dropped once its server-led one is valid; #4247: the two handle indexes + the three composer covering indexes */
         Assert.DoesNotContain("CREATE INDEX ON", sql, StringComparison.Ordinal);
 
         /* Per-table autovacuum-insert override on the FOUR high-rate insert hypertables (NOT a global GUC
