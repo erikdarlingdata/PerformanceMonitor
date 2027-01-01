@@ -269,7 +269,7 @@ public sealed class DarlingMcpHealthParserTools
         [Description("Return each error's whole message instead of a 300-character preview. Default false.")] bool full_text = false,
         ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
-        GetSevereErrors(postgres, server_name, hours_back, limit, DatabaseFilter.One(database_name), as_of, logger, cancellationToken, full_text, McpResponseBudget.DefaultBytes);
+        GetSevereErrors(postgres, server_name, hours_back, limit, DatabaseFilter.One(database_name), as_of, full_text, McpResponseBudget.DefaultBytes, logger, cancellationToken);
 
     /// <summary>
     /// The same read over a SET of databases (#5245, #5244). The store keeps no database name for these events, so the filter runs in C#, on
@@ -285,10 +285,10 @@ public sealed class DarlingMcpHealthParserTools
         int limit,
         DatabaseFilter databases,
         string? as_of,
-        ILogger? logger = null,
-        CancellationToken cancellationToken = default,
         bool full_text = true,
-        int? responseByteBudget = null)
+        int? responseByteBudget = null,
+        ILogger? logger = null,
+        CancellationToken cancellationToken = default)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
