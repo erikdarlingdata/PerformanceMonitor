@@ -1150,11 +1150,9 @@ public sealed partial class DarlingWorker
         }
 
         const string metricName = OpenEngineAlerts.DeadlocksDetectedMetric;
-        const string alertRead = "PostgreSQL deadlock alert read";
         var key = snapshot.ServerKey;
         var stateStore = new PgAlertStateStore(_postgres, _logger);
 
-        var readName = alertRead;
         var readClock = Stopwatch.StartNew();
         try
         {
@@ -1196,22 +1194,13 @@ public sealed partial class DarlingWorker
             var now = DateTime.UtcNow;
             var windowStart = now.AddHours(-AlertEngine.RollingCountWindowHours);
 
-            readName = "PostgreSQL deadlock log status read";
-            var failedRun = await CollectorWatchReader.NewestFailedRunAsync(
-                _postgres, runtime.ServerId, PgDeadlocksCollector.Instance.Name, windowStart, now, cancellationToken);
-            readClock.Restart();
-
-            PgDeadlockCounter? counter = null;
-            if (PgDeadlocksFromCounter(failedRun, _pgDeadlockAlert.CountsFromCounter(key)))
+            var (answered, counter) = await ReadPgDeadlockCounterAsync(runtime, key, windowStart, now, cancellationToken);
+            if (!answered)
             {
-                readName = "PostgreSQL deadlock counter read";
-                counter = new PgDeadlockCounter(
-                    await DarlingPgDeadlockReader.GetCounterRisesAsync(_postgres, runtime.ServerId, windowStart, now, cancellationToken),
-                    failedRun!.StoredMessage);
-                readClock.Restart();
+                return;
             }
 
-            readName = alertRead;
+            readClock.Restart();
 
             /* Already deduplicated by deadlock_hash (GROUP BY in DarlingPgDeadlockReader's own SQL) and
                windowed on occurred_at, not collection_time — see that reader's doc comment for why
@@ -1251,7 +1240,49 @@ public sealed partial class DarlingWorker
         {
             _logger.LogError(ex, "[{Server}] PostgreSQL deadlock alert evaluation failed after {ElapsedMs} ms: {Message}",
                 runtime.Config.DisplayName, readClock.ElapsedMilliseconds, ex.Message);
-            _readFailures.RecordReadFailure(snapshot.ServerKey, readName, readClock.ElapsedMilliseconds);
+            _readFailures.RecordReadFailure(snapshot.ServerKey, "PostgreSQL deadlock alert read", readClock.ElapsedMilliseconds);
+        }
+    }
+
+    /// <summary>
+    /// The deadlock counter's rises when the alert counts them (<see cref="PgDeadlocksFromCounter"/>), or null when it counts the reports.
+    /// Not answered when a read failed: the pass then ends and changes nothing.
+    /// </summary>
+    private async Task<(bool Answered, PgDeadlockCounter? Counter)> ReadPgDeadlockCounterAsync(
+        ServerRuntime runtime, string key, DateTime windowStart, DateTime now, CancellationToken cancellationToken)
+    {
+        CollectorWatchReader.FailedRun? failedRun;
+        var statusClock = Stopwatch.StartNew();
+        try
+        {
+            failedRun = await CollectorWatchReader.NewestFailedRunAsync(
+                _postgres!, runtime.ServerId, PgDeadlocksCollector.Instance.Name, windowStart, now, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "[{Server}] PostgreSQL deadlock log status read failed after {ElapsedMs} ms: {Message}",
+                runtime.Config.DisplayName, statusClock.ElapsedMilliseconds, ex.Message);
+            _readFailures.RecordReadFailure(key, "PostgreSQL deadlock log status read", statusClock.ElapsedMilliseconds);
+            return (false, null);
+        }
+
+        if (!PgDeadlocksFromCounter(failedRun, _pgDeadlockAlert.CountsFromCounter(key)))
+        {
+            return (true, null);
+        }
+
+        var counterClock = Stopwatch.StartNew();
+        try
+        {
+            var rises = await DarlingPgDeadlockReader.GetCounterRisesAsync(_postgres!, runtime.ServerId, windowStart, now, cancellationToken);
+            return (true, new PgDeadlockCounter(rises, failedRun!.StoredMessage));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "[{Server}] PostgreSQL deadlock counter read failed after {ElapsedMs} ms: {Message}",
+                runtime.Config.DisplayName, counterClock.ElapsedMilliseconds, ex.Message);
+            _readFailures.RecordReadFailure(key, "PostgreSQL deadlock counter read", counterClock.ElapsedMilliseconds);
+            return (false, null);
         }
     }
 
