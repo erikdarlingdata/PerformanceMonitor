@@ -1232,9 +1232,10 @@ internal static partial class AlertNotebookEndpoint
         return "Unknown (not collected since " + anchorStamp + ")";
     }
 
-    /// <summary>The dedup-first, nearest-in-time alert match (#4222). A dedup key identifies the incident, not a row, so
+    /// <summary>The dedup-first alert match (#4222). A dedup key identifies the incident, not a row, so
     /// this picks the dedup match NEAREST <paramref name="anchor"/> (ties to the earlier row). Picking the newest would
-    /// let a re-fire pose as the original and hide from the "fired again" arm.</summary>
+    /// let a re-fire pose as the original and hide from the "fired again" arm. With no dedup match the link's time decides
+    /// (<see cref="DarlingTriageEndpoint.ByLinkTime"/>).</summary>
     internal static (DarlingAlertReader.AlertHistoryReadRow? Row, AlertIncident? Incident) MatchAlert(
         IReadOnlyList<DarlingAlertReader.AlertHistoryReadRow> rows, string? metric, string? dedup, DateTime anchor)
     {
@@ -1284,11 +1285,7 @@ internal static partial class AlertNotebookEndpoint
 
         if (matchedRow is null && sameMetric.Count > 0)
         {
-            sameMetric.Sort((a, b) =>
-            {
-                var cmp = Math.Abs((a.AlertTime - anchor).Ticks).CompareTo(Math.Abs((b.AlertTime - anchor).Ticks));
-                return cmp != 0 ? cmp : b.AlertTime.CompareTo(a.AlertTime);
-            });
+            sameMetric.Sort((a, b) => DarlingTriageEndpoint.ByLinkTime(a.AlertTime, b.AlertTime, anchor));
             matchedRow = sameMetric[0];
             if (AlertContextSerializer.TryDeserialize(matchedRow.ContextJson, out var ctx) && ctx.Incidents is { Count: > 0 })
             {

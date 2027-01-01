@@ -685,12 +685,13 @@ FROM generate_series(1, 201) AS n",
             await FireAsync(store, at, Mine, "Same Name", metric, ct, DarlingSelfAlertEvaluator.CostKey(Mine, collector));
         }
 
-        foreach (var route in LinkRoutes)
+        /* The webhook's link is built after the e-mail went out, so the first alert's can be nearer to the second alert's row. */
+        foreach (var (route, delay) in LinkRoutes.SelectMany(route => new[] { (route, 0), (route, 5), (route, 240) }))
         {
             foreach (var (collector, at) in alerts)
             {
                 var link = TriageLink.Build(
-                    "http://box:5153", "Same Name", DarlingSelfAlertEvaluator.CostKey(Mine, collector), metric, at.AddMilliseconds(5))!;
+                    "http://box:5153", "Same Name", DarlingSelfAlertEvaluator.CostKey(Mine, collector), metric, at.AddMilliseconds(delay))!;
                 using var page = await OpenSentLinkAsync(store, route, link[link.IndexOf('?', StringComparison.Ordinal)..], ct);
                 Assert.Equal(at, AlertTimeOf(page.RootElement.GetProperty("alert")));
             }
