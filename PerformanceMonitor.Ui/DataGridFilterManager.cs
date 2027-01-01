@@ -40,6 +40,9 @@ public interface IDataGridFilterManager
     /// </summary>
     ColumnValueCatalog? GetValueCatalog(string columnName);
 
+    /// <summary>Raised after the user set or cleared a filter, from the popup or from the grid's "Clear filters" link.</summary>
+    event Action? FiltersChanged;
+
     /// <summary>The grid has at least one active filter.</summary>
     bool AnyFilterActive { get; }
 
@@ -58,6 +61,10 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
 {
     private readonly DataGrid _dataGrid;
     private readonly Dictionary<string, ColumnFilterState> _filters = new();
+
+    /// <inheritdoc />
+    public event Action? FiltersChanged;
+
     private List<T>? _unfilteredData;
 
     public DataGridFilterManager(DataGrid dataGrid)
@@ -125,6 +132,7 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
         ApplyFilters();
         UpdateFilterButtonStyles();
         SaveStoredFilters();
+        FiltersChanged?.Invoke();
     }
 
     /// <summary>
@@ -165,6 +173,7 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
         ClearFilters();
         _loadedScope = scope;
         SaveStoredFilters();
+        FiltersChanged?.Invoke();
     }
 
     /// <summary>The server scope and grid name the stored filters are keyed by, or null for a grid kept for the session only.</summary>
