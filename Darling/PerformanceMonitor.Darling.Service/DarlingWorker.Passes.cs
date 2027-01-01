@@ -1143,6 +1143,13 @@ public sealed partial class DarlingWorker
     /// </summary>
     private async Task RunStoreMaintenanceTickAsync(CancellationToken stoppingToken)
     {
+        /* #4299, #14525: the raw purge below reads the verdict the start's retention pass writes, so that pass finishes first. */
+        if (_startupRetention is { IsCompleted: false } startupRetention)
+        {
+            _logger.LogDebug("Store maintenance waits for the startup retention pass to finish.");
+            await startupRetention.WaitAsync(stoppingToken);
+        }
+
         /* #3815: the availability re-probe, and the one tenant of this tick that runs OUTSIDE the
            _timescaleAvailable gate below — because it is the tenant that CORRECTS that flag. Behind
            the gate it would be unreachable in exactly the state it exists for: a latch reading false
