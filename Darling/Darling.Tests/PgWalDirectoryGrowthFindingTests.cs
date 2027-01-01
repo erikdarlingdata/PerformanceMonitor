@@ -110,6 +110,40 @@ public sealed class PgWalDirectoryGrowthFindingTests
         Assert.NotNull(PgTargetAdvice.Static(PgTargetFactKeys.WalDirectoryGrowth));
         Assert.Contains(PgTargetToolRecommendations.GetForKey(PgTargetFactKeys.WalDirectoryGrowth)!, r => r.Tool == "get_pg_replication_slots");
     }
+
+    /// <summary>#14442: the slot is named only when it holds at least half of the growth and still holds WAL at all.</summary>
+    [Theory]
+    [InlineData(2.8, false, PgTargetScorer.WalStatusExtended, true)]
+    [InlineData(0.1, false, PgTargetScorer.WalStatusExtended, false)]
+    [InlineData(2.8, true, PgTargetScorer.WalStatusExtended, false)]
+    [InlineData(2.8, false, PgTargetScorer.WalStatusLost, false)]
+    public void TheSlotThatHoldsTheGrowth_IsNamed_AndASmallGoneOrLostOneIsNot(double retainedGib, bool gone, int walStatus, bool named)
+    {
+        const string SlotName = "abandoned_cdc";
+        var facts = Lookup(PgTargetWalDirectoryGrowthFinding.ToFact(
+            PgTargetWalDirectoryGrowthFinding.Decide([Row(20, Gib / 5), Row(0, Gib / 5 + (long)(2.8 * Gib))])!, 7));
+        facts[PgTargetFactKeys.SlotRetention] = new Fact
+        {
+            Key = PgTargetFactKeys.SlotRetention,
+            ObjectName = SlotName,
+            Value = retainedGib * Gib,
+            Metadata = new Dictionary<string, double>
+            {
+                [PgTargetScorer.SlotRetainedBytesKey] = retainedGib * Gib,
+                [PgTargetScorer.SlotActiveKey] = 0,
+                [PgTargetScorer.SlotGoneKey] = gone ? 1 : 0,
+                [PgTargetScorer.SlotWalStatusKey] = walStatus,
+            },
+        };
+
+        var advice = PgTargetAdvice.Compose(PgTargetFactKeys.WalDirectoryGrowth, facts)!;
+
+        Assert.Equal(named, advice.Headline.Contains(SlotName, StringComparison.Ordinal));
+        Assert.Equal(named, advice.Investigation.Contains(SlotName, StringComparison.Ordinal));
+        var inRemediation = advice.Remediation.IndexOf(SlotName, StringComparison.Ordinal);
+        Assert.Equal(named, inRemediation >= 0);
+        Assert.True(inRemediation < advice.Remediation.IndexOf("get_pg_disk_usage", StringComparison.Ordinal));
+    }
 }
 
 /// <summary>
