@@ -183,6 +183,18 @@ public sealed class AnalyzeServerFindingsPackingTests
     }
 
     [Fact]
+    public void ASecondFinding_KeepsItsRemediation_AndTheKeptFirstLosesItsDrillDownForIt()
+    {
+        var (packed, _, root) = Pack(
+            Finding(0.9, "plan", "first", drillDownBytes: 24_000),
+            Finding(0.8, "queries", "second", drillDownBytes: 6_000, remediationBytes: 9_000));
+
+        Assert.Empty(packed.LeftOut);
+        Assert.Equal(["drill_down"], CutFields(root["findings"]![0]!.AsObject()));
+        Assert.Equal(9_000, root["findings"]![1]!["remediation_command"]!.GetValue<string>().Length);
+    }
+
+    [Fact]
     public void AKeptFindingCutAgainForAThird_IsCountedOnce_AndNamesBothCuts()
     {
         var large = Finding(0.9, "plan", "first", drillDownBytes: 10_000, remediationBytes: 6_000);
@@ -206,9 +218,10 @@ public sealed class AnalyzeServerFindingsPackingTests
     public void ARemediationCommand_NeverRidesWithoutItsRiskDisclosure_WhenTheRemediationUnitIsTrimmed()
     {
         /* The second finding's disclosure (14 KB) is larger than its command (1.5 KB) and it has no drill-down rows, so only
-           the remediation unit can be cut. Cutting the largest field first would drop the disclosure and keep the command. */
+           the remediation unit can be cut. Cutting the largest field first would drop the disclosure and keep the command.
+           The first has nothing to cut, so it cannot make room. */
         var (packed, json, root) = Pack(
-            Finding(0.9, "waits", "first", 20_000, disclosureBytes: 50),
+            Finding(0.9, "waits", "first", drillDownBytes: 0, storyBytes: 20_000, disclosureBytes: 50),
             Finding(0.8, "config", "second", drillDownBytes: 0, remediationBytes: 1_500, disclosureBytes: 14_000),
             Finding(0.7, "memory", "third", 1_000, disclosureBytes: 50));
 
