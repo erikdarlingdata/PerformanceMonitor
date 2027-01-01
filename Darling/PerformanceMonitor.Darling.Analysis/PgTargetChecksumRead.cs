@@ -25,13 +25,15 @@ public sealed partial class PgTargetFactCollector
     /// <c>stats_reset_count</c> counts resets so the advice can say the figure may be low.
     /// </summary>
     public const string PgTargetChecksumFailuresSql = @"
-WITH differenced AS (
+WITH " + PostmasterRestart.NodeChangesCte + @",
+differenced AS (
     SELECT
         database_name,
         checksum_failures - LAG(checksum_failures) OVER series AS raw_failures,
         (ROW_NUMBER() OVER series > 1
          AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series)
-        OR " + PostmasterRestart.OtherNodeDatabaseSql + @" AS reset_here
+        OR " + PostmasterRestart.OtherNodeDatabaseSql + @"
+        OR " + PostmasterRestart.AcrossNodesSql + @" AS reset_here
     FROM pg_database_stats
     WHERE server_id = $1
     AND   collection_time >= $2

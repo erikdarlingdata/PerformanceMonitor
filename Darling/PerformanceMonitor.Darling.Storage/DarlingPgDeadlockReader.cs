@@ -193,7 +193,7 @@ public static class DarlingPgDeadlockReader
     /// <c>stats_reset</c> than the sample before or a step to another node breaks it. So does a database whose samples end before the
     /// newest one, or start later than the first with a count above 0: its deadlocks can be lost.
     /// </summary>
-    public const string CounterCoverageSql = "WITH " + PostmasterRestart.NodeChangesCte + """
+    public const string CounterCoverageSql = "WITH " + PostmasterRestart.NodeChangesCte + $"""
         , steps AS (
             SELECT
                 s.database_name,
@@ -202,7 +202,8 @@ public static class DarlingPgDeadlockReader
                 s.deadlocks IS NULL
                 OR (LAG(s.collection_time) OVER series IS NOT NULL
                     AND (coalesce(s.deadlocks < LAG(s.deadlocks) OVER series, false)
-                         OR s.stats_reset IS DISTINCT FROM LAG(s.stats_reset) OVER series)) AS broken
+                         OR s.stats_reset IS DISTINCT FROM LAG(s.stats_reset) OVER series
+                         OR {PostmasterRestart.OtherNodeDatabaseSql})) AS broken
             FROM pg_database_stats AS s
             WHERE s.server_id = $1
             AND   s.collection_time >= $2

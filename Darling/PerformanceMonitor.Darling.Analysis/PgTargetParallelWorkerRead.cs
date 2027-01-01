@@ -27,14 +27,16 @@ public sealed partial class PgTargetFactCollector
     /// counters over a clean restart. A NULL pair (before PostgreSQL 18 or V386) is not counted.
     /// </summary>
     public const string PgTargetParallelWorkersSql = @"
-WITH differenced AS (
+WITH " + PostmasterRestart.NodeChangesCte + @",
+differenced AS (
     SELECT
         database_name,
         parallel_workers_to_launch - LAG(parallel_workers_to_launch) OVER series AS raw_to_launch,
         parallel_workers_launched  - LAG(parallel_workers_launched)  OVER series AS raw_launched,
         (ROW_NUMBER() OVER series > 1
          AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series)
-        OR " + PostmasterRestart.OtherNodeDatabaseSql + @" AS reset_here
+        OR " + PostmasterRestart.OtherNodeDatabaseSql + @"
+        OR " + PostmasterRestart.AcrossNodesSql + @" AS reset_here
     FROM pg_database_stats
     WHERE server_id = $1
     AND   collection_time >= $2

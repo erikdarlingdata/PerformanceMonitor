@@ -211,7 +211,8 @@ public static class DarlingPgDatabaseReader
     /// into a zero. A separate statement so the page's rows and ordering do not move. $1 server_id, $2/$3 window.
     /// </summary>
     public const string PgDatabaseCountersSql = $"""
-        WITH sampled AS (
+        WITH {PostmasterRestart.NodeChangesCte},
+        sampled AS (
             SELECT
                 database_name,
                 conflicts         - LAG(conflicts)         OVER series AS c_conflicts,
@@ -234,7 +235,8 @@ public static class DarlingPgDatabaseReader
                 /* #12433: the newest filled sample's checksum count, whose NULL tells checksums off from captures made before the major was known. */
                 (LAST_VALUE(checksum_failures) OVER newest) IS NULL AS newest_checksum_is_null,
                 checksum_failures                                   AS raw_checksum_failures,
-                {PostmasterRestart.OtherNodeDatabaseSql} AS other_node
+                ({PostmasterRestart.OtherNodeDatabaseSql}
+                 OR {PostmasterRestart.AcrossNodesSql}) AS other_node
             FROM pg_database_stats
             WHERE server_id = $1
             AND   collection_time >= $2

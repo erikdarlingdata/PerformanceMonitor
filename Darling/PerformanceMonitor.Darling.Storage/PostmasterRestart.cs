@@ -97,6 +97,15 @@ public static class PostmasterRestart
         "(s.previous_time IS NULL OR NOT coalesce(tsrange(s.previous_time, s.collection_time) && (SELECT spans FROM node_changes), false))";
 
     /// <summary>
+    /// The step to the current row touches a span of <see cref="NodeChangesCte"/>, for a read under <c>WINDOW series</c> whose rows are minutes
+    /// apart: a node that restarted after the row before and then took over looks like a restart there. Never NULL. The first row is tested
+    /// by itself because <c>tsrange(NULL, x)</c> is unbounded.
+    /// </summary>
+    public const string AcrossNodesSql =
+        "coalesce(LAG(collection_time) OVER series IS NOT NULL "
+        + "AND tsrange(LAG(collection_time) OVER series, collection_time) && (SELECT spans FROM node_changes), false)";
+
+    /// <summary>
     /// The same from a <c>stats_reset</c> column: the stamp moved to a time before the previous sample. A reset on one server always
     /// stamps a later time, so the counters belong to another node and their step counts nothing (#13421).
     /// </summary>
