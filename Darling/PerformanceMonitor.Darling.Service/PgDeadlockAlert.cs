@@ -208,6 +208,31 @@ internal sealed class PgDeadlockAlert
         return new DarlingWorker.PgDeadlockPatterns { ByReport = patterns.ByReport, NewKeys = left, StoreOk = patterns.StoreOk };
     }
 
+    private async Task SaveWatermarkAsync(IAlertStateStore stateStore, string key, int watermark, Action restartReadClock)
+    {
+        var saved = _lastAlertedPgDeadlockCount.GetValueOrDefault(key);
+        /* Saved before the watermark goes to 0, so a stop between the two, or a run log that cannot be read, keeps the alert open. */
+        if (IsOpen(key) && watermark == 0 && (saved > 0 || _clearWaiting.GetValueOrDefault(key)))
+        {
+            await SaveClearWaitingAsync(stateStore, key, waiting: true, restartReadClock);
+        }
+
+        _lastAlertedPgDeadlockCount[key] = watermark;
+        if (watermark != saved)
+        {
+            await stateStore.SaveEdgeTriggerWatermarkAsync(key, MetricName, watermark);
+            restartReadClock();
+        }
+    }
+
+    /// <summary>
+    /// A rise that waits for the log keeps the alert open. The watermark still follows what has left the hour, or the rise would not be
+    /// above it when its turn comes.
+    /// </summary>
+    public Task KeepOpenAsync(IAlertStateStore stateStore, string key, PgDeadlockCounter counter, Action restartReadClock) =>
+        SaveWatermarkAsync(
+            stateStore, key, Math.Min(_lastAlertedPgDeadlockCount.GetValueOrDefault(key), CountsFromCounter(key) ? counter.Count : 0), restartReadClock);
+
     /// <summary>
     /// Judges one answered read: the distinct reports of the rolling window and the statement pairs they hold, or
     /// <paramref name="counter"/> with no reports.
@@ -249,20 +274,8 @@ internal sealed class PgDeadlockAlert
         var decision = RollingCountAlertGate.Evaluate(
             count, threshold, patterns.NewKeys.Count > 0 ? 0 : watermark, cooldownElapsed || !pageWorthy, suppressed: false);
         var newWatermark = decision.Active && !decision.Fire ? Math.Min(watermark, count) : decision.Watermark;
-        var wasActive = _activePgDeadlockAlert.TryGetValue(key, out var activeBefore) && activeBefore;
-        var alertStands = savedWatermark > 0 || _clearWaiting.GetValueOrDefault(key);
-        /* Saved before the watermark goes to 0, so a stop between the two, or a run log that cannot be read, keeps the alert open. */
-        if (wasActive && alertStands && newWatermark == 0)
-        {
-            await SaveClearWaitingAsync(stateStore, key, waiting: true, restartReadClock);
-        }
-
-        _lastAlertedPgDeadlockCount[key] = newWatermark;
-        if (newWatermark != savedWatermark)
-        {
-            await stateStore.SaveEdgeTriggerWatermarkAsync(key, MetricName, newWatermark);
-            restartReadClock();
-        }
+        var wasActive = IsOpen(key);
+        await SaveWatermarkAsync(stateStore, key, newWatermark, restartReadClock);
 
         if (reportsTakeOver)
         {

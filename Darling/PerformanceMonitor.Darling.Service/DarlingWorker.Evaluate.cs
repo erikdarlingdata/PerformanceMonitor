@@ -1212,12 +1212,16 @@ public sealed partial class DarlingWorker
             if (rows.Count == 0)
             {
                 (var answered, counter) = await ReadPgDeadlockCounterAsync(runtime, key, threshold, windowStart, now, cancellationToken);
+                readClock.Restart();
                 if (!answered)
                 {
+                    if (counter is not null)
+                    {
+                        await _pgDeadlockAlert.KeepOpenAsync(stateStore, key, counter, readClock.Restart);
+                    }
+
                     return;
                 }
-
-                readClock.Restart();
             }
 
             /* #7082: count every report's statement pair into the 30-day signature store (each report once), then
@@ -1249,7 +1253,7 @@ public sealed partial class DarlingWorker
     /// the counter, and the last two hours have no run of the log collector or the hour has no rise. Only a rise that a later run has
     /// looked for is taken, or one older than <see cref="s_pgDeadlockLateReportWait"/> when the newest run did not read the log, so a
     /// report that is late is not announced twice. Not answered when a read failed, or when only rises that no run has looked for keep
-    /// the alert at its threshold: the pass then ends and changes nothing.
+    /// the alert at its threshold: the answer then holds the rises that were looked for, and the alert stays open.
     /// </summary>
     private async Task<(bool Answered, PgDeadlockCounter? Counter)> ReadPgDeadlockCounterAsync(
         ServerRuntime runtime, string key, int threshold, DateTime windowStart, DateTime now, CancellationToken cancellationToken)
@@ -1299,7 +1303,7 @@ public sealed partial class DarlingWorker
                 var all = await DarlingPgDeadlockReader.GetCounterRisesAsync(_postgres!, runtime.ServerId, from, now, cancellationToken);
                 if (all.Sum(d => d.Deadlocks) >= threshold)
                 {
-                    return (false, null);
+                    return (false, counter);
                 }
             }
 
