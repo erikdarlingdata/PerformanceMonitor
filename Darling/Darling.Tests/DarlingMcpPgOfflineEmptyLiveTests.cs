@@ -213,7 +213,7 @@ public sealed class DarlingMcpPgOfflineEmptyLiveTests
     public async Task AServerLastCollectedAMonthAgo_IsUnavailable_WithTheOfflineHint_AgainstDevPostgres(string tool)
     {
         const string Name = "sql14491-offline.example";
-        await WindowFloorLiveHarness.RunAsync(ConnectionString, [], [Name], Tables, async (c, ds, now) =>
+        await WindowFloorLiveHarness.RunAsync(ConnectionString, [], [Name], [.. Tables, "analysis_state"], async (c, ds, now) =>
         {
             var lastCollection = now.AddDays(-30);
             await WindowFloorLiveHarness.SeedServerAsync(
@@ -239,7 +239,7 @@ public sealed class DarlingMcpPgOfflineEmptyLiveTests
     public async Task AnalyzeServer_OnACollectedServerWithTooLittleHistory_StaysInsufficientData_AgainstDevPostgres()
     {
         const string Name = "sql14491-young.example";
-        await WindowFloorLiveHarness.RunAsync(ConnectionString, [], [Name], Tables, async (c, ds, now) =>
+        await WindowFloorLiveHarness.RunAsync(ConnectionString, [], [Name], [.. Tables, "analysis_state"], async (c, ds, now) =>
         {
             await WindowFloorLiveHarness.SeedServerAsync(
                 c, Name, now.AddHours(-2), "wait_stats", DateTime.UtcNow.AddMinutes(-10), 1, DateTime.UtcNow.AddMinutes(-1), Tables, TestContext.Current.CancellationToken);
