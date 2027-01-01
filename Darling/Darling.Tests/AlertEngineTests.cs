@@ -9680,9 +9680,7 @@ public sealed class AlertEngineTests
     [Fact]
     public async Task ForcePlanFailure_EveryChannelFailed_IsTriedAgainOnTheSameObservation_AfterAMinute()
     {
-        /* The plan's observation memory (#3579) is written before delivery. A fire nobody received puts the
-           prior value back (none, the first time), so the retry reads the same observation as news instead of
-           one the operator already has a card for. */
+        /* The page is marked open before delivery. A page nobody received puts that back, so the retry sends the same observation. */
         var h = new Harness();
         h.Settings.ForcePlanFailureEnabled = true;
         h.Settings.CooldownMinutes = 5;
@@ -9711,12 +9709,11 @@ public sealed class AlertEngineTests
         h.Deliverer.Report = _ => DeliveredByWebhook();
         Assert.Equal(3, await SweepAfterAsync(TimeSpan.FromSeconds(2)));
 
-        /* ...and a delivered fire waits the whole cooldown: a newer observation is held until it is up. */
+        /* ...and opens the page, so a newer rise sends nothing, also after the cooldown (#14436). */
         h.Adapter.ForcePlanFailures.Clear();
         h.Adapter.ForcePlanFailures.Add(ForcePlanRow(Collection0450, delta: 2, total: 3));
         Assert.Equal(3, await SweepAfterAsync(TimeSpan.FromSeconds(61)));
-        Assert.Equal(3, await SweepAfterAsync(TimeSpan.FromSeconds(238)));
-        Assert.Equal(4, await SweepAfterAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(3, await SweepAfterAsync(TimeSpan.FromSeconds(240)));
     }
 
     [Fact]
