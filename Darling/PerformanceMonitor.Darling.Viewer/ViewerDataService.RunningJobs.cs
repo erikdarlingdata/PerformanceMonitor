@@ -12,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -234,22 +235,15 @@ public class RunningJobRow
     /// <summary><see cref="CollectionTime"/> (naive UTC) in the display zone, to the second; the "Collected" column sorts by <see cref="CollectionTime"/>.</summary>
     public string CollectionTimeLocal => HistoryTime.CollectionLocal(CollectionTime);
 
-    public string CurrentDurationFormatted => FormatDuration(CurrentDurationSeconds);
-    public string AvgDurationFormatted => FormatDuration(AvgDurationSeconds);
-    public string P95DurationFormatted => FormatDuration(P95DurationSeconds);
+    public string CurrentDurationFormatted => JobDuration.Format(CurrentDurationSeconds);
+    public string AvgDurationFormatted => JobDuration.Format(AvgDurationSeconds);
+    public string P95DurationFormatted => JobDuration.Format(P95DurationSeconds);
 
     public string PercentOfAverageFormatted => PercentOfAverage.HasValue
         ? $"{PercentOfAverage:F0}%"
         : "N/A";
 
     public string RunningLongDisplay => IsRunningLong ? "Yes" : "";
-
-    private static string FormatDuration(long seconds)
-    {
-        if (seconds < 60) return $"{seconds}s";
-        if (seconds < 3600) return $"{seconds / 60}m {seconds % 60}s";
-        return $"{seconds / 3600}h {(seconds % 3600) / 60}m";
-    }
 }
 
 /// <summary>The running jobs, and the time of the collector's last good collection when no job is listed because that is older

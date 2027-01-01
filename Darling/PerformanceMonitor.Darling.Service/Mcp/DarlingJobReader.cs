@@ -332,12 +332,4 @@ internal static class DarlingJobReader
 
         return states;
     }
-
-    /// <summary>Lite/Dashboard's job-duration display formatting (Xs / Xm Ys / Xh Ym).</summary>
-    public static string FormatDuration(long seconds)
-    {
-        if (seconds < 60) return $"{seconds}s";
-        if (seconds < 3600) return $"{seconds / 60}m {seconds % 60}s";
-        return $"{seconds / 3600}h {(seconds % 3600) / 60}m";
-    }
 }

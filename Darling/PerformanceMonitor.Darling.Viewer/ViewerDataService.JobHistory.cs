@@ -123,7 +123,7 @@ public sealed class ViewerJobHistoryRow
     /// reads in the viewer's local time (<see cref="MultiServerTime"/>).</summary>
     public bool MixedServers { get; set; }
 
-    public string DurationFormatted => FormatDuration(RunDurationSeconds);
+    public string DurationFormatted => JobDuration.Format(RunDurationSeconds);
 
     public string StepDisplay => StepId == 0 ? "(Job outcome)" : $"{StepId}: {StepName}";
 
@@ -135,13 +135,6 @@ public sealed class ViewerJobHistoryRow
     public bool IsSucceeded => RunStatus == 1;
     public bool IsRetry => RunStatus == 2;
     public bool IsCanceled => RunStatus == 3;
-
-    private static string FormatDuration(long seconds)
-    {
-        if (seconds < 60) return $"{seconds}s";
-        if (seconds < 3600) return $"{seconds / 60}m {seconds % 60}s";
-        return $"{seconds / 3600}h {(seconds % 3600) / 60}m";
-    }
 }
 
 public sealed partial class ViewerDataService

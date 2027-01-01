@@ -96,7 +96,7 @@ public sealed class DarlingMcpJobToolsSurfaceAndSqlTests
     [InlineData(3725L, "1h 2m")]
     public void FormatDuration_MatchesLiteDashboard(long seconds, string expected)
     {
-        Assert.Equal(expected, DarlingJobReader.FormatDuration(seconds));
+        Assert.Equal(expected, JobDuration.Format(seconds));
     }
 
     [Fact]
