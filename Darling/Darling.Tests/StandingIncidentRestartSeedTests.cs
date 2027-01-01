@@ -247,6 +247,7 @@ public sealed class StandingIncidentRestartSeedTests
     {
         var h = Armed();
         /* The reads of the volume alert are counted. */
+        h.Settings.PvsEnabled = false;
         h.Settings.ForcePlanFailureEnabled = false;
         var history = new History(h);
         await SweepAsync(h, h.Build(), history, ("D:\\", Critical));
