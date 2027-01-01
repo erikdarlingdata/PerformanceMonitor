@@ -466,6 +466,25 @@ public sealed class LongRunningQuerySequenceTests
     }
 
     [Fact]
+    public async Task ARepeat_IsSent_WhenARunThatStillSeesTheQueryEndsBetweenTheTwoReads()
+    {
+        var (h, w) = Start(cooldownMinutes: 3, perDatabase: false);
+        var engine = h.Build();
+        w.Snaps.Add(NextSnap(w, 45));
+        Assert.Equal((1, 0), await CheckAsync(h, w, engine, 1));
+        var firstRead = h.Adapter.LongRunning.ToList();
+
+        h.Now = w.Now = w.Now.AddMinutes(3);
+        w.Snaps.Add(new Snap(w.Now.AddSeconds(-5), w.Now, 48, 0, true));
+        StoreAnswers(h, w);
+        h.Adapter.LongRunning.Clear();
+        h.Adapter.LongRunning.AddRange(firstRead);
+        await engine.EvaluateServerAsync(new AlertServerSnapshot("seq", "seq", true, null, null, false, false, w.Now));
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Empty(h.Resolutions);
+    }
+
+    [Fact]
     public async Task AFirstAlert_IsSent_WhenALaterRunAlreadyFoundTheQueryGone()
     {
         var (h, w) = Start(cooldownMinutes: 5, perDatabase: false);
