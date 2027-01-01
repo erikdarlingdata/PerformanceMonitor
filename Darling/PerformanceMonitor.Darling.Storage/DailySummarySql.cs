@@ -336,7 +336,7 @@ public static class DailySummarySql
         + BlockingWaits.HourlyChosenWaitsSql(
             "blk", "bpr_waits", "dmv_waits", "TIMESTAMP '2000-01-01'", false, new[] { "session_scope" }, "event_time", "collection_time") + ","
         + BlockingWaits.GatedSnapshotWaitSql(
-            "dmv_gated", "SELECT server_id, collection_time, wait_time_ms, blocked_spid, blocking_spid FROM dmv_src",
+            "dmv_gated", "SELECT server_id, collection_time, wait_time_ms, blocked_spid, blocking_spid, session_scope FROM dmv_src",
             "$2", "$3", false,
             AlertEngine.BlockingWaitBreachSamples, AlertEngine.BlockingWaitSingleSnapshotMultiplier,
             AlertEngine.BlockingWaitEpisodeGapFactor, DefaultSnapshotCadenceMinutes, byDay: true) + ",",
@@ -366,7 +366,7 @@ public static class DailySummarySql
     /// <summary>
     /// The snapshot arm of the alert's gate (<see cref="BlockingWaits.GatedSnapshotWaitSql"/>, #7028). A null
     /// <paramref name="serverIdSql"/> means every server. <paramref name="floorSql"/> (<see cref="EventWindowFloor"/>) bounds
-    /// the lookback. A given <paramref name="sourceRelation"/> must hold rows from at or before it, so one scan serves both.
+    /// the lookback. A given <paramref name="sourceRelation"/> must hold rows from at or before it and carry <c>session_scope</c>, so one scan serves both.
     /// </summary>
     public static string BlockingSnapshotGateSql(
         string name, string windowStartSql, string? windowEndSql, bool endInclusive, string? serverIdSql, string floorSql,
@@ -374,10 +374,10 @@ public static class DailySummarySql
         BlockingWaits.GatedSnapshotWaitSql(
             name,
             (sourceRelation is null
-                ? @"SELECT server_id, collection_time, wait_time_ms, blocked_spid, blocking_spid FROM v_dmv_blocking_snapshots
+                ? @"SELECT server_id, collection_time, wait_time_ms, blocked_spid, blocking_spid, " + SnapshotSessionScope.OfRow("") + @" AS session_scope FROM v_dmv_blocking_snapshots
     WHERE collection_time >= " + floorSql + " AND collection_time >= " + BlockingSnapshotFloorSql(windowStartSql, serverIdSql)
                     + (serverIdSql is null ? string.Empty : " AND server_id = " + serverIdSql)
-                : "SELECT server_id, collection_time, wait_time_ms, blocked_spid, blocking_spid FROM " + sourceRelation
+                : "SELECT server_id, collection_time, wait_time_ms, blocked_spid, blocking_spid, session_scope FROM " + sourceRelation
                     + " WHERE collection_time >= " + BlockingSnapshotFloorSql(windowStartSql, serverIdSql))
             + (windowEndSql is null ? string.Empty : " AND collection_time " + (endInclusive ? "<=" : "<") + " " + windowEndSql),
             windowStartSql, windowEndSql, endInclusive,

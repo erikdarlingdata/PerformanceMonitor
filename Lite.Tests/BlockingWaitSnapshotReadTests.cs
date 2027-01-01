@@ -58,7 +58,7 @@ public sealed class BlockingWaitSnapshotReadTests : IClassFixture<SharedDuckDbFi
     private static DateTime SecondFloor(DateTime t) =>
         DateTime.SpecifyKind(new DateTime(t.Ticks - (t.Ticks % TimeSpan.TicksPerSecond)), DateTimeKind.Unspecified);
 
-    private async Task SeedAsync(DateTime collectionTime, int blockedSpid, long waitTimeMs, int serverId = ServerId, string database = "StackOverflow")
+    private async Task SeedAsync(DateTime collectionTime, int blockedSpid, long waitTimeMs, int serverId = ServerId, string database = "StackOverflow", int? blockingSpid = null)
     {
         using var readLock = _duckDb.AcquireReadLock();
         var connection = await SeedConnectionAsync();
@@ -75,7 +75,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
         cmd.Parameters.Add(new DuckDBParameter { Value = collectionTime });
         cmd.Parameters.Add(new DuckDBParameter { Value = database });
         cmd.Parameters.Add(new DuckDBParameter { Value = blockedSpid });
-        cmd.Parameters.Add(new DuckDBParameter { Value = blockedSpid + 100 });
+        cmd.Parameters.Add(new DuckDBParameter { Value = blockingSpid ?? blockedSpid + 100 });
         cmd.Parameters.Add(new DuckDBParameter { Value = waitTimeMs });
         cmd.Parameters.Add(new DuckDBParameter { Value = "X" });
         cmd.Parameters.Add(new DuckDBParameter { Value = 1 });
@@ -100,18 +100,20 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
     }
 
     [Fact]
-    public async Task CountsDistinctBlockedSessions_NotRows()
+    public async Task CountsEachBlockedSessionAndItsWaitOnce_NotPerRow()
     {
-        /* One blocked session can appear on several rows of a snapshot (one per blocker in the chain);
-           the alert text says "across N blocked session(s)", so N must be sessions, not pairs. */
-        await SeedAsync(NewestSnapshot, blockedSpid: 55, waitTimeMs: 10_000);
-        await SeedAsync(NewestSnapshot, blockedSpid: 55, waitTimeMs: 20_000);
+        /* One blocked session has one row per blocker, all with the same wait. Its own thread wait (55 on 55) is
+           longer and is no blocking. */
+        foreach (var blocker in new[] { 60, 61, 62 })
+            await SeedAsync(NewestSnapshot, blockedSpid: 55, waitTimeMs: 7_000, blockingSpid: blocker);
+        await SeedAsync(NewestSnapshot, blockedSpid: 55, waitTimeMs: 90_000, blockingSpid: 55);
+        await SeedAsync(NewestSnapshot, blockedSpid: 56, waitTimeMs: 5_000, blockingSpid: 60);
 
         var result = await new LocalDataService(_duckDb).GetCurrentBlockingWaitAsync(ServerId);
 
         Assert.NotNull(result);
-        Assert.Equal(30_000L, result!.Value.TotalWaitMs);
-        Assert.Equal(1, result.Value.BlockedSessionCount);
+        Assert.Equal(12_000L, result!.Value.TotalWaitMs);
+        Assert.Equal(2, result.Value.BlockedSessionCount);
     }
 
     /// <summary>#13667: two databases of an Azure SQL Database server use one session id at the same time. Elsewhere it is one session.</summary>
@@ -137,7 +139,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
 
         var current = await data.GetCurrentBlockingWaitAsync(ServerId);
         Assert.Equal(waits, current!.Value.BlockedSessionCount);
-        Assert.Equal(20_000L, current.Value.TotalWaitMs);
+        Assert.Equal(waits * 10_000L, current.Value.TotalWaitMs);
         Assert.Equal(edition == 5 ? new[] { "ledger", "shop" } : [], current.Value.BlockedDatabases.Order(StringComparer.Ordinal));
     }
 

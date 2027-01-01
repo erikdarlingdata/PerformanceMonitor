@@ -27,28 +27,21 @@ public partial class LocalDataService
     /// Current total blocked wait (#1839) from the newest <c>dmv_blocking_snapshots</c> snapshot, or null when there
     /// is none. One snapshot only, never a window, or ended blocking would keep the alert up. Reads the archive view
     /// because after a 512 MB reset the newest snapshot can be only in parquet and must read as stale, not absent.
-    /// The databases with a blocked session are named only where each database numbers its own sessions.
+    /// Each session counts once, whatever its number of blockers. The databases with a blocked session are named only where each database numbers its own sessions.
     /// </summary>
     public async Task<(DateTime SnapshotTime, long TotalWaitMs, int BlockedSessionCount, IReadOnlyList<string> BlockedDatabases)?> GetCurrentBlockingWaitAsync(int serverId)
     {
         var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
-        /* The two CASTs are load-bearing, not decoration: DuckDB widens SUM(BIGINT) to HUGEINT, which
-           DuckDB.NET materializes as System.Numerics.BigInteger — a type Convert.ToInt64 cannot convert
-           (BigInteger does not implement IConvertible), so the read threw at alert-check time without
-           them. COUNT is cast for the same reason its result is read as an int. */
-        /* #6645: a row whose blocked and blocking spid are the same is a parallel query waiting on itself, not
-           blocking. FILTER (not WHERE) so a stored snapshot of only such rows still reads as a snapshot with
-           nothing blocked, its time and freshness intact. The DMV collector no longer writes such rows
-           (DmvBlockingSnapshotCollector filters them), so this bites only on rows already stored. */
+        /* The CAST of the count is needed: it is read as an int. The shared total carries its own. */
         command.CommandText = ApplySessionScope(@"
 SELECT
     collection_time,
-    CAST(COALESCE(SUM(wait_time_ms) FILTER (WHERE " + BlockingWaits.NotSelfWaitSql + @"), 0) AS BIGINT) AS total_wait_ms,
-    CAST(COUNT(DISTINCT (session_scope, blocked_spid)) FILTER (WHERE blocked_spid IS NOT NULL AND " + BlockingWaits.NotSelfWaitSql + @") AS INTEGER) AS blocked_sessions,
-    LIST(DISTINCT session_scope) FILTER (WHERE session_scope <> '' AND " + BlockingWaits.NotSelfWaitSql + @") AS blocked_databases
-FROM (
+    " + BlockingWaits.SnapshotTotalWaitMsSql + @" AS total_wait_ms,
+    CAST(COUNT(*) FILTER (WHERE blocked_spid IS NOT NULL AND is_blocked) AS INTEGER) AS blocked_sessions,
+    LIST(DISTINCT session_scope) FILTER (WHERE session_scope <> '' AND is_blocked) AS blocked_databases
+FROM (" + BlockingWaits.SnapshotSessionWaitsSql("collection_time", @"
     SELECT collection_time, wait_time_ms, blocked_spid, blocking_spid, /*SCOPE:*/ AS session_scope
     FROM v_dmv_blocking_snapshots
     WHERE server_id = $1
@@ -57,7 +50,7 @@ FROM (
         FROM v_dmv_blocking_snapshots
         WHERE server_id = $1
     )
-) AS newest
+") + @") AS newest
 GROUP BY collection_time", perDatabase);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
 

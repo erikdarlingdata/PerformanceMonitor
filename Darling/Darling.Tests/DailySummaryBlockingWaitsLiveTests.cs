@@ -142,13 +142,14 @@ INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_major
 VALUES ($1, $2, $2, TRUE, 16, now()::timestamp, now()::timestamp)
 ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, ServerId, ServerName);
 
-    /* One DMV snapshot: `rows` blocked sessions, each waiting `eachMs`, all stamped with the snapshot's collection_time. */
+    /* One DMV snapshot: `rows` blocked sessions, each waiting `eachMs` with one row per blocker, all stamped with the snapshot's collection_time. */
     private static async Task PlantSnapshotAsync(
-        NpgsqlConnection c, DateTime at, int rows, long eachMs, CancellationToken ct)
+        NpgsqlConnection c, DateTime at, int rows, long eachMs, CancellationToken ct, int blockers = 1)
     {
         for (var i = 0; i < rows; i++)
-            await ExecAsync(c, "INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms, blocking_status) VALUES ($1,$2,$3,$4,$2,'db',$5,51,$6,'suspended')",
-                ct, CollectionIdGenerator.Next(), at, ServerId, ServerName, 60 + i, eachMs);
+        for (var b = 0; b < blockers; b++)
+            await ExecAsync(c, "INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms, blocking_status) VALUES ($1,$2,$3,$4,$2,'db',$5,$7,$6,'suspended')",
+                ct, CollectionIdGenerator.Next(), at, ServerId, ServerName, 60 + i, eachMs, 51 - b);
     }
 
     private static async Task<(long Events, long PeakBlockWaitMs, long PeakSnapshotWaitMs)> ReadDayAsync(
@@ -422,6 +423,37 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, ServerId, ServerNa
 
             Assert.Equal(20_000, alone);
             Assert.Equal(alone, withLaterRun);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>A session with three blockers adds its wait once to each snapshot of a sustained run, in the day's statement and in the
+    /// gate that reads the table itself.</summary>
+    [Fact]
+    public async Task TheSnapshotArm_CountsASessionWithSeveralBlockersOnce()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live test.");
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await SeedServerAsync(connection, ct);
+            var day = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-3), DateTimeKind.Unspecified);
+            for (var i = 0; i < 3; i++)
+                await PlantSnapshotAsync(connection, day.AddHours(10).AddMinutes(i), rows: 2, eachMs: 30_000, ct, blockers: 3);
+
+            Assert.Equal(60_000, (await ReadDayAsync(connection, day, ct)).PeakSnapshotWaitMs);
+            Assert.Equal(60_000, await GatedPeakAsync(connection, day, day.AddDays(1), ct));
             bodySucceeded = true;
         }
         finally
