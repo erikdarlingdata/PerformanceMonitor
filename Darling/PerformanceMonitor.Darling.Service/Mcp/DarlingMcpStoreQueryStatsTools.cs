@@ -165,7 +165,7 @@ FROM
 ) AS ranked
 WHERE $1::text IS NULL
 OR    ranked.role_key = $1
-ORDER BY ranked.{orderColumn} DESC NULLS LAST, ranked.queryid, ranked.calls DESC
+ORDER BY ranked.{orderColumn} DESC NULLS LAST, ranked.queryid, ranked.calls DESC, ranked.total_exec_ms DESC, ranked.role_key
 LIMIT $2";
 
     /* #12866: the same totals and ranking without statement text, for a store that has the text reader. pg_stat_statements answers a NULL
@@ -200,7 +200,7 @@ FROM
 ) AS ranked
 WHERE $1::text IS NULL
 OR    ranked.role_key = $1
-ORDER BY ranked.{orderColumn} DESC NULLS LAST, ranked.queryid, ranked.calls DESC
+ORDER BY ranked.{orderColumn} DESC NULLS LAST, ranked.queryid, ranked.calls DESC, ranked.total_exec_ms DESC, ranked.role_key
 LIMIT $2";
 
     /// <summary>The text of each row of the query ids <c>$1</c>, numbered as <see cref="BuildSplitStatementsSql"/> numbers them, under
