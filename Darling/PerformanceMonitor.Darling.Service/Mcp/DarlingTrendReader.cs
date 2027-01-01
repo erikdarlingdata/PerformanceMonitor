@@ -624,9 +624,10 @@ internal static class DarlingTrendReader
         ),
         per_collection_grp AS (
             /* The fold happens here, per COLLECTION and before bucketing, on a two-column key (collection_time, grp) so the
-               hash aggregate stays narrow. The two arms are the two grains of file_name: it is part of the series only when $4
-               holds exactly one database. One join with the name test inside it lets the planner turn the constant side into a
-               filter on the ranking, estimate one row and scan the window once per series. */
+               hash aggregate stays narrow. Counts are summed as double precision, exact to 2^53, because a bigint SUM keeps a
+               wide state for each group and the aggregate spills. The two arms are the two grains of file_name: it is part of the
+               series only when $4 holds exactly one database. One join with the name test inside it lets the planner turn the
+               constant side into a filter on the ranking, estimate one row and scan the window once per series. */
             SELECT
                 collection_time,
                 grp,
@@ -638,8 +639,8 @@ internal static class DarlingTrendReader
                 SELECT
                     b.collection_time,
                     k.grp,
-                    b.delta_reads AS reads,
-                    b.delta_writes AS writes,
+                    CAST(b.delta_reads AS double precision) AS reads,
+                    CAST(b.delta_writes AS double precision) AS writes,
                     CAST(b.delta_stall_read_ms AS double precision) AS stall_read_ms,
                     CAST(b.delta_stall_write_ms AS double precision) AS stall_write_ms
                 FROM v_file_io_stats AS b
@@ -656,8 +657,8 @@ internal static class DarlingTrendReader
                 SELECT
                     b.collection_time,
                     k.grp,
-                    b.delta_reads,
-                    b.delta_writes,
+                    CAST(b.delta_reads AS double precision),
+                    CAST(b.delta_writes AS double precision),
                     CAST(b.delta_stall_read_ms AS double precision),
                     CAST(b.delta_stall_write_ms AS double precision)
                 FROM v_file_io_stats AS b
@@ -689,9 +690,14 @@ internal static class DarlingTrendReader
                 g.stall_read_ms,
                 g.stall_write_ms
             FROM per_collection_grp AS g
-            LEFT JOIN keyed AS k
+            /* Only charted series have a label. Every folded series has grp 0, so joining them too makes the join walk all of
+               them for each "(other)" collection (#14551). */
+            LEFT JOIN (
+                SELECT grp, database_name, file_type, file_name
+                FROM keyed
+                WHERE grp > 0
+            ) AS k
               ON  k.grp = g.grp
-              AND g.grp > 0
         )
         SELECT
             GREATEST(date_bin(CAST($6 AS integer) * INTERVAL '1 minute', collection_time, {TrendBucketSql.OriginSql}), $2) AS bucket_start,
@@ -738,10 +744,11 @@ internal static class DarlingTrendReader
     }
 
     /// <summary>
-    /// #5425, #11777: the setting <see cref="FileIoTrendSql"/> runs under. Both joins are equalities over one scan, so a hash join is right
-    /// at every size and only stale statistics pick a nested loop. SET LOCAL ends with the transaction, so the pooled connection inherits nothing.
+    /// #5425, #11777, #14551: the settings <see cref="FileIoTrendSql"/> runs under. Its joins are equalities from a large side to a small
+    /// one, so a hash join is right at every size: stale statistics pick a nested loop, and a merge join sorts the whole window to disk.
+    /// SET LOCAL ends with the transaction, so the pooled connection inherits nothing.
     /// </summary>
-    internal const string FileIoTrendJoinSettingSql = "SET LOCAL enable_nestloop = off";
+    internal const string FileIoTrendJoinSettingSql = "SET LOCAL enable_nestloop = off; SET LOCAL enable_mergejoin = off";
 
     /// <summary>Runs <see cref="FileIoTrendSql"/>: the top <paramref name="chartedSeries"/> series and the
     /// "(other)" fold, bucketed at <paramref name="bucketMinutes"/>.</summary>
