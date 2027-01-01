@@ -8,7 +8,6 @@
 
 using System;
 using System.Threading.Tasks;
-using Microsoft.Extensions.Logging;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Analysis;
@@ -72,9 +71,8 @@ LIMIT 1";
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
-            _logger?.LogWarning(ex,
-                "[PgFactCollector] Could not read whether the forced plan of the PLAN_REGRESSION lead query fails on server {ServerId}; the fact does not say",
-                context.ServerId);
+            /* Not recorded as an unread family: the fact stands and only leaves out the force. */
+            ReportCollectionFailure(ex, context, record: false);
             return null;
         }
     }
