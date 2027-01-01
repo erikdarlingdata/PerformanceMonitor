@@ -1100,17 +1100,24 @@ FROM generate_series(5, $5, 5) AS k",
     [InlineData(PgTargetFactKeys.AnomalyIoLatency, PgTargetFactKeys.IoReadLatencyMs)]
     [InlineData(PgTargetFactKeys.AnomalyReplicationLag, PgTargetFactKeys.ReplicationLag)]
     [InlineData(PgTargetFactKeys.AnomalyBlocking, PgTargetFactKeys.BlockingChain)]
+    [InlineData(PgTargetFactKeys.AnomalyDeadlockRate, PgTargetFactKeys.DeadlockRate)]
+    [InlineData(PgTargetFactKeys.AnomalyBadActorShare, "PG_BAD_ACTOR_42")]
+    [InlineData(PgTargetFactKeys.AnomalyWaitProfile, "PG_WAIT_IO")]
+    [InlineData(PgTargetFactKeys.AnomalySampledWaitProfile, "PG_WAIT_IO")]
     public void Spike_DoesNotSendTheReaderToALaterWindow_WhenTheStandardFactFiredInTheSameRun(string spikeKey, string standardKey)
     {
-        var spike = Anomaly(spikeKey, ("deviation_sigma", 8), ("baseline_mean", 10), ("baseline_samples", 30));
+        var spike = Anomaly(spikeKey, ("deviation_sigma", 8), ("baseline_mean", 10), ("baseline_samples", 30),
+            ("current_ms_per_sec", 90), ("contrib_IO:DataFileRead", 9_000), ("contrib_Lock:transactionid", 100));
+        spike.ObjectName = "42";
 
         string Remediation(params Fact[] others) => FactAdvice.Compose(spikeKey, Lookup([spike, .. others]))!.Remediation;
-        Fact Standard(double severity) => new() { Source = "standard", Key = standardKey, Value = 90, ServerId = 1, Severity = severity };
+        Fact Standard(string key, double severity) => new() { Source = "standard", Key = key, Value = 90, ServerId = 1, Severity = severity };
 
         var alone = Remediation();
-        Assert.Equal(alone, Remediation(Standard(severity: 0.3)));
+        Assert.Equal(alone, Remediation(Standard(standardKey, severity: 0.3)));
+        Assert.Equal(alone, Remediation(Standard("PG_BAD_ACTOR_7", severity: 1.0), Standard("PG_WAIT_LOCK", severity: 1.0)));
 
-        var fired = Remediation(Standard(severity: 1.0));
+        var fired = Remediation(Standard(standardKey, severity: 1.0));
         Assert.NotEqual(alone, fired);
         Assert.DoesNotContain("later window", fired, StringComparison.OrdinalIgnoreCase);
     }

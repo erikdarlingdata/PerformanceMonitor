@@ -237,6 +237,8 @@ public sealed class CountFamilyZeroHistoryTests
     [InlineData("ANOMALY_WRITE_LATENCY", "current_latency_ms", "IO_WRITE_LATENCY_MS", false)]
     [InlineData("ANOMALY_CPU_SPIKE", "peak_cpu", "CPU_SQL_PERCENT", false)]
     [InlineData("ANOMALY_CPU_SPIKE", "peak_cpu", "CPU_SPIKE", false)]
+    [InlineData("ANOMALY_MEMORY_PRESSURE", "peak_memory_pressure_pct", "RESOURCE_SEMAPHORE", false)]
+    [InlineData("ANOMALY_WAIT_PROFILE", "contrib_WRITELOG", "WRITELOG", false)]
     public void DeviationSpike_DoesNotSendTheReaderToALaterWindow_WhenTheStandardFactFiredInTheSameRun(
         string spikeKey, string observedKey, string standardKey, bool zeroHistory)
     {
