@@ -101,4 +101,5 @@ public sealed class RdsLogUnavailableTests
     [InlineData("db.internal.example.com", false)]
     public void TheEndpointDecidesWhetherATargetIsManaged(string host, bool expected)
         => Assert.Equal(expected, RdsEndpoint.TryParse(host) is not null);
+
 }

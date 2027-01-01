@@ -88,4 +88,5 @@ public class AlertFiringLogTests
         Assert.DoesNotContain("[muted]", AlertFiringLog.Fired("SQL01", "Blocking Detected", "Warning", "12 blocked sessions", muted: false), System.StringComparison.Ordinal);
     }
 
+
 }

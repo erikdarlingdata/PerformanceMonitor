@@ -23,4 +23,5 @@ public sealed class JobHistorySqlTextPinTests
     [Fact]
     public void AnEmptyFilter_ChangesNothing() =>
         Assert.Equal(DarlingJobHistoryReader.BuildJobHistorySql(false, null), DarlingJobHistoryReader.BuildJobHistorySql(false, new JobHistoryFilter()));
+
 }

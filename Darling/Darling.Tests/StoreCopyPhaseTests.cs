@@ -255,4 +255,5 @@ public class StoreCopyPhaseTests
         Assert.Contains("cancelled the read", targetRead, StringComparison.Ordinal);
         Assert.DoesNotContain("store-write", targetRead, StringComparison.Ordinal);
     }
+
 }

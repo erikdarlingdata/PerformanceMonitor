@@ -1001,4 +1001,5 @@ public sealed class CollectionCycleReaderCensusTests
         Assert.False(Excludes(StatementOf(text, first)));
         Assert.True(Excludes(StatementOf(text, second)));
     }
+
 }

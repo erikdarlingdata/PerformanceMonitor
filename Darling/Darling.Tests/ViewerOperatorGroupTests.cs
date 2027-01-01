@@ -65,4 +65,5 @@ public sealed class ViewerOperatorGroupTests
 
         Assert.False(ViewerOperatorGroup.IsRefused(missing));
     }
+
 }

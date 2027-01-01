@@ -338,4 +338,5 @@ public sealed class ConnectionTestReplyTests : IDisposable
         Assert.Contains(fixture.Probe.Lines, l => l.Contains("Distinctive-Driver-Text", StringComparison.Ordinal));
         Assert.DoesNotContain(Password, fixture.Probe.Joined, StringComparison.Ordinal);
     }
+
 }

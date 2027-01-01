@@ -33,4 +33,5 @@ public sealed class CollectorScheduleResetStatusTests
     {
         Assert.Equal(expected, CollectorScheduleOverlay.FormatResetStatus(new CollectorScheduleResetCounts(scheduleOverrides, runTimes)));
     }
+
 }

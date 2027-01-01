@@ -197,4 +197,5 @@ public sealed class WebWaitQueriesLinkBehaviourTests
         Assert.Equal(0, r.GetProperty("markupStripSpanChildren").GetInt32());
         Assert.Equal("Active Queries drill-down on " + Markup, r.GetProperty("markupSubtitle").GetString());
     }
+
 }

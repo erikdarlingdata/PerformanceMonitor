@@ -45,4 +45,5 @@ public sealed class NewestSnapshotReadsTextTests
         Assert.Contains("sample_interval_seconds > 0", sql, StringComparison.Ordinal);
     }
 
+
 }

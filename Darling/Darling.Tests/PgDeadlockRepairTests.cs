@@ -331,4 +331,5 @@ public sealed class PgDeadlockRepairTests
         drillDown[PgTargetDrillDownCollector.DeadlockExemplarsSection] = JsonSerializer.SerializeToElement(node);
         return DrillDownSerializer.Serialize(drillDown)!;
     }
+
 }

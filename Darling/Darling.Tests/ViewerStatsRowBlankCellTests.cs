@@ -147,4 +147,5 @@ public sealed class ViewerStatsRowBlankCellTests
         cell.SetBinding(TextBlock.TextProperty, new Binding(path) { StringFormat = "N0" });
         return cell.Text;
     }
+
 }

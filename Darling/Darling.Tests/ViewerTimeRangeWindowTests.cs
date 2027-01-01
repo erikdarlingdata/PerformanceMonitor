@@ -254,4 +254,5 @@ public sealed class ViewerTimeRangeWindowTests
         Assert.Equal(end, PerformanceMonitor.Darling.Service.Mcp.DarlingMcpTrendTools.TierClock(null, end, () => wall));
         Assert.Equal(wall, PerformanceMonitor.Darling.Service.Mcp.DarlingMcpTrendTools.TierClock("2026-09-12T12:00:00Z", end, () => wall));
     }
+
 }

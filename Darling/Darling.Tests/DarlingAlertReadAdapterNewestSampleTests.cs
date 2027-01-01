@@ -105,4 +105,5 @@ public sealed class DarlingAlertReadAdapterNewestSampleTests
         Assert.EndsWith(alias, columns[^1], StringComparison.Ordinal);
     }
 
+
 }

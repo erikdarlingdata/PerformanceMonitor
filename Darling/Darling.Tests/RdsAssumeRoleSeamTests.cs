@@ -347,4 +347,5 @@ public sealed class RdsAssumeRoleSeamTests
     /* ---- the wiring, pinned in the source ------------------------------------------------------------------- */
 
 
+
 }

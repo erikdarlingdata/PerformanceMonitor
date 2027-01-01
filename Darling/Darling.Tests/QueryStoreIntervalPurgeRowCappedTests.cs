@@ -593,4 +593,5 @@ FROM generate_series(1, $2) AS g;";
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, Value = idOffset });
         await command.ExecuteNonQueryAsync(ct);
     }
+
 }

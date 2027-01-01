@@ -351,4 +351,5 @@ public sealed class StoreHostSlowSizeTests
             Assert.Equal("unavailable (timed out after 10 s)", r.GetProperty("unavailable").GetString());
         }
     }
+
 }

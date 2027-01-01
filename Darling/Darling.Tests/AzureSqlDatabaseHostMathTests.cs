@@ -184,4 +184,5 @@ public sealed class AzureSqlDatabaseHostMathTests
             count++;
         return count;
     }
+
 }

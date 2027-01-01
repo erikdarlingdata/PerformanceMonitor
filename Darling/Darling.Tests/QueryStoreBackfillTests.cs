@@ -270,4 +270,5 @@ public sealed class QueryStoreBackfillTests
         Assert.DoesNotContain("collection_time", walk, StringComparison.Ordinal);
         Assert.Contains("database_name IS NOT NULL", walk, StringComparison.Ordinal);
     }
+
 }

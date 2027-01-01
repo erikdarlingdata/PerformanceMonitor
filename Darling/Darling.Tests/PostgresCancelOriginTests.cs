@@ -278,4 +278,5 @@ public sealed class PostgresCancelOriginTests
 
         Assert.Equal(target.SqlState, ours.SqlState);
     }
+
 }

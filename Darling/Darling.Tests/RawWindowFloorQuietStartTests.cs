@@ -331,4 +331,5 @@ public sealed class RawWindowFloorEffectiveStartTests
     [InlineData("query_store_stats")]
     public void EveryRawFloorTable_HasTheIndexTheWalkUses(string table) =>
         Assert.True(DataWindowFloor.Source.TryForCollectorTable(table, out _));
+
 }

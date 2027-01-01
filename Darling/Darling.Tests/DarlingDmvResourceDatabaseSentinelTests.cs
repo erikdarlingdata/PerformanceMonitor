@@ -247,4 +247,5 @@ public sealed class DarlingDmvResourceDatabaseSentinelTests
 
     private static List<BlockingIncidentGrouper.BlockingGroup> Group(BlockingIncidentGrouper.BlockedEvent[] events) =>
         BlockingIncidentGrouper.Group("SQL2022", events);
+
 }

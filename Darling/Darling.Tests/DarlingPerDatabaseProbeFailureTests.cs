@@ -211,4 +211,5 @@ public sealed class DarlingPerDatabaseProbeFailureTests
 
         return dataSet.CreateDataReader();
     }
+
 }

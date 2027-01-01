@@ -118,4 +118,5 @@ public sealed class ViewerCollectorDurationChartTests
 
 
     // ── The web: its Collection Log is a table, so there is no chart to feed ──
+
 }

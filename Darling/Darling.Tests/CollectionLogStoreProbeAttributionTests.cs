@@ -140,4 +140,5 @@ public class CollectionLogStoreProbeAttributionTests
             TextFetchProbeMs: textProbe,
             TextFetchTargetMs: textTarget,
             TextFetchWriteMs: textWrite);
+
 }

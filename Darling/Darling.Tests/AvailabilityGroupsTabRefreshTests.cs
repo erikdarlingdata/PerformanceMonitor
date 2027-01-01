@@ -252,4 +252,5 @@ public sealed class AvailabilityGroupsTabRefreshTests
             LogSendRateKbPerSec = 0,
             RedoRateKbPerSec = 0,
         };
+
 }

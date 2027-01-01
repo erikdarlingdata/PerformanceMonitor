@@ -198,4 +198,5 @@ public class CollectionNoteLatestRunTests
         Assert.Contains("a plain note", plain, StringComparison.Ordinal);
         Assert.Contains("2 of 12", plain, StringComparison.Ordinal);
     }
+
 }

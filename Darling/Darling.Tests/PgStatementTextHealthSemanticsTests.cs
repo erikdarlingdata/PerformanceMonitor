@@ -67,4 +67,5 @@ public sealed class PgStatementTextHealthSemanticsTests
            show; registering would make the sweep dispatch a collector that has no definition. */
         Assert.False(CollectorScheduleDefaults.All.ContainsKey(PgStatementText.CollectorName));
     }
+
 }

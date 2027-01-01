@@ -398,4 +398,5 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
         var read = await DarlingIdentityCapacityReader.ReadAsync(postgres, ServerId, DatabaseFilter.All, now.AddHours(-168), now, 30, cancellationToken: ct);
         Assert.Equal(["Alpha", "beta", "Delta", "gamma"], read.Databases.Select(d => d.DatabaseName));
     }
+
 }

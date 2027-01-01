@@ -124,4 +124,5 @@ public sealed class PerfmonRegroupGateTests
         Assert.True(drain.Completion.IsCompletedSuccessfully);
         Assert.DoesNotContain(logger.Lines, line => line.StartsWith("Warning:", StringComparison.Ordinal));
     }
+
 }

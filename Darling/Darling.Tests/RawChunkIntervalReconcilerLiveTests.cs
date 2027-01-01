@@ -387,4 +387,5 @@ WHERE hypertable_schema = 'collect' AND hypertable_name = $1 AND dimension_type 
         command.Parameters.AddWithValue(hypertableName);
         return (int)(await command.ExecuteScalarAsync(ct))!;
     }
+
 }

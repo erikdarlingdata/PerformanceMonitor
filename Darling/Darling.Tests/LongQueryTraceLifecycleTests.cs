@@ -1727,4 +1727,5 @@ public sealed class LongQueryTraceLifecycleTests : IAsyncDisposable
         Assert.Equal(0, rig.GuardResolutions);
         Assert.NotEmpty(rig.Dropped);
     }
+
 }

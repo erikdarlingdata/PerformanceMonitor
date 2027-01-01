@@ -103,4 +103,5 @@ public sealed class FileIoHyperscaleLogSizeTests
     {
         Assert.Contains("size_mb > 0", PgFactCollector.DatabaseSizeSql, StringComparison.Ordinal);
     }
+
 }

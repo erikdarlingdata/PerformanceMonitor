@@ -151,4 +151,5 @@ public sealed class AlertHistoryDetailLabelsTests
         Assert.Empty(plain);
     }
 
+
 }

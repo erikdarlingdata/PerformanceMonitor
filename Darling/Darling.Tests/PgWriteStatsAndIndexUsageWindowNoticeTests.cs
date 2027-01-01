@@ -210,4 +210,5 @@ VALUES ($1,$2,$3,$4,'db1','public','t1','ix_t1',$5, 0,0,0,0, 10485760, 20971520,
             Assert.False(root.TryGetProperty("hints", out _));
         });
     }
+
 }

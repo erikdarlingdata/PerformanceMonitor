@@ -523,4 +523,5 @@ public sealed class ViewerConfigDiagnosticsTests
         var line = Assert.Single(lines, l => l.TrimStart().StartsWith(prefix, StringComparison.Ordinal));
         return line.Trim()[prefix.Length..].Trim();
     }
+
 }

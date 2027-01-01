@@ -89,4 +89,5 @@ public sealed class WebPageIconLinkTests
         ctx.Response.Body.Position = 0;
         return await new StreamReader(ctx.Response.Body).ReadToEndAsync();
     }
+
 }

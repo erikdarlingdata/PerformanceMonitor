@@ -196,4 +196,5 @@ public sealed class HyperscaleLogSizeTests
         Assert.Equal(150d, root.GetProperty("databases")[0].GetProperty("total_size_mb").GetDouble());
     }
 
+
 }

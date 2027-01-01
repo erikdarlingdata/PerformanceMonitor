@@ -147,4 +147,5 @@ VALUES ($1, $2, $3, 'High CPU', 1, 1, FALSE, 'none', NULL, FALSE, FALSE, $4, $5)
         StatementFilterCensus.AssertPlanted(found, StatementFilterCensus.LiteralCanary, StatementFilterCensus.NumericCanary);
     }
 
+
 }

@@ -67,4 +67,5 @@ public sealed class CollectorScheduleUseDefaultRunAtLineTests
 
         Assert.Equal(plain, flagged);
     }
+
 }

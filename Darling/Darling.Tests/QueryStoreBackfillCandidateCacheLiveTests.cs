@@ -427,4 +427,5 @@ public sealed class QueryStoreWriteFenceNameTests
         Assert.False(fence.NameSnapshot(1).Quiet);
     }
 
+
 }

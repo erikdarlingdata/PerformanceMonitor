@@ -126,4 +126,5 @@ public sealed class StoreIsOnThisMachineTests
         Assert.False(ViewerDataService.StoreHostIsLoopback("Host=a;;;=====bad"));
     }
 
+
 }

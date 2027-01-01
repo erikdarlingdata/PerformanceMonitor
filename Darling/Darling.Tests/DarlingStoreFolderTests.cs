@@ -2664,4 +2664,5 @@ public sealed class DarlingStoreContentsGateTests
             Remove(store);
         }
     }
+
 }

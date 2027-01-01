@@ -184,4 +184,5 @@ public sealed class LastErrorCurrencyTests
         Assert.Contains("AS permission_denied_count", sql, StringComparison.Ordinal);
     }
 
+
 }
