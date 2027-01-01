@@ -132,9 +132,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
     internal const string CostRegressionMetric = "Collector Cost Regression";
     internal const string CostRegressionClearedTitle = "Cost Regression Cleared";
-    private const string CostKeyPrefix = "cost:";
-
-    private static string CostKey(int serverId, string collectorName) => $"{CostKeyPrefix}{serverId}:{collectorName}";
+    private static string CostKey(int serverId, string collectorName) => $"{AlertHistoryServerIdentity.CostKeyPrefix}{serverId}:{collectorName}";
 
     /// <summary>True once the cost alerts that were open when this process started are in <see cref="_activeCostRegression"/>.</summary>
     private bool _openCostAlertsRead;
@@ -153,7 +151,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         try
         {
             var open = new List<(string Key, AlertHistoryFire Fire)>();
-            var keys = await _historyStore.GetOpenAlertKeysAsync(CostKeyPrefix, CostRegressionMetric, titles, _serviceStartUtc);
+            var keys = await _historyStore.GetOpenAlertKeysAsync(
+                AlertHistoryServerIdentity.CostKeyPrefix, CostRegressionMetric, titles, _serviceStartUtc);
             readClock.Restart();
             foreach (var key in keys)
             {

@@ -110,8 +110,8 @@ public interface IAlertHistoryStore
         GetStandingAsync(serverId, metricName, resolutionMetricNames, null, untilUtc, countMuted: false);
 
     /// <summary>
-    /// #7076: <see cref="GetStandingAsync"/> for a store-wide alert keyed by job or policy: the fire and resolution rows written under
-    /// <c>server_id</c> 0 whose <c>alert_key</c> is <paramref name="alertKey"/>. Rows written before the column carry no key and are
+    /// #7076: <see cref="GetStandingAsync"/> for an alert with a key of its own (a job, a policy, a server's collector): the fire and resolution
+    /// rows written under the key's <see cref="AlertHistoryServerIdentity.StorageId"/> whose <c>alert_key</c> is <paramref name="alertKey"/>. Rows written before the column carry no key and are
     /// not matched. The default body wraps <see cref="GetOpenFireAsync"/> with the key as the server key: a store that does not
     /// persist the key (Lite never writes these alerts) finds no row for a non-numeric key. A failed read throws.
     /// </summary>
@@ -132,7 +132,7 @@ public interface IAlertHistoryStore
 
     /// <summary>
     /// The alert keys that start with <paramref name="alertKeyPrefix"/> and have an open fire row, under the rules of
-    /// <see cref="GetKeyedStandingAsync"/> (#14333). It finds the alert of a job no list names any more. A failed read throws,
+    /// <see cref="GetKeyedStandingAsync"/> (#14333). The cost prefix reads every server, any other reads <c>server_id</c> 0. It finds the alert of a job no list names any more. A failed read throws,
     /// and so does the default body, so a store that keeps no key never answers "nothing open".
     /// </summary>
     Task<System.Collections.Generic.IReadOnlyList<string>> GetOpenAlertKeysAsync(
@@ -262,7 +262,7 @@ public sealed record AlertHistoryRecord(
     public DateTime? AlertTimeUtc { get; init; }
 
     /// <summary>
-    /// The exact key of a store-wide alert whose rows share <c>server_id</c> 0 and a metric name across many keys (a job, a policy),
+    /// The exact key of an alert whose rows share a <c>server_id</c> and a metric name across many keys (a job, a policy, a collector),
     /// or null (#7076). Darling persists it as <c>alert_key</c> so a restart can find one key's own open row.
     /// </summary>
     public string? AlertKey { get; init; }

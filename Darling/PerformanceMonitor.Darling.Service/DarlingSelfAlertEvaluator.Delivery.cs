@@ -427,8 +427,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// start tells a standing condition from one that cleared and came back (<see cref="SeedStandingStateAsync"/>).
     /// <para>Only metrics whose fire row can be found again are seeded. Per-server keys use <c>server_id</c>. Single-key fleet alerts are
     /// read
-    /// from <c>server_id</c> 0 by name (<see cref="AlertHistoryServerIdentity.FleetSingleKeyMetrics"/>). Per-job and per-cost-key alerts
-    /// share <c>server_id</c> 0, so they match on the exact <c>alert_key</c> (<see cref="KeyedFleetMetrics"/>, V234, #7076).</para>
+    /// from <c>server_id</c> 0 by name (<see cref="AlertHistoryServerIdentity.FleetSingleKeyMetrics"/>). Per-job alerts share
+    /// <c>server_id</c> 0 and a server's cost alerts share its id, so they match on the exact <c>alert_key</c> (<see cref="KeyedFleetMetrics"/>, V234, #7076).</para>
     /// </summary>
     private static readonly Dictionary<string, string[]> StateAlertResolutionTitles =
         new Dictionary<string, string[]>(StringComparer.Ordinal)
@@ -471,8 +471,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         };
 
     /// <summary>
-    /// #7076: the store-wide alerts that share one metric name across many keys (a job, a policy) and so write every key under
-    /// <c>server_id</c> 0. Their fire and resolution rows carry the exact key in <c>alert_key</c> (V234), and the restart seed reads
+    /// #7076: the alerts that share one metric name and <c>server_id</c> across many keys: a job or a policy under 0, a collector's
+    /// cost under its server's id. Their fire and resolution rows carry the exact key in <c>alert_key</c> (V234), and the restart seed reads
     /// them by it. The single-key fleet alerts are not here: their metric name already is their key
     /// (<see cref="AlertHistoryServerIdentity.FleetSingleKeyMetrics"/>).
     /// </summary>
