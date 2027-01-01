@@ -478,6 +478,7 @@ public partial class MainWindow : Window
             var alerts = new List<AgAlert>();
             var now = DateTime.UtcNow;
             var generation = _agAlertEvaluator.GenerationOf(serverId);
+            var dagGeneration = _dagAlertEvaluator.GenerationOf(serverId);
 
             var (replicaTimeUtc, replicas) = await data.GetLatestAgReplicaStatesAsync(serverId);
             if (IsFresh(replicaTimeUtc))
@@ -515,25 +516,30 @@ public partial class MainWindow : Window
             var (linkTimeUtc, links) = await data.GetLatestDagLinkStatesAsync(serverId);
             if (IsFresh(linkTimeUtc))
             {
+                /* An alert that was open when Lite closed is found in the history first. */
+                await _dagAlertEvaluator.SeedAsync(serverId, dagGeneration);
                 dagAlerts.AddRange(_dagAlertEvaluator.EvaluateLinks(
                     serverId,
                     links,
                     App.AgDisconnectRefireMinutes > 0 ? TimeSpan.FromMinutes(App.AgDisconnectRefireMinutes) : null,
                     TimeSpan.FromMinutes(App.ConnectionRefireMinutes),
                     linkTimeUtc,
-                    serverName));
+                    serverName,
+                    dagGeneration));
             }
 
             var (dagDatabaseTimeUtc, dagDatabases) = await data.GetLatestDagDatabaseStatesAsync(serverId);
             if (IsFresh(dagDatabaseTimeUtc))
             {
+                await _dagAlertEvaluator.SeedAsync(serverId, dagGeneration);
                 dagAlerts.AddRange(_dagAlertEvaluator.EvaluateLag(
                     serverId,
                     dagDatabases,
                     App.AgLagAlertSeconds,
                     TimeSpan.FromMinutes(App.ConnectionRefireMinutes),
                     dagDatabaseTimeUtc,
-                    serverName));
+                    serverName,
+                    dagGeneration));
             }
 
             if (suppressed)

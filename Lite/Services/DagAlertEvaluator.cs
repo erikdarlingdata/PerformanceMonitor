@@ -10,6 +10,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
@@ -41,11 +43,93 @@ public sealed class DagAlertEvaluator
     private readonly HashSet<string> _activeLag = new(StringComparer.Ordinal);
     private readonly FailedSendRetryTracker _retries = new();
     private readonly OpenAlertServers _openAlertServers = new();
+    private readonly Dictionary<int, int> _generations = new();
     private readonly Func<DateTime> _utcNow;
+    private readonly IAlertHistoryStore? _history;
 
-    public DagAlertEvaluator(Func<DateTime>? utcNow = null)
+    /// <summary>When this evaluator started: only rows from before it come from an earlier run.</summary>
+    private readonly DateTime _startUtc;
+
+    /// <summary>The history's rows from before the start, by server and metric.</summary>
+    private readonly Dictionary<(int ServerId, string Metric), AlertHistoryStanding> _standing = new();
+
+    /// <summary>The links whose open history row was looked for, by metric, server and <see cref="AgAlertContexts.LinkSubject"/>.</summary>
+    private readonly HashSet<(string Metric, int ServerId, string Subject)> _historyRead = new();
+
+    /// <summary>The alerts this process has judged, by <see cref="RetryKey"/>.</summary>
+    private readonly HashSet<string> _judged = new(StringComparer.Ordinal);
+
+    /// <param name="history">Where <see cref="SeedAsync"/> finds the alerts an earlier run left open. Null means none is looked for.</param>
+    public DagAlertEvaluator(Func<DateTime>? utcNow = null, IAlertHistoryStore? history = null)
     {
         _utcNow = utcNow ?? (() => DateTime.UtcNow);
+        _history = history;
+        _startUtc = _utcNow();
+    }
+
+    /// <summary>How often the server was forgotten. A sweep takes it before its first read, and a sweep that outlives its server keeps
+    /// nothing.</summary>
+    public int GenerationOf(int serverId) => _generations.GetValueOrDefault(serverId);
+
+    private bool IsStale(int serverId, int? sweepGeneration) =>
+        sweepGeneration.HasValue && sweepGeneration.Value != GenerationOf(serverId);
+
+    /// <summary>Reads the server's rows of the three alerts from before this start, once each, for <see cref="EvaluateLinks"/> and
+    /// <see cref="EvaluateLag"/> to take over. Await it before either. A failed read is tried again by the next call.</summary>
+    public async Task SeedAsync(int serverId, int? sweepGeneration = null, CancellationToken cancellationToken = default)
+    {
+        foreach (var (metric, endMetric) in new[]
+        {
+            (DagAlertPolicy.LinkDisconnectedMetric, DagAlertPolicy.LinkReconnectedMetric),
+            (DagAlertPolicy.LinkNotHealthyMetric, DagAlertPolicy.LinkHealthyMetric),
+            (DagAlertPolicy.LagMetric, DagAlertPolicy.LagRecoveredMetric),
+        })
+        {
+            if (_history is null || IsStale(serverId, sweepGeneration) || _standing.ContainsKey((serverId, metric)))
+            {
+                continue;
+            }
+
+            try
+            {
+                var rows = await _history.GetStandingAsync(
+                    serverId.ToString(CultureInfo.InvariantCulture), metric, new[] { endMetric }, null, _startUtc);
+                if (!IsStale(serverId, sweepGeneration))
+                {
+                    _standing[(serverId, metric)] = rows;
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("AgAlerts", $"Could not read the open {metric} incidents for server {serverId} from alert history. A standing one may be announced again after this restart, and the read is tried again at the next check: {ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>At a server's first judgement of a link, takes over the alert an earlier run left open under that server: it is active,
+    /// and its last send counts unless this process judged the link before.</summary>
+    private void TakeOver(string metric, string key, int serverId, string serverName, string dagName, string memberAgName)
+    {
+        var firstJudgement = _judged.Add(RetryKey(metric, key));
+        if (!_standing.TryGetValue((serverId, metric), out var rows)
+            || !_historyRead.Add((metric, serverId, AgAlertContexts.LinkSubject(dagName, memberAgName)))
+            || rows.OpenFor(
+                fire => AgAlertContexts.OwnsLinkFire(fire.ContextJson, dagName, memberAgName),
+                clear => AgAlertContexts.OwnsLinkClear(clear.DetailText, dagName, memberAgName)) is not { } open)
+        {
+            return;
+        }
+
+        ActiveFor(metric)?.Add(key);
+        _openAlertServers.Fired(metric, key, serverId, serverName);
+        if (firstJudgement)
+        {
+            StampsFor(metric)?.TryAdd(key, open.FireAtUtc);
+        }
     }
 
     /// <summary>The link grain: disconnected and not-healthy alerts and their recoveries for one server's newest link snapshot.</summary>
@@ -57,10 +141,11 @@ public sealed class DagAlertEvaluator
         TimeSpan? disconnectRefire,
         TimeSpan? stateRefire,
         DateTime? snapshotUtc = null,
-        string serverName = "")
+        string serverName = "",
+        int? sweepGeneration = null)
     {
         var alerts = new List<AgAlert>();
-        if (links is null)
+        if (links is null || IsStale(serverId, sweepGeneration))
         {
             return alerts;
         }
@@ -77,6 +162,7 @@ public sealed class DagAlertEvaluator
 
             if (!string.IsNullOrEmpty(link.ConnectedStateDesc))
             {
+                TakeOver(DagAlertPolicy.LinkDisconnectedMetric, key, serverId, serverName, link.DagName, link.MemberAgName);
                 if (DagAlertPolicy.IsDisconnected(link.ConnectedStateDesc))
                 {
                     var markedActive = _activeDisconnected.Add(key);
@@ -113,6 +199,11 @@ public sealed class DagAlertEvaluator
             }
 
             var health = DagAlertPolicy.JudgeHealth(link.SynchronizationHealthDesc);
+            if (health is DagHealthJudgement.Unhealthy or DagHealthJudgement.Healthy)
+            {
+                TakeOver(DagAlertPolicy.LinkNotHealthyMetric, key, serverId, serverName, link.DagName, link.MemberAgName);
+            }
+
             if (health == DagHealthJudgement.Unhealthy)
             {
                 var markedActive = _activeNotHealthy.Add(key);
@@ -162,10 +253,11 @@ public sealed class DagAlertEvaluator
         int lagThresholdSeconds,
         TimeSpan? stateRefire,
         DateTime? snapshotUtc = null,
-        string serverName = "")
+        string serverName = "",
+        int? sweepGeneration = null)
     {
         var alerts = new List<AgAlert>();
-        if (databases is null)
+        if (databases is null || IsStale(serverId, sweepGeneration))
         {
             return alerts;
         }
@@ -183,6 +275,7 @@ public sealed class DagAlertEvaluator
             var judgement = DagAlertPolicy.JudgeLag(group, lagThresholdSeconds, out var worst);
             if (judgement == AgSyncJudgement.Behind)
             {
+                TakeOver(DagAlertPolicy.LagMetric, key, serverId, serverName, first.DagName, first.MemberAgName);
                 var markedActive = _activeLag.Add(key);
                 var retryKey = RetryKey(DagAlertPolicy.LagMetric, key);
                 var decision = Decide(_lastLag, key, retryKey, stateRefire, now);
@@ -213,6 +306,7 @@ public sealed class DagAlertEvaluator
     /// <summary>Ends a link's lag alert, with its recoveries when one is open.</summary>
     private IEnumerable<AgAlert> EndLag(string key, int serverId, string serverName, string dagName, string memberAgName)
     {
+        TakeOver(DagAlertPolicy.LagMetric, key, serverId, serverName, dagName, memberAgName);
         _lastLag.Remove(key);
         _retries.Clear(RetryKey(DagAlertPolicy.LagMetric, key));
         return _activeLag.Remove(key)
@@ -276,6 +370,7 @@ public sealed class DagAlertEvaluator
     /// because the DAG outlives any one of its monitored nodes.</summary>
     public void Forget(int serverId)
     {
+        _generations[serverId] = GenerationOf(serverId) + 1;
         foreach (var key in _authority.Where(e => e.Value.ServerId == serverId).Select(e => e.Key).ToList())
         {
             _authority.Remove(key);
@@ -397,27 +492,24 @@ public sealed class DagAlertEvaluator
     private static string RetryKey(string metric, string key) => key + DagAlertPolicy.KeySeparator + metric;
 
     private static AlertContext Context(
-        int serverId, string metric, string dagName, string memberAgName, params (string, string)[] extras)
-    {
-        var fields = new List<(string, string)>
-        {
-            ("Distributed Availability Group", dagName),
-            ("Member Availability Group", memberAgName),
-        };
-        fields.AddRange(extras);
-        var context = new AlertContext();
-        context.Details.Add(new AlertDetailItem { Heading = dagName, Fields = fields });
-        return AgAlertEvaluator.Keyed(context, serverId, metric, AgAlertContexts.LinkSubject(dagName, memberAgName));
-    }
+        int serverId, string metric, string dagName, string memberAgName, params (string, string)[] extras) =>
+        AgAlertEvaluator.Keyed(
+            AgAlertContexts.ForLink(dagName, memberAgName, extras), serverId, metric, AgAlertContexts.LinkSubject(dagName, memberAgName));
 
     /// <summary>One recovery for every server the link's alert went out under (#14114).</summary>
     private IEnumerable<AgAlert> Recoveries(
         string firedMetric, string key, int serverId, string serverName, string dagName, string memberAgName,
-        string metric, string currentValue, string thresholdValue, string detail) =>
-        _openAlertServers.Take(firedMetric, key, serverId, serverName).Select(fired => new AgAlert(
+        string metric, string currentValue, string thresholdValue, string detail)
+    {
+        var fired = _openAlertServers.Take(firedMetric, key, serverId, serverName);
+
+        /* The recovery also closes the row from before the start, so a read that failed until now must not find it open. */
+        _historyRead.UnionWith(fired.Select(f => (firedMetric, f.ServerId, AgAlertContexts.LinkSubject(dagName, memberAgName))));
+        return fired.Select(f => new AgAlert(
             metric, currentValue, thresholdValue, detail, IsResolution: true,
-            Context: Context(fired.ServerId, metric, dagName, memberAgName))
-        { ServerId = fired.ServerId, ServerName = fired.ServerName });
+            Context: Context(f.ServerId, metric, dagName, memberAgName))
+        { ServerId = f.ServerId, ServerName = f.ServerName });
+    }
 
     /// <summary>Names the judging server on its alerts. A recovery already names the server its alert went out under.</summary>
     private static List<AgAlert> Stamp(List<AgAlert> alerts, int serverId, string serverName)
