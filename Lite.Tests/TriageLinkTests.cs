@@ -47,6 +47,7 @@ public class TriageLinkTests
     [Theory]
     [InlineData("7", "&sid=7")]
     [InlineData("-1262701", "&sid=-1262701")]
+    [InlineData("cost:12:wait_stats", "&sid=12")]
     [InlineData("0", null)]
     [InlineData("", null)]
     [InlineData(null, null)]

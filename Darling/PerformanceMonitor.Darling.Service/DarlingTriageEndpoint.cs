@@ -676,7 +676,7 @@ internal static class DarlingTriageEndpoint
             "get_server_summary", "get_ag_health", "get_pg_deadlock_detail",
         };
 
-    /// <summary>PURE: the <c>as_of</c> of a <see cref="SnapshotReads"/> read. The link's time is cut to the second, so one
+    /// <summary>PURE: the <c>as_of</c> of a <see cref="SnapshotReads"/> read. The <c>as_of</c> is cut to the second, so one
     /// second more keeps a snapshot stored in that second. Within a minute of now it is omitted, as in <see cref="ResolveAnchor"/>.</summary>
     internal static string? AlertAsOf(DateTime anchorUtc, DateTime nowUtc)
     {

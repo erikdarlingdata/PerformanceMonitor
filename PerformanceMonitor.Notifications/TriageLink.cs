@@ -45,9 +45,9 @@ public static class TriageLink
     /// <see cref="AlertFamily.Reports"/> metric other than the rollup.
     /// <para>#4223: the Fleet Sweep Rollup links to <c>#/sweeps</c>, which takes no query.</para>
     /// <para>Only absolute http/https bases. <paramref name="firedUtc"/> anchors the page's windows at the incident, not at
-    /// click time. <paramref name="dedupKey"/> (the #1140 fingerprint) is optional: an incident-less alert has none.</para>
+    /// click time, and its milliseconds tell two alerts of one second apart. <paramref name="dedupKey"/> (the #1140 fingerprint) is optional: an incident-less alert has none.</para>
     /// <para><paramref name="serverKey"/> is the alert's server id as text. It goes into the link as <c>sid</c>, because a
-    /// display name can belong to several servers (#14199). A key that is no server id is left out.</para>
+    /// display name can belong to several servers (#14199). A key that holds no server id is left out.</para>
     /// </summary>
     public static string? Build(
         string? baseUrl, string serverName, string? serverKey, string metricName, DateTime firedUtc, string? dedupKey = null)
@@ -77,14 +77,14 @@ public static class TriageLink
             .Append("?server=").Append(Uri.EscapeDataString(serverName ?? ""))
             .Append("&metric=").Append(Uri.EscapeDataString(metricName ?? ""))
             .Append("&at=").Append(Uri.EscapeDataString(
-                firedUtc.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture)));
+                firedUtc.ToString("yyyy-MM-ddTHH:mm:ss.FFFZ", CultureInfo.InvariantCulture)));
 
         if (!string.IsNullOrEmpty(dedupKey))
         {
             builder.Append("&dedup=").Append(Uri.EscapeDataString(dedupKey));
         }
 
-        if (ParseServerId(serverKey) is { } serverId)
+        if (AlertHistoryServerIdentity.StorageId(serverKey ?? "") is var serverId and not 0)
         {
             builder.Append("&sid=").Append(serverId.ToString(CultureInfo.InvariantCulture));
         }

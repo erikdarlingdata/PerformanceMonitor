@@ -596,12 +596,8 @@ AND   NOT EXISTS (SELECT 1 FROM config_alert_log AS r
     private async Task<DateTime?> ReadMaxAlertTimeAsync(
         string serverId, string metricName, string? dedupKey, string extraFilter, string logScope, bool countRowsWithoutIncident = false)
     {
-        /* #3456: a key that is not an integer has no per-key rows to read — the write side collapses
-           every such key into the server_id 0 bucket, so the old parse-to-0 fallback answered this key's
-           question with MAX(alert_time) over EVERY collapsed key's rows: the fleet-wide last send of the
-           metric, which is how one server's delivery came to throttle its siblings' first notices. No
-           answer (null = no seed = first notice) is the correct one, and it fails toward posting. The
-           invariant and the literal-0 exclusion live on AlertHistoryServerIdentity.SeedScope. */
+        /* #3456: a key that is not an integer shares its server_id with other keys (0, or its server's id for a cost key), so a
+           read by server_id would answer with another key's last send. No answer means a first notice, which posts. */
         var sid = AlertHistoryServerIdentity.SeedScope(serverId);
         if (sid is null)
         {

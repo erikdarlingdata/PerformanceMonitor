@@ -6,6 +6,8 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System.Globalization;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Notifications;
 using Xunit;
 
@@ -13,11 +15,9 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #3456: the two halves of the server-key-to-<c>server_id</c> mapping, pinned where they live. The write
-/// half (<see cref="AlertHistoryServerIdentity.StorageId"/>) collapses every unparseable key into the 0
-/// bucket, which is tolerable because a row must be recorded somewhere; the read half
-/// (<see cref="AlertHistoryServerIdentity.SeedScope"/>) must never READ that bucket, because its rows are
-/// indistinguishable by key and an answer from it is another key's history — the mechanism that made one
-/// server's <c>Collector Cost Regression</c> send throttle every sibling's, first notices included. The
+/// half (<see cref="AlertHistoryServerIdentity.StorageId"/>) stores a cost key under its server's id and every other key that is
+/// not an integer under 0. The read half (<see cref="AlertHistoryServerIdentity.SeedScope"/>) must decline all of them, because
+/// many keys share one id and the answer would be another key's history. The
 /// real stores are pinned against DuckDB in Lite's <c>StoreRoundTripTests</c>; these are the pure mapping's
 /// own pins, so a regression names the mapping rather than a store.
 /// </summary>
@@ -54,6 +54,23 @@ public sealed class AlertHistoryServerIdentityTests
     {
         Assert.Equal(0, AlertHistoryServerIdentity.StorageId(key));
         Assert.Null(AlertHistoryServerIdentity.SeedScope(key));
+    }
+
+    [Fact]
+    public void ACostKey_HoldsItsServersId_InACultureWithAnotherMinusSign()
+    {
+        var before = CultureInfo.CurrentCulture;
+        var culture = (CultureInfo)CultureInfo.InvariantCulture.Clone();
+        culture.NumberFormat.NegativeSign = "\u2212";
+        try
+        {
+            CultureInfo.CurrentCulture = culture;
+            Assert.Equal(-2026, AlertHistoryServerIdentity.StorageId(DarlingSelfAlertEvaluator.CostKey(-2026, "wait_stats")));
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = before;
+        }
     }
 
     /// <summary>

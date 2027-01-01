@@ -290,7 +290,7 @@ VALUES ($1, $2, $3, $4, 1, 1, TRUE, 'webhook', NULL, FALSE, FALSE, NULL, NULL, $
         DateTime.Parse(alert.GetProperty("alert_time").GetString()!, CultureInfo.InvariantCulture,
             DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
 
-    /// <summary>#13417: the link's time is cut to the second, so the snapshot that raised the alert is stored later in that second.
+    /// <summary>#13417: a link's time can be cut to the second, so the snapshot that raised the alert is stored later in that second.
     /// The leader is back 5 minutes later, inside the slack of the windowed reads.</summary>
     [Fact]
     public async Task ALeaderlessCluster_ThatHealedMinutesLater_ShowsTheSnapshotOfTheAlert()
@@ -666,6 +666,35 @@ FROM generate_series(1, 201) AS n",
         var rows = await DarlingAlertReader.GetAlertHistoryPageAsync(
             store.Postgres, fired.AddHours(-1), DateTime.UtcNow, Mine, 50, includeDismissed: false, cancellationToken: ct);
         Assert.Equal(3, rows.Count);
+    }
+
+    /// <summary>#14412: one pass can report two collectors of a server within a second. The links are built as the service builds
+    /// them, from each alert's key, and another server has the same display name.</summary>
+    [Fact]
+    public async Task TwoCostAlertsOfOneSecond_EachOpenFromTheirOwnLink()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        const string metric = DarlingSelfAlertEvaluator.CostRegressionMetric;
+        var second = HoursAgo(5);
+        await RegisterAsync(store, Mine, "box-a", "Same Name", true, ct);
+        await RegisterAsync(store, Other, "box-b", "Same Name", true, ct);
+        var alerts = new[] { ("query_store", second.AddMilliseconds(100)), ("wait_stats", second.AddMilliseconds(400)) };
+        foreach (var (collector, at) in alerts)
+        {
+            await FireAsync(store, at, Mine, "Same Name", metric, ct, DarlingSelfAlertEvaluator.CostKey(Mine, collector));
+        }
+
+        foreach (var route in LinkRoutes)
+        {
+            foreach (var (collector, at) in alerts)
+            {
+                var link = TriageLink.Build(
+                    "http://box:5153", "Same Name", DarlingSelfAlertEvaluator.CostKey(Mine, collector), metric, at.AddMilliseconds(5))!;
+                using var page = await OpenSentLinkAsync(store, route, link[link.IndexOf('?', StringComparison.Ordinal)..], ct);
+                Assert.Equal(at, AlertTimeOf(page.RootElement.GetProperty("alert")));
+            }
+        }
     }
 
     [Fact]
