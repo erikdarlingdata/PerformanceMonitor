@@ -528,12 +528,11 @@ public sealed class McpToolLatencyRecordingTests
     /// <summary>#14550: an unknown, a wrongly typed and a missing argument are refused before the tool runs. Each is one refused call
     /// of that tool and no run, and the log never holds the caller's text.</summary>
     [Theory]
-    [InlineData("{\"hours_back\":24,\"zz_sent_name\":1}", "parameter not named")]
-    [InlineData("{\"hours_back\":\"zz_sent_value\"}", "parameter hours_back")]
-    [InlineData("{}", "parameter hours_back")]
-    public async Task ACallRefusedBeforeTheToolRuns_IsRecordedOnceAsRefused(string arguments, string logged)
+    [InlineData("get_read_latency", "{\"hours\":24,\"zz_sent_name\":1}", "parameter not named")]
+    [InlineData("get_read_latency", "{\"hours\":\"zz_sent_value\"}", "parameter hours")]
+    [InlineData("find_queries_by_text", "{}", "parameter pattern")]
+    public async Task ACallRefusedBeforeTheToolRuns_IsRecordedOnceAsRefused(string tool, string arguments, string logged)
     {
-        const string tool = "latency_probe_window";
         var readLatency = new ReadLatencyAccumulator();
         var lines = new System.Collections.Concurrent.ConcurrentQueue<string>();
         using var server = await BuildServer(readLatency, logger: new LineLogger(lines));
