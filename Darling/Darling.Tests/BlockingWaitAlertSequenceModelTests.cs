@@ -249,6 +249,12 @@ public sealed class BlockingWaitAlertSequenceModelTests
         return null;
     }
 
+    private static readonly AlertDelivery Held = AlertDelivery.FromFanout(
+        new EmailFanoutResult(
+            EmailOutcome: AlertChannelOutcome.Throttled, SendError: null,
+            WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
+        muted: false, trayChannelPresent: false);
+
     private static readonly AlertDelivery Failed = AlertDelivery.FromFanout(
         new EmailFanoutResult(
             EmailOutcome: AlertChannelOutcome.Failed, SendError: "SMTP: refused",
@@ -489,15 +495,17 @@ public sealed class BlockingWaitAlertSequenceModelTests
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
     }
 
-    /// <summary>An alert that reached nobody is tried again, also after a later run found no blocking.</summary>
-    [Fact]
-    public async Task AFailedFirstAlert_IsTriedAgain_AfterALaterRunFoundNoBlocking()
+    /// <summary>An alert that reached nobody is tried again, also after a later run found no blocking. Its send failed or a channel's cooldown held it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUnsentFirstAlert_IsTriedAgain_AfterALaterRunFoundNoBlocking(bool held)
     {
         var h = WaitHarness();
         var run = h.Now;
         h.Adapter.CollectorReadsOf = c => new CollectorReads(c, run, Cadence);
         h.Adapter.BlockingWait = new CurrentBlockingWaitResult(h.Now, 600_000, 2, true, Cadence);
-        h.Deliverer.Report = _ => Failed;
+        h.Deliverer.Report = _ => held ? Held : Failed;
         var engine = h.Build();
         await engine.EvaluateServerAsync(Harness.Snapshot());
 

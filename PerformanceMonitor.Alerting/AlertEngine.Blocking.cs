@@ -707,7 +707,8 @@ public sealed partial class AlertEngine
                     NumericCurrentValue: totalWaitSeconds, NumericThresholdValue: thresholdSeconds,
                     Muted: mute.Muted, Hold: mute.Hold, Severity: blockingContext.SeverityOverride,
                     ShortMessage: $"{totalWaitSeconds:F0}s total blocked wait across {current.BlockedSessionCount} {(current.BlockedSessionCount == 1 ? "session" : "sessions")} (threshold: {thresholdSeconds}s)"), ct);
-                if (!AfterFire(BlockingWaitPersistenceMetric, _lastBlockingWaitAlert, key, now, alertCooldown, delivery))
+                if (!AfterFire(BlockingWaitPersistenceMetric, _lastBlockingWaitAlert, key, now, alertCooldown, delivery)
+                    && !FailedSendBackoff.HeldByCooldown(delivery))
                 {
                     _blockingWaitAnnounced[key] = true;
                 }
