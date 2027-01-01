@@ -190,8 +190,8 @@ SELECT $1 + t.i, $2, $3, $4, $5 - to_hours(t.i), 100, 'SUCCESS', 0 FROM range(0,
         }
 
         await ExecuteAsync(@"
-INSERT INTO index_object_stats (collection_id, collection_time, server_id, server_name, database_name, object_id, schema_name, table_name, index_id, index_name, reserved_mb)
-VALUES ($1, $2, $3, $4, 'QuietDb', 1, 'dbo', 'QuietTable', 1, 'PK_QuietTable', 1)", NextIds(), Naive(lastRunUtc), id, name);
+INSERT INTO index_object_stats (collection_id, collection_time, server_id, server_name, database_name, database_id, object_id, schema_name, table_name, index_id, index_name, reserved_mb)
+VALUES ($1, $2, $3, $4, 'QuietDb', 5, 1, 'dbo', 'QuietTable', 1, 'PK_QuietTable', 1)", NextIds(), Naive(lastRunUtc), id, name);
         return id;
     }
 
