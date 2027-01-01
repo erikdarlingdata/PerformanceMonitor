@@ -25,12 +25,12 @@ namespace Darling.Tests;
 
 /// <summary>
 /// Lane 16 of #3691 — the deadlock exemplar drill-down beside <c>PG_DEADLOCK_RATE</c> /
-/// <c>ANOMALY_PG_DEADLOCK_RATE</c>: the SQL by its own text, the shape key (participants, modes, resources — NOT
+/// <c>ANOMALY_PG_DEADLOCK_RATE</c>: the SQL by its own text, the shape key (NOT
 /// <c>deadlock_hash</c>, which identifies one report), the bounds and their flags, the three-arm exemplar
 /// sentence, the advice fold and its idempotence, and — gated on <c>DARLING_TEST_PG</c> — the exit criterion
 /// through the REAL <c>analyze_server</c>: a planted 6-deadlock counter delta beside four captured rows (two of
 /// one shape under different hashes, one of another shape stored twice by the tail re-read) produces a card whose
-/// drill-down says <c>engine_counted = 6</c>, <c>log_captured = 4</c>, <c>reports_captured = 3</c>,
+/// drill-down says <c>engine_counted = 6</c>, <c>log_captured = 3</c>, <c>reports_captured = 3</c>,
 /// <c>distinct_shapes = 2</c>, top exemplar recurrence 2, and whose frozen advice carries the same numbers.
 ///
 /// <para>Every pure value asserted here was executed on this machine through a net10.0 harness over the built
@@ -45,7 +45,7 @@ public sealed class PgTargetDeadlockDrillDownTests
     /* ───────────────────────── the read ───────────────────────── */
 
     [Fact]
-    public void TheExemplarSql_GroupsByShapeNotByHash_WindowsOnOccurrenceWithTheCollectionTimeFallback_AndBoundsEverythingInTheRead()
+    public void TheExemplarSql_WindowsOnOccurrenceWithTheCollectionTimeFallback_AndBoundsEverythingInTheRead()
     {
         var sql = PgTargetDrillDownCollector.PgTargetDeadlockExemplarsSql;
         Assert.Contains("FROM pg_deadlocks", sql, StringComparison.Ordinal);
@@ -53,16 +53,11 @@ public sealed class PgTargetDeadlockDrillDownTests
         Assert.Contains("AND   COALESCE(occurred_at, collection_time) >= $2", sql, StringComparison.Ordinal);
         Assert.Contains("AND   COALESCE(occurred_at, collection_time) <= $3", sql, StringComparison.Ordinal);
         Assert.Contains("AND   collection_time >= $5", sql, StringComparison.Ordinal);
-        /* The shape, and the recurrence as distinct REPORTS within it. */
-        Assert.Contains("GROUP BY participant_count, lock_modes, resources", sql, StringComparison.Ordinal);
-        Assert.Contains("count(DISTINCT deadlock_hash)", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("GROUP BY deadlock_hash", sql, StringComparison.Ordinal);
         /* Ranked by recurrence, capped, the totals on every row. */
         Assert.Contains("ORDER BY reports DESC, last_seen DESC NULLS LAST", sql, StringComparison.Ordinal);
         Assert.Contains("LIMIT $4", sql, StringComparison.Ordinal);
         Assert.Contains("count(*) OVER ()", sql, StringComparison.Ordinal);
         Assert.Contains("SUM(reports) OVER ()", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(rows_captured) OVER ()", sql, StringComparison.Ordinal);
         /* #5320: the statement and graph come back WHOLE, for the filter to judge before the caps cut them in C#, with the
            untruncated lengths for the flags. */
         Assert.DoesNotContain("LEFT(latest_victim_statement", sql, StringComparison.Ordinal);
@@ -236,8 +231,7 @@ public sealed class PgTargetDeadlockDrillDownTests
     {
         var summary = TwoShapes();
         var sentence = PgTargetAdvice.DeadlockExemplarSentence(summary);
-        Assert.Contains("4 reports", sentence, StringComparison.Ordinal);
-        Assert.Contains("3 distinct", sentence, StringComparison.Ordinal);
+        Assert.Contains("3 reports", sentence, StringComparison.Ordinal);
         Assert.Contains("6 the engine counted", sentence, StringComparison.Ordinal);
         Assert.Contains("2 distinct shapes", sentence, StringComparison.Ordinal);
         Assert.Contains("2-participant", sentence, StringComparison.Ordinal);
@@ -253,7 +247,7 @@ public sealed class PgTargetDeadlockDrillDownTests
         Assert.Contains("2 reports", singleSentence, StringComparison.Ordinal);
         Assert.Contains("1 shape", singleSentence, StringComparison.Ordinal);
         Assert.Contains("recurring", singleSentence, StringComparison.Ordinal);
-        var allDistinct = summary with { ReportsCaptured = 4, DistinctShapes = 4, Exemplars = [summary.Exemplars[1] with { Reports = 1 }, summary.Exemplars[1], summary.Exemplars[1]] };
+        var allDistinct = summary with { LogCaptured = 4, ReportsCaptured = 4, DistinctShapes = 4, Exemplars = [summary.Exemplars[1] with { Reports = 1 }, summary.Exemplars[1], summary.Exemplars[1]] };
         var distinctSentence = PgTargetAdvice.DeadlockExemplarSentence(allDistinct);
         Assert.Contains("4 distinct shapes", distinctSentence, StringComparison.Ordinal);
         Assert.Contains("none recurring", distinctSentence, StringComparison.Ordinal);
@@ -269,13 +263,13 @@ public sealed class PgTargetDeadlockDrillDownTests
     [Fact]
     public void TheFold_AppendsTheSentenceAndTheShapeLever_OnceOnly_AndKeepsTheHeadline()
     {
-        var rate = DeadlockRate(6, counter: 6, exemplars: 4, observedHours: 1);
+        var rate = DeadlockRate(6, counter: 6, exemplars: 3, observedHours: 1);
         var block = PgTargetAdvice.Compose(PgTargetFactKeys.DeadlockRate, new Dictionary<string, Fact>(StringComparer.Ordinal) { [PgTargetFactKeys.DeadlockRate] = rate })!;
         var folded = PgTargetAdvice.WithDeadlockExemplars(block, TwoShapes());
 
         Assert.Equal(block.Headline, folded.Headline);
         Assert.StartsWith(block.Investigation, folded.Investigation, StringComparison.Ordinal);
-        Assert.Contains("Exemplars: 4 reports captured", folded.Investigation, StringComparison.Ordinal);
+        Assert.Contains("Exemplars: 3 reports captured", folded.Investigation, StringComparison.Ordinal);
         Assert.StartsWith(block.Remediation, folded.Remediation, StringComparison.Ordinal);
         Assert.Contains("Here: the shape to fix first is the one that recurred most, 2-participant shape involves RowExclusiveLock, ShareLock on relation orders, tuple orders", folded.Remediation, StringComparison.Ordinal);
         Assert.Contains("Two participants is the ordering deadlock", folded.Remediation, StringComparison.Ordinal);
@@ -387,11 +381,11 @@ public sealed class PgTargetDeadlockDrillDownTests
                 var findings = root.GetProperty("findings").EnumerateArray().ToList();
 
                 var card = Assert.Single(findings, f => f.GetProperty("root_fact").GetProperty("key").GetString() == PgTargetFactKeys.DeadlockRate);
-                Assert.Contains("the engine counted 6; 4 were captured from the log", card.GetProperty("advice").GetProperty("headline").GetString(), StringComparison.Ordinal);
+                Assert.Contains("the engine counted 6; 3 were captured from the log", card.GetProperty("advice").GetProperty("headline").GetString(), StringComparison.Ordinal);
 
                 var exemplars = card.GetProperty("drill_down").GetProperty(PgTargetDrillDownCollector.DeadlockExemplarsSection);
                 Assert.Equal(6, exemplars.GetProperty("engine_counted").GetInt32());
-                Assert.Equal(4, exemplars.GetProperty("log_captured").GetInt32());
+                Assert.Equal(3, exemplars.GetProperty("log_captured").GetInt32());
                 Assert.Equal($"{PgTargetFactKeys.DeadlockRate}.{PgTargetScorer.DeadlockExemplarCountKey}", exemplars.GetProperty("log_captured_source").GetString());
                 Assert.Equal(3, exemplars.GetProperty("reports_captured").GetInt32());
                 Assert.Equal(2, exemplars.GetProperty("distinct_shapes").GetInt32());
@@ -431,22 +425,22 @@ public sealed class PgTargetDeadlockDrillDownTests
 
                 /* The card's frozen prose carries the same numbers — the advice was re-frozen, not left as composed. */
                 var investigation = card.GetProperty("advice").GetProperty("investigation").GetString()!;
-                Assert.Contains("Exemplars: 4 reports captured (3 distinct once the overlapping log tail is de-duplicated) against 6 the engine counted, in 2 distinct shapes.", investigation, StringComparison.Ordinal);
+                Assert.Contains("Exemplars: 3 reports captured against 6 the engine counted, in 2 distinct shapes", investigation, StringComparison.Ordinal);
                 Assert.Contains("The most frequent 2-participant shape involves RowExclusiveLock, ShareLock on relation orders, tuple orders with the victim `UPDATE orders SET status = $1 WHERE id = $2`, seen 2 times", investigation, StringComparison.Ordinal);
                 Assert.Equal(1, CountOf(investigation, "Exemplars: "));
                 Assert.Contains("Two participants is the ordering deadlock", card.GetProperty("advice").GetProperty("remediation").GetString(), StringComparison.Ordinal);
                 Assert.Equal(exemplars.GetProperty("note").GetString(), investigation[investigation.IndexOf("Exemplars: ", StringComparison.Ordinal)..]);
 
                 /* The first-occurrence anomaly (no baseline, 6/h over the fallback bar) roots beside it and carries the
-                   same drill-down from the OTHER counter spelling and this read's own row total. */
+                   same drill-down from the OTHER counter spelling and this read's own report total. */
                 var anomaly = findings.SingleOrDefault(f => f.GetProperty("root_fact").GetProperty("key").GetString() == PgTargetFactKeys.AnomalyDeadlockRate);
                 if (anomaly.ValueKind == JsonValueKind.Object)
                 {
                     var anomalyExemplars = anomaly.GetProperty("drill_down").GetProperty(PgTargetDrillDownCollector.DeadlockExemplarsSection);
                     Assert.Equal(6, anomalyExemplars.GetProperty("engine_counted").GetInt32());
-                    Assert.Equal(4, anomalyExemplars.GetProperty("log_captured").GetInt32());
+                    Assert.Equal(3, anomalyExemplars.GetProperty("log_captured").GetInt32());
                     Assert.Equal("drill-down read of pg_deadlocks", anomalyExemplars.GetProperty("log_captured_source").GetString());
-                    Assert.Contains("Exemplars: 4 reports captured", anomaly.GetProperty("advice").GetProperty("investigation").GetString(), StringComparison.Ordinal);
+                    Assert.Contains("Exemplars: 3 reports captured", anomaly.GetProperty("advice").GetProperty("investigation").GetString(), StringComparison.Ordinal);
                 }
             }
 
@@ -506,6 +500,80 @@ public sealed class PgTargetDeadlockDrillDownTests
         }
     }
 
+    /// <summary>
+    /// A repeating deadlock has new transaction numbers, tuple positions and hashes each time, and the log tail re-read
+    /// stores a report again. It is one shape with its reports counted once, apart from a deadlock with another victim.
+    /// </summary>
+    [Fact]
+    public async Task ARepeatingDeadlock_IsOneShape_AndAReReadReportCountsOnce()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the repeating-deadlock e2e.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.Postgres, 18, ct);
+
+            var windowEnd = TruncateToMinutes(DateTime.UtcNow).AddMinutes(-1);
+            var windowStart = windowEnd.AddHours(-1);
+            await PlantDatabaseStatsAsync(connection, windowEnd.AddHours(-25), 1000, 0, ct);
+            for (var m = -1; m <= 60; m++)
+            {
+                var mm = Math.Max(m, 0);
+                await PlantDatabaseStatsAsync(connection, windowStart.AddMinutes(m), 1000 + 100L * mm, mm / 10, ct);
+            }
+
+            const string modes = "AccessExclusiveLock, ShareLock";
+            async Task PlantAsync(int minute, int transaction, string tuple, string hash, string victim)
+            {
+                var resources = $"transaction {transaction}, transaction {transaction + 1}, tuple {tuple} of relation 16390 of database 16384, virtual transaction {transaction % 7}/{transaction}";
+                var graph = $"Process 4242 waits for ShareLock on transaction {transaction}; blocked by process 12.\nProcess 12 waits for ShareLock on transaction {transaction + 1}; blocked by process 4242.\nProcess 4242: {victim}\nProcess 12: SELECT 1";
+                await PlantDeadlockAsync(connection, windowStart.AddMinutes(minute), hash, 2, modes, resources, victim, graph, ct);
+            }
+
+            await PlantAsync(10, 809, "(0,7)", "hash-r1", "UPDATE accounts SET balance = $1 WHERE id = $2");
+            await PlantAsync(20, 815, "(3,12)", "hash-r2", "UPDATE accounts SET balance = $1 WHERE id = $2");
+            await PlantAsync(21, 815, "(3,12)", "hash-r2", "UPDATE accounts SET balance = $1 WHERE id = $2");
+            await PlantAsync(30, 1022, "(14,1)", "hash-r3", "UPDATE accounts SET balance = $1 WHERE id = $2");
+            await PlantAsync(40, 1101, "(0,7)", "hash-o1", "DELETE FROM invoices WHERE id = $1");
+
+            var service = new DarlingAnalysisService(postgres).WithNoStageBudgets();
+            var asOf = windowEnd.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+            using var doc = JsonDocument.Parse(await DarlingMcpTools.AnalyzeServer(service, postgres, ServerName, 1, as_of: asOf));
+            var card = Assert.Single(
+                doc.RootElement.GetProperty("findings").EnumerateArray(),
+                f => f.GetProperty("root_fact").GetProperty("key").GetString() == PgTargetFactKeys.DeadlockRate);
+            var section = card.GetProperty("drill_down").GetProperty(PgTargetDrillDownCollector.DeadlockExemplarsSection);
+
+            Assert.Equal(2, section.GetProperty("distinct_shapes").GetInt32());
+            Assert.Equal(4, section.GetProperty("log_captured").GetInt32());
+            Assert.Equal(4, section.GetProperty("reports_captured").GetInt32());
+
+            var shapes = section.GetProperty("exemplars").EnumerateArray().ToList();
+            Assert.Equal(3, shapes[0].GetProperty("reports").GetInt32());
+            Assert.Equal(4, shapes[0].GetProperty("rows_captured").GetInt32());
+            Assert.Contains("accounts", shapes[0].GetProperty("victim_statement").GetString(), StringComparison.Ordinal);
+            Assert.Equal("transactions, tuple of relation 16390 of database 16384, virtual transaction", shapes[0].GetProperty("resources").GetString());
+            Assert.Equal(1, shapes[1].GetProperty("reports").GetInt32());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     /* ───────────────────────── helpers ───────────────────────── */
 
     private static PgTargetDeadlockExemplarSummary TwoShapes()
@@ -527,7 +595,7 @@ public sealed class PgTargetDeadlockDrillDownTests
             VictimStatementFingerprint: "SELECT c1, c2 FROM wide_table WHERE id = $1",
             GraphText: "Process 1 waits …", GraphTextLinesTotal: 30, GraphTextTruncated: true);
         return new PgTargetDeadlockExemplarSummary(
-            EngineCounted: 6, LogCaptured: 4, LogCapturedSource: $"{PgTargetFactKeys.DeadlockRate}.{PgTargetScorer.DeadlockExemplarCountKey}",
+            EngineCounted: 6, LogCaptured: 3, LogCapturedSource: $"{PgTargetFactKeys.DeadlockRate}.{PgTargetScorer.DeadlockExemplarCountKey}",
             ReportsCaptured: 3, DistinctShapes: 2, Exemplars: [a, b]);
     }
 
