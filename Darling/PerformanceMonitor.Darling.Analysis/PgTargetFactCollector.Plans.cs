@@ -1000,8 +1000,8 @@ LIMIT $5";
     /// </summary>
     public const string PgTargetTableScansSql = @"
 WITH " + PgCurrentCapture.TableBloatCte + @",
-/* The extra day finds the sample before the window. */
 node_changes AS MATERIALIZED (
+    /* The extra day finds the sample before the window. */
     SELECT previous_sample, changed_by
     FROM (
         SELECT
