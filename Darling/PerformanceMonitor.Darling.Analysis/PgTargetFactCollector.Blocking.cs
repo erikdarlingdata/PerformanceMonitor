@@ -504,6 +504,7 @@ LIMIT 25";
         public int Captures;
         public long BlockedSessions;
         public int MaxDepth;
+        public long MaxBlockedQueryMs = -1;
         public PgBlockingHead Worst = null!;
         public DateTime LastSeenAt;
     }
@@ -597,6 +598,7 @@ LIMIT 25";
                 tally.Captures++;
                 tally.BlockedSessions += seen.BlockedSessions;
                 tally.MaxDepth = Math.Max(tally.MaxDepth, seen.Depth);
+                tally.MaxBlockedQueryMs = Math.Max(tally.MaxBlockedQueryMs, seen.MaxBlockedQueryMs);
                 tally.LastSeenAt = capture.CapturedAt;
                 /* The worst sighting names the head: most sessions behind it, then deepest, then the latest. */
                 if (seen.BlockedSessions > tally.Worst.BlockedSessions
@@ -657,6 +659,8 @@ LIMIT 25";
                 ["observed_ms"] = context.ObservedDurationMs,
             },
         };
+        if (named.Value.MaxBlockedQueryMs >= 0)
+            fact.Metadata[PgTargetScorer.BlockingHeadMaxBlockedQueryMsKey] = named.Value.MaxBlockedQueryMs;
         fact.Metadata["head_last_seen_age_s"] = Math.Max(0, (windowEnd - AsNaive(named.Value.LastSeenAt)).TotalSeconds);
         if (peakAt is { } at)
             fact.Metadata["peak_age_s"] = Math.Max(0, (windowEnd - AsNaive(at)).TotalSeconds);

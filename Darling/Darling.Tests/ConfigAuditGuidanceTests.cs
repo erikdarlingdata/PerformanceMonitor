@@ -173,6 +173,25 @@ public sealed class ConfigAuditGuidanceTests
         Assert.Contains("'max server memory (MB)', 58982", advice.Remediation, StringComparison.Ordinal);
     }
 
+    /// <summary>#14465: SQL Server refuses a max server memory below min server memory, so the card and the audit row name a min above the suggested cap.</summary>
+    [Theory]
+    [InlineData(30_720, true)]
+    [InlineData(1_024, false)]
+    public void TheMaxMemoryAdvice_NamesAMinServerMemoryAboveTheSuggestedCap(double minMb, bool named)
+    {
+        var facts = new Dictionary<string, Fact>
+        {
+            ["MEMORY_TOTAL_PHYSICAL_MB"] = new() { Source = "memory", Key = "MEMORY_TOTAL_PHYSICAL_MB", Value = 32_768 },
+            ["CONFIG_MAX_MEMORY_MB"] = new() { Source = "config", Key = "CONFIG_MAX_MEMORY_MB", Value = 49_152 },
+            ["CONFIG_MIN_MEMORY_MB"] = new() { Source = "config", Key = "CONFIG_MIN_MEMORY_MB", Value = minMb },
+        };
+
+        string[] texts = [FactAdvice.Compose("CONFIG_MAX_MEMORY_MB", facts)!.Remediation, Assert.Single(ConfigAudit.Build(facts, 32_768)).Recommendation];
+
+        Assert.All(texts, text => Assert.Equal(named, text.Contains("5831", StringComparison.Ordinal)));
+        Assert.All(texts, text => Assert.Equal(named, text.Contains("30,720", StringComparison.Ordinal)));
+    }
+
     /// <summary>#7699 item 6: " of N MB physical RAM" read as if the unlimited default were the size of the server. A set cap keeps the
     /// "of" wording; the unlimited default states the RAM as a fact about the server.</summary>
     [Theory]

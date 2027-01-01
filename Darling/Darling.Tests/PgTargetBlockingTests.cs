@@ -407,6 +407,25 @@ public sealed class PgTargetBlockingTests
         Assert.Contains(expected, PgTargetAdvice.Compose(PgTargetFactKeys.BlockingChain, Lookup(chain))!.Headline, StringComparison.Ordinal);
     }
 
+    /// <summary>#14466: with two heads, the headline gives the named head's own longest wait, and no duration when a stored fact lacks it.</summary>
+    [Theory]
+    [InlineData(5_000)]
+    [InlineData(null)]
+    public void TheChainHeadline_NeverGivesTheNamedHeadAnotherBlockersWait(int? headMaxMs)
+    {
+        var chain = Chain(600_000);
+        chain.Metadata["distinct_heads"] = 2;
+        if (headMaxMs is { } own)
+            chain.Metadata["head_max_blocked_query_ms"] = own;
+
+        var block = PgTargetAdvice.Compose(PgTargetFactKeys.BlockingChain, Lookup(chain))!;
+
+        Assert.DoesNotContain("10 min", block.Headline, StringComparison.Ordinal);
+        Assert.Contains("10 min", block.Investigation, StringComparison.Ordinal);
+        Assert.Equal(headMaxMs is not null, block.Headline.Contains("5 s", StringComparison.Ordinal));
+        Assert.Equal(headMaxMs is not null, block.Investigation.Contains("was 5 s", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void TheChainAdvice_NamesTheHeadByStateAndCount_StatesTheSampleCaveat_AndSwitchesTheRemedyOnTheHeadsState()
     {
@@ -843,6 +862,60 @@ public sealed class PgTargetBlockingTests
                 var chainShown = Assert.Single(shown, f => f.GetProperty("key").GetString() == PgTargetFactKeys.BlockingChain);
                 Assert.Equal(240, chainShown.GetProperty("metadata").GetProperty(PgTargetScorer.BlockingCapturesTotalKey).GetDouble());
             }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>#14466: the fact names the head with the most sessions and carries its own longest wait beside the graded longest of all.</summary>
+    [Fact]
+    public async Task TwoHeads_TheNamedHeadCarriesItsOwnLongestWait_AndTheGradeStaysOnTheLongestOfAll()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the two-head blocking test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, "postgres", 18, ct);
+            var windowEnd = AnchorEndUtc();
+            var windowStart = windowEnd.AddHours(-4);
+            /* The chain fact needs observed time, which the collector reads from pg_database_stats. */
+            for (var minute = -1; minute <= 4 * 60; minute++)
+                await PgTargetFactCollectorTests.PlantDatabaseStatsAsync(connection, ServerId, ServerName, windowStart.AddMinutes(minute), ct);
+            var at = windowStart.AddMinutes(60);
+            var collectionId = CollectionIdGenerator.Next();
+            foreach (var waiter in new[] { 9001, 9002, 9003 })
+                await PlantEdgeAsync(connection, collectionId, at, blockedPid: waiter, blockingPid: 9000, blockedQueryMs: 5_000, blockedXactMs: 6_000, blockingIdle: false, blockingQueryMs: 7_000, blockingXactMs: 8_000, ct);
+            await PlantEdgeAsync(connection, collectionId, at, blockedPid: 9101, blockingPid: 9100, blockedQueryMs: 600_000, blockedXactMs: 610_000, blockingIdle: false, blockingQueryMs: 620_000, blockingXactMs: 630_000, ct);
+
+            var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(new AnalysisContext
+            {
+                ServerId = ServerId,
+                ServerName = ServerName,
+                TimeRangeStart = windowStart,
+                TimeRangeEnd = windowEnd,
+                ServerUtcOffset = TimeSpan.Zero,
+            });
+
+            var chain = Assert.Single(facts, f => f.Key == PgTargetFactKeys.BlockingChain);
+            Assert.Equal(9000, chain.Metadata[PgTargetScorer.BlockingHeadPidKey]);
+            Assert.Equal(600, chain.Value, precision: 9);
+            Assert.Equal(600_000, chain.Metadata[PgTargetScorer.BlockingMaxBlockedQueryMsKey]);
+            Assert.Equal(5_000, chain.Metadata["head_max_blocked_query_ms"]);
 
             bodySucceeded = true;
         }
