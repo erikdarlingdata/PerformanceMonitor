@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Analysis.Baselines;
@@ -112,7 +113,7 @@ FROM
     /// good collection is too old, <see cref="RunningJobsRead.LastGoodCollection"/> carries its time.
     /// <para>The collector writes no row when no job runs, so its latest SUCCESS run in <c>v_collection_log</c> decides: a run
     /// with no rows means nothing is running, unless a newer snapshot exists (log row not yet written). With no log row left
-    /// (retention) the newest snapshot stands. Darling twin: <c>ViewerDataService.RunningJobsSql</c>.</para>
+    /// (retention) the newest snapshot stands. Darling twin: <c>RunningJobsStatements.RunningJobsSql</c>.</para>
     /// <para>The snapshot must also pass the #1812 bound (<see cref="RunningJobsCurrency.Cutoff"/>), whatever the log says.</para>
     /// </summary>
     /// <param name="serverId">The server.</param>
@@ -478,20 +479,13 @@ public class RunningJobRow
     /// instant (<see cref="ServerTimeHelper.FormatServerTime(DateTime, string)"/>), unlike <see cref="StartTimeLocal"/>. Sorts by <see cref="CollectionTime"/>.</summary>
     public string CollectionTimeLocal => ServerTimeHelper.FormatServerTime(CollectionTime);
 
-    public string CurrentDurationFormatted => FormatDuration(CurrentDurationSeconds);
-    public string AvgDurationFormatted => FormatDuration(AvgDurationSeconds);
-    public string P95DurationFormatted => FormatDuration(P95DurationSeconds);
+    public string CurrentDurationFormatted => JobDuration.Format(CurrentDurationSeconds);
+    public string AvgDurationFormatted => JobDuration.Format(AvgDurationSeconds);
+    public string P95DurationFormatted => JobDuration.Format(P95DurationSeconds);
 
     public string PercentOfAverageFormatted => PercentOfAverage.HasValue
         ? $"{PercentOfAverage:F0}%"
         : "N/A";
 
     public string RunningLongDisplay => IsRunningLong ? "Yes" : "";
-
-    private static string FormatDuration(long seconds)
-    {
-        if (seconds < 60) return $"{seconds}s";
-        if (seconds < 3600) return $"{seconds / 60}m {seconds % 60}s";
-        return $"{seconds / 3600}h {(seconds % 3600) / 60}m";
-    }
 }

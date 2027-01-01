@@ -885,7 +885,7 @@ public static class AlertContextBuilders
                 item.Fields.Add(("Program", q.ProgramName));
             if (!string.IsNullOrEmpty(q.QueryText))
                 item.Fields.Add(("Query", TruncateStatement(q.QueryText)));
-            item.Fields.Add(("Elapsed", FormatDuration(q.ElapsedSeconds)));
+            item.Fields.Add(("Elapsed", JobDuration.Format(q.ElapsedSeconds)));
             item.Fields.Add(("CPU Time", $"{q.CpuTimeMs:N0} ms"));
             item.Fields.Add(("Reads", $"{q.Reads:N0}"));
             item.Fields.Add(("Writes", $"{q.Writes:N0}"));
@@ -1168,7 +1168,7 @@ public static class AlertContextBuilders
             sb.Append("\n  Active maintenance: ").Append(head);
             if (!string.IsNullOrEmpty(session.ProgramName))
                 sb.Append(" (").Append(session.ProgramName).Append(')');
-            sb.Append(", ").Append(FormatDuration(session.ElapsedSeconds)).Append(" elapsed");
+            sb.Append(", ").Append(JobDuration.Format(session.ElapsedSeconds)).Append(" elapsed");
             if (!string.IsNullOrEmpty(session.WaitType))
                 sb.Append(", ").Append(session.WaitType);
         }
@@ -1657,9 +1657,9 @@ public static class AlertContextBuilders
                 Heading = j.JobName,
                 Fields = new()
                 {
-                    ("Current Duration", FormatDuration(j.CurrentDurationSeconds)),
-                    ("Avg Duration", FormatDuration(j.AvgDurationSeconds)),
-                    ("P95 Duration", FormatDuration(j.P95DurationSeconds)),
+                    ("Current Duration", JobDuration.Format(j.CurrentDurationSeconds)),
+                    ("Avg Duration", JobDuration.Format(j.AvgDurationSeconds)),
+                    ("P95 Duration", JobDuration.Format(j.P95DurationSeconds)),
                     ("% of Average", j.PercentOfAverage.HasValue ? $"{j.PercentOfAverage:F0}%" : "N/A"),
                     /* The run start is the monitored server's own clock; the alert time beside it, and
                        "Incident Since" below it, are UTC. Rendered through AlertTimestamp so the value
@@ -1807,7 +1807,7 @@ public static class AlertContextBuilders
             return item;
         }
 
-        item.Fields.Add(("Longest elapsed", FormatDuration(detail.LongestElapsedMs / 1000)));
+        item.Fields.Add(("Longest elapsed", JobDuration.Format(detail.LongestElapsedMs / 1000)));
         for (var i = 0; i < detail.TopStatements.Count; i++)
         {
             var (name, count, sampleText) = detail.TopStatements[i];
@@ -1826,12 +1826,5 @@ public static class AlertContextBuilders
         if (detail.TopPrograms.Count > 0)
             item.Fields.Add(("Programs", List(detail.TopPrograms)));
         return item;
-    }
-
-    private static string FormatDuration(long seconds)
-    {
-        if (seconds < 60) return $"{seconds}s";
-        if (seconds < 3600) return $"{seconds / 60}m {seconds % 60}s";
-        return $"{seconds / 3600}h {(seconds % 3600) / 60}m";
     }
 }

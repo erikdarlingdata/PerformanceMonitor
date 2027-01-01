@@ -531,7 +531,7 @@ internal static class FileIdentity
             };
         }
 
-        if (!GetFileInformationByHandle(handle, out var info))
+        if (!FileHandleInformation.GetFileInformationByHandle(handle, out var info))
         {
             throw new IOException("The path could not be examined (Win32 error " + Marshal.GetLastPInvokeError() + ").");
         }
@@ -752,26 +752,4 @@ internal static class FileIdentity
     private static extern SafeFileHandle CreateFileW(
         string fileName, uint desiredAccess, uint shareMode, IntPtr securityAttributes,
         uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetFileInformationByHandle(SafeFileHandle file, out ByHandleInfo info);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct ByHandleInfo
-    {
-        public uint FileAttributes;
-        public uint CreationLow;
-        public uint CreationHigh;
-        public uint AccessLow;
-        public uint AccessHigh;
-        public uint WriteLow;
-        public uint WriteHigh;
-        public uint VolumeSerialNumber;
-        public uint SizeHigh;
-        public uint SizeLow;
-        public uint NumberOfLinks;
-        public uint FileIndexHigh;
-        public uint FileIndexLow;
-    }
 }

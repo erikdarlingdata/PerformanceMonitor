@@ -18,7 +18,7 @@ namespace PerformanceMonitor.Collectors;
 /// <see cref="DeltaFamilyCollectors"/> it monitors (#3540), or a restart fabricates a quiet interval and disables the
 /// #2235 rescue. A query_stats row with NULL statement offsets seeds the pass window only.</para>
 /// </summary>
-public class CollectorDeltaCalculator : ICollectorDeltaCalculator
+public partial class CollectorDeltaCalculator : ICollectorDeltaCalculator
 {
     /// <summary>
     /// The gap past which a cached baseline is too stale to subtract from, shared by every delta call site.

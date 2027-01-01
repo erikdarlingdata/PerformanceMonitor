@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Services;
 using Xunit;
 

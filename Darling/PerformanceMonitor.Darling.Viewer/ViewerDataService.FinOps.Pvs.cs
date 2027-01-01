@@ -53,42 +53,10 @@ AND   collection_time = (
 AND   ($2::text[] IS NULL OR database_name = ANY($2))
 ORDER BY persistent_version_store_size_mb DESC NULLS LAST, lower(database_name), database_name";
 
-    /// <summary>
-    /// The PVS trend behind the FinOps chart (#1984): every stored point over the window for the top 5 databases by PVS size at the
-    /// newest collection. Percent-of-database uses the same row's data file size, as the grid does. Mirrors Lite's <c>GetPvsTrendAsync</c>.
-    /// $3 is the saved database filter (a text[], NULL = every database, #5312), and the top five are chosen after it.
-    /// </summary>
-    public const string PvsTrendSql = @"
-WITH top_dbs AS (
-    SELECT database_name
-    FROM v_pvs_stats
-    WHERE server_id = $1
-    AND   collection_time = (
-        SELECT MAX(collection_time)
-        FROM v_pvs_stats
-        WHERE server_id = $1
-    )
-    AND   ($3::text[] IS NULL OR database_name = ANY($3))
-    ORDER BY persistent_version_store_size_mb DESC NULLS LAST, lower(database_name), database_name
-    LIMIT 5
-)
-SELECT
-    p.database_name,
-    p.collection_time,
-    p.persistent_version_store_size_mb,
-    CASE WHEN p.database_data_size_mb > 0
-         THEN p.persistent_version_store_size_mb / p.database_data_size_mb * 100.0
-    END AS pct_of_database
-FROM v_pvs_stats p
-JOIN top_dbs t ON t.database_name = p.database_name
-WHERE p.server_id = $1
-AND   p.collection_time >= $2
-ORDER BY lower(p.database_name), p.database_name, p.collection_time";
-
     public async Task<List<PvsTrendPoint>> GetPvsTrendAsync(
         int serverId, DateTime sinceUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)
     {
-        await using var command = _dataSource.CreateCommand(PvsTrendSql);
+        await using var command = _dataSource.CreateCommand(PvsStatements.PvsTrendSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(sinceUtc, DateTimeKind.Unspecified) });
