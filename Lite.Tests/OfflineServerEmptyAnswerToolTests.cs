@@ -611,4 +611,36 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)";
         cmd.Parameters.Add(new DuckDBParameter { Value = "SELECT * FROM Orders" });
         await cmd.ExecuteNonQueryAsync();
     }
+
+    /// <summary>#14491: a server that stopped arriving a month ago is offline, whatever its history is too short for.</summary>
+    [Fact]
+    public async Task AnalyzeServer_OnAServerLastCollectedAMonthAgo_AnswersUnavailable_WithTheOfflineHint()
+    {
+        var lastCollection = DateTime.UtcNow.AddDays(-30);
+        await SeedCollectionLogAsync("wait_stats", lastCollection, "SUCCESS");
+
+        using var answer = JsonDocument.Parse(await McpAnalysisTools.AnalyzeServer(
+            new AnalysisService(_duckDb), _serverManager, cancellationToken: TestContext.Current.CancellationToken));
+        var root = answer.RootElement;
+
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
+        Assert.Equal(ServerName, root.GetProperty("server").GetString());
+        Assert.True(root.GetProperty("hints").GetProperty("server_offline").GetBoolean());
+        Assert.Contains(
+            lastCollection.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture),
+            root.GetProperty("message").GetString()!, StringComparison.Ordinal);
+    }
+
+    /// <summary>#14491: a server that is being collected and is only young keeps <c>insufficient_data</c>.</summary>
+    [Fact]
+    public async Task AnalyzeServer_OnACollectedServerWithTooLittleHistory_StaysInsufficientData()
+    {
+        await SeedCollectionLogAsync("wait_stats", DateTime.UtcNow.AddMinutes(-1), "SUCCESS");
+
+        using var answer = JsonDocument.Parse(await McpAnalysisTools.AnalyzeServer(
+            new AnalysisService(_duckDb), _serverManager, cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.Equal("insufficient_data", answer.RootElement.GetProperty("status").GetString());
+        Assert.False(answer.RootElement.TryGetProperty("hints", out _));
+    }
 }
