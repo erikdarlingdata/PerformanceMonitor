@@ -573,6 +573,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, bool> _activeListenerTlsCert = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastListenerTlsCertAlert = new();
 
+    /// <summary>The listener keys whose standing alert was sent before the start, so only a settled host ends it.</summary>
+    private readonly ConcurrentDictionary<string, bool> _listenerTlsCertFromHistory = new();
+
     /// <summary>The metric the web-dashboard TLS certificate expiry self-alert fires under (#3514). A WEBHOOK
     /// AUTOMATION KEY like its siblings — a const, stable across releases. State-only in the numeric columns:
     /// an expiry is a DATE, an identity rather than a quantity (the <see cref="StoreUpgradeMetric"/> precedent),

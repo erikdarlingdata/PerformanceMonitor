@@ -462,8 +462,15 @@ public sealed class AlertEngineTests
                 (WaitPileupRequestsByCollection?.GetValueOrDefault(collectionTimeUtc) ?? [])
                 .Where(r => pairs.Any(p => p.WaitType == r.WaitType && p.DatabaseName == r.DatabaseName)).Take(maxRows).ToList());
 
+        public bool ThrowOnForcePlanFailures { get; set; }
+
         public Task<List<ForcePlanFailureInfo>> GetForcePlanFailuresAsync(string serverKey, CancellationToken cancellationToken = default)
         {
+            if (ThrowOnForcePlanFailures)
+            {
+                throw new InvalidOperationException("forced plan read failed");
+            }
+
             ForcePlanFetches++;
             return Task.FromResult(new List<ForcePlanFailureInfo>(ForcePlanFailures));
         }

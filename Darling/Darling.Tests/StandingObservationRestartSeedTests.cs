@@ -288,9 +288,11 @@ public sealed class StandingObservationRestartSeedTests
     [Theory]
     [InlineData(Alert.ForcePlan)]
     [InlineData(Alert.FileGrowth)]
-    public async Task AFailedHistoryRead_FallsBackToFiring_AndIsReadOnce(Alert alert)
+    public async Task AFailedHistoryRead_FallsBackToFiring(Alert alert)
     {
         var h = Armed();
+        /* The reads of one alert are counted. */
+        h.Settings.ForcePlanFailureEnabled = alert == Alert.ForcePlan;
         var history = new History(h);
         var before = await FirstLifeAsync(alert, h, h.Build(), history);
 
@@ -300,6 +302,7 @@ public sealed class StandingObservationRestartSeedTests
         await SweepAsync(h, engine, history);
 
         Assert.Equal(before + 1, Fires(h, MetricOf(alert)));
-        Assert.Equal(1, history.ReadsAsked);
+        /* A plan's history is read again, because its clear depends on it. */
+        Assert.Equal(alert == Alert.ForcePlan ? 2 : 1, history.ReadsAsked);
     }
 }

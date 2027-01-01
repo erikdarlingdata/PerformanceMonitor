@@ -100,7 +100,7 @@ public sealed partial class DarlingWorker
 
         var report = new DarlingSelfAlertEvaluator.StoreSettingsReport(
             isManagedStore, managedUsedLastGoodConf, managedConfWriteResult?.HandEdited ?? false, rejectedSettingNames,
-            managedConfVerification);
+            managedConfVerification, ConfWriteRan: managedConfWriteResult is not null);
 
         /* EvaluateStoreSettingsAsync (not ApplyStoreSettingsAsync) so a throwing seam — the shared mute check —
            is isolated inside the evaluator, exactly like the disk-pressure call just above. */

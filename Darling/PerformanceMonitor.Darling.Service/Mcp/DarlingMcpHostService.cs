@@ -293,6 +293,11 @@ public sealed class DarlingMcpHostService : BackgroundService
                     break;
             }
 
+            if (ListenerTlsCertificateState.SettlesWhenDisabled(_app is not null, toggle))
+            {
+                _mcpTlsCertState.MarkSettled();
+            }
+
             lastEnabled = toggle.Enabled;
 
             /* #8737: a listener that serves personal tokens reloads them on every tick (a revocation reaches the gate within one tick) and
@@ -1102,6 +1107,7 @@ public sealed class DarlingMcpHostService : BackgroundService
 
             _runningPort = effectivePort;
             _servesPersonalTokens = tokenSet.Personal is not null;
+            _mcpTlsCertState.MarkSettled();
             return true;
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
