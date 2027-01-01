@@ -587,7 +587,7 @@ public sealed class ThemeLeftoversRenderTests
         {
             ("row", ColorOf(grid.RowBackground)),
             ("alternating row", ColorOf(grid.AlternatingRowBackground)),
-            ("hovered row", ColorOf(hover as Brush)),
+            ("hovered row", ColorOf((Brush)row.FindResource(((DynamicResourceExtension)hover).ResourceKey))),
         };
     }
 

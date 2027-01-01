@@ -123,7 +123,7 @@ public sealed class ViewerThemeSwitchControlColorsTests
         Same("button hover layer", ((Border)on.Button.Template.FindName("hover", on.Button)).Background, "BackgroundLighterBrush");
         Same("text box outline", on.Box.BorderBrush, "InputBorderBrush");
         Same("text box text", on.Box.Foreground, "ForegroundBrush");
-        Same("checked outline", ((Border)on.Check.Template.FindName("Border", on.Check)).BorderBrush, "CheckMarkBrush");
+        Same("check mark", ((System.Windows.Shapes.Path)on.Check.Template.FindName("CheckMark", on.Check)).Stroke, "CheckMarkBrush");
         Same("toggle background", on.Toggle.Background, "ToggleButtonBackgroundBrush");
         Same("tab text", on.Tab.Foreground, "ForegroundBrush");
         Same("plain text", on.Text.Foreground, "ForegroundBrush");
