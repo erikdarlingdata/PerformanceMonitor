@@ -206,7 +206,7 @@ public sealed class DarlingMcpAnalysisFindingsFormsLiveTests
         using var connection = new NpgsqlConnection(Environment.GetEnvironmentVariable("DARLING_TEST_PG"));
         await connection.OpenAsync(TestContext.Current.CancellationToken);
         await DarlingMcpTestData.ExecAsync(connection, TestContext.Current.CancellationToken, @"
-INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
 VALUES ($1, $2, $3, 'wait_stats', $4, 5, 'SUCCESS', 1)",
             CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddHours(-1));
     }
