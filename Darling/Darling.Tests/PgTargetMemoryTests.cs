@@ -497,7 +497,7 @@ public sealed class PgTargetMemoryTests
 
         var sum = PgTargetAdvice.Compose(PgTargetFactKeys.ConfigMemoryOvercommit, lookup)!;
         Assert.StartsWith("The configured memory worst case is 96 GB: 1.5× the host's 64 GB", sum.Headline, StringComparison.Ordinal);
-        foreach (var expected in new[] { "shared_buffers 4 GB", "max_connections 500 × work_mem 64 MB × (1 + max_parallel_workers_per_gather 2) = 93.8 GB", "autovacuum_max_workers 3 × maintenance_work_mem 64 MB", "wal_buffers 16 MB", "1.5× of the host's memory_total_bytes, 64 GB", "CEILING", "only an advisory", "engine-defined" })
+        foreach (var expected in new[] { "shared_buffers 4 GB", "max_connections 500 × work_mem 64 MB × (1 + max_parallel_workers_per_gather 2) = 93.8 GB", "autovacuum_max_workers 3 × maintenance_work_mem 64 MB", "wal_buffers 16 MB", "1.5× of the host's memory_total_bytes, 64 GB", "CEILING", "only an advisory", "every backend spills once" })
             Assert.Contains(expected, sum.Investigation, StringComparison.Ordinal);
         Assert.Contains("effective_cache_size is 12 GB, within the host's 64 GB", sum.Investigation, StringComparison.Ordinal);
         Assert.Contains("Raising work_mem globally is the classic overcommit path", sum.Remediation, StringComparison.Ordinal);
