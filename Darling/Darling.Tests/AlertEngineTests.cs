@@ -7904,10 +7904,8 @@ public sealed class AlertEngineTests
     [Fact]
     public async Task ForcePlanFailure_NewerObservationWithARise_FiresAgain_CarryingItsOwnNumbers()
     {
-        /* A plan that keeps failing across successive collections is still a standing condition: each
-           collection is a NEW observation with a new rise, and it re-fires — the guard removes repeats of
-           one observation, not the second card for a second failure. The card carries the new observation's
-           delta and total, not the first one's. */
+        /* The first failure is held and the next rise pages. The page carries the delta and total of the new
+           observation, not the held one's. */
         var h = new Harness();
         h.Settings.ForcePlanFailureEnabled = true;
         h.Settings.CooldownMinutes = 5;
@@ -7937,42 +7935,92 @@ public sealed class AlertEngineTests
         Assert.Empty(h.Resolutions);
     }
 
-    [Fact]
-    public async Task ForcePlanFailure_NewObservationInsideTheCooldown_FiresOnceTheCooldownElapses()
+    private static async Task ForcePlanCollectionAsync(Harness h, AlertEngine engine, DateTime at, long total)
     {
-        /* The memory is 'last ALERTED observation', not 'last SEEN': a collection that lands while the
-           cooldown from the previous card is still running has not been reported, so when the cooldown
-           elapses and the row is still that observation, it fires. Folding the two memories into one
-           'last seen' stamp would record it as seen on the quiet pass and then never fire it — the guard
-           would have been silencing a real second failure, which is worse than the repeat it replaces. */
+        h.Now = at.AddSeconds(30);
+        h.Adapter.ForcePlanFailures.Clear();
+        h.Adapter.ForcePlanFailures.Add(ForcePlanRow(at, delta: 1, total: total));
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+    }
+
+    /// <summary>#14436: one page per episode, also past the 24 hours of the first-failure memory and across a restart.</summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(180)]
+    public async Task ForcePlanFailure_ThatNeverStops_PagesOnce_AndClearsOnce(int minutesBetweenCollections)
+    {
         var h = new Harness();
         h.Settings.ForcePlanFailureEnabled = true;
         h.Settings.CooldownMinutes = 5;
-        h.Now = Collection0402.AddSeconds(30);
-        h.Adapter.ForcePlanFailures.Add(ForcePlanRow(Collection0402));
+        h.Now = Collection0402;
         var engine = h.Build();
-        await HoldTheFirstForcePlanFailureAsync(h, engine, Collection0402.AddMinutes(-16));
+        for (var i = 0; i < 10; i++)
+        {
+            await ForcePlanCollectionAsync(h, engine, Collection0402.AddMinutes(i * minutesBetweenCollections), i + 1);
+        }
 
-        await engine.EvaluateServerAsync(Harness.Snapshot());
-        Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.NotNull(h.Deliverer.Outcomes[0].Hold);
+        var page = h.Deliverer.Outcomes[1];
+        Assert.Null(page.Hold);
 
-        /* A fast collection: the next observation lands two minutes later, inside the five-minute cooldown. */
-        var quickCollection = Collection0402.AddMinutes(2);
+        var stored = new AlertHistoryFire(Collection0402.AddMinutes(minutesBetweenCollections), 1, AlertContextSerializer.Serialize(page.Context!));
+        h.OpenFireReader = (q, _) => Task.FromResult(
+            q.MetricName == ForcePlanTokens.MetricName ? AlertHistoryStanding.Of(stored) : AlertHistoryStanding.Empty);
+        h.Now = h.Now.AddMinutes(1);
+        engine = h.Build();
+        for (var i = 10; i < 13; i++)
+        {
+            await ForcePlanCollectionAsync(h, engine, Collection0402.AddMinutes(i * minutesBetweenCollections), i + 1);
+        }
+
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Empty(h.Resolutions);
+
+        /* Only the collector that reads every forced plan says that the database was read again. */
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, c == "query_store_forced_plans" ? DateTime.MaxValue : null, 5);
         h.Adapter.ForcePlanFailures.Clear();
-        h.Adapter.ForcePlanFailures.Add(ForcePlanRow(quickCollection, delta: 1, total: 2));
-        h.Now = quickCollection.AddSeconds(30);
-        await engine.EvaluateServerAsync(Harness.Snapshot());
-        Assert.Single(h.Deliverer.Outcomes); /* cooldown holds it — rate limiting is still the cooldown's job */
+        for (var i = 0; i < 2; i++)
+        {
+            h.Now = h.Now.AddHours(2);
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+        }
 
-        /* Cooldown elapsed, same not-yet-reported observation: it fires now. */
-        h.Now = Collection0402.AddMinutes(5).AddSeconds(30);
-        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.False(Assert.Single(h.Resolutions).NotRechecked);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+    }
+
+    /// <summary>#14436: a page that nobody received does not open the episode, so the next collection sends it, once.</summary>
+    [Theory]
+    [InlineData(AlertChannelOutcome.Failed)]
+    [InlineData(AlertChannelOutcome.Throttled)]
+    public async Task ForcePlanFailure_APageNobodyReceived_IsSentAtTheNextCollection(AlertChannelOutcome outcome)
+    {
+        var h = new Harness();
+        h.Settings.ForcePlanFailureEnabled = true;
+        h.Settings.CooldownMinutes = 30;
+        h.Now = Collection0402;
+        var engine = h.Build();
+        await ForcePlanCollectionAsync(h, engine, Collection0402, 1);
+
+        h.Deliverer.Report = _ => AlertDelivery.FromFanout(
+            new EmailFanoutResult(outcome, outcome == AlertChannelOutcome.Failed ? "SMTP: refused" : null,
+                AlertChannelOutcome.NotAttempted, null, AnyChannelConfigured: true),
+            muted: false, trayChannelPresent: false);
+        await ForcePlanCollectionAsync(h, engine, Collection0402.AddMinutes(5), 2);
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
 
-        /* And only once. */
-        h.Now = h.Now.AddMinutes(6);
-        await engine.EvaluateServerAsync(Harness.Snapshot());
-        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        h.Deliverer.Report = null;
+        await ForcePlanCollectionAsync(h, engine, Collection0402.AddMinutes(10), 3);
+        Assert.Equal(3, h.Deliverer.Outcomes.Count);
+        Assert.Null(h.Deliverer.Outcomes[2].Hold);
+
+        for (var i = 3; i < 12; i++)
+        {
+            await ForcePlanCollectionAsync(h, engine, Collection0402.AddMinutes(i * 5), i + 1);
+        }
+
+        Assert.Equal(3, h.Deliverer.Outcomes.Count);
     }
 
     [Fact]
@@ -8029,13 +8077,9 @@ public sealed class AlertEngineTests
     }
 
     [Fact]
-    public async Task ForcePlanFailure_StamplessRow_KeepsThePre3579CooldownRepeat()
+    public async Task ForcePlanFailure_StamplessRow_PagesOnceWithoutAHold()
     {
-        /* The stated fallback for an adapter that supplies no observation stamp (the shipped two always do):
-           a null never matches a remembered stamp, so every read counts as new and the cooldown alone
-           rate-limits it — the pre-#3579 behaviour, degraded towards repetition rather than silence, the
-           same direction IAlertStateStore's no-op fallbacks degrade. Pinned so the fallback is a decision
-           and not an accident of null comparison. */
+        /* A row without a collection stamp cannot be judged for repetition, so it pages at once. It is one episode too. */
         var h = new Harness();
         h.Settings.ForcePlanFailureEnabled = true;
         h.Settings.CooldownMinutes = 5;
@@ -8048,7 +8092,7 @@ public sealed class AlertEngineTests
 
         h.Now = h.Now.AddMinutes(6);
         await engine.EvaluateServerAsync(Harness.Snapshot());
-        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Null(Assert.Single(h.Deliverer.Outcomes).Hold);
     }
 
     [Fact]

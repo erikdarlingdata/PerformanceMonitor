@@ -45,7 +45,7 @@ public sealed class ForcePlanSequenceTests
         private bool _told;
 
         private bool _open, _repeat, _loaded = true, _clearOwed;
-        private DateTime? _first, _judged, _covered, _held, _absentSince, _lastFailed;
+        private DateTime? _first, _judged, _held, _absentSince, _lastFailed;
         private DateTime _nextPage, _lastFailure;
         private int _failures;
 
@@ -92,7 +92,8 @@ public sealed class ForcePlanSequenceTests
                 _first = _repeat ? _first : seen;
             }
 
-            if (w.Suppressed || seen <= _covered)
+            /* One page per episode: an open alert sends nothing for a further rise. */
+            if (w.Suppressed || _open)
             {
                 return null;
             }
@@ -123,7 +124,7 @@ public sealed class ForcePlanSequenceTests
                 return "failed";
             }
 
-            (_failures, _nextPage, _covered, _open) = (0, w.Now + cooldown, seen, true);
+            (_failures, _nextPage, _open) = (0, default, true);
             _page = w.Now.AddMilliseconds(1);
             _told |= w.SendResult == "told";
             return w.SendResult;
@@ -141,14 +142,14 @@ public sealed class ForcePlanSequenceTests
                 }
             }
 
-            /* The docs do not say it: the cooldown ends with the alert. The first failure is remembered. */
+            /* The docs do not say it: the wait after a failed page ends with the alert. The first failure is remembered. */
             var clear = _open && _told;
             if (_open && (clear || !w.Suppressed))
             {
                 (_page, _told) = (null, false);
             }
 
-            (_open, _covered, _held, _nextPage, _absentSince) = (false, null, null, default, null);
+            (_open, _held, _nextPage, _absentSince) = (false, null, default, null);
             return clear ? "clear" : null;
         }
 
@@ -156,7 +157,7 @@ public sealed class ForcePlanSequenceTests
         public void Restart()
         {
             (_open, _repeat, _loaded) = (false, false, false);
-            (_first, _judged, _covered, _held, _absentSince, _lastFailed) = (null, null, null, null, null, null);
+            (_first, _judged, _held, _absentSince, _lastFailed) = (null, null, null, null, null);
             (_nextPage, _lastFailure, _failures) = (default, default, 0);
         }
 
@@ -175,7 +176,7 @@ public sealed class ForcePlanSequenceTests
                 return;
             }
 
-            (_open, _covered, _nextPage) = (true, page, page + cooldown);
+            _open = true;
             _lastFailed ??= page;
         }
     }
