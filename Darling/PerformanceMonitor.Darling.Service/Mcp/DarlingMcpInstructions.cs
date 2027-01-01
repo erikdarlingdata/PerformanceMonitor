@@ -126,7 +126,7 @@ internal static class DarlingMcpInstructions
     }
 
     private const string Opening = """
-        You are connected to PerformanceMonitor Darling, the headless collector service that monitors SQL Server and PostgreSQL.
+        You are connected to PerformanceMonitor Darling, the collector service that monitors SQL Server and PostgreSQL.
 
         ## Picking a tool
 

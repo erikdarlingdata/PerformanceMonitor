@@ -45,7 +45,7 @@ internal static class DarlingLeanToolProfile
 
     /// <summary>The note a <c>/lean</c> session's instructions lead with.</summary>
     internal static readonly string LeanNote =
-        $"## This is the /lean endpoint\n\ntools/list is short here: {FindToolsName} finds any other tool and {CallToolName} runs a read by name. Write tools need the / endpoint.";
+        $"## This is the /lean endpoint\n\ntools/list is short here: {FindToolsName} finds any other tool, {CallToolName} runs a read by name. Writes need the / endpoint.";
 
     internal static string LeanInstructions(string? fullInstructions) =>
         string.IsNullOrEmpty(fullInstructions) ? LeanNote : LeanNote + "\n\n" + fullInstructions;
