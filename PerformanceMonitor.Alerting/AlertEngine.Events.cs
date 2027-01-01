@@ -280,11 +280,12 @@ public sealed partial class AlertEngine
                not a condition that resolves, so this check has no else-branch to clear from. The accumulator's
                staleness horizon is the cleanup path here -- a fingerprint whose gauge stops moving for longer
                than the horizon expires itself, which is exactly the shape an event stream needs. */
-            bool hasWatermark = _lastAlertedFailedJob.TryGetValue(key, out var lastReported); /* :666 */
+            bool hasWatermark = _lastAlertedFailedJob.TryGetValue(key, out var lastReported) /* :666 */
+                && !(fetchedJobs.Count > 0 && FailedJobWatermark.IsAhead(lastReported.FailureEnd, fetchedJobs[0].UtcOffsetMinutes, now));
 
             /* The list is the failures FailedJobWatermark.IsNew calls unreported, newest first (#10162, #14340). With no watermark
-               (first run) it is the whole lookback. */
-            var failedJobs = (hasWatermark ? fetchedJobs.Where(lastReported.IsNew) : inLookback)
+               (first run), or with one ahead of the server's clock, it is the whole lookback. */
+            var failedJobs = (hasWatermark ? fetchedJobs.Where(j => lastReported.IsNew(j, now)) : inLookback)
                 .OrderByDescending(j => j.FailureInstant)
                 .ToList();
             /* The window the alert states is the window the list covers: with a watermark the list reaches back the whole read
@@ -308,7 +309,7 @@ public sealed partial class AlertEngine
                     var mute = JudgeMute(muteCtx);                          /* :676 */
                     FailedJobWatermark? priorWatermark = hasWatermark ? lastReported : null;   /* #4752: what a fire nobody received puts back in memory */
                     _lastFailedJobAlert[key] = now;                                 /* :677 */
-                    var newWatermark = FailedJobWatermark.After(priorWatermark, fetchedJobs);
+                    var newWatermark = FailedJobWatermark.After(priorWatermark, fetchedJobs, now);
                     _lastAlertedFailedJob[key] = newWatermark;                      /* :678 */
 
                     var failedJobContext = AlertContextBuilders.BuildFailedJobContext(
@@ -356,6 +357,11 @@ public sealed partial class AlertEngine
                         await _stateStore.SaveFailedJobWatermarkAsync(key, newWatermark);
                     }
                 }
+            }
+            else if (hasWatermark && lastReported.PastReportedDates(fetchedJobs, now) is var moved && moved != lastReported)
+            {
+                _lastAlertedFailedJob[key] = moved;
+                await _stateStore.SaveFailedJobWatermarkAsync(key, moved);
             }
             _checkFailures.Succeeded((key, "failed jobs"));
         }
