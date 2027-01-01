@@ -16,68 +16,82 @@ using PerformanceMonitorLite.Database;
 
 namespace PerformanceMonitorLite.Services;
 
-/// <summary>The DuckDB read behind the forced-plan-failure alert (#2157), kept shape-for-shape with Darling's Postgres query
+/// <summary>The DuckDB read behind the forced-plan-failure alert (#2157), with the same rules as Darling's Postgres query
 /// so the two apps agree on what counts as a new failure.</summary>
 public sealed partial class LocalDataService
 {
-    /// <summary>How far back <see cref="ForcePlanFailuresSql"/> looks for a plan's two most recent
-    /// collections. Bound as a parameter rather than written into the SQL — see that query's remarks.</summary>
+    /// <summary>How far back <see cref="ForcePlanFailuresSql"/> looks for a rise. Bound as a parameter, see that query's
+    /// remarks.</summary>
     internal static readonly TimeSpan ForcePlanFailureWindow = TimeSpan.FromHours(2);
 
     /// <summary>
-    /// Forced plans whose failure counter ROSE between the two most recent collections that carried the plan. $1 server_id.
-    /// <para>query_store_stats repeats the forcing columns per interval, so MAX collapses each (plan, collection_time) first.
-    /// Equal or LOWER counters (an unforce/re-force reset) are silence.</para>
-    /// <para>The window start is BOUND as <c>$2</c>: <c>collection_time</c> is naive UTC, so comparing it with <c>now()</c>
-    /// resolves in the host's TimeZone and widens or empties the window. Darling's twin binds it too.</para>
-    /// <para>The newer sighting's <c>collection_time</c> is <c>observed_at</c> (#3579): the alert engine fires once per
-    /// collection, not once per cooldown. It is appended so the seven bound ordinals do not move, at the same position as in
-    /// Darling's twin.</para>
+    /// Each forced plan's newest RISE of its failure counter in the window, from <c>query_store_forced_plans</c>, which holds every
+    /// forced plan whether or not it ran (#14436). $1 server_id, $2 window start.
+    /// <para>An equal or lower counter and a plan's first capture in the window are no rise. A plan missing from its database's newest
+    /// capture (the newest marker row, <c>plan_id</c> NULL) is no longer forced and is left out.</para>
+    /// <para>The window start is BOUND: <c>collection_time</c> is naive UTC, and <c>now()</c> would resolve in the host's TimeZone.
+    /// <c>observed_at</c> is the rise's own capture (#3579), so the alert engine fires once per rise.</para>
     /// </summary>
-    /* The ninth column, prior_observed_at, exists for text parity with Darling (#4659), where it lets a pass
-       reuse its previous answer. Lite does not read it. */
     public const string ForcePlanFailuresSql = @"
-WITH per_collection AS (
+WITH captured AS (
     SELECT
-        qs.database_name,
-        qs.query_id,
-        qs.plan_id,
-        qs.collection_time,
-        MAX(COALESCE(qs.force_failure_count, 0)) AS failures,
-        MAX(CASE WHEN qs.is_forced_plan THEN 1 ELSE 0 END) AS forced,
-        MAX(COALESCE(qs.plan_forcing_type, '')) AS forcing_type,
-        MAX(COALESCE(qs.last_force_failure_reason, '')) AS reason
-    FROM v_query_store_stats AS qs
-    WHERE qs.server_id = $1
-    AND   qs.collection_time > $2
-    GROUP BY qs.database_name, qs.query_id, qs.plan_id, qs.collection_time
+        fp.database_name,
+        fp.query_id,
+        fp.plan_id,
+        fp.collection_time,
+        fp.plan_forcing_type,
+        fp.last_force_failure_reason,
+        fp.force_failure_count
+    FROM v_query_store_forced_plans AS fp
+    WHERE fp.server_id = $1
+    AND   fp.collection_time > $2
 ),
-ranked AS (
+newest_capture AS (
     SELECT
-        pc.*,
-        ROW_NUMBER() OVER (PARTITION BY pc.database_name, pc.query_id, pc.plan_id ORDER BY pc.collection_time DESC) AS rn
-    FROM per_collection AS pc
+        c.database_name,
+        MAX(c.collection_time) AS collection_time
+    FROM captured AS c
+    WHERE c.plan_id IS NULL
+    GROUP BY c.database_name
+),
+steps AS (
+    SELECT
+        c.*,
+        c.force_failure_count - LAG(c.force_failure_count) OVER (PARTITION BY c.database_name, c.query_id, c.plan_id ORDER BY c.collection_time) AS failure_delta
+    FROM captured AS c
+    WHERE c.plan_id IS NOT NULL
+),
+rises AS (
+    SELECT
+        s.*,
+        ROW_NUMBER() OVER (PARTITION BY s.database_name, s.query_id, s.plan_id ORDER BY s.collection_time DESC) AS rn
+    FROM steps AS s
+    WHERE s.failure_delta > 0
 )
 SELECT
-    n.database_name,
-    n.query_id,
-    n.plan_id,
-    n.forcing_type,
-    n.reason,
-    n.failures - p.failures AS failure_delta,
-    n.failures AS total_failures,
-    n.collection_time AS observed_at,
-    p.collection_time AS prior_observed_at
-FROM ranked AS n
-JOIN ranked AS p
-  ON  p.database_name = n.database_name
-  AND p.query_id = n.query_id
-  AND p.plan_id = n.plan_id
-  AND p.rn = 2
-WHERE n.rn = 1
-AND   n.forced = 1
-AND   n.failures > p.failures
-ORDER BY n.database_name, n.query_id, n.plan_id";
+    r.database_name,
+    r.query_id,
+    r.plan_id,
+    COALESCE(r.plan_forcing_type, '') AS forcing_type,
+    COALESCE(r.last_force_failure_reason, '') AS reason,
+    r.failure_delta,
+    r.force_failure_count AS total_failures,
+    r.collection_time AS observed_at
+FROM rises AS r
+WHERE r.rn = 1
+AND   EXISTS
+(
+    SELECT
+        1
+    FROM newest_capture AS n
+    JOIN captured AS f
+      ON  f.database_name = n.database_name
+      AND f.collection_time = n.collection_time
+    WHERE f.database_name = r.database_name
+    AND   f.query_id = r.query_id
+    AND   f.plan_id = r.plan_id
+)
+ORDER BY r.database_name, r.query_id, r.plan_id";
 
     private ArchiveReadLimiter _archiveReadLimiter = ArchiveReadLimiter.Shared;
 
@@ -99,22 +113,22 @@ ORDER BY n.database_name, n.query_id, n.plan_id";
     /// </summary>
     public async Task<List<ForcePlanFailureInfo>> GetForcePlanFailuresAsync(int serverId, CancellationToken cancellationToken = default)
     {
-        using var _q = TimeQuery("GetForcePlanFailuresAsync", "v_query_store_stats forced plan failures");
+        using var _q = TimeQuery("GetForcePlanFailuresAsync", "v_query_store_forced_plans forced plan failures");
         var windowStart = DateTime.UtcNow - ForcePlanFailureWindow;
-        return await ReadWindowOverArchiveFilesAsync("query_store_stats", "collection_time", windowStart,
+        return await ReadWindowOverArchiveFilesAsync("query_store_forced_plans", "collection_time", windowStart,
             relation => ReadForcePlanFailuresAsync(relation, serverId, windowStart, cancellationToken), cancellationToken);
     }
 
     private async Task<List<ForcePlanFailureInfo>> ReadForcePlanFailuresAsync(
         string relation, int serverId, DateTime windowStart, CancellationToken cancellationToken)
     {
-        var takeArchiveSlot = relation != LiteTextDimensions.HotSource("query_store_stats");
+        var takeArchiveSlot = relation != LiteTextDimensions.HotSource("query_store_forced_plans");
         using var slot = takeArchiveSlot ? await WaitForArchiveSlotAsync(Helpers.QueryExecutionContext.CurrentPhases, cancellationToken) : null;
         if (takeArchiveSlot) ArchiveReadStepForTests?.Invoke("limiter");
         using var connection = await OpenConnectionAsync(timer: null, cancellationToken, holderMember: nameof(GetForcePlanFailuresAsync));
         if (takeArchiveSlot) ArchiveReadStepForTests?.Invoke("readlock");
         using var command = connection.CreateCommand();
-        command.CommandText = ForcePlanFailuresSql.Replace("v_query_store_stats", relation, StringComparison.Ordinal);
+        command.CommandText = ForcePlanFailuresSql.Replace("v_query_store_forced_plans", relation, StringComparison.Ordinal);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = windowStart });
 

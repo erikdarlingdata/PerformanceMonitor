@@ -85,6 +85,7 @@ public class DuckDbSchemaTests : IDisposable
             "ag_database_replica_states",
             "pvs_stats",
             "query_store_health",
+            "query_store_forced_plans",
             "notification_routes",
             "notification_route_key_leftovers",
             "investigation_requests",
@@ -175,7 +176,8 @@ public class DuckDbSchemaTests : IDisposable
            config_alert_persistence_state (#3282's built-in persistence-gate state, the twin of
            Darling's config.alert_persistence_state), and the attention_events collector table (#5640, schema v68), and notification_routes (#5750, schema v69), and the six Level 1 investigation tables (#5820, schema v69), and the six query-tag tables (#5989, schema v70), and investigation_evidence (#6010, schema v72), and query_text_dim (#9241, schema v85), and the three object usage chain tables (#9596, schema v87), and investigation_report_corrections (#10245, schema v91). */
         /* #9994 part 2 (v89): qs_interval_newest, qs_interval_pending and qs_interval_state make 78; #10245 (v91) makes 79; #12342 dag_link_states and dag_link_db_states make 81; #14085 (v97) the four agent identity tables make 85; #14137 (v98) notification_route_key_leftovers makes 86. */
-        Assert.Equal(86, tableCount);
+        /* #14436: query_store_forced_plans makes 87. */
+        Assert.Equal(87, tableCount);
     }
 
     [Fact]

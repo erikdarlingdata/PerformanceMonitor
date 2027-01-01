@@ -987,7 +987,7 @@ public sealed class ArchiveGroupedWatermarkReadTests : IDisposable
     }
 }
 
-/// <summary>#5377: the forced-plan alert's read of <c>v_query_store_stats</c> shares the archive-read limit.</summary>
+/// <summary>#5377: the forced-plan alert's read of <c>v_query_store_forced_plans</c> shares the archive-read limit.</summary>
 public sealed class ForcePlanArchiveReadLimitTests : IClassFixture<SharedDuckDbFixture>, IDisposable
 {
     private readonly DuckDbInitializer _duckDb;
@@ -999,16 +999,16 @@ public sealed class ForcePlanArchiveReadLimitTests : IClassFixture<SharedDuckDbF
     {
         fixture.ResetData();
         _duckDb = fixture.DuckDb;
-        _archiveFile = Path.Combine(_duckDb.ArchivePath, "20260101_000000_query_store_stats.parquet").Replace("\\", "/");
+        _archiveFile = Path.Combine(_duckDb.ArchivePath, "20260101_000000_query_store_forced_plans.parquet").Replace("\\", "/");
         Directory.CreateDirectory(_duckDb.ArchivePath);
         using var readLock = _duckDb.AcquireReadLock();
         using var connection = _duckDb.CreateConnection();
         connection.Open();
         foreach (var sql in new[]
         {
-            $"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name) VALUES (1, TIMESTAMP '{DateTime.UtcNow.AddMinutes(-30):yyyy-MM-dd HH:mm:ss}', 1, 'S1', 'Db')",
-            $"COPY query_store_stats TO '{DuckDbInitializer.EscapeSqlPath(_archiveFile)}' (FORMAT PARQUET)",
-            "DELETE FROM query_store_stats"
+            $"INSERT INTO query_store_forced_plans (collection_id, collection_time, server_id, server_name, database_name) VALUES (1, TIMESTAMP '{DateTime.UtcNow.AddMinutes(-30):yyyy-MM-dd HH:mm:ss}', 1, 'S1', 'Db')",
+            $"COPY query_store_forced_plans TO '{DuckDbInitializer.EscapeSqlPath(_archiveFile)}' (FORMAT PARQUET)",
+            "DELETE FROM query_store_forced_plans"
         })
         {
             using var cmd = connection.CreateCommand();
