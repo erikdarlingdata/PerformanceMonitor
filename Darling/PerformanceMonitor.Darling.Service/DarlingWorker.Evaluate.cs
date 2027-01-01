@@ -1201,10 +1201,17 @@ public sealed partial class DarlingWorker
                 _postgres, runtime.ServerId, windowStart, now, limit: PgDeadlockReadLimit, cancellationToken);
             readClock.Restart();
 
+            /* #3444: read ONCE, then handed to the gate and the delivered message alike, so the two cannot
+               quote different numbers when a store reload swaps config.Alerts mid-evaluation. The rate tiers
+               the fire is GRADED on (#3653, below) are read at the same spot for the same reason. */
+            var threshold = _thresholdOverrides.ResolveWire(
+                DarlingThresholdKeys.PgDeadlockCount, snapshot.ServerKey, null, alertSettings.PgDeadlockCountThreshold);
+            var rateTiers = alertSettings.DeadlockRateThresholds;
+
             PgDeadlockCounter? counter = null;
             if (rows.Count == 0)
             {
-                (var answered, counter) = await ReadPgDeadlockCounterAsync(runtime, key, windowStart, now, cancellationToken);
+                (var answered, counter) = await ReadPgDeadlockCounterAsync(runtime, key, threshold, windowStart, now, cancellationToken);
                 if (!answered)
                 {
                     return;
@@ -1212,13 +1219,6 @@ public sealed partial class DarlingWorker
 
                 readClock.Restart();
             }
-
-            /* #3444: read ONCE, then handed to the gate and the delivered message alike, so the two cannot
-               quote different numbers when a store reload swaps config.Alerts mid-evaluation. The rate tiers
-               the fire is GRADED on (#3653, below) are read at the same spot for the same reason. */
-            var threshold = _thresholdOverrides.ResolveWire(
-                DarlingThresholdKeys.PgDeadlockCount, snapshot.ServerKey, null, alertSettings.PgDeadlockCountThreshold);
-            var rateTiers = alertSettings.DeadlockRateThresholds;
 
             /* #7082: count every report's statement pair into the 30-day signature store (each report once), then
                decide whether a fire pages. It pages when the server had PgDeadlockPageReports or more distinct reports in
@@ -1247,10 +1247,11 @@ public sealed partial class DarlingWorker
     /// <summary>
     /// The deadlock counter's rises of an hour that holds no report (#14431), or null when the alert counts the reports: no alert came from
     /// the counter, and the hour has no run of the log collector or no rise. Only a rise that a later run has looked for is taken,
-    /// so a report that is late is not announced twice. Not answered when a read failed: the pass then ends and changes nothing.
+    /// so a report that is late is not announced twice. Not answered when a read failed, or when only rises that no run has looked for keep
+    /// the alert at its threshold: the pass then ends and changes nothing.
     /// </summary>
     private async Task<(bool Answered, PgDeadlockCounter? Counter)> ReadPgDeadlockCounterAsync(
-        ServerRuntime runtime, string key, DateTime windowStart, DateTime now, CancellationToken cancellationToken)
+        ServerRuntime runtime, string key, int threshold, DateTime windowStart, DateTime now, CancellationToken cancellationToken)
     {
         CollectorWatchReader.NewestRun? run;
         var runClock = Stopwatch.StartNew();
@@ -1267,7 +1268,8 @@ public sealed partial class DarlingWorker
             return (false, null);
         }
 
-        if (run is null && !_pgDeadlockAlert.CountsFromCounter(key))
+        var countsFromCounter = _pgDeadlockAlert.CountsFromCounter(key);
+        if (run is null && !countsFromCounter)
         {
             return (true, null);
         }
@@ -1277,17 +1279,26 @@ public sealed partial class DarlingWorker
         {
             /* A backend can add a deadlock to the counter some seconds after it logged it. The minute keeps such a rise out once its
                report has left the hour. */
-            var rises = await DarlingPgDeadlockReader.GetCounterRisesAsync(
-                _postgres!, runtime.ServerId, windowStart.AddMinutes(1), run?.StartedUtc ?? now, cancellationToken);
-            if (run is null)
+            var from = windowStart.AddMinutes(1);
+            var counter = new PgDeadlockCounter(
+                run is null ? [] : await DarlingPgDeadlockReader.GetCounterRisesAsync(_postgres!, runtime.ServerId, from, run.StartedUtc, cancellationToken),
+                LogWasRead: run?.Status == "SUCCESS", run?.StoredMessage);
+            if (!countsFromCounter)
             {
-                /* No run looked for the reports of these rises: the open alert neither counts them nor ends while they are there. */
-                return rises.Count > 0 ? (false, null) : (true, new PgDeadlockCounter(rises, LogWasRead: false, Reason: null));
+                return (true, counter.Count > 0 ? counter : null);
             }
 
-            return (true, rises.Count > 0 || _pgDeadlockAlert.CountsFromCounter(key)
-                ? new PgDeadlockCounter(rises, LogWasRead: run.Status == "SUCCESS", run.StoredMessage)
-                : null);
+            if (counter.Count < threshold)
+            {
+                counterClock.Restart();
+                var all = await DarlingPgDeadlockReader.GetCounterRisesAsync(_postgres!, runtime.ServerId, from, now, cancellationToken);
+                if (all.Sum(d => d.Deadlocks) >= threshold)
+                {
+                    return (false, null);
+                }
+            }
+
+            return (true, counter);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
