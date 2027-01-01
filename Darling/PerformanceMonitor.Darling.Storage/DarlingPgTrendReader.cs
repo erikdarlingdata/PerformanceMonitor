@@ -1611,6 +1611,7 @@ public static class DarlingPgTrendReader
                 temp_bytes,
                 deadlocks,
                 stats_reset,
+                postmaster_start_time,
                 tup_returned,
                 session_time,
                 active_time,
@@ -1663,7 +1664,7 @@ public static class DarlingPgTrendReader
                 deadlocks     - LAG(deadlocks)     OVER series AS raw_deadlocks,
                 {StatsResetHereSql} AS stamp_moved,
                 {StampHeldSql} AS stamp_held,
-                {OtherNodeSql} AS other_node,
+                {PostmasterRestart.OtherNodeDatabaseSql} AS other_node,
                 /* The rows after one filled row up to and including the next: a session step spans all of them. */
                 fill_group - CASE WHEN tup_returned IS NULL THEN 0 ELSE 1 END AS session_segment,
                 session_time,
@@ -1848,7 +1849,7 @@ public static class DarlingPgTrendReader
                 deadlocks     - LAG(deadlocks)     OVER series AS raw_deadlocks,
                 {StatsResetHereSql} AS stamp_moved,
                 {StampHeldSql} AS stamp_held,
-                {OtherNodeSql} AS other_node
+                {PostmasterRestart.OtherNodeDatabaseSql} AS other_node
             FROM pg_database_stats
             WHERE server_id = $1
             AND   collection_time >= $2
@@ -2062,9 +2063,9 @@ public static class DarlingPgTrendReader
         WITH sampled AS (
             SELECT
                 database_name,
-                CASE WHEN {PostmasterRestart.OtherNodeByStatsResetSql} THEN 0 ELSE GREATEST(temp_bytes - LAG(temp_bytes) OVER series, 0) END AS d_temp_bytes,
-                CASE WHEN {PostmasterRestart.OtherNodeByStatsResetSql} THEN 0 ELSE GREATEST(blks_read  - LAG(blks_read)  OVER series, 0) END AS d_blks_read,
-                CASE WHEN {PostmasterRestart.OtherNodeByStatsResetSql} THEN 0 ELSE GREATEST(blks_hit   - LAG(blks_hit)   OVER series, 0) END AS d_blks_hit
+                CASE WHEN {PostmasterRestart.OtherNodeDatabaseSql} THEN 0 ELSE GREATEST(temp_bytes - LAG(temp_bytes) OVER series, 0) END AS d_temp_bytes,
+                CASE WHEN {PostmasterRestart.OtherNodeDatabaseSql} THEN 0 ELSE GREATEST(blks_read  - LAG(blks_read)  OVER series, 0) END AS d_blks_read,
+                CASE WHEN {PostmasterRestart.OtherNodeDatabaseSql} THEN 0 ELSE GREATEST(blks_hit   - LAG(blks_hit)   OVER series, 0) END AS d_blks_hit
             FROM pg_database_stats
             WHERE server_id = $1
             AND   database_name IS NOT NULL
