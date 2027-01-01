@@ -83,7 +83,7 @@ public static partial class PgTargetAdvice
             .Select(r => $"{r.ObjectName}{(string.IsNullOrEmpty(r.DatabaseName) ? string.Empty : $" in {r.DatabaseName}")} ({FmtBytes(r.Figures!.GetValueOrDefault(PgTargetScorer.TableScansHeapBytesKey))}, {FmtReads(r.Figures!.GetValueOrDefault(PgTargetScorer.TableScansReadsPerHourKey))} times and {(TableScansAreCapped(r.Figures!) ? "up to " : string.Empty)}{FmtBytes(r.Value)} an hour)")
             .ToList();
         if (others.Count > 0)
-            inv.Append($"{Fmt(m.GetValueOrDefault(PgTargetScorer.TableScansTablesClearingKey))} tables are over both bars. The largest after this one: {string.Join(", ", others)}. ");
+            inv.Append($"{Fmt(m.GetValueOrDefault(PgTargetScorer.TableScansTablesClearingKey))} tables are over both bars. The next by bytes an hour: {string.Join(", ", others)}. ");
 
         inv.Append(TableScansUnknowns).Append(TableScansFindStatement);
 
