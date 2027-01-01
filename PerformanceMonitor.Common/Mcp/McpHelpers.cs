@@ -1199,8 +1199,7 @@ internal static class McpHelpers
         {
             if (System.Text.Json.Nodes.JsonNode.Parse(answer) is System.Text.Json.Nodes.JsonObject node)
             {
-                var keys = node["hints"] is System.Text.Json.Nodes.JsonObject hints && WordAt(hints, "window_state") is not null ? hints : node;
-                return WatchOf(WordAt(keys, "window_state"), WordAt(keys, "truncation_note"), WordAt(keys, "effective_end"));
+                return WatchOfAnswer(node);
             }
         }
         catch (System.Text.Json.JsonException)
@@ -1209,6 +1208,12 @@ internal static class McpHelpers
         }
 
         return (null, null);
+    }
+
+    private static (string? UnwatchedSentence, DateTime? WatchedToUtc) WatchOfAnswer(System.Text.Json.Nodes.JsonObject node)
+    {
+        var keys = node["hints"] is System.Text.Json.Nodes.JsonObject hints && WordAt(hints, "window_state") is not null ? hints : node;
+        return WatchOf(WordAt(keys, "window_state"), WordAt(keys, "truncation_note"), WordAt(keys, "effective_end"));
     }
 
     private static string? WordAt(System.Text.Json.Nodes.JsonObject? node, string key) =>
@@ -1285,6 +1290,60 @@ internal static class McpHelpers
         }
 
         return CollectedThroughStatus(watchedToUtc is { } to && to >= start && to < through ? to : through, offlineLead);
+    }
+
+    /// <summary>What an offline server's answer says when the read has no message of its own.</summary>
+    public const string MissingDataSentence = "An empty result here is missing data, not a finding.";
+
+    /// <summary>What an offline server's answer puts between the offline sentence and the read's own message.</summary>
+    public const string ReadAnsweredOpening = "For what the store holds, the read answered: ";
+
+    /// <summary>
+    /// #14514: a read's <c>empty</c> or <c>unavailable</c> <paramref name="answer"/>, changed in place to <c>unavailable</c> for a server already
+    /// judged offline. The <c>message</c> is <paramref name="offlineLead"/> and then the read's own message, because only the read knows what
+    /// the window recorded. Every other key stays. Null, with the answer untouched, when the window ends at or before the newest collection.
+    /// <para>An <c>empty</c> answer whose window holds that collection also gains <c>collected_through</c> and <c>collected_through_note</c>,
+    /// by the rules of <see cref="OfflineEmptyAnswer"/>.</para>
+    /// </summary>
+    public static System.Text.Json.Nodes.JsonObject? OfflineReadAnswer(
+        string offlineLead, DateTime? newestCollectionUtc, DateTime windowEndUtc, DateTime? windowStartUtc, System.Text.Json.Nodes.JsonObject answer)
+    {
+        if (newestCollectionUtc is { } newest && windowEndUtc <= newest)
+        {
+            return null;
+        }
+
+        if (WordAt(answer, "status") == "empty" && newestCollectionUtc is { } through && windowStartUtc is { } start && through >= start)
+        {
+            var (unwatched, watchedTo) = WatchOfAnswer(answer);
+            if (unwatched is null)
+            {
+                var at = watchedTo is { } to && to >= start && to < through ? to : through;
+                answer["collected_through"] = FormatEffectiveStart(at);
+                answer["collected_through_note"] = string.Create(CultureInfo.InvariantCulture, $"Nothing after the last collection at {at:yyyy-MM-dd'T'HH:mm:ss'Z'} is known.");
+            }
+            else
+            {
+                answer["collected_through_note"] = unwatched;
+            }
+        }
+
+        var own = WordAt(answer, "message");
+        answer["status"] = "unavailable";
+        answer["message"] = offlineLead.TrimEnd() + " " + (string.IsNullOrWhiteSpace(own) ? MissingDataSentence : ReadAnsweredOpening + own);
+        return WithServerOfflineHint(answer);
+    }
+
+    /// <summary><paramref name="answer"/> with <c>server_offline</c> set in its <c>hints</c>, beside the hints it has.</summary>
+    public static System.Text.Json.Nodes.JsonObject WithServerOfflineHint(System.Text.Json.Nodes.JsonObject answer)
+    {
+        if (answer["hints"] is not System.Text.Json.Nodes.JsonObject hints)
+        {
+            answer["hints"] = hints = new System.Text.Json.Nodes.JsonObject();
+        }
+
+        hints["server_offline"] = true;
+        return answer;
     }
 
     /// <summary>True when <paramref name="answerJson"/> is a status envelope whose <c>status</c> is <c>empty</c> or <c>unavailable</c> (#6074).</summary>

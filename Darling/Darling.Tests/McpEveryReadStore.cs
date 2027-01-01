@@ -371,6 +371,14 @@ VALUES ($1::bigint * 1000000, $2, $1, $3, 'QuietDb', 1, 'dbo', 'QuietTable', 1, 
         return name;
     }
 
+    /// <summary>Runs one statement on the store, for rows a test needs beyond the seed.</summary>
+    public async Task ExecuteAsync(string sql, CancellationToken ct, params object[] values)
+    {
+        await using var connection = new NpgsqlConnection(_scratch!.ConnectionString);
+        await connection.OpenAsync(ct);
+        await ExecAsync(connection, ct, sql, values);
+    }
+
     /// <summary>
     /// Drops every table a collector stores rows in, with the views over them. A read that still answers the same afterwards never needed
     /// collected data. Nothing else in this store can be asked once it ran.

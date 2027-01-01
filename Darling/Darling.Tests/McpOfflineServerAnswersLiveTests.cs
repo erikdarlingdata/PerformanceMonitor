@@ -8,9 +8,11 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
+using PerformanceMonitor.Common;
 using Xunit;
 
 namespace Darling.Tests;
@@ -54,7 +56,6 @@ public sealed class McpOfflineServerAnswersLiveTests : IClassFixture<McpEveryRea
         {
             var answer = await CallAsync(tool, servers[engine]);
             Assert.True(SaysOffline(answer, servers[engine]), $"{tool}: {answer.ToJsonString()}");
-            Assert.DoesNotContain("may not", (string?)answer["message"], StringComparison.Ordinal);
         }
 
         var wrong = new List<string>();
@@ -179,6 +180,50 @@ public sealed class McpOfflineServerAnswersLiveTests : IClassFixture<McpEveryRea
             Assert.True(SaysOffline(endsNow, gone), $"{tool}: {endsNow.ToJsonString()}");
             Assert.Contains("cannot connect", (string?)endsNow["message"], StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public async Task AnAnswerThatNamesRecordedRows_KeepsWhatItSays_BehindTheOfflineSentence()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var lastRun = DateTime.UtcNow.AddHours(-6);
+        var earlier = DateTime.SpecifyKind(lastRun.AddHours(-2), DateTimeKind.Unspecified);
+        var sql = await _store.AddServerLastCollectedAsync(McpEveryReadStore.SqlServer, "recorded", lastRun, ct);
+        var pg = await _store.AddServerLastCollectedAsync(McpEveryReadStore.Postgres, "recorded", lastRun, ct);
+        await _store.ExecuteAsync(@"
+INSERT INTO collect.procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT 14514000 + n, $2, server_id, server_name, 'AppDb', 'dbo', 'Proc' || n, 'handle' || n, 1000, 1000, 5, 3600
+FROM collect.servers CROSS JOIN generate_series(1, 3) AS n WHERE server_name = $1", ct, sql, earlier);
+        await _store.ExecuteAsync(@"
+INSERT INTO collect.pg_replication_slot_stats (collection_id, collection_time, server_id, server_name, slot_name, slot_type, plugin, database_name, is_active, is_temporary, two_phase, wal_status, safe_wal_size_bytes, retained_wal_bytes, conflicting)
+SELECT 14514010, $2, server_id, server_name, 'abandoned', 'logical', 'pgoutput', 'appdb', FALSE, FALSE, FALSE, 'reserved', -1, 50000000000, FALSE
+FROM collect.servers WHERE server_name = $1", ct, pg, earlier);
+        await _store.ExecuteAsync(@"
+INSERT INTO collect.pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks)
+SELECT 14514020 + n, $2::timestamp + n * interval '1 hour', server_id, server_name, 'appdb', 100, 0, 100, 9000, 0, 0, n * 3
+FROM collect.servers CROSS JOIN generate_series(0, 1) AS n WHERE server_name = $1", ct, pg, earlier);
+
+        var page = await CallAsync("get_top_procedures_by_cpu", sql, ("offset", 50));
+        var slots = await CallAsync("get_pg_replication_slots", pg);
+        var deadlocks = await CallAsync("get_pg_deadlocks", pg);
+        TestContext.Current.TestOutputHelper?.WriteLine(string.Join("\n", page.ToJsonString(), slots.ToJsonString(), deadlocks.ToJsonString()));
+
+        foreach (var (answer, server) in new[] { (page, sql), (slots, pg), (deadlocks, pg) })
+        {
+            Assert.True(SaysOffline(answer, server), answer.ToJsonString());
+            Assert.DoesNotContain("Nothing was recorded", answer.ToJsonString(), StringComparison.Ordinal);
+        }
+
+        Assert.EndsWith("the read answered: No procedures past offset 50: the window holds 3.", (string?)page["message"], StringComparison.Ordinal);
+        Assert.StartsWith(lastRun.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture), (string?)page["collected_through"], StringComparison.Ordinal);
+
+        Assert.Equal("abandoned", (string?)Assert.Single(slots["omitted_slots"]!.AsArray()));
+        Assert.Contains("abandoned", (string?)slots["finding"], StringComparison.Ordinal);
+        Assert.EndsWith(McpHelpers.MissingDataSentence, (string?)slots["message"], StringComparison.Ordinal);
+
+        Assert.Contains($"The server counted 3 deadlocks on {pg}", (string?)deadlocks["message"], StringComparison.Ordinal);
+        Assert.Contains("database appdb: 3; last rise seen at ", (string?)deadlocks["message"], StringComparison.Ordinal);
     }
 
     private async Task<JsonObject> CallAsync(string tool, string server, params (string Name, object Value)[] also)
