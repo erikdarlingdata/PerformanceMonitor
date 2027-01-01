@@ -603,7 +603,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     internal static readonly TimeSpan RawPurgeRecordStaleAfter = TimeSpan.FromHours(2);
 
     /// <summary>
-    /// Isolating entry point for the Notification Channel Failing check (#4750). In-memory, so no store read.
+    /// Isolating entry point for the Notification Channel Failing check (#4750). The counts are in memory. The store is read
+    /// once after a start, for the alerts an earlier process left open.
     /// </summary>
     public async Task EvaluateNotificationChannelsAsync(CancellationToken cancellationToken)
     {
@@ -617,7 +618,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
         catch (Exception ex)
         {
-            /* NOT counted by #3013's swallowed-read counter: the counts are read from memory, not the store. */
+            /* The history read is counted where it fails, and the counts are read from memory. */
             _logger?.LogError(ex, "Notification-channel self-alert failed: {Message}", ex.Message);
         }
     }
@@ -635,10 +636,18 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
+        await SeedFailingNotificationChannelsAsync(cancellationToken);
+
+        var channels = _webhookChannelFailures();
+        if (channels.Count == 0)
+        {
+            return;
+        }
+
         /* One entry per destination: the channel's settings-row destination, and each route's own. The memory and the
            alert key are the entry's Key, so two routes pointing one channel at two destinations are two alerts, and the
            text names the route (Label), never the URL. */
-        foreach (var channel in _webhookChannelFailures())
+        foreach (var channel in channels)
         {
             var name = channel.Channel;
             var key = channel.Key;
@@ -651,10 +660,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
             var isEmail = name == NotificationRouter.EmailChannel;
             var channelPhrase = isEmail ? "Email channel" : $"{label} webhook channel";
 
-            switch (WebhookChannelFailurePolicy.Decide(wasFailing, count, channel.Configured))
+            switch (WebhookChannelFailurePolicy.Decide(wasFailing, count, channel.Configured, channel.Delivered))
             {
                 case WebhookChannelNotice.Failing:
                     _activeNotificationChannelFailing[key] = true;
+                    _notificationChannelsJudgedBeforeSeed?.Add(key);
                     await FireAsync(
                         StoreKey(NotificationChannelKeyPrefix + key), _storeLabel, NotificationChannelFailingMetric,
                         $"{count} failures in a row", $"{WebhookAlertService.FailingChannelThreshold} failures in a row",
@@ -674,6 +684,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
                 case WebhookChannelNotice.Recovered:
                     _activeNotificationChannelFailing.TryRemove(key, out _);
+                    _notificationChannelsJudgedBeforeSeed?.Add(key);
                     await RecordResolutionAsync(new AlertResolution(
                         StoreKey(NotificationChannelKeyPrefix + key), _storeLabel, NotificationChannelFailingMetric,
                         NotificationChannelRecoveredMetric,
@@ -682,15 +693,62 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     break;
 
                 case WebhookChannelNotice.TurnedOff:
-                    _activeNotificationChannelFailing.TryRemove(key, out _);
-                    await RecordResolutionAsync(new AlertResolution(
-                        StoreKey(NotificationChannelKeyPrefix + key), _storeLabel, NotificationChannelFailingMetric,
-                        NotificationChannelRecoveredMetric,
-                        $"{_storeLabel}: the {channelPhrase} was turned off (" +
-                        (isEmail ? "SMTP is disabled or has no recipients" : "no destination is configured for it") + ")"),
-                        cancellationToken);
+                    await CloseTurnedOffAsync(key, channelPhrase, isEmail ? "SMTP is disabled or has no recipients" : NoDestinationText);
                     break;
             }
+        }
+
+        /* A route removed while the service was down is in no list, so only its open alert names it. */
+        var listed = channels.Select(channel => channel.Key).ToHashSet(StringComparer.Ordinal);
+        foreach (var key in _activeNotificationChannelFailing.Keys.Where(key => !listed.Contains(key)).ToList())
+        {
+            await CloseTurnedOffAsync(key, $"{WebhookChannelFailureCount.LabelOfKey(key)} webhook channel", NoDestinationText);
+        }
+
+        async Task CloseTurnedOffAsync(string key, string channelPhrase, string reason)
+        {
+            _activeNotificationChannelFailing.TryRemove(key, out _);
+            _notificationChannelsJudgedBeforeSeed?.Add(key);
+            await RecordResolutionAsync(new AlertResolution(
+                StoreKey(NotificationChannelKeyPrefix + key), _storeLabel, NotificationChannelFailingMetric,
+                NotificationChannelRecoveredMetric,
+                $"{_storeLabel}: the {channelPhrase} was turned off ({reason})"),
+                cancellationToken);
+        }
+    }
+
+    private const string NoDestinationText = "no destination is configured for it";
+
+    /// <summary>Marks every channel whose alert an earlier process left open as failing. Done once. A failed read marks nothing,
+    /// and the next pass reads again.</summary>
+    private async Task SeedFailingNotificationChannelsAsync(CancellationToken cancellationToken)
+    {
+        if (_notificationChannelsJudgedBeforeSeed is not { } judged)
+        {
+            return;
+        }
+
+        var prefix = StoreKey(NotificationChannelKeyPrefix);
+        var readClock = Stopwatch.StartNew();
+        try
+        {
+            var keys = await _historyStore.GetOpenAlertKeysAsync(
+                prefix, NotificationChannelFailingMetric, new[] { NotificationChannelRecoveredMetric }, _serviceStartUtc);
+            foreach (var key in keys.Select(key => key[prefix.Length..]).Where(key => !judged.Contains(key)))
+            {
+                _activeNotificationChannelFailing[key] = true;
+            }
+
+            _notificationChannelsJudgedBeforeSeed = null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning("Could not read the open {Metric} incidents for {Key} from alert history after {ElapsedMs} ms; an alert from before this start may stay open or be sent again until the next pass: {Message}", NotificationChannelFailingMetric, prefix, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(null, "notification channel open-alert list self-alert", readClock.ElapsedMilliseconds);
         }
     }
 

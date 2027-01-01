@@ -9882,10 +9882,16 @@ public sealed class AlertEngineTests
     }
 
     [Fact]
-    public void FailedSendBackoff_ReportForSplit_NothingAttemptedOrThrottled_ReportsNothing()
+    public void FailedSendBackoff_ReportForSplit_EveryIncidentHeldByTheCooldown_ReportsAHeldOne()
     {
-        Assert.Null(FailedSendBackoff.ReportForSplit(new AlertDelivery?[] { MutedNothingAttempted(), ThrottledNothingSent() }));
-        Assert.Null(FailedSendBackoff.ReportForSplit(new AlertDelivery?[] { ThrottledNothingSent() }));
+        var held = ThrottledNothingSent();
+
+        var report = FailedSendBackoff.ReportForSplit(new AlertDelivery?[] { held, ThrottledNothingSent() });
+
+        Assert.Same(held, report);
+        Assert.True(FailedSendBackoff.HeldByCooldown(report));
+        Assert.False(FailedSendBackoff.EveryChannelFailed(report));
+        Assert.Null(FailedSendBackoff.ReportForSplit(new AlertDelivery?[] { MutedNothingAttempted() }));
     }
 
     [Fact]

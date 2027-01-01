@@ -35,8 +35,9 @@ internal interface IDagAlertApp
     /// <summary>Whether the repeat setting sends again before the failed-send delay is over.</summary>
     bool RepeatOvertakesFailedSend { get; }
 
-    /// <summary>One sweep of one server: the link readings, then the database readings, as both hosts do it.</summary>
-    Task<IReadOnlyList<DagSent>> SweepAsync(int serverId, DagLinkReading[] links, DagLagReading[] databases);
+    /// <summary>One sweep of one server: the link readings, then the database readings, as both hosts do it. The database snapshot is
+    /// from now, the link snapshot from <paramref name="linksAt"/>.</summary>
+    Task<IReadOnlyList<DagSent>> SweepAsync(int serverId, DagLinkReading[] links, DateTime linksAt, DagLagReading[] databases);
 
     void Remove(int serverId);
 
@@ -68,7 +69,7 @@ internal static class DagAlertSequences
     private enum Reading { Fine, Bad, Missing }
 
     /// <summary>One alert when a link goes bad and one when it ends, whichever server reports it.</summary>
-    private sealed class Link(bool refires)
+    private sealed class Link(string metric)
     {
         private readonly HashSet<int> _told = [], _failed = [];
 
@@ -77,22 +78,28 @@ internal static class DagAlertSequences
         private readonly Dictionary<int, DateTime> _rows = [], _leftOpen = [];
         private readonly HashSet<int> _owed = [];
         private bool _judged;
-        private (int Server, bool Primary, DateTime At)? _judge;
+        private (int Server, int Rank, DateTime At)? _judge;
         private int _failures;
         private DateTime _sentAt, _failedAt, _retryAt;
 
+        /* The newest lag snapshot that was behind. The role of a server ends the lag only when it was read at that time or later. */
+        private DateTime _behindAt;
+
         /// <summary>What must be sent, and in <paramref name="allowed"/> what may be sent as well.</summary>
+        /// <param name="rank">2 for the link snapshot of a global primary, 1 for that of another server, null for a database snapshot.</param>
         public List<(string Result, int Server)> Check(
-            int server, Reading reading, bool primary, IDagAlertApp app, List<(string, int)> allowed)
+            int server, Reading reading, int? rank, DateTime readAt, IDagAlertApp app, List<(string, int)> allowed)
         {
             /* Not documented: when the two disagree the global primary decides, else the one that decided before, until it has
-               been silent for 30 minutes. */
-            if (_judge is { } j && j.Server != server && (j.Primary || !primary) && app.Now - j.At < TimeSpan.FromMinutes(30))
+               been silent for 30 minutes. A database snapshot never takes a link from another server. */
+            if (_judge is { } j && j.Server != server && (rank ?? 0) <= j.Rank && app.Now - j.At < TimeSpan.FromMinutes(30))
             {
                 return [];
             }
 
-            _judge = (server, primary, app.Now);
+            _judge = _judge is { } own && own.Server == server
+                ? (server, rank ?? own.Rank, own.At > readAt ? own.At : readAt)
+                : (server, rank ?? 0, readAt);
             if (reading == Reading.Missing)
             {
                 return [];
@@ -103,11 +110,19 @@ internal static class DagAlertSequences
                 _rows[server] = rowAt;
                 (_judged ? _owed : _told).Add(server);
                 _sentAt = _judged ? _sentAt : rowAt;
+                _behindAt = _behindAt > rowAt ? _behindAt : rowAt;
             }
 
             _judged = true;
             if (reading == Reading.Fine)
             {
+                if (metric == DagAlertPolicy.LagMetric && rank is not null && readAt < _behindAt)
+                {
+                    return [];
+                }
+
+                _behindAt = default;
+
                 /* An alert that reached nobody may report its end. */
                 allowed.AddRange(_failed.Except(_told).Except(_owed).Select(s => ("clear", s)));
 
@@ -120,10 +135,12 @@ internal static class DagAlertSequences
                 return clears;
             }
 
+            _behindAt = _behindAt > readAt ? _behindAt : readAt;
+
             /* Not documented: Darling counts the repeat time from the last try and lets it overtake the failed-send delay, Lite counts
                it from the last alert that was sent and lets the delay decide alone. */
             var last = app.RepeatOvertakesFailedSend && _failedAt > _sentAt ? _failedAt : _sentAt;
-            var repeat = refires && app.DisconnectRefireMinutes > 0 && app.Now - last >= TimeSpan.FromMinutes(app.DisconnectRefireMinutes);
+            var repeat = metric == DagAlertPolicy.LinkDisconnectedMetric && app.DisconnectRefireMinutes > 0 && app.Now - last >= TimeSpan.FromMinutes(app.DisconnectRefireMinutes);
             if (_failures > 0 ? app.Now < _retryAt && !(app.RepeatOvertakesFailedSend && repeat) : _told.Count > 0 && !repeat)
             {
                 return [];
@@ -160,7 +177,7 @@ internal static class DagAlertSequences
         /// <summary>The link after a restart: only what the history holds is left.</summary>
         public Link Restarted()
         {
-            var next = new Link(refires);
+            var next = new Link(metric);
             foreach (var server in _told.Union(_owed))
             {
                 next._leftOpen[server] = _rows[server];
@@ -187,20 +204,24 @@ internal static class DagAlertSequences
         var random = new Random(seed);
         int Pick(params int[] values) => values[random.Next(values.Length)];
         var steps = new List<Step>();
+
+        /* Half of the sequences judge old link snapshots. They have no new endpoints: a server that did not see one yet names the link
+           by its old endpoint. */
+        var apart = seed % 2 == 1;
         while (steps.Count < Steps)
         {
             switch (random.Next(24))
             {
                 /* A run of one server's sweeps is also the silence of the other one, of 1 to 40 minutes. */
                 case < 9:
-                    var step = new Step("sweep" + Pick(0, 1), Pick(0, 0, 1, 1, 1, 1, 2, NoRole), Pick(1, 1, 5));
+                    var step = new Step((apart && random.Next(3) == 0 ? "old" : "sweep") + Pick(0, 1), Pick(0, 0, 1, 1, 1, 1, 2, NoRole), Pick(1, 1, 5));
                     steps.AddRange(Enumerable.Repeat(step, Pick(1, 1, 2, 5, 8)));
                     break;
                 case < 13: steps.Add(new Step("both", Pick(0, 1, 1), Pick(1, 5))); break;
                 case 13: steps.Add(new Step("pass", 0, Pick(5, 20, 31, 40, 120))); break;
                 case < 16: steps.Add(new Step("sendfails")); break;
                 case 16: steps.Add(new Step("failover")); break;
-                case 17: steps.Add(new Step("endpoint", Pick(1, 2, 3))); break;
+                case 17: steps.Add(apart ? new Step("failover") : new Step("endpoint", Pick(1, 2, 3))); break;
                 case 18: steps.Add(new Step("refire", Pick(0, 10, 60))); break;
                 case 19: steps.Add(new Step("remove", Pick(0, 1))); break;
                 case 20: steps.Add(new Step("mute")); break;
@@ -215,8 +236,11 @@ internal static class DagAlertSequences
     /// <summary>Runs both and returns the first difference, or null.</summary>
     private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, string metric, IDagAlertApp app)
     {
-        var links = Members.ToDictionary(m => m, _ => new Link(metric == DagAlertPolicy.LinkDisconnectedMetric));
+        var links = Members.ToDictionary(m => m, _ => new Link(metric));
         var (primary, endpoint) = (0, 1);
+
+        /* Each server's newest link snapshot, which an "old" step judges again beside a new database snapshot. */
+        var snapshots = new (DagLinkReading[] View, DateTime At, int Primary, int State)?[Servers.Length];
 
         /* After a start both servers report every link they can see, in both roles, before anything else happens. A server whose first
            report of a link has a new endpoint can be in an unrelated group of the same names, so the apps give that link its own alert. */
@@ -253,31 +277,51 @@ internal static class DagAlertSequences
                     continue;
             }
 
-            foreach (var at in what switch { "sweep0" => new[] { 0 }, "sweep1" => [1], _ => [0, 1] })
+            foreach (var at in what switch { "sweep0" or "old0" => new[] { 0 }, "sweep1" or "old1" => [1], _ => [0, 1] })
             {
                 app.Now = app.Now.AddMinutes(minutes);
                 var (view, databases) = Readings(at, primary, arg, metric, endpoint, i);
+                var snapshot = (View: view, At: app.Now, Primary: primary, State: arg);
+
+                /* Both apps skip a snapshot of 30 minutes or older. */
+                if (what.StartsWith("old", StringComparison.Ordinal) && snapshots[at] is { } old && app.Now - old.At < TimeSpan.FromMinutes(30))
+                {
+                    snapshot = old;
+                }
+
+                snapshots[at] = snapshot;
                 var (expected, allowed) = (new List<string>(), new List<string>());
                 foreach (var member in Members)
                 {
-                    if (view.All(l => l.MemberAgName != member))
+                    void Expect(Reading reading, int? rank, DateTime readAt)
                     {
-                        links[member].Release(Servers[at]);
-                        continue;
+                        var extra = new List<(string Result, int Server)>();
+                        expected.AddRange(links[member].Check(Servers[at], reading, rank, readAt, app, extra)
+                            .Select(s => new DagSent(metric, member, s.Result, s.Server).ToString()));
+                        allowed.AddRange(extra.Select(s => new DagSent(metric, member, s.Result, s.Server).ToString()));
                     }
 
-                    /* The global primary's own side is connected and healthy, and it is behind nobody. Only the global primary measures
-                       the lag of the other side. */
-                    var reading = arg == NoRole ? Reading.Missing
-                        : member == Members[primary] ? Reading.Fine
-                        : metric == DagAlertPolicy.LagMetric && at != primary ? Reading.Missing : (Reading)arg;
-                    var extra = new List<(string Result, int Server)>();
-                    expected.AddRange(links[member].Check(Servers[at], reading, at == primary && arg != NoRole, app, extra)
-                        .Select(s => new DagSent(metric, member, s.Result, s.Server).ToString()));
-                    allowed.AddRange(extra.Select(s => new DagSent(metric, member, s.Result, s.Server).ToString()));
+                    if (snapshot.View.All(l => l.MemberAgName != member))
+                    {
+                        links[member].Release(Servers[at]);
+                    }
+                    else
+                    {
+                        /* The global primary's own side is connected and healthy, and it is behind nobody. */
+                        var reading = snapshot.State == NoRole ? Reading.Missing
+                            : member == Members[snapshot.Primary] ? Reading.Fine
+                            : metric == DagAlertPolicy.LagMetric ? Reading.Missing : (Reading)snapshot.State;
+                        Expect(reading, at == snapshot.Primary && snapshot.State != NoRole ? 2 : 1, snapshot.At);
+                    }
+
+                    /* Only the global primary measures the lag of the other side. */
+                    if (databases.Any(d => d.MemberAgName == member))
+                    {
+                        Expect(metric == DagAlertPolicy.LagMetric ? (Reading)arg : Reading.Missing, null, app.Now);
+                    }
                 }
 
-                var sent = await app.SweepAsync(Servers[at], view, databases);
+                var sent = await app.SweepAsync(Servers[at], snapshot.View, snapshot.At, databases);
                 var actual = sent.Select(s => s.ToString()).ToList();
                 var missing = expected.Except(actual).ToList();
                 var surplus = actual.Except(expected).Except(allowed).ToList();
@@ -362,6 +406,21 @@ internal static class DagAlertSequences
         }
 
         Assert.True(differences.Count == 0, string.Join("\n", differences));
+    }
+
+    /// <summary>A lag alert left open by an earlier process ends on a role that was read after the alert was sent, and not on an older
+    /// one.</summary>
+    public static async Task AssertAnOpenLagEndsOnlyOnANewerRoleAfterARestartAsync(IDagAlertApp app)
+    {
+        DagLinkReading[] Own(string role) => [new(Dag, Members[0], role, "CONNECTED", "HEALTHY", true)];
+        var told = await app.SweepAsync(Servers[0], Own("SECONDARY"), app.Now, [new(Dag, Members[0], "SalesDb", LagSeconds, false)]);
+        Assert.Equal("told", Assert.Single(told).Result);
+        var sentAt = app.Now;
+        app.Now = sentAt.AddMinutes(1);
+        app.Restart();
+        app.Now = sentAt.AddMinutes(2);
+        Assert.Empty(await app.SweepAsync(Servers[0], Own("PRIMARY"), sentAt.AddMinutes(-1), []));
+        Assert.Equal("clear", Assert.Single(await app.SweepAsync(Servers[0], Own("PRIMARY"), app.Now, [])).Result);
     }
 
     /// <summary>Runs one written sequence, for example "both:1:1 failover both:0:1".</summary>

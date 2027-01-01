@@ -74,18 +74,11 @@ public sealed partial class AlertEngine
     private readonly ConcurrentDictionary<string, bool> _observationGuardSeeded = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// #7068: the history of an alert for the first sweep of this process that finds the condition, else null. Without it a
-    /// restart reads the standing condition as news.
+    /// #7068: the history of an alert, once per process, else null. Without it a restart reads the standing condition as news.
+    /// A failed read does not count, so the next check reads again.
     /// </summary>
-    private async Task<AlertHistoryStanding?> ReadFirstStandingAsync(
-        string key, string metric, string resolutionTitle, CancellationToken ct, bool countMuted = true) =>
-        _observationGuardSeeded.TryAdd(metric + "|" + key, true)
-            ? await ReadStandingAsync(key, metric, resolutionTitle, ct, countMuted)
-            : null;
-
-    /// <summary><see cref="ReadFirstStandingAsync"/> for a check that must see the history even when nothing stands: a failed read
-    /// does not count as the first, so the next check reads again.</summary>
-    private async Task<AlertHistoryStanding?> ReadFirstAnsweredStandingAsync(string key, string metric, string resolutionTitle, CancellationToken ct)
+    private async Task<AlertHistoryStanding?> ReadFirstAnsweredStandingAsync(
+        string key, string metric, string resolutionTitle, CancellationToken ct, bool countMuted = true)
     {
         var guard = metric + "|" + key;
         if (_observationGuardSeeded.ContainsKey(guard))
@@ -93,7 +86,7 @@ public sealed partial class AlertEngine
             return null;
         }
 
-        var standing = await ReadStandingAsync(key, metric, resolutionTitle, ct);
+        var standing = await ReadStandingAsync(key, metric, resolutionTitle, ct, countMuted);
         if (standing is not null)
         {
             _observationGuardSeeded.TryAdd(guard, true);

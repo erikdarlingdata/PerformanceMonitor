@@ -836,6 +836,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
        tray notice so the two apps announce the same edges. */
     private readonly ConcurrentDictionary<string, bool> _activeNotificationChannelFailing = new(StringComparer.Ordinal);
 
+    /// <summary>The channel keys this process announced or closed before it could read which alerts an earlier process left open.
+    /// The history says nothing newer about them. Null once that read succeeded.</summary>
+    private HashSet<string>? _notificationChannelsJudgedBeforeSeed = new(StringComparer.Ordinal);
+
     /// <summary>The #4750 alert metric name — a WEBHOOK AUTOMATION KEY like its siblings, so it must stay
     /// stable across releases. Its value is the channel's failure count, a whole number.</summary>
     internal const string NotificationChannelFailingMetric = "Notification Channel Failing";
@@ -1006,6 +1010,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, bool> _activeDagDisconnected = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _activeDagNotHealthy = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _activeDagLag = new(StringComparer.Ordinal);
+
+    /// <summary>The time of the newest lag snapshot that was behind, per link. A role read before it does not end the lag.</summary>
+    private readonly ConcurrentDictionary<string, DateTime> _dagLagBehindUtc = new(StringComparer.Ordinal);
 
     /// <summary>The links whose open history row was looked for, by metric, server and <see cref="AgAlertContexts.LinkSubject"/>.</summary>
     private readonly ConcurrentDictionary<(string Metric, int ServerId, string Subject), bool> _dagHistoryRead = new();

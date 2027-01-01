@@ -489,6 +489,34 @@ public sealed class StateAlertCloseAfterRestartTests
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
     }
 
+    /// <param name="oldRow">The alert was sent by a version whose row does not say which setting failed.</param>
+    [Theory]
+    [InlineData("shared_buffers", false, 0)]
+    [InlineData("work_mem", false, 1)]
+    [InlineData("work_mem", true, 0)]
+    public async Task AFailedSettingsVerification_IsSentAgainAfterARestart_OnlyForAnotherSetting(string secondKey, bool oldRow, int sentAgain)
+    {
+        var h = NewHarness();
+        static DarlingSelfAlertEvaluator.StoreSettingsReport Failed(string key) => new(
+            true, false, false, Array.Empty<string>(),
+            new ManagedConfMigrationOutcome(ManagedConfVerificationStatus.Failed, new[] { key }, null, ManagedConfMigrationStep.A));
+
+        await h.Build().ApplyStoreSettingsAsync(Failed("shared_buffers"), Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+        if (oldRow)
+        {
+            var context = AlertContextSerializer.Serialize(new AlertContext { StandingFor = new List<string> { "failed verification" } });
+            h.History.StandingFor = (_, _) => new AlertHistoryStanding(
+                new[] { new AlertHistoryFire(T0, 1, context) }, Array.Empty<AlertHistoryClear>());
+        }
+
+        h.Now = T0.AddHours(1);
+        var restarted = h.Build();
+        await restarted.ApplyStoreSettingsAsync(Failed(secondKey), Ct);
+        await restarted.ApplyStoreSettingsAsync(Failed(secondKey), Ct);
+        Assert.Equal(1 + sentAgain, h.Deliverer.Outcomes.Count);
+    }
+
     [Fact]
     public async Task ADailyAlertLeftOpen_StaysOpenAfterARestart_UntilTheClearStateIsProven()
     {
@@ -832,7 +860,8 @@ public sealed class StateAlertCloseAfterRestartTests
         var fires = h.History.StandingFor!;
         h.History.StandingFor = (server, metric) => new AlertHistoryStanding(
             fires(server, metric).Fires,
-            Enumerable.Repeat(new AlertHistoryClear(T0.AddHours(1), null, null), Sent("Server Restored")).ToList());
+            Enumerable.Repeat(new AlertHistoryClear(T0.AddHours(1), null, null),
+                h.History.OpenFireQuestions[^1].Titles.Contains("Server Restored") ? Sent("Server Restored") : 0).ToList());
         Task CollectionAsync(DarlingSelfAlertEvaluator e, bool runs) =>
             e.JudgeAndApplyCollectionStoppedAsync(ServerId, Name, runs ? h.Now : T0.AddHours(-3), 10, runs ? 1 : 0, Ct);
 

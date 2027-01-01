@@ -1582,6 +1582,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// history row does not say.</summary>
     private HashSet<string>? _storeSettingsNamed;
 
+    /// <summary>Starts the condition of each setting that failed verification. Alone, as in an older history row, it stands for every
+    /// one of them.</summary>
+    private const string FailedVerification = "failed verification";
+
     /// <summary>The fixed key for the fleet-level store-settings edge (not a real server); non-numeric so the
     /// deliverer's #1236 int.TryParse override no-ops on it, like <see cref="StaleMuteKey"/>.</summary>
     private const string StoreSettingsKey = "storesettings";
@@ -1669,7 +1673,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
             var runningNote = verification.Step == ManagedConfMigrationStep.B
                 ? "; the running server keeps the new values until its next restart"
                 : string.Empty;
-            conditions.Add("failed verification");
+            conditions.AddRange(verification.MismatchedKeys.Count > 0
+                ? verification.MismatchedKeys.Select(key => FailedVerification + " " + key)
+                : new[] { FailedVerification + " (no setting named)" });
             reasons.Add(FormattableString.Invariant(
                 $"verifying darling-managed.conf failed (step {verification.Step}): {mismatchedList} did not match pg_file_settings; {restoredFrom}{runningNote}"));
         }
@@ -1739,7 +1745,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
            Else re-state only per StoreSettingsRefire while any fact still holds — its OWN interval rather than the shared
            cooldown, the StaleMuteRefire reasoning: none of these four facts moves faster than a restart. */
         var named = _storeSettingsNamed;
-        if ((named is null || conditions.TrueForAll(named.Contains))
+        if ((named is null || conditions.TrueForAll(condition => named.Contains(condition)
+                || (condition.StartsWith(FailedVerification, StringComparison.Ordinal) && named.Contains(FailedVerification))))
             && LastFiredStamp.TryGet(_lastStoreSettingsAlert, StoreSettingsKey, now, out var lastFired)
             && now - lastFired < StoreSettingsRefire)
         {

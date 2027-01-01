@@ -90,6 +90,9 @@ public partial class WebhookAlertService
     {
         public int Failures;
         public string? LastError;
+
+        /// <summary>Whether it has delivered since the process started. Set before the count is cleared and read after it.</summary>
+        public volatile bool Delivered;
     }
 
     /// <param name="historyStore">Optional history store that seeds the per-fingerprint cooldown across a restart
@@ -681,7 +684,7 @@ public partial class WebhookAlertService
     /// Every webhook destination's consecutive failures (#4750), count only: an error can carry the URL, which is the
     /// credential.
     /// <para>Settings destinations are always listed (<see cref="WebhookChannelFailureCount.RouteId"/> null), a route's
-    /// once sent to. #8245: Email is one entry, since every route uses one relay (<see cref="EmailSendCore"/>). Routes are
+    /// while the route configures it. #8245: Email is one entry, since every route uses one relay (<see cref="EmailSendCore"/>). Routes are
     /// judged separately, keyed by <see cref="WebhookChannelFailureCount.Key"/>.</para>
     /// <para>A destination that is not <see cref="WebhookChannelFailureCount.Configured"/> is returned once with Configured
     /// false, then forgotten, so the read is not idempotent for it.</para>
@@ -698,8 +701,13 @@ public partial class WebhookAlertService
         };
 
         var routes = _settings.NotificationRoutes;
+        var configured = (routes ?? Array.Empty<NotificationRoute>())
+            .Where(r => r is not null)
+            .SelectMany(r => s_webhookChannels.Select(channel => (Channel: channel, RouteId: (int?)r.RouteId)))
+            .Where(k => NotificationRouter.RouteConfiguresWebhookChannel(routes, k.RouteId!.Value, k.Channel));
         foreach (var (channel, routeId) in _destinationHealth.Keys
                      .Where(k => k.RouteId is not null)
+                     .Union(configured)
                      .OrderBy(k => k.Channel, StringComparer.Ordinal)
                      .ThenBy(k => k.RouteId))
         {
@@ -709,6 +717,11 @@ public partial class WebhookAlertService
         return counts;
     }
 
+    private static readonly string[] s_webhookChannels =
+    {
+        NotificationRouter.TeamsChannel, NotificationRouter.SlackChannel, NotificationRouter.GenericChannel, NotificationRouter.PagerDutyChannel,
+    };
+
     /// <summary>One destination's entry for <see cref="GetChannelFailureCounts"/>: a configured destination reports its
     /// count; one that is gone reports its current count as unconfigured and is forgotten.</summary>
     private WebhookChannelFailureCount DestinationFailureCount(string channel, int? routeId, bool configured)
@@ -717,11 +730,11 @@ public partial class WebhookAlertService
         if (configured)
         {
             var count = _destinationHealth.TryGetValue(key, out var health) ? Volatile.Read(ref health.Failures) : 0;
-            return new WebhookChannelFailureCount(channel, count, Configured: true, routeId);
+            return new WebhookChannelFailureCount(channel, count, Configured: true, routeId, Delivered: health?.Delivered == true);
         }
 
         var last = _destinationHealth.TryRemove(key, out var removed) ? removed.Failures : 0;
-        return new WebhookChannelFailureCount(channel, last, Configured: false, routeId);
+        return new WebhookChannelFailureCount(channel, last, Configured: false, routeId, Delivered: removed?.Delivered == true);
     }
 }
 
