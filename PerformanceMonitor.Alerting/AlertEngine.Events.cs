@@ -161,11 +161,12 @@ public sealed partial class AlertEngine
                         NumericCurrentValue: limitOnly ? worst.CurrentDurationSeconds / 60.0 : (double)(worst.PercentOfAverage ?? 0),
                         NumericThresholdValue: limitOnly ? jobMaxMinutes : jobMultiplier * 100,
                         Muted: mute.Muted, Hold: mute.Hold, Severity: jobContext?.SeverityOverride,
-                        ShortMessage: limitOnly
+                        ShortMessage: (limitOnly
                             ? (worst.PercentOfAverage.HasValue
                                 ? $"{worst.JobName} running {currentMinutes}m (limit {jobMaxMinutes}m, {worst.PercentOfAverage:F0}% of avg)"
                                 : $"{worst.JobName} running {currentMinutes}m (limit {jobMaxMinutes}m)")
-                            : $"{worst.JobName} at {worst.PercentOfAverage:F0}% of avg ({currentMinutes}m)"), ct);
+                            : $"{worst.JobName} at {worst.PercentOfAverage:F0}% of avg ({currentMinutes}m)")
+                            + (fireJobs.Count > 1 ? $", and {fireJobs.Count - 1} more slow {(fireJobs.Count == 2 ? "job" : "jobs")}" : "")), ct);
 
                     /* #4752: the cooldown is per RUN and there is no second marker to put back. The back-dated
                        stamp of a fire nobody received is dropped by the stale-entry pass above once

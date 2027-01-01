@@ -422,6 +422,7 @@ public sealed class JobAlertSequenceTests
         var engine = h.Build();
         await engine.EvaluateServerAsync(Harness.Snapshot());
         Assert.Equal(["Alpha", "Beta"], Shown(Assert.Single(h.Deliverer.Outcomes)));
+        Assert.EndsWith(", and 1 more slow job", h.Deliverer.Outcomes[0].ShortMessage);
 
         h.Adapter.AnomalousJobs.RemoveAt(0);
         h.Now = h.Now.AddMinutes(1);
