@@ -131,7 +131,9 @@ ORDER BY 4 DESC NULLS LAST";
     /// <summary>The ranked statements. <c>$1</c> the role key or null for every role, <c>$2</c> the fetch size
     /// (the caller's cap plus one, so truncation is observed). <paramref name="orderColumn"/> comes from <see cref="OrderColumns"/> only.
     /// The text is wrapped in the shared sensitive-statement predicate (#4348), a second layer for a store whose reader function is older
-    /// than the pattern. <see cref="ShownText"/> reads what it withholds as <see cref="StoreStatementStats.WithheldText"/>.</summary>
+    /// than the pattern. <see cref="ShownText"/> reads what it withholds as <see cref="StoreStatementStats.WithheldText"/>.
+    /// The mean is the total over the calls, as in <see cref="BuildSplitStatementsSql"/>: the module's own running mean differs from it in
+    /// the last bits, which puts statements with equal times in another order (#14452).</summary>
     public static string BuildStatementsSql(string orderColumn) => $@"
 SELECT
     ranked.role_key,
@@ -149,12 +151,21 @@ FROM
 (
     SELECT
         {RoleKeySql} AS role_key,
-        f.*
+        f.queryid,
+        f.calls,
+        f.total_exec_ms,
+        COALESCE(f.total_exec_ms / NULLIF(f.calls, 0), 0) AS mean_exec_ms,
+        f.max_exec_ms,
+        f.rows_returned,
+        f.shared_blks_hit,
+        f.shared_blks_read,
+        f.temp_blks_written,
+        f.query
     FROM {PgSchemaGenerator.ConfigSchema}.{StoreStatementStats.FunctionName}() AS f
 ) AS ranked
 WHERE $1::text IS NULL
 OR    ranked.role_key = $1
-ORDER BY ranked.{orderColumn} DESC NULLS LAST, ranked.queryid, ranked.calls DESC
+ORDER BY ranked.{orderColumn} DESC NULLS LAST, ranked.queryid, ranked.calls DESC, ranked.total_exec_ms DESC, ranked.role_key
 LIMIT $2";
 
     /* #12866: the same totals and ranking without statement text, for a store that has the text reader. pg_stat_statements answers a NULL
@@ -189,7 +200,7 @@ FROM
 ) AS ranked
 WHERE $1::text IS NULL
 OR    ranked.role_key = $1
-ORDER BY ranked.{orderColumn} DESC NULLS LAST, ranked.queryid, ranked.calls DESC
+ORDER BY ranked.{orderColumn} DESC NULLS LAST, ranked.queryid, ranked.calls DESC, ranked.total_exec_ms DESC, ranked.role_key
 LIMIT $2";
 
     /// <summary>The text of each row of the query ids <c>$1</c>, numbered as <see cref="BuildSplitStatementsSql"/> numbers them, under

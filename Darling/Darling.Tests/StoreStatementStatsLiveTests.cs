@@ -689,6 +689,18 @@ ORDER BY 1", connection);
         await ExecAsync(c, "DROP FUNCTION config.store_statement_texts(bigint[])", ct);
         Assert.Equal(byReader[0], await ReadAsync("total_time", true));
         Assert.Equal(byReader[1], await ReadAsync("mean_time", false));
+
+        /* #14452: equal calls and totals rank by query id, also where the module's running means differ in the last bit. */
+        await ExecAsync(c, @"
+CREATE OR REPLACE FUNCTION config.store_statement_stats()
+RETURNS TABLE (role_name text, queryid bigint, calls bigint, total_exec_ms double precision, mean_exec_ms double precision, max_exec_ms double precision, total_plan_ms double precision, rows_returned bigint, shared_blks_hit bigint, shared_blks_read bigint, temp_blks_written bigint, query text)
+LANGUAGE sql
+AS $stub$
+    SELECT 'owner'::text, v.queryid, 30::bigint, 3::double precision, v.mean_exec_ms, 1::double precision, 0::double precision, 0::bigint, 0::bigint, 0::bigint, 0::bigint, 'SELECT 1'::text
+    FROM (VALUES (1::bigint, 0.1::double precision), (2::bigint, 0.10000000000000002::double precision)) AS v (queryid, mean_exec_ms)
+$stub$", ct);
+        ids = ["1", "2"];
+        Assert.Equal(["1|30|3|0.1|SELECT ?", "2|30|3|0.1|SELECT ?", "hidden 0"], await ReadAsync("mean_time", false));
     }
 
     private static Task<bool> CanExecuteAsync(NpgsqlConnection connection, string role, string function, CancellationToken ct) =>
