@@ -93,10 +93,10 @@ public static class PerEventNotification
         return messages;
     }
 
-    /// <summary>The detail text of one split message: its own incident, or the alert's text when the source has no detail items,
-    /// because that text is then the alert's explanation and no incident repeats it (#14446).</summary>
+    /// <summary>The detail text of one split message: its own incident. An alert with one incident and no detail items keeps its
+    /// own text, which explains that incident (#14446). The text of several incidents describes none of them alone.</summary>
     public static string? DetailText(AlertContext source, string? alertText, Message message) =>
-        source.Details.Count == 0 && !string.IsNullOrWhiteSpace(alertText) ? alertText : AlertDetailText.Flatten(message.Context);
+        source is { Details.Count: 0, Incidents.Count: 1 } && !string.IsNullOrWhiteSpace(alertText) ? alertText : AlertDetailText.Flatten(message.Context);
 
     /* A fresh context for the incidents ONE message carries: the source's severity override, the
        per-replica identity (#5368 — describes the firing, not one incident, and the PagerDuty key is

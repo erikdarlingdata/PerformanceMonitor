@@ -160,7 +160,7 @@ public sealed class DarlingDeliveryModeTests
     }
 
     [Fact]
-    public async Task PerEvent_AnAlertWhoseContextHasNoDetailItems_KeepsItsExplanation()
+    public async Task PerEvent_AnAlertOfOneIncidentWithoutDetailItems_KeepsItsExplanation_AndSeveralIncidentsKeepTheirOwnText()
     {
         var config = new DarlingConfig();
         config.Alerts.DeliveryMode = AlertNotificationMode.PerEvent;
@@ -173,9 +173,16 @@ public sealed class DarlingDeliveryModeTests
 
         await deliverer.DeliverAsync(outcome, TestContext.Current.CancellationToken);
         await deliverer.DeliverAsync(OutcomeWithIncidents(1), TestContext.Current.CancellationToken);
+        await deliverer.DeliverAsync(outcome with
+        {
+            Context = new AlertContext { Incidents = [new AlertIncident("a", ["first_pair"], OccurrenceCount: 1), new AlertIncident("b", ["second_pair"], OccurrenceCount: 1)] },
+            DetailText = "Two deadlocks in the last hour.",
+        }, TestContext.Current.CancellationToken);
 
         Assert.Equal("The slot orders_cdc has lost WAL.", history.Records[0].DetailText);
         Assert.Contains("db.dbo.T0", history.Records[1].DetailText, StringComparison.Ordinal);
+        Assert.Contains("first_pair", history.Records[2].DetailText, StringComparison.Ordinal);
+        Assert.Contains("second_pair", history.Records[3].DetailText, StringComparison.Ordinal);
     }
 
     [Fact]
