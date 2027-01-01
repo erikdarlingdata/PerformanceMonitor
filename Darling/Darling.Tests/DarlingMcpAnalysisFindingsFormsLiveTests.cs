@@ -132,11 +132,10 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 0.55, 'waits', $8, $9, $10, $11, 1.5, 1, $12
             var service = new DarlingAnalysisService(postgres);
             await body(async (rootFact, summary, limit, fullText) =>
             {
-                var clock = System.Diagnostics.Stopwatch.StartNew();
                 var json = await DarlingMcpTools.GetAnalysisFindings(
                     service, postgres, ServerName, limit: limit, full_text: fullText, root_fact: rootFact, summary: summary, cancellationToken: ct);
                 var bytes = Encoding.UTF8.GetByteCount(json);
-                _output.WriteLine($"{count} findings, root_fact {rootFact}, summary {summary}, limit {limit}, full_text {fullText}: {bytes:N0} bytes in {clock.ElapsedMilliseconds:N0} ms");
+                _output.WriteLine($"{count} findings, root_fact {rootFact}, summary {summary}, limit {limit}, full_text {fullText}: {bytes:N0} bytes");
                 Assert.True(bytes <= McpResponseBudget.DefaultBytes, $"{bytes:N0} bytes is over the budget");
                 return JsonDocument.Parse(json).RootElement;
             });
