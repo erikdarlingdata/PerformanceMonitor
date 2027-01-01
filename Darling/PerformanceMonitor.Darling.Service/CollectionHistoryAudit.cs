@@ -273,38 +273,52 @@ HAVING COUNT(p.one) > 0";
         return buckets;
     }
 
-    /// <summary>
-    /// The enabled servers that were quiet in each hour of [$2, $3): the collector $1 ran with success and every run found
-    /// nothing to store. A server with no row for an hour proves nothing and is not counted.
-    /// </summary>
-    internal const string QuietServersSql = @"
-SELECT h.hour_start, COUNT(*)::int
-FROM collect.collection_log_hourly AS h
-JOIN config.config_monitored_servers AS c
-  ON c.server_id = h.server_id
- AND c.is_enabled
-WHERE h.collector_name = $1
-AND   h.hour_start >= $2
-AND   h.hour_start <  $3
-AND   h.success_count > 0
-AND   h.runs_with_rows = 0
-GROUP BY h.hour_start";
+    /// <summary>One hour of the audited day, from the collection log. <c>Contributors</c> are the enabled servers whose collector
+    /// stored rows in that hour of the day on any prior day. <c>Quiet</c> are those of them whose collector ran with success in
+    /// the audited hour and stored nothing.</summary>
+    internal readonly record struct QuietHour(int Contributors, int Quiet);
 
-    /// <summary>Reads <see cref="QuietServersSql"/>: the quiet servers by hour (UTC). An hour with none is absent.</summary>
-    internal static async Task<IReadOnlyDictionary<DateTime, int>> ReadQuietServersAsync(
-        NpgsqlDataSource postgres, string collectorName, DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken)
+    /// <summary>
+    /// The contributors and the quiet ones among them by hour, for the collector $1 and the audited day $2. A server that never
+    /// stores rows in an hour is no contributor, so it cannot stand in for a missing one.
+    /// </summary>
+    internal static readonly string QuietServersSql = $@"
+WITH contributors AS (
+    SELECT h.server_id, EXTRACT(HOUR FROM h.hour_start)::int AS hour_of_day
+    FROM collect.collection_log_hourly AS h
+    JOIN config.config_monitored_servers AS c
+      ON c.server_id = h.server_id
+     AND c.is_enabled
+    WHERE h.collector_name = $1
+    AND   h.hour_start >= $2::timestamp - INTERVAL '{PriorDays} days'
+    AND   h.hour_start <  $2::timestamp
+    AND   h.runs_with_rows > 0
+    GROUP BY h.server_id, EXTRACT(HOUR FROM h.hour_start)
+)
+SELECT $2::timestamp + n.hour_of_day * INTERVAL '1 hour', COUNT(*)::int, COUNT(q.server_id)::int
+FROM contributors AS n
+LEFT JOIN collect.collection_log_hourly AS q
+  ON  q.server_id = n.server_id
+  AND q.collector_name = $1
+  AND q.hour_start = $2::timestamp + n.hour_of_day * INTERVAL '1 hour'
+  AND q.success_count > 0
+  AND q.runs_with_rows = 0
+GROUP BY n.hour_of_day";
+
+    /// <summary>Reads <see cref="QuietServersSql"/> by hour (UTC). An hour without contributors is absent.</summary>
+    internal static async Task<IReadOnlyDictionary<DateTime, QuietHour>> ReadQuietServersAsync(
+        NpgsqlDataSource postgres, string collectorName, DateTime auditDayUtc, CancellationToken cancellationToken)
     {
         await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.CollectionAudit, cancellationToken);
         await using var command = new NpgsqlCommand(QuietServersSql, connection) { CommandTimeout = CommandTimeoutSeconds };
         command.Parameters.AddWithValue(collectorName);
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(fromUtc, DateTimeKind.Unspecified) });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(toUtc, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(auditDayUtc.Date, DateTimeKind.Unspecified) });
 
-        var quiet = new Dictionary<DateTime, int>();
+        var quiet = new Dictionary<DateTime, QuietHour>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            quiet[DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc)] = reader.GetInt32(1);
+            quiet[DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc)] = new QuietHour(reader.GetInt32(1), reader.GetInt32(2));
         }
 
         return quiet;
@@ -328,11 +342,12 @@ GROUP BY h.hour_start";
     /// <summary>
     /// The flagged ranges for the audited day, or null when the rollup has fewer than <see cref="MinimumPriorDays"/> prior days
     /// with rows. Empty means audited and clean. All 24 hours are judged, hour 23 included. <see cref="IsSettled"/>, which the
-    /// caller checks, says whether the source had its chance to materialize hour 23. A server in
-    /// <paramref name="quietServers"/> counts as present in that hour, but not in usual or in the counts shown.
+    /// caller checks, says whether the source had its chance to materialize hour 23. With
+    /// <paramref name="quietServers"/>, an hour low on servers is flagged only when more than half of usual is still missing
+    /// after the quiet contributors are taken off. Usual and the counts shown do not change.
     /// </summary>
     internal static IReadOnlyList<FlaggedRange>? Analyze(
-        DateTime auditDayUtc, IReadOnlyList<HourBucket> buckets, IReadOnlyDictionary<DateTime, int>? quietServers = null)
+        DateTime auditDayUtc, IReadOnlyList<HourBucket> buckets, IReadOnlyDictionary<DateTime, QuietHour>? quietServers = null)
     {
         var auditDay = auditDayUtc.Date;
         var byHour = new Dictionary<DateTime, HourBucket>();
@@ -379,10 +394,13 @@ GROUP BY h.hour_start";
             var usualServers = Median(servers);
             var usualPasses = Median(passes);
             byHour.TryGetValue(auditDay.AddHours(hour), out var actual);
-            var quiet = quietServers?.GetValueOrDefault(auditDay.AddHours(hour)) ?? 0;
+            var quiet = quietServers?.GetValueOrDefault(auditDay.AddHours(hour)) ?? default;
 
             /* L3 (review of #5461): usual must be at least 1, so an even-count median of 0.5 cannot flag a quiet hour. */
-            var serversLow = usualServers >= 1 && actual.Servers + quiet < ShortfallFraction * usualServers;
+            /* Max with usual keeps the hour flagged when the log lacks the prior days. */
+            var missing = Math.Max(quiet.Contributors, usualServers) - actual.Servers - quiet.Quiet;
+            var serversLow = usualServers >= 1 && actual.Servers < ShortfallFraction * usualServers
+                && missing > ShortfallFraction * usualServers;
             var passesLow = usualPasses >= 1 && actual.Passes < ShortfallFraction * usualPasses;
             if (serversLow || passesLow)
             {

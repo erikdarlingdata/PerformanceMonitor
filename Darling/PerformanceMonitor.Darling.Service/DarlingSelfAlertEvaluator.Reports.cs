@@ -271,9 +271,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     internal delegate Task<IReadOnlyList<CollectionHistoryAudit.HourBucket>?> HistoryRollupReader(
         CollectionHistoryAudit.Rollup rollup, DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken);
 
-    /// <summary>Reads how many servers were quiet in each hour between the bounds: the collector ran and stored nothing.</summary>
-    internal delegate Task<IReadOnlyDictionary<DateTime, int>> HistoryQuietReader(
-        string collectorName, DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken);
+    /// <summary>Reads, for each hour of the audited day, the servers that usually store rows and how many of them were quiet.</summary>
+    internal delegate Task<IReadOnlyDictionary<DateTime, CollectionHistoryAudit.QuietHour>> HistoryQuietReader(
+        string collectorName, DateTime auditDayUtc, CancellationToken cancellationToken);
 
     /// <summary>
     /// FLEET-level (#5450): the daily retained-history audit. Once per UTC day, on the first pass at or after 03:00Z, compares each
@@ -299,7 +299,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
         await ApplyCollectionHistoryAuditAsync(
             (rollup, from, to, token) => CollectionHistoryAudit.ReadAsync(postgres, rollup, from, to, token),
-            (collector, from, to, token) => CollectionHistoryAudit.ReadQuietServersAsync(postgres, collector, from, to, token),
+            (collector, day, token) => CollectionHistoryAudit.ReadQuietServersAsync(postgres, collector, day, token),
             rollups, cancellationToken);
     }
 
@@ -417,13 +417,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
 
             /* A server that ran nothing in an hour has no row in a workload rollup, so flagged hours are judged again with
-               the servers whose collector ran and stored nothing. */
+               the usual servers whose collector ran and stored nothing. */
             if (ranges.Count > 0 && rollup.CollectorName is { } collector)
             {
                 var quietClock = Stopwatch.StartNew();
                 try
                 {
-                    var quiet = await readQuiet(collector, auditDay, auditDay.AddDays(1), cancellationToken);
+                    var quiet = await readQuiet(collector, auditDay, cancellationToken);
                     ranges = CollectionHistoryAudit.Analyze(auditDay, buckets, quiet) ?? ranges;
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
