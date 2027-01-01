@@ -137,7 +137,7 @@ public sealed class BlockingWaitCountTests
     }
 
     [Fact]
-    public void DifferentSessions_DifferentBlockers_AndDifferentSources_NeverMerge()
+    public void DifferentSessionsAndSources_NeverMerge_AndASecondBlockerIsNoSecondWait()
     {
         var rows = new List<BlockedProcessAlertRow>();
         rows.AddRange(OneWait(102, 100, T0, 4));
@@ -145,7 +145,7 @@ public sealed class BlockingWaitCountTests
         rows.AddRange(OneWait(102, 101, T0, 4));
         rows.AddRange(OneWait(102, 100, T0, 4, source: BlockedProcessAlertRow.DmvSnapshotSource));
 
-        Assert.Equal(4, Collapse(rows).Count);
+        Assert.Equal(3, Collapse(rows).Count);
     }
 
     [Fact]
@@ -374,7 +374,8 @@ public sealed class BlockingWaitCountTests
     /// ticks so a 2000.4 ms difference survives (a DateTime keeps it; PostgreSQL and DuckDB timestamps keep
     /// microseconds). Expected waits: pair 1/2 two (derived starts 2000.4 ms apart split), pair 3/4 one (exactly
     /// 2000.0 ms merges), pair 5/6 four (one dated report, then a NULL event time, a NULL wait time and both NULL,
-    /// each a wait of its own), pair 7/8 one (a tie on wait time keeps the LATER report).
+    /// each a wait of its own), pair 7/8 one (a tie on wait time keeps the LATER report), session 9 one (three blockers
+    /// in one sample: the highest blocker's row is kept, whatever the row order).
     /// </summary>
     internal static List<NullableReport> EdgeCaseReports()
     {
@@ -386,6 +387,7 @@ public sealed class BlockingWaitCountTests
             new(3, 4, At(10 * Second), 10000), new(3, 4, At(12 * Second), 10000),
             new(5, 6, At(10 * Second), 10000), new(5, 6, null, 5000), new(5, 6, At(20 * Second), null), new(5, 6, null, null),
             new(7, 8, At(10 * Second), 10000), new(7, 8, At(10 * Second + 4000000), 10000),
+            new(9, 11, At(10 * Second), 10000), new(9, 12, At(10 * Second), 10000), new(9, 10, At(10 * Second), 10000),
         };
     }
 
@@ -414,6 +416,7 @@ public sealed class BlockingWaitCountTests
         Assert.Equal(4, waits.Count(w => w.Blocked == 5));
         var tie = Assert.Single(waits, w => w.Blocked == 7);
         Assert.Equal(T0.AddTicks((10 * TimeSpan.TicksPerSecond) + 4000000), tie.Time);
+        Assert.Equal(12, Assert.Single(waits, w => w.Blocked == 9).Blocker);
     }
 
     [Fact]
@@ -441,7 +444,7 @@ public sealed class BlockingWaitCountTests
 
         var fromCSharp = CollapseEdgeCases(EdgeCaseReports()).Select(w => EdgeKey(w.Blocked, w.Blocker, w.Time, w.Wait));
         Assert.Equal(fromCSharp.OrderBy(k => k, StringComparer.Ordinal), fromSql.OrderBy(k => k, StringComparer.Ordinal));
-        Assert.Equal(8, fromSql.Count);
+        Assert.Equal(9, fromSql.Count);
     }
 
     /* ── #5743: DMV snapshot rows, where a wait of any length is caught ── */
@@ -575,6 +578,8 @@ public sealed class BlockingWaitCountTests
     /// <summary>
     /// Blocked-process reports are untouched by #5743: two waits whose starts are 6 s apart are two waits, one
     /// eleven-report wait is one, and <c>wait_reports</c> still counts each wait's reports (1 and 2, then 11).
+    /// Session 104 waits for three blockers in two samples: one wait of two reports. Reports that name no blocked
+    /// session and have different blockers are unrelated, so they stay two.
     /// </summary>
     [Fact]
     public async Task BlockedProcessReports_KeepTheirWaitCounts_AndReportCounts()
@@ -583,8 +588,15 @@ public sealed class BlockingWaitCountTests
         rows.AddRange(OneWait(102, 100, T0, 1));
         rows.AddRange(OneWait(102, 100, T0.AddSeconds(6), 2));
         rows.AddRange(OneWait(103, 100, T0, 11));
+        rows.AddRange(OneWait(104, 100, T0, 2));
+        rows.AddRange(OneWait(104, 101, T0, 2));
+        rows.AddRange(OneWait(104, 102, T0, 2));
+        rows.AddRange(OneWait(0, 100, T0, 1));
+        rows.AddRange(OneWait(0, 101, T0, 1));
 
         var collapsed = Collapse(rows);
+        Assert.Equal(10_900L, Assert.Single(collapsed, w => w.BlockedSpid == 104).WaitTimeMs);
+        Assert.Equal(2, collapsed.Count(w => w.BlockedSpid == 0));
         Assert.Equal(2, collapsed.Count(w => w.BlockedSpid == 102));
         Assert.Equal(1, collapsed.Count(w => w.BlockedSpid == 103));
 
@@ -593,7 +605,7 @@ public sealed class BlockingWaitCountTests
 
         var sql = "WITH " + BlockingWaits.WaitsCteSql(
             BlockingWaits.SqlDialect.Postgres, "waits", ValuesSource(rows, 1), new[] { "server_id" }, reportCount: true)
-            + " SELECT blocked_spid, wait_reports FROM waits ORDER BY blocked_spid, wait_reports";
+            + " SELECT blocked_spid, wait_reports, wait_time_ms FROM waits ORDER BY blocked_spid, wait_reports";
         var fromSql = new List<string>();
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync();
@@ -602,9 +614,10 @@ public sealed class BlockingWaitCountTests
         while (await reader.ReadAsync())
         {
             fromSql.Add(reader.GetInt32(0).ToString(CultureInfo.InvariantCulture) + ":"
-                + Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture));
+                + Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture) + ":"
+                + Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture));
         }
 
-        Assert.Equal(new[] { "102:1", "102:2", "103:11" }, fromSql);
+        Assert.Equal(new[] { "0:1:5900", "0:1:5900", "102:1:5900", "102:2:10900", "103:11:55900", "104:2:10900" }, fromSql);
     }
 }

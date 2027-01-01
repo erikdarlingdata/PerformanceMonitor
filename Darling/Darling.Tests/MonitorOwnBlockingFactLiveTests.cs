@@ -38,7 +38,8 @@ public sealed class MonitorOwnBlockingFactLiveTests
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    private sealed record Pair(string? BlockedApp, string? BlockingApp, int BlockingSpid = 60);
+    /// <summary>A pair with a <paramref name="SharedBlockedSpid"/> is one more blocker of that session's single wait, in the same sample.</summary>
+    private sealed record Pair(string? BlockedApp, string? BlockingApp, int BlockingSpid = 60, int? SharedBlockedSpid = null, string BlockingStatus = "sleeping");
 
     private static Task<List<Fact>> RunAsync(bool bpr, params Pair[] pairs) =>
         RunAsync(bpr, pairs, 0, (postgres, context) => new PgFactCollector(postgres).CollectFactsAsync(context));
@@ -75,13 +76,13 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, ServerId, ServerNa
             /* One wait of its own per pair (blocked spid 70 + i), all blocked by spid 60. */
             for (var i = 0; i < pairs.Length; i++)
             {
-                var at = start.AddMinutes(10 + i);
+                var at = start.AddMinutes(pairs[i].SharedBlockedSpid is null ? 10 + i : 10);
                 var table = bpr ? "blocked_process_reports" : "dmv_blocking_snapshots";
                 var idColumn = bpr ? "blocked_report_id" : "collection_id";
                 await Exec(connection,
-                    $"INSERT INTO {table} ({idColumn}, collection_time, server_id, server_name, event_time, wait_time_ms, blocking_spid, blocked_spid, blocking_status, blocked_client_app, blocking_client_app) VALUES ($1,$2,$3,$4,$2,12000,$8,$5,'sleeping',$6,$7)",
-                    ct, CollectionIdGenerator.Next(), at, ServerId, ServerName, 70 + i,
-                    (object?)pairs[i].BlockedApp ?? DBNull.Value, (object?)pairs[i].BlockingApp ?? DBNull.Value, pairs[i].BlockingSpid);
+                    $"INSERT INTO {table} ({idColumn}, collection_time, server_id, server_name, event_time, wait_time_ms, blocking_spid, blocked_spid, blocking_status, blocked_client_app, blocking_client_app) VALUES ($1,$2,$3,$4,$2,12000,$8,$5,$9,$6,$7)",
+                    ct, CollectionIdGenerator.Next(), at, ServerId, ServerName, pairs[i].SharedBlockedSpid ?? 70 + i,
+                    (object?)pairs[i].BlockedApp ?? DBNull.Value, (object?)pairs[i].BlockingApp ?? DBNull.Value, pairs[i].BlockingSpid, pairs[i].BlockingStatus);
             }
 
             /* More monitor-only pairs than a read's 5,000-row cap, all newer than the pairs above (a read keeps the newest rows first, so a filter
@@ -123,6 +124,21 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, ServerId, ServerNa
 
         Assert.DoesNotContain(facts, f => f.Key == "BLOCKING_EVENTS");
         Assert.DoesNotContain(facts, f => f.Key == "BLOCKING_CHAIN");
+    }
+
+    /// <summary>One session waits for three blockers and only the lowest spid sleeps, which is not the row the wait keeps.</summary>
+    [Fact]
+    public async Task OneWaitWithThreeBlockers_IsOneEvent_WithEveryHeadBlocker_AndTheSleepingOneFound()
+    {
+        var facts = await RunAsync(true,
+            new Pair("OrderEntry", "OrderEntry", 60, 70, "sleeping"),
+            new Pair("OrderEntry", "OrderEntry", 61, 70, "running"),
+            new Pair("OrderEntry", "OrderEntry", 62, 70, "running"));
+
+        var metadata = Assert.Single(facts, f => f.Key == "BLOCKING_EVENTS").Metadata;
+        Assert.Equal(1.0, metadata["event_count"]);
+        Assert.Equal(3.0, metadata["distinct_head_blockers"]);
+        Assert.Equal(1.0, metadata["sleeping_blocker_count"]);
     }
 
     [Fact]

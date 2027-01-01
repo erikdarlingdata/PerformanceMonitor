@@ -73,7 +73,7 @@ public class BlockingWaitDuckDbTests : IClassFixture<SharedDuckDbFixture>, IDisp
     /// moves each report's wait time off the exact value, alternately up and down, so consecutive derived starts differ by twice that.
     /// </summary>
     private async Task SeedWaitAsync(
-        int blocked, int blocker, DateTime start, int reports, int intervalSeconds = 5, int jitterMs = 0, bool dmv = false, int intervalMs = 0)
+        int blocked, int blocker, DateTime start, int reports, int intervalSeconds = 5, int jitterMs = 0, bool dmv = false, int intervalMs = 0, string? blockingStatus = null)
     {
         for (var k = 0; k < reports; k++)
         {
@@ -87,8 +87,8 @@ public class BlockingWaitDuckDbTests : IClassFixture<SharedDuckDbFixture>, IDisp
                     _nextId--, eventTime, ServerId, waitMs, blocked, blocker);
             else
                 await ExecAsync(
-                    "INSERT INTO blocked_process_reports (blocked_report_id, collection_time, event_time, server_id, server_name, database_name, wait_time_ms, blocked_spid, blocking_spid) VALUES ($1,$2,$2,$3,'TestServer','db',$4,$5,$6)",
-                    _nextId--, eventTime, ServerId, waitMs, blocked, blocker);
+                    "INSERT INTO blocked_process_reports (blocked_report_id, collection_time, event_time, server_id, server_name, database_name, wait_time_ms, blocked_spid, blocking_spid, blocking_status) VALUES ($1,$2,$2,$3,'TestServer','db',$4,$5,$6,$7)",
+                    _nextId--, eventTime, ServerId, waitMs, blocked, blocker, blockingStatus);
         }
     }
 
@@ -160,7 +160,8 @@ public class BlockingWaitDuckDbTests : IClassFixture<SharedDuckDbFixture>, IDisp
     /// <summary>
     /// #6645 round 1: the collector stores 0, never NULL, for a report that names no session, and the C# rule keeps
     /// a (0, 0) row (0 = 0 is true in SQL, so the SQL predicate must carry the same exception). The fact, the overview
-    /// card and the C# rule count it as a wait; the equal non-zero spids beside it are still dropped.
+    /// card and the C# rule count it as a wait; the equal non-zero spids beside it are still dropped. Two reports that
+    /// name no blocked session and have different blockers are unrelated, so they stay two waits.
     /// </summary>
     [Fact]
     public async Task AReportThatNamedNoSession_StoredAsSpidZeroZero_IsStillAWait()
@@ -168,8 +169,10 @@ public class BlockingWaitDuckDbTests : IClassFixture<SharedDuckDbFixture>, IDisp
         await SeedWaitAsync(0, 0, Ago(40), reports: 3);
         await SeedWaitAsync(59, 59, Ago(30), reports: 4);
         await SeedWaitAsync(52, 51, Ago(20), reports: 5);
+        await SeedWaitAsync(0, 61, Ago(35), reports: 2);
+        await SeedWaitAsync(0, 62, Ago(35), reports: 2);
 
-        await AssertAllThreeAgreeAsync(2);
+        await AssertAllThreeAgreeAsync(4);
     }
 
     [Fact]
@@ -213,13 +216,37 @@ public class BlockingWaitDuckDbTests : IClassFixture<SharedDuckDbFixture>, IDisp
     }
 
     [Fact]
-    public async Task OneBlockerWithTwoBlockedSessions_IsTwoWaits_AndTwoBlockersOneBlocked_IsTwoToo()
+    public async Task OneBlockerWithTwoBlockedSessions_IsTwoWaits_AndASecondBlockerIsNoThirdWait()
     {
         await SeedWaitAsync(52, 51, Ago(30), reports: 6);
         await SeedWaitAsync(53, 51, Ago(30), reports: 6);
         await SeedWaitAsync(52, 60, Ago(30), reports: 6);
 
-        await AssertAllThreeAgreeAsync(3);
+        await AssertAllThreeAgreeAsync(2);
+    }
+
+    /// <summary>One session waits for three blockers in two samples, and only the lowest spid sleeps, which is not the
+    /// row the wait keeps: one event of two reports with its longest time, three head blockers, one sleeping.</summary>
+    [Fact]
+    public async Task OneWaitWithThreeBlockers_IsOneEvent_WithEveryHeadBlocker_AndTheSleepingOneFound()
+    {
+        await SeedWaitAsync(52, 60, Ago(30), reports: 2, blockingStatus: "sleeping");
+        await SeedWaitAsync(52, 61, Ago(30), reports: 2, blockingStatus: "running");
+        await SeedWaitAsync(52, 62, Ago(30), reports: 2, blockingStatus: "running");
+
+        await AssertAllThreeAgreeAsync(1);
+
+        var metadata = (await BlockingFactAsync()).Metadata;
+        Assert.Equal(10_000.0, metadata["max_wait_time_ms"]);
+        Assert.Equal(3.0, metadata["distinct_head_blockers"]);
+        Assert.Equal(1.0, metadata["sleeping_blocker_count"]);
+
+        using var readLock = _duckDb.AcquireReadLock();
+        using var cmd = _conn!.CreateCommand();
+        cmd.CommandText = "WITH " + BlockingWaits.WaitsCteSql(BlockingWaits.SqlDialect.DuckDb, "waits",
+                "SELECT blocked_spid, blocking_spid, event_time, wait_time_ms FROM blocked_process_reports", reportCount: true)
+            + " SELECT SUM(wait_reports) FROM waits";
+        Assert.Equal(2L, Convert.ToInt64(await cmd.ExecuteScalarAsync()));
     }
 
     [Fact]
@@ -329,7 +356,8 @@ public class BlockingWaitDuckDbTests : IClassFixture<SharedDuckDbFixture>, IDisp
 
     /* The same edge cases Darling.Tests BlockingWaitCountTests.EdgeCaseReports runs on PostgreSQL: pair 1/2 two waits
        (derived starts 2000.4 ms apart), 3/4 one (exactly 2000.0 ms), 5/6 four (NULL event time, NULL wait time and
-       both NULL are waits of their own), 7/8 one (a tie on wait time keeps the later report). */
+       both NULL are waits of their own), 7/8 one (a tie on wait time keeps the later report), session 9 one (three
+       blockers in one sample: the highest blocker's row is kept). */
     private static List<Edge> EdgeReports()
     {
         var t0 = new DateTime(2026, 10, 9, 9, 0, 0, DateTimeKind.Unspecified);
@@ -341,6 +369,7 @@ public class BlockingWaitDuckDbTests : IClassFixture<SharedDuckDbFixture>, IDisp
             new(3, 4, At(10 * Second), 10000), new(3, 4, At(12 * Second), 10000),
             new(5, 6, At(10 * Second), 10000), new(5, 6, null, 5000), new(5, 6, At(20 * Second), null), new(5, 6, null, null),
             new(7, 8, At(10 * Second), 10000), new(7, 8, At((10 * Second) + 4000000), 10000),
+            new(9, 11, At(10 * Second), 10000), new(9, 12, At(10 * Second), 10000), new(9, 10, At(10 * Second), 10000),
         };
     }
 
@@ -378,7 +407,7 @@ public class BlockingWaitDuckDbTests : IClassFixture<SharedDuckDbFixture>, IDisp
         var fromCSharp = BlockingWaits.Collapse(rows, _ => "xe", r => r.Blocked, r => r.Blocker, r => r.Time, r => r.Wait)
             .Select(w => EdgeKey(w.Blocked, w.Blocker, w.Time, w.Wait));
         Assert.Equal(fromCSharp.OrderBy(k => k, StringComparer.Ordinal), fromSql.OrderBy(k => k, StringComparer.Ordinal));
-        Assert.Equal(8, fromSql.Count);
+        Assert.Equal(9, fromSql.Count);
     }
 
     /* ── #5743: DMV snapshot rows, where a wait of any length is caught ── */
