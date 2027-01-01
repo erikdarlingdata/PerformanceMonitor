@@ -3141,13 +3141,17 @@ public sealed class PgLogEventsLivePostgresTests
 
             if (DateTime.UtcNow >= deadline)
             {
+                var waiterLines = await NewestLogLinesOfAsync(observer, newest.Name, driven.Select(d => d.WaiterPid), ct);
                 Assert.Fail(
                     $"The target's log did not show this run's {string.Join(" and ", missing)} event(s) within {budget.TotalSeconds:0.#} s of the "
                     + $"latest drive ({driven.Count} drive(s)). Driven backends by pid (error / lock holder / lock waiter): "
                     + string.Join("; ", driven.Select(d => $"{d.ErrorPid} / {d.HolderPid} / {d.WaiterPid} from {d.StartedUtc:O}"))
                     + $". Target settings: {settings.Text}. Newest log file at the start: {newestAtStart.Description}; now: {newest.Description}. "
                     + $"The last read returned {rows.Count} event(s): "
-                    + string.Join(", ", rows.GroupBy(r => r.Family).OrderBy(g => g.Key, StringComparer.Ordinal).Select(g => $"{g.Key}={g.Count()}")) + ".");
+                    + string.Join(", ", rows.GroupBy(r => r.Family).OrderBy(g => g.Key, StringComparer.Ordinal).Select(g => $"{g.Key}={g.Count()}"))
+                    + $".\nLines of {newest.Name} with a lock waiter's pid ({waiterLines.Count}):\n{string.Join("\n", waiterLines)}"
+                    + $"\nParsed rows of {string.Join(" and ", missing)}:\n"
+                    + string.Join("\n", rows.Where(r => missing.Contains(r.Family)).Select(r => $"{r.Family} pid {r.Pid} at {r.OccurredAtUtc:O}: {Cut(r.Message, 120)}")));
             }
 
             await Task.Delay(500, ct);
@@ -3314,6 +3318,18 @@ public sealed class PgLogEventsLivePostgresTests
             + "greatest(l.size - 4194304, 0), 4194304), 'process ' || $2::integer || ' still waiting') > 0 "
             + "FROM pg_catalog.pg_ls_logdir() AS l WHERE l.name = $1", ct, newest.Name, waiterPid) is true;
     }
+
+    /// <summary>The last 20 lines, each cut at 300 characters, that hold one of <paramref name="pids"/> in the last 4 MB of the log file.</summary>
+    private static async Task<List<string>> NewestLogLinesOfAsync(NpgsqlConnection target, string fileName, IEnumerable<int> pids, CancellationToken ct)
+    {
+        var text = await ScalarAsync(target,
+            "SELECT pg_catalog.pg_read_file(pg_catalog.current_setting('log_directory') || '/' || l.name, "
+            + "greatest(l.size - 4194304, 0), 4194304) FROM pg_catalog.pg_ls_logdir() AS l WHERE l.name = $1", ct, fileName) as string ?? string.Empty;
+        var anyPid = new Regex($@"\b({string.Join('|', pids)})\b", RegexOptions.CultureInvariant);
+        return text.Split('\n').Where(line => anyPid.IsMatch(line)).TakeLast(20).Select(line => Cut(line.TrimEnd('\r'), 300)).ToList();
+    }
+
+    private static string Cut(string text, int length) => text.Length <= length ? text : text[..length];
 
     private static async Task<object?> ScalarAsync(NpgsqlConnection connection, string sql, CancellationToken ct, params object[] values)
     {
