@@ -36,6 +36,13 @@ public static partial class PgTargetScorer
     /// <see cref="PostgresOutagePredictorThresholds.XminAgeWarningThreshold"/>, so the sentinel never escalates.</summary>
     public const string IdleInTransactionHolderHorizonAgeKey = "holder_horizon_age";
 
+    /// <summary>Metadata key: how long ONE transaction of the longest holder's identity was seen with a horizon age, from its first
+    /// to its last sighting. It is the identity's newest hold. Absent when the identity never held.</summary>
+    public const string IdleInTransactionHorizonHoldMsKey = "horizon_hold_ms";
+
+    /// <summary>Metadata key: seconds from that hold's last sighting to the window's end. Absent when the identity never held.</summary>
+    public const string IdleInTransactionHorizonHoldLastSeenAgeKey = "horizon_hold_last_seen_age_s";
+
     /// <summary>Metadata key: the most captures in the window any ONE holder identity (<c>application_name</c> +
     /// <c>username</c> + <c>database_name</c>) was seen over the duration floor in — the chronic-holder witness the
     /// recurrence amplifier reads.</summary>
