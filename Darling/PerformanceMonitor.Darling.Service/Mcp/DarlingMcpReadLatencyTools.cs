@@ -46,9 +46,8 @@ public sealed class DarlingMcpReadLatencyTools
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_read_latency"), Description(
         "Gets the monitoring tool's OWN read-latency history (web and MCP reads); no server_name. "
-        + "Sums hourly histograms into p50/p95/p99 bucket upper bounds, count, mean, max and timeouts per "
+        + "Sums hourly histograms into p50/p95/p99 bucket upper bounds, count, mean, max, timeouts and refused calls per "
         + "(surface, route, window band: 1h, 24h, 7d, 7d+ or none). "
-        + "refused counts calls refused for a bad parameter, outside the percentiles. "
         + "max_in_flight is the most other reads running when one started. "
         + "wait_total_ms is the summed wait for a store connection. "
         + "distinct_callers is the most different callers in one hour; no personal data. "
