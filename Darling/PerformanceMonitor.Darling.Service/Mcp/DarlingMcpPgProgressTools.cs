@@ -51,7 +51,7 @@ public sealed class DarlingMcpPgProgressTools
     public static async Task<string> GetPgProgress(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Hours of samples ending at as_of (default 24, most 168).")] int hours_back = 24,
+        [Description("Hours of samples ending at as_of (default 24).")] [HoursBackLimit(MaxHoursBack)] int hours_back = 24,
         [Description("Maximum operations to list, running ones first. Default 50, most 100.")] int limit = 50,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         CancellationToken cancellationToken = default)

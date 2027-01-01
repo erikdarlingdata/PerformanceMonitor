@@ -148,11 +148,9 @@ public sealed class WebReadReachTests
 
     /// <summary>
     /// Review r1 M6, as moved by r3: no MCP tool states a reach its <see cref="WebReadReach"/> row does not hold, so raising or
-    /// lowering a row cannot leave a description stating the old ceiling. The number is not in the <c>hours_back</c> parameter's
-    /// description (that line is in every <c>tools/list</c> answer, and <c>McpToolsListBudgetTests</c> holds it at "Hours of history.
-    /// Default N."): a raised tool that has a reading guide states it there, as "hours_back reaches N", after its
-    /// <c>&lt;&lt;GUIDE&gt;&gt;</c> marker (get_tool_guide serves it); a raised tool with no guide states none, because a guide would cost
-    /// every <c>tools/list</c> answer a pointer sentence, and its refusal past the row names the ceiling. A tool that never capped
+    /// lowering a row cannot leave a description stating the old ceiling. The number is not typed in the <c>hours_back</c> parameter's
+    /// description (registration adds it from <see cref="HoursBackLimitAttribute"/>). A raised tool that has a reading guide also states it
+    /// there, as "hours_back reaches N", after its <c>&lt;&lt;GUIDE&gt;&gt;</c> marker (get_tool_guide serves it). A tool that never capped
     /// (<c>ValidateUncappedWindow</c>) states no ceiling and is skipped.
     /// </summary>
     [Fact]

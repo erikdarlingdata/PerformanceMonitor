@@ -162,6 +162,7 @@ public static class McpSchemaCompat
                 /* #9065: a tool whose database_name the host's filter resolves says so in that parameter's served
                    description. The one predicate (McpDatabaseNameResolver.Resolves) decides both, for every tool on both SKUs. */
                 McpDatabaseNameResolver.DescribeMatching(tool.ProtocolTool);
+                HoursBackLimitAttribute.Describe(tool.ProtocolTool, toolMethod);
 
                 /* The CLR type and nullability of each parameter the caller supplies, for the call-tool guard
                    (McpUnknownArgumentGuard), which refuses a value the SDK's binder cannot read into that type. The
