@@ -80,12 +80,12 @@ public sealed class PlanRegressionHoldFitTests : IDisposable
 VALUES ({_nextId++}, {Ts(collected)}, {_seedServerId}, '{ServerName}', '{database}', {query}, {plan}, 'Regular', {Ts(lastExec.AddHours(-1))}, {Ts(lastExec)},
      'SELECT {query} FROM dbo.t{query}', '0xQ{query}', {execs}, {cpu}, {cpu + 20000}, '{hash}', false, 0, {interval}, {Ts(lastExec.AddHours(-1))}, 10, NULL)";
 
-    /// <summary>Two intervals of one plan, each collected twice (the newer snapshot holds more executions), starting at <paramref name="from"/>.</summary>
-    private IEnumerable<string> Plan(string database, long query, long plan, string hash, long firstInterval, DateTime from, double cpu)
+    /// <summary>Two intervals of one plan, each collected twice (the newer snapshot holds more executions), starting at <paramref name="from"/>, <paramref name="minutesApart"/> minutes apart.</summary>
+    private IEnumerable<string> Plan(string database, long query, long plan, string hash, long firstInterval, DateTime from, double cpu, int minutesApart = 10)
     {
         for (var interval = 0; interval < 2; interval++)
         {
-            var lastExec = from.AddMinutes(interval * 10);
+            var lastExec = from.AddMinutes(interval * minutesApart);
             yield return Row(database, query, plan, hash, firstInterval + interval, lastExec.AddMinutes(1), lastExec, 30, cpu);
             yield return Row(database, query, plan, hash, firstInterval + interval, lastExec.AddMinutes(2), lastExec, 60, cpu);
         }
@@ -93,7 +93,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_seedServerId}, '{ServerName}', '{databas
 
     /// <summary>
     /// Eight rows of one query of <paramref name="database"/>: a cheap plan five days back, then with <paramref name="regressed"/> a
-    /// plan that costs <paramref name="costly"/> from before the baseline window ends, a regression in both windows, else the cheap
+    /// plan that costs <paramref name="costly"/> in an interval of each window, a regression in both windows, else the cheap
     /// plan again two hours back, a query of one plan.
     /// </summary>
     private IEnumerable<string> Query(string database, long query, bool regressed, double costly)
@@ -101,7 +101,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_seedServerId}, '{ServerName}', '{databas
         var cheap = query * 10 + 1;
         var rows = Plan(database, query, cheap, "0xCHEAP" + cheap, 1, Anchor.AddDays(-5), 20_000).ToList();
         rows.AddRange(regressed
-            ? Plan(database, query, query * 10 + 2, "0xCOSTLY" + (query * 10 + 2), 11, Anchor.AddHours(-27), costly)
+            ? Plan(database, query, query * 10 + 2, "0xCOSTLY" + (query * 10 + 2), 11, Anchor.AddHours(-27), costly, minutesApart: 25 * 60)
             : Plan(database, query, cheap, "0xCHEAP" + cheap, 21, Anchor.AddHours(-2), 20_000));
         return rows;
     }

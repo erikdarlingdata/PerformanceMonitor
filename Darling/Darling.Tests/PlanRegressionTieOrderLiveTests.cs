@@ -169,12 +169,13 @@ public sealed class PlanRegressionTieOrderLiveTests
     /// <summary>
     /// Plants <see cref="Queries"/> queries in the daily totals: a best plan on three older days and a latest plan, fifty-fold the cost, on
     /// the last two days, the same for every query. Every fifth query has a second group under the PRIMARY role. The rows go in from the
-    /// highest query down, so the table's own order is not the key's. Every day is built whole and the interval table is empty.
+    /// highest query down, so the table's own order is not the key's. Every day with runs is built whole and the interval table is empty.
     /// </summary>
     private static async Task<(DateTime Floor, List<PlanRegressionDaily.BuiltDay> Built)> SeedFactAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         var today = DateTime.SpecifyKind(LiveClock.Now().Date, DateTimeKind.Unspecified);
-        var floor = PgFactCollector.PlanRegressionWindowFloor(today.AddDays(-14));
+        /* The analysed window starts yesterday, the day of the newest runs. The comparison's first day holds no runs and is not built. */
+        var floor = PgFactCollector.PlanRegressionWindowFloor(today.AddDays(-15));
 
         await ExecAsync(connection, @"
 INSERT INTO collect.plan_regression_daily
@@ -192,7 +193,7 @@ WHERE v = 0 OR q % 5 = 0",
         await ExecAsync(connection, @"
 INSERT INTO collect.plan_regression_daily_built (server_id, day, late_seq, built_seq, partial_seq, built_at, source_rows, built_through)
 SELECT @s, d.d::date, 0, 0, NULL, d.d, 0, NULL
-FROM generate_series(@f::timestamp, @t::timestamp - interval '1 day', interval '1 day') AS d (d)",
+FROM generate_series(@f::timestamp + interval '1 day', @t::timestamp - interval '1 day', interval '1 day') AS d (d)",
             ("s", ServerA), ("f", floor), ("t", today));
         await ExecAsync(connection,
             "INSERT INTO collect.query_store_interval_latest_coverage (server_id, filled_since, applied_through) VALUES (@s, @f, @f)",

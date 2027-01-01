@@ -46,14 +46,13 @@ public sealed class PlanRegressionLostCpuRankingLiveTests
     private sealed record Plan(long QueryId, long PlanId, string Hash, long Execs, double CpuUs, double DurUs, bool Latest, double? LastRunHoursBack = null);
 
     [Fact]
-    public async Task AQueryThatStoppedRunning_IsNotReported_AndOneThatRanTheDayBeforeTheWindowIs_AgainstDevPostgres()
+    public async Task AQueryWhoseNewestPlanRanBeforeTheWindow_IsNotReported_AndOneThatRanInItIs_AgainstDevPostgres()
     {
         var (fact, targets) = await RunAsync(
         [
-            /* Query 1 loses the most CPU, and its newest plan last ran five days before the window's end. */
-            new(1, 11, "A1", 30, 74_000, 74_000, false, LastRunHoursBack: 144), new(1, 12, "B1", 30, 2_400_000, 2_400_000, true, LastRunHoursBack: 120),
-            /* Query 2's newest plan last ran 20 hours before the 4-hour window's start. */
-            new(2, 21, "A2", 30, 74_000, 74_000, false), new(2, 22, "B2", 30, 1_200_000, 1_200_000, true, LastRunHoursBack: 24),
+            /* The same regression twice. Query 1's newest plan last ran one hour before the 4-hour window's start, query 2's inside it. */
+            new(1, 11, "A1", 30, 74_000, 74_000, false), new(1, 12, "B1", 30, 1_200_000, 1_200_000, true, LastRunHoursBack: 5),
+            new(2, 21, "A2", 30, 74_000, 74_000, false), new(2, 22, "B2", 30, 1_200_000, 1_200_000, true, LastRunHoursBack: 3),
         ]);
 
         Assert.NotNull(fact);

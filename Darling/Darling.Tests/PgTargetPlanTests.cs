@@ -462,6 +462,7 @@ public sealed class PgTargetPlanTests
            advice now says so in those words — a pointer, not a verdict — instead of claiming a dimension it lacks. */
         Assert.Contains("This is the FALLBACK reading", trusted.Investigation, StringComparison.Ordinal);
         Assert.Contains("not which one", trusted.Investigation, StringComparison.Ordinal);
+        Assert.Contains("PG_PLAN_REGRESSION names a statement", trusted.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("Anomalous spike", trusted.Headline, StringComparison.Ordinal);
 
         /* The keyed series names the statement it judged, against ITS OWN hour-of-week history. */
@@ -472,6 +473,7 @@ public sealed class PgTargetPlanTests
         Assert.Contains(HotQueryId.ToString(CultureInfo.InvariantCulture), keyed.Headline, StringComparison.Ordinal);
         Assert.Contains("own hour-of-week", keyed.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("FALLBACK reading", keyed.Investigation, StringComparison.Ordinal);
+        Assert.DoesNotContain("PG_PLAN_REGRESSION names a statement", keyed.Investigation, StringComparison.Ordinal);
 
         var first = FactAdvice.Compose(PgTargetFactKeys.AnomalyPlanRegression, new List<Fact> { Anomaly(sigma: 0, peak: 300, lowQuality: true, exceedance: 1.2) }.ToFactLookup())!;
         Assert.Contains("first occurrence, no baseline yet", first.Headline, StringComparison.Ordinal);

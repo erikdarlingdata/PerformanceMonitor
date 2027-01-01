@@ -118,9 +118,9 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
     }
 
     /// <summary>
-    /// Seeds <paramref name="queries"/> queries over three databases, each with a cheap plan five days back and a costly plan that starts
-    /// before the baseline window ends and is still the newest in the comparison window, so both windows hold every query as a candidate.
-    /// With <paramref name="mixed"/> every second query's costly plan starts inside the comparison window instead.
+    /// Seeds <paramref name="queries"/> queries over three databases, each with a cheap plan five days back and a costly plan that runs
+    /// in the baseline window and again in the comparison window, so both windows hold every query as a candidate.
+    /// With <paramref name="mixed"/> every second query's costly plan runs in the comparison window only.
     /// </summary>
     private void Seed(int queries, bool mixed = false)
     {
@@ -131,7 +131,8 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
             var cheap = q * 10 + 1;
             var costly = q * 10 + 2;
             statements.AddRange(Plan(database, q, cheap, "0xCHEAP" + cheap, 1, Anchor.AddDays(-5), 20_000));
-            statements.AddRange(Plan(database, q, costly, "0xCOSTLY" + costly, 11, Anchor.AddHours(mixed && q % 2 == 0 ? -2 : -27), 200_000 + q * 1_000));
+            if (!mixed || q % 2 != 0) statements.AddRange(Plan(database, q, costly, "0xCOSTLY" + costly, 11, Anchor.AddHours(-27), 200_000 + q * 1_000));
+            statements.AddRange(Plan(database, q, costly, "0xCOSTLY" + costly, 21, Anchor.AddHours(-2), 200_000 + q * 1_000));
         }
 
         using var readLock = _duckDb.AcquireReadLock();

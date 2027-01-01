@@ -342,8 +342,8 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", connection))
         var below = end.AddHours(-12);
         await SeedRegressionAsync(rig, ct);
         await rig.WriteAsync("Regular", 4, 41, end.AddDays(-5), end.AddDays(-5).AddMinutes(30), 100, 20_000, end.AddDays(-5).AddMinutes(40), ct);
-        await rig.WriteAsync("Regular", 4, 42, below, below.AddHours(1), 100, 200_000, end.AddHours(-11), ct);
-        await rig.WriteAsync("Regular", 4, 42, below, below.AddHours(2), 140, 400_000, end.AddMinutes(30), ct);
+        await rig.WriteAsync("Regular", 4, 42, below, end.AddHours(-1), 100, 200_000, end.AddMinutes(-30), ct);
+        await rig.WriteAsync("Regular", 4, 42, below, end.AddMinutes(20), 140, 400_000, end.AddMinutes(30), ct);
     }
 
     /// <summary>

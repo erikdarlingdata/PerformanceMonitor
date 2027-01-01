@@ -46,11 +46,11 @@ public sealed class PlanRegressionDailyParityLiveTests
     private const int ServerId = -5448004;
 
     /// <summary>Day-aligned, so the window's exact start and M are the same instant.</summary>
-    private static readonly DateTime TimeRangeStart = new(2026, 9, 11, 0, 0, 0, DateTimeKind.Unspecified);
+    private static readonly DateTime TimeRangeStart = new(2026, 9, 10, 10, 0, 0, DateTimeKind.Unspecified);
 
     private static readonly DateTime WindowStart = TimeRangeStart.AddDays(-14);
 
-    private static readonly DateTime T0 = TimeRangeStart.AddDays(-10);
+    private static readonly DateTime T0 = TimeRangeStart.Date.AddDays(-9);
 
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -173,7 +173,7 @@ public sealed class PlanRegressionDailyParityLiveTests
            seeded interval (12:00) and the late one (14:00); day 9 at 11:00, so its regressed plans' intervals are all live and
            only the one that crossed midnight into it is in its totals; day 10 at its own midnight, so it holds only the interval that crossed into it from 23:40 the
            day before. ---- */
-        var floorDays = Enumerable.Range(0, (T0 - WindowStart).Days).Select(i => DateOnly.FromDateTime(WindowStart.AddDays(i))).ToList();
+        var floorDays = Enumerable.Range(0, (T0 - WindowStart.Date).Days).Select(i => DateOnly.FromDateTime(WindowStart.AddDays(i))).ToList();
         foreach (var day in floorDays) await BuildDayAsync(connection, day, ct);
         var cut2 = T0.AddDays(2).AddHours(13);
         await BuildDayAsync(connection, allDays[2], ct, cut2);

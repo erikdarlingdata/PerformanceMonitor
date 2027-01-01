@@ -1254,8 +1254,9 @@ WHERE regression_factor >= 2
 AND   latest_total_cpu_us >= 10000000
 -- #7417: the fact's lost-CPU floor on the CPU path, and its order. The first row is the fact's lead offender.
 AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LostCpuFloorSql + @"
--- #14459: a query whose latest plan stopped running is not a regression to act on, as in the fact.
-AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LatestStillRunsSql("$2::timestamp", PgFactCollector.PlanRegressionWindowDays) + @"
+-- #14459: a query whose latest plan stopped running is not a regression to act on, as in the fact. $3 is the exact window start,
+-- and $2 can be the start of its day.
+AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LatestStillRunsSql("$3::timestamp") + @"
 -- #10262: the fact's statements only (RegressedQueriesStatementFilterSql, bound by the reader), before the LIMIT.
 AND   " + StatementFilterPlaceholder + @"
 -- #6548: SQL Server own housekeeping statements are not application code; left out before the LIMIT, as the PLAN_REGRESSION fact does.
@@ -1559,7 +1560,7 @@ top_five AS
     -- #7417: as in the table read above.
     AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LostCpuFloorSql + @"
     -- #14459: as in the table read above.
-    AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LatestStillRunsSql("$2::timestamp", PgFactCollector.PlanRegressionWindowDays) + @"
+    AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LatestStillRunsSql("$3::timestamp") + @"
     -- #10262: as in the table read above.
     AND   " + StatementFilterPlaceholder + @"
     -- #6548: as in the table read above.

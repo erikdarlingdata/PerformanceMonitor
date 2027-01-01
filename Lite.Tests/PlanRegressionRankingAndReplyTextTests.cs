@@ -216,15 +216,15 @@ public class PlanRegressionRankingAndReplyTextTests : IClassFixture<SharedDuckDb
     }
 
     [Fact]
-    public async Task AQueryThatStoppedRunning_IsNotReported_AndOneThatRanTheDayBeforeTheWindowIs()
+    public async Task AQueryWhoseNewestPlanRanBeforeTheWindow_IsNotReported_AndOneThatRanInItIs()
     {
         var now = DateTime.UtcNow;
         var window = now.AddHours(-4);
-        /* Query 1 loses the most CPU, and its newest plan last ran five days ago. */
-        await SeedPlanAsync(1, 11, "A1", 30, 74_000, now.AddDays(-6));
-        await SeedPlanAsync(1, 12, "B1", 30, 2_400_000, now.AddDays(-5));
+        /* The same regression twice. Query 1's newest plan last ran one hour before the window's start, query 2's inside it. */
+        await SeedPlanAsync(1, 11, "A1", 30, 74_000, now.AddDays(-5));
+        await SeedPlanAsync(1, 12, "B1", 30, 1_200_000, window.AddHours(-1));
         await SeedPlanAsync(2, 21, "A2", 30, 74_000, now.AddDays(-5));
-        await SeedPlanAsync(2, 22, "B2", 30, 1_200_000, window.AddHours(-20));
+        await SeedPlanAsync(2, 22, "B2", 30, 1_200_000, window.AddHours(1));
 
         var (fact, targets) = await RunPassAsync(window, now);
 
