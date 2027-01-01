@@ -1132,7 +1132,7 @@ public sealed partial class DarlingWorker
     /// <summary>
     /// Rolling 1-hour Postgres Deadlocks alert (#2711). Metric names are the SQL Server strings, so mute rules match.
     /// The threshold is its own (#3444) as the SQL Server calibration does not travel.
-    /// While the server log cannot be read, the deadlock counter of <c>pg_database_stats</c> is counted instead of the reports (#14431).
+    /// In an hour without a report the rises of the deadlock counter of <c>pg_database_stats</c> are counted instead (#14431).
     /// </summary>
     private async Task EvaluatePgDeadlocksAsync(
         ServerRuntime runtime, AlertServerSnapshot snapshot, DarlingConfig config, CancellationToken cancellationToken)
@@ -1194,22 +1194,24 @@ public sealed partial class DarlingWorker
             var now = DateTime.UtcNow;
             var windowStart = now.AddHours(-AlertEngine.RollingCountWindowHours);
 
-            var (answered, counter) = await ReadPgDeadlockCounterAsync(runtime, key, windowStart, now, cancellationToken);
-            if (!answered)
-            {
-                return;
-            }
-
-            readClock.Restart();
-
             /* Already deduplicated by deadlock_hash (GROUP BY in DarlingPgDeadlockReader's own SQL) and
                windowed on occurred_at, not collection_time — see that reader's doc comment for why
                collection_time would put a report in the wrong window and move it every cycle. */
-            var rows = counter is not null
-                ? []
-                : await DarlingPgDeadlockReader.GetDeadlocksAsync(
-                    _postgres, runtime.ServerId, windowStart, now, limit: PgDeadlockReadLimit, cancellationToken);
+            var rows = await DarlingPgDeadlockReader.GetDeadlocksAsync(
+                _postgres, runtime.ServerId, windowStart, now, limit: PgDeadlockReadLimit, cancellationToken);
             readClock.Restart();
+
+            PgDeadlockCounter? counter = null;
+            if (rows.Count == 0)
+            {
+                (var answered, counter) = await ReadPgDeadlockCounterAsync(runtime, key, windowStart, now, cancellationToken);
+                if (!answered)
+                {
+                    return;
+                }
+
+                readClock.Restart();
+            }
 
             /* #3444: read ONCE, then handed to the gate and the delivered message alike, so the two cannot
                quote different numbers when a store reload swaps config.Alerts mid-evaluation. The rate tiers
@@ -1223,9 +1225,7 @@ public sealed partial class DarlingWorker
                the hour, or when a pair is new to the store (not seen in 30 days) and not yet announced by a page.
                Anything else is a known pair at a low rate: it is held (one digest row) and does not page. A store
                failure pages (a gate that cannot read its counts must not silence the alert). */
-            var patterns = counter is not null
-                ? new PgDeadlockPatterns()
-                : await CountPgDeadlockPatternsAsync(key, runtime.ServerId, rows, now, cancellationToken);
+            var patterns = await CountPgDeadlockPatternsAsync(key, runtime.ServerId, rows, now, cancellationToken);
             readClock.Restart();
             await _pgDeadlockAlert.ApplyAsync(
                 snapshot, runtime.ServerId, rows, patterns, counter, threshold, rateTiers,
@@ -1245,28 +1245,29 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The deadlock counter's rises when the alert counts them (<see cref="PgDeadlocksFromCounter"/>), or null when it counts the reports.
-    /// Not answered when a read failed: the pass then ends and changes nothing.
+    /// The deadlock counter's rises of an hour that holds no report (#14431), or null when the alert counts the reports: no run of the log
+    /// collector in the hour, or no rise and no alert that came from the counter. Only a rise that a later run has looked for is taken,
+    /// so a report that is late is not announced twice. Not answered when a read failed: the pass then ends and changes nothing.
     /// </summary>
     private async Task<(bool Answered, PgDeadlockCounter? Counter)> ReadPgDeadlockCounterAsync(
         ServerRuntime runtime, string key, DateTime windowStart, DateTime now, CancellationToken cancellationToken)
     {
-        CollectorWatchReader.FailedRun? failedRun;
-        var statusClock = Stopwatch.StartNew();
+        CollectorWatchReader.NewestRun? run;
+        var runClock = Stopwatch.StartNew();
         try
         {
-            failedRun = await CollectorWatchReader.NewestFailedRunAsync(
+            run = await CollectorWatchReader.NewestRunAsync(
                 _postgres!, runtime.ServerId, PgDeadlocksCollector.Instance.Name, windowStart, now, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogError(ex, "[{Server}] PostgreSQL deadlock log status read failed after {ElapsedMs} ms: {Message}",
-                runtime.Config.DisplayName, statusClock.ElapsedMilliseconds, ex.Message);
-            _readFailures.RecordReadFailure(key, "PostgreSQL deadlock log status read", statusClock.ElapsedMilliseconds);
+                runtime.Config.DisplayName, runClock.ElapsedMilliseconds, ex.Message);
+            _readFailures.RecordReadFailure(key, "PostgreSQL deadlock log status read", runClock.ElapsedMilliseconds);
             return (false, null);
         }
 
-        if (!PgDeadlocksFromCounter(failedRun, _pgDeadlockAlert.CountsFromCounter(key)))
+        if (run is null)
         {
             return (true, null);
         }
@@ -1274,8 +1275,13 @@ public sealed partial class DarlingWorker
         var counterClock = Stopwatch.StartNew();
         try
         {
-            var rises = await DarlingPgDeadlockReader.GetCounterRisesAsync(_postgres!, runtime.ServerId, windowStart, now, cancellationToken);
-            return (true, new PgDeadlockCounter(rises, failedRun!.StoredMessage));
+            /* A backend can add a deadlock to the counter some seconds after it logged it. The minute keeps such a rise out once its
+               report has left the hour. */
+            var rises = await DarlingPgDeadlockReader.GetCounterRisesAsync(
+                _postgres!, runtime.ServerId, windowStart.AddMinutes(1), run.StartedUtc, cancellationToken);
+            return (true, rises.Count > 0 || _pgDeadlockAlert.CountsFromCounter(key)
+                ? new PgDeadlockCounter(rises, LogWasRead: run.Status == "SUCCESS", run.StoredMessage)
+                : null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -1285,14 +1291,6 @@ public sealed partial class DarlingWorker
             return (false, null);
         }
     }
-
-    /// <summary>
-    /// Whether the Deadlocks alert counts the deadlock counter: no run of the last hour read the server log, and the newest one was refused
-    /// it. An alert that already counts the counter also keeps it over a run that failed for another reason.
-    /// </summary>
-    internal static bool PgDeadlocksFromCounter(CollectorWatchReader.FailedRun? newestFailed, bool countsFromCounter) =>
-        newestFailed is { AnyGood: false }
-        && (countsFromCounter || string.Equals(newestFailed.Status, "PERMISSIONS", StringComparison.Ordinal));
 
     /// <summary>The distinct deadlock reports in the last hour at which a PostgreSQL Deadlocks Detected fire pages whatever
     /// its pair (#7082). Below it a known pair is held.</summary>

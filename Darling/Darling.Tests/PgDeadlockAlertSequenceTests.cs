@@ -41,7 +41,7 @@ public sealed class PgDeadlockAlertSequenceTests
         public DateTime Now, RanAt;
         public bool Failing, Muted, StoreFails;
 
-        /* The server log cannot be read: every deadlock is a rise of the counter, and no statement pair is known. */
+        /* The server log holds no report: every deadlock is a rise of the counter, and no statement pair is known. */
         public bool LogUnreadable;
         public int CountBar = 1;
         private readonly List<Report> _reports = [];
@@ -341,7 +341,7 @@ public sealed class PgDeadlockAlertSequenceTests
     }
 
     private static PgDeadlockCounter Rises(List<Report> window) =>
-        new(window.Count == 0 ? [] : [new("appdb", window.Count, window.Max(r => r.At))], "the log is off");
+        new(window.Count == 0 ? [] : [new("appdb", window.Count, window.Max(r => r.At))], LogWasRead: false, "the log is off");
 
     private static string Hash(Report r) => $"report {r.Id}";
 

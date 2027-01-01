@@ -28,7 +28,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #14431: the PostgreSQL Deadlocks alert counts the deadlock counter while the server log cannot be read.
+/// #14431: the PostgreSQL Deadlocks alert counts the deadlock counter when the server log gives no report.
 /// Each test drives the worker's own check over a store. Time passes by moving the stored rows back.
 /// </summary>
 /* #1776 own-store: ScratchPostgres mints a database of its own. */
@@ -73,20 +73,26 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
         Assert.Equal(1, await life.FiresAsync());
     });
 
+    /// <summary>PostgreSQL counts a deadlock that an exception handler caught and does not log it.</summary>
     [Fact]
-    public Task ACounterThatIsFlatOrReset_SendsNothing() => RunAsync(async life =>
+    public Task ARiseThatTheReadLogDoesNotHold_IsSentAfterALaterRun() => RunAsync(async life =>
     {
-        await life.LogRunAsync("pg_deadlocks", 1, "PERMISSIONS", Reason);
         await life.SampleAsync(18, ("appdb", 7));
         await life.SampleAsync(12, ("appdb", 7));
-        await life.SampleAsync(6, ("appdb", 2));
+        await life.SampleAsync(9, ("appdb", 2));
+        await life.LogRunAsync("pg_deadlocks", 7, "SUCCESS", null);
+        await life.PassAsync();
+        await life.SampleAsync(4, ("appdb", 22));
         await life.PassAsync();
         Assert.Equal(0, await life.FiresAsync());
 
-        /* A rise after the reset counts from the value after it. */
-        await life.SampleAsync(1, ("appdb", 3));
+        await life.LogRunAsync("pg_deadlocks", 1, "SUCCESS", null);
         await life.PassAsync();
-        Assert.Contains("appdb: 1", Assert.Single(life.Posts), StringComparison.Ordinal);
+        await life.PassAsync();
+        Assert.Equal(1, await life.FiresAsync());
+        var post = Assert.Single(life.Posts);
+        Assert.Contains("appdb: 20", post, StringComparison.Ordinal);
+        Assert.Contains("exception handler", post, StringComparison.Ordinal);
     });
 
     [Fact]
@@ -114,21 +120,14 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
         Assert.Equal(2, life.Posts.Count);
     });
 
-    /// <summary>A log that was read in the hour, a run that failed for another reason, and a collector that never ran.</summary>
-    [Theory]
-    [InlineData("SUCCESS", "PERMISSIONS")]
-    [InlineData("ERROR", "ERROR")]
-    [InlineData(null, null)]
-    public Task WithoutARefusedLog_TheCounterIsNotUsed(string? older, string? newest) => RunAsync(async life =>
+    /// <summary>The report left the hour a few minutes before the sample that counted it.</summary>
+    [Fact]
+    public Task ARiseWhoseReportLeftTheHour_IsNotSentFromTheCounter() => RunAsync(async life =>
     {
-        if (older is not null && newest is not null)
-        {
-            await life.LogRunAsync("pg_deadlocks", 30, older, null);
-            await life.LogRunAsync("pg_deadlocks", 1, newest, Reason);
-        }
-
-        await life.SampleAsync(12, ("appdb", 7));
-        await life.SampleAsync(6, ("appdb", 9));
+        await life.SampleAsync(63, ("appdb", 7));
+        await life.SampleAsync(58, ("appdb", 8));
+        await life.ReportAsync(61, "LEFTTHEHOUR", "update a set x = 1");
+        await life.LogRunAsync("pg_deadlocks", 1, "SUCCESS", null);
         await life.PassAsync();
         Assert.Equal(0, await life.FiresAsync());
     });
@@ -227,7 +226,8 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
         {
             foreach (var table in new[] { "pg_database_stats", "collection_log" })
             {
-                await ExecAsync($"UPDATE collect.{table} SET collection_time = collection_time - make_interval(mins => $1)", minutes);
+                await DarlingMcpTestData.MoveRowsAsync(
+                    _connection, _ct, $"collect.{table}", $"collection_time = collection_time - INTERVAL '{minutes} minutes'", $"server_id = {ServerId}");
             }
 
             var readings = (ConcurrentDictionary<string, DateTime>)typeof(PgDeadlockAlert)

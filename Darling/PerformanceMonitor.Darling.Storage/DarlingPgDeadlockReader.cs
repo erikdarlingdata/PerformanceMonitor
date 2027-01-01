@@ -92,8 +92,8 @@ public static class DarlingPgDeadlockReader
     public readonly record struct CounterRise(string? Database, long Deadlocks, DateTime LastRiseUtc);
 
     /// <summary>
-    /// The rises of <c>pg_stat_database.deadlocks</c> in the window, by database: $1 server_id, $2 start, $3 end, $4 the oldest sample a
-    /// rise may start from. A falling counter is a reset and a step to another node counts nothing, so neither is a rise.
+    /// The rises of <c>pg_stat_database.deadlocks</c> in the window, by database: $1 server_id, $2 start, $3 end. Both samples of a
+    /// rise are in the window, so its deadlocks are too. A falling counter is a reset and a step to another node counts nothing.
     /// </summary>
     public const string CounterRisesSql = """
         WITH steps AS (
@@ -105,7 +105,7 @@ public static class DarlingPgDeadlockReader
          THEN s.deadlocks - LAG(s.deadlocks) OVER series END AS rise
             FROM pg_database_stats AS s
             WHERE s.server_id = $1
-            AND   s.collection_time > $4
+            AND   s.collection_time >= $2
             AND   s.collection_time <= $3
             WINDOW series AS (
                 PARTITION BY s.database_name
@@ -118,7 +118,6 @@ public static class DarlingPgDeadlockReader
             MAX(collection_time)      AS last_rise
         FROM steps
         WHERE rise > 0
-        AND   collection_time > $2
         GROUP BY database_name
         ORDER BY SUM(rise) DESC, database_name
         """;
@@ -133,8 +132,6 @@ public static class DarlingPgDeadlockReader
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
-        /* One window further back, so the first sample of the window has the one before it. */
-        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc - (endUtc - startUtc), DateTimeKind.Unspecified));
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {

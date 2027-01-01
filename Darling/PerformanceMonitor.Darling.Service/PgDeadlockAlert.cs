@@ -22,10 +22,10 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The rises of the deadlock counter in the rolling hour, one for each database, and why the server log could not be read.
-/// The alert counts them when no report can be read (#14431).
+/// The rises of the deadlock counter in the rolling hour, one for each database, whether the newest run read the server log, and the
+/// message it stored. The alert counts them when the hour holds no report (#14431).
 /// </summary>
-internal sealed record PgDeadlockCounter(IReadOnlyList<DarlingPgDeadlockReader.CounterRise> Databases, string? Reason)
+internal sealed record PgDeadlockCounter(IReadOnlyList<DarlingPgDeadlockReader.CounterRise> Databases, bool LogWasRead, string? Reason)
 {
     public int Count => (int)Math.Min(int.MaxValue, Databases.Sum(d => d.Deadlocks));
 
@@ -207,8 +207,8 @@ internal sealed class PgDeadlockAlert
     }
 
     /// <summary>
-    /// Judges one answered read: the distinct reports of the rolling window and the statement pairs they hold, or, when the server log
-    /// cannot be read, <paramref name="counter"/> with no reports.
+    /// Judges one answered read: the distinct reports of the rolling window and the statement pairs they hold, or
+    /// <paramref name="counter"/> with no reports.
     /// </summary>
     public async Task ApplyAsync(
         AlertServerSnapshot snapshot, int serverId, IReadOnlyList<DarlingPgDeadlockReader.PgDeadlockRow> rows,
@@ -227,18 +227,14 @@ internal sealed class PgDeadlockAlert
         }
         else if (_counterSent.TryGetValue(key, out var sentUntil))
         {
-            /* The log can be read again: the reports the counter's alert already counted are announced, a later one is not. */
+            /* The hour holds reports again: those the counter's alert already counted are announced, a later one is not. */
             reportsTakeOver = true;
             var covered = rows.Where(r => r.OccurredAtUtc <= sentUntil).Select(r => r.DeadlockHash).ToHashSet(StringComparer.Ordinal);
             watermark = covered.Count;
             _pagedWithoutStore[key] = covered;
         }
 
-        if (counter is null)
-        {
-            patterns = await DropPagedPairsAsync(key, patterns, replaceSavedPairs, restartReadClock);
-        }
-
+        patterns = await DropPagedPairsAsync(key, patterns, replaceSavedPairs, restartReadClock);
         var cooldownElapsed = !LastFiredStamp.TryGet(_lastPgDeadlockAlert, key, now, out var last) || now - last >= cooldown;
         /* The counter knows no statement pairs, so the first rise after a quiet hour pages in the place of a new pair. */
         var pageWorthy = counter is not null
@@ -385,8 +381,11 @@ internal sealed class PgDeadlockAlert
         string.Create(CultureInfo.InvariantCulture, $"{counter.LastRiseUtc:yyyy-MM-dd HH:mm:ss} UTC");
 
     private static string StatementsText(PgDeadlockCounter counter) =>
-        "not known, because Darling cannot read the server log"
-        + (string.IsNullOrWhiteSpace(counter.Reason) ? "." : $": {counter.Reason.Trim()}");
+        counter.LogWasRead
+            ? "not known. The server log was read and holds no report of them. They were caught inside the database, for example by an "
+                + "exception handler in a function, or the language or the verbosity of the log hides them."
+            : "not known, because Darling cannot read the server log"
+                + (string.IsNullOrWhiteSpace(counter.Reason) ? "." : $": {counter.Reason.Trim()}");
 
     /// <summary>One incident for all databases. Its key moves with each rise, so the channel's cooldown holds only a rise it already sent.</summary>
     private static AlertIncident CounterIncident(PgDeadlockCounter counter) =>
