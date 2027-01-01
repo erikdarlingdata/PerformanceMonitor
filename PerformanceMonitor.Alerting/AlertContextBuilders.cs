@@ -482,7 +482,8 @@ public static class AlertContextBuilders
             r => r.BlockedSpid,
             r => r.BlockingSpid,
             r => r.EventTime,
-            r => r.WaitTimeMs);
+            r => r.WaitTimeMs,
+            BlockingWaits.WaitGrouping.PerBlocker);
 
         /* XE-or-DMV is decided on the UNFILTERED rows, as Lite's overview and the fleet tile do: if blocked-process
            reports exist at all, they are the source, and when every one sits in an excluded database the answer

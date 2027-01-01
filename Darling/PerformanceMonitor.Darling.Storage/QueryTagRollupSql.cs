@@ -373,7 +373,7 @@ public static class QueryTagRollupSql
             FROM collect.blocked_process_reports AS r
             WHERE server_id = ANY($1) AND event_time > $2 AND event_time <= $3
             """ + EventFloorPlaceholder,
-            ["server_id", "session_scope"]) + "\n",
+            ["server_id", "session_scope"], grouping: BlockingWaits.WaitGrouping.PerBlocker) + "\n",
         "rw", string.Empty, "blocked_reports", "caused_reports");
 
     /// <summary>Blocking, DMV snapshots: the same two sides over the always-on DMV sample, one row per sample (a still-open wait repeats once per sample); a parallel query's self-wait rows are left out.</summary>

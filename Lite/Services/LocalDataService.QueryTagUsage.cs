@@ -247,7 +247,7 @@ GROUP BY server_id, database_name, schema_name, object_name", 3, ObjectTag);
                     ? $@"
 WITH {BlockingWaits.WaitsCteSql(BlockingWaits.SqlDialect.DuckDb, "rw", $@"SELECT server_id, /*SCOPE:ev.*/ AS session_scope, blocked_spid, blocking_spid, event_time, wait_time_ms, database_name,
        blocked_client_app, blocked_login_name, blocked_host_name, blocking_client_app, blocking_login_name, blocking_host_name
-FROM {source(where)}", new[] { "server_id", "session_scope" })}
+FROM {source(where)}", new[] { "server_id", "session_scope" }, grouping: BlockingWaits.WaitGrouping.PerBlocker)}
 SELECT server_id, {side}_client_app, {side}_login_name, {side}_host_name, database_name,
        CAST(COALESCE(SUM(COALESCE(wait_time_ms, 0)), 0) AS DOUBLE), COUNT(*)
 FROM rw

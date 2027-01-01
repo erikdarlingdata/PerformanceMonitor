@@ -217,9 +217,9 @@ ORDER BY SUM(delta_wait_time_ms) DESC";
         using var command = connection.CreateCommand();
         var scopeList = context.SeparatelyMonitoredDatabases;
         var scopeFilter = SeparatelyMonitoredScope.BprFilter(scopeList, 4);
-        /* #5644 W1: the rows the fact counts are WAITS (BlockingWaits.WaitsCteSql: a blocked session, its blocker
-           and the wait's derived start, the longest wait time kept), not blocked-process reports, which SQL
-           Server writes for a still-blocked session every threshold seconds. The PG collector counts the same
+        /* #5644 W1: the rows the fact counts are WAITS (BlockingWaits.WaitsCteSql: a blocked session and
+           the wait's derived start, whatever its number of blockers, the longest wait time kept),
+           not blocked-process reports, which SQL Server writes for a still-blocked session every threshold seconds. The PG collector counts the same
            way, from the same definition. */
         command.CommandText = sessionScope(@"
 WITH " + BlockingWaits.WaitsCteSql(
@@ -229,9 +229,6 @@ WITH " + BlockingWaits.WaitsCteSql(
 reports AS (
     SELECT
         wait_time_ms,
-        session_scope,
-        blocking_spid,
-        blocking_status,
         time_bucket(INTERVAL '4 hours', event_time, $2) AS bucket_start
     FROM waits
 ),
@@ -244,8 +241,10 @@ SELECT
     COUNT(*) AS event_count,
     AVG(wait_time_ms) AS avg_wait_time_ms,
     MAX(wait_time_ms) AS max_wait_time_ms,
-    COUNT(DISTINCT (session_scope, blocking_spid)) FILTER (WHERE blocking_spid IS NOT NULL) AS distinct_head_blockers,
-    COUNT(CASE WHEN blocking_status = 'sleeping' THEN 1 END) AS sleeping_blocker_count,
+    /* A wait keeps one row and may have several blockers, so these two read every row: each blocker, and each wait
+       with a sleeping blocker. */
+    (SELECT COUNT(DISTINCT (session_scope, blocking_spid)) FROM waits_marked WHERE blocking_spid IS NOT NULL) AS distinct_head_blockers,
+    (SELECT COUNT(DISTINCT (session_scope, blocked_spid, wait_blocker, wait_no)) FROM waits_ranked WHERE blocking_status = 'sleeping') AS sleeping_blocker_count,
     /* #7895: the busiest FULL bucket, and the clipped tail bucket with its own span, so each is rated by its covered
        hours (FactCollectorHelpers.PeakBucketRate). With the window-start origin only the last bucket can be short. */
     (SELECT COALESCE(MAX(bucket_event_count), 0) FROM buckets WHERE bucket_start + INTERVAL '4 hours' <= $3) AS peak_full_bucket_count,
