@@ -15,11 +15,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Notifications;
 using Xunit;
 
 namespace Darling.Tests;
@@ -1054,14 +1056,15 @@ VALUES ($1,$2,$3,$4,$5,'dbo',$6,'Id',$7,$8,$9::numeric,$10::numeric,$11::numeric
     /// <summary>#14256: a database on the Excluded Databases list, or one an Azure SQL Database server's complete run no longer lists, is never scanned
     /// again, so its alert clears and another database can alert. A partial run, a server that is not Azure, and a run that listed it before the window keep it.</summary>
     [Theory]
-    [InlineData("sales", 3, true, null, true)]
-    [InlineData("Sal*", 3, true, null, true)]
-    [InlineData("Audit", 3, true, null, false)]
-    [InlineData(null, 3, true, null, false)]
-    [InlineData(null, 5, true, null, true)]
-    [InlineData(null, 5, true, "1 of 2 databases failed", false)]
-    [InlineData(null, 5, false, null, false)]
-    public async Task TheAlert_ForAnExcludedOrDroppedDatabase_ClearsAndLetsAnotherDatabaseAlert(string? excluded, int edition, bool laterRun, string? note, bool clears)
+    [InlineData("sales", 3, true, null, true, false)]
+    [InlineData("Sal*", 3, true, null, true, false)]
+    [InlineData("Audit", 3, true, null, false, false)]
+    [InlineData(null, 3, true, null, false, false)]
+    [InlineData(null, 5, true, null, true, false)]
+    [InlineData(null, 5, true, null, true, true)]
+    [InlineData(null, 5, true, "1 of 2 databases failed", false, false)]
+    [InlineData(null, 5, false, null, false, false)]
+    public async Task TheAlert_ForAnExcludedOrDroppedDatabase_ClearsAndLetsAnotherDatabaseAlert(string? excluded, int edition, bool laterRun, string? note, bool clears, bool restart)
     {
         var now = DateTime.UtcNow;
         var h = new DarlingSelfAlertTests.Harness { IdentityCapacityEnabled = true, Now = now.AddDays(-7) };
@@ -1088,6 +1091,16 @@ VALUES ($1,$2,$3,$4,$5,'dbo',$6,'Id',$7,$8,$9::numeric,$10::numeric,$11::numeric
             Assert.Single(h.Deliverer.Outcomes);
 
             h.Now = now;
+            if (restart)
+            {
+                /* The first look after a restart learns the names from the sent row, and the next one asks the store about them. */
+                var row = new AlertHistoryFire(now.AddDays(-7), 1, AlertContextSerializer.Serialize(h.Deliverer.Outcomes[0].Context ?? new AlertContext()));
+                h.History.StandingFor = (_, _) => new AlertHistoryStanding(new[] { row }, Array.Empty<AlertHistoryClear>());
+                e = h.Build();
+                await e.ApplyIdentityCapacityAsync(DataId, DataServer, await e.ReadIdentityCapacityAsync(postgres, DataId, ct), ct);
+                Assert.Empty(h.History.Records);
+            }
+
             await e.ApplyIdentityCapacityAsync(DataId, DataServer, await e.ReadIdentityCapacityAsync(postgres, DataId, ct), ct);
             Assert.Equal(clears ? 1 : 0, h.History.Records.Count);
             Assert.Single(h.Deliverer.Outcomes);

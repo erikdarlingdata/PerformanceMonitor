@@ -1030,8 +1030,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         active.TryGetValue(key, out var alerted) ? alerted.Where(unread).ToHashSet(StringComparer.Ordinal) : new HashSet<string>(StringComparer.Ordinal);
 
     /// <summary>The databases the open alert row <paramref name="fire"/> named that this read did not judge. A row that stores no names has none.</summary>
-    private static IEnumerable<string> NamedAndUnread(AlertHistoryFire fire, IReadOnlySet<string> unread) =>
-        (AlertContextSerializer.TryReadStandingFor(fire.ContextJson) ?? Array.Empty<string>()).Where(unread.Contains);
+    private static IEnumerable<string> NamedAndUnread(AlertHistoryFire fire, Func<string, bool> unread) =>
+        (AlertContextSerializer.TryReadStandingFor(fire.ContextJson) ?? Array.Empty<string>()).Where(unread);
 
     private async Task ApplyOverdueMetricAsync(
         int serverId, string serverName, string metric, string kind, IReadOnlyList<DatabaseProtectionOverdue> overdue, IReadOnlySet<string> unread,
@@ -1063,7 +1063,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
             if (seed.Seeded is { } seededFrom)
             {
-                waiting.UnionWith(NamedAndUnread(seededFrom, unread));
+                waiting.UnionWith(NamedAndUnread(seededFrom, unread.Contains));
             }
 
             var decision = DecideStateAlert(_lastDatabaseProtectionAlert, stateKey, metric, key, now, out var refire);
@@ -1129,7 +1129,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
                 /* An alert from before the restart stands while a database it named is not judged. It counts as sent, unless this
                    process already saw the condition clear. */
-                var named = NamedAndUnread(leftOpen, unread).ToHashSet(StringComparer.Ordinal);
+                var named = NamedAndUnread(leftOpen, unread.Contains).ToHashSet(StringComparer.Ordinal);
                 var firstLook = _standingSeedDone.TryAdd(StateRetryKey(metric, stateKey), true);
                 if (named.Count > 0)
                 {
@@ -1241,7 +1241,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         var judged = read.Databases.Select(d => d.DatabaseName).Concat(read.Omitted).ToHashSet(StringComparer.Ordinal);
-        var waiting = StillWaiting(_activeIdentityCapacity, key, name => !judged.Contains(name));
+        bool Unread(string name) => !judged.Contains(name);
+        var waiting = StillWaiting(_activeIdentityCapacity, key, Unread);
         if (hits.Count > 0)
         {
             /* The worst first: critical before warning, then the fullest. A column banded on days can be less full than one banded on percent. */
@@ -1249,10 +1250,16 @@ internal sealed partial class DarlingSelfAlertEvaluator
             var isCritical = hits.Any(h => h.Band == IdentityCapacityMath.BandCritical);
             waiting.UnionWith(hits.Select(h => h.Column.DatabaseName));
             _activeIdentityCapacity[key] = waiting;
-            if ((await SeedServerStateAsync(
-                    _lastIdentityCapacityAlert, key, serverId, IdentityCapacityMetric, sweepGeneration, cancellationToken, ranked: true)).Forgotten)
+            var seed = await SeedServerStateAsync(
+                _lastIdentityCapacityAlert, key, serverId, IdentityCapacityMetric, sweepGeneration, cancellationToken, ranked: true);
+            if (seed.Forgotten)
             {
                 return;
+            }
+
+            if (seed.Seeded is { } seededFrom)
+            {
+                waiting.UnionWith(NamedAndUnread(seededFrom, Unread));
             }
 
             var decision = DecideStateAlert(_lastIdentityCapacityAlert, key, IdentityCapacityMetric, key, now, out var refire, severityRank: isCritical ? 2 : 1);
@@ -1281,7 +1288,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     shortMessage: $"{CountText.Plural(hits.Count, "identity column")} near the end of {(hits.Count == 1 ? "its" : "their")} type, fullest {worst.Column.DatabaseName}.{worst.Column.TableName}.{worst.Column.ColumnName} at {worst.Percent.ToString("F1", CultureInfo.InvariantCulture)}% used",
                     numericCurrentValue: worstOnDays ? worstDays : worst.Percent,
                     numericThresholdValue: worstOnDays ? worstDaysBar : worstBar,
-                    cancellationToken);
+                    cancellationToken,
+                    context: new AlertContext { StandingFor = waiting.Order(StringComparer.Ordinal).ToList() });
                 if (IsStaleSweep(serverId, sweepGeneration))
                 {
                     return;
@@ -1294,9 +1302,30 @@ internal sealed partial class DarlingSelfAlertEvaluator
         {
             _activeIdentityCapacity[key] = waiting;
         }
-        else if (SawStateClear(IdentityCapacityMetric, key)
-            && await EpisodeEndedAsync(_activeIdentityCapacity.TryRemove(key, out _), key, IdentityCapacityMetric, key, cancellationToken, (serverId, sweepGeneration)))
+        else
         {
+            if (_activeIdentityCapacity.TryRemove(key, out _))
+            {
+                _endedEpisodeChecked[StateRetryKey(IdentityCapacityMetric, key)] = true;
+            }
+            else
+            {
+                if (await ReadFireLeftOpenAsync(key, IdentityCapacityMetric, key, cancellationToken, (serverId, sweepGeneration)) is not { } leftOpen)
+                {
+                    return;
+                }
+
+                /* An alert from before the restart stands while a database it named is not judged. The seed stays undone, so the next
+                   look at the bar takes the sent time and the severity from the history. */
+                var named = NamedAndUnread(leftOpen, Unread).ToHashSet(StringComparer.Ordinal);
+                if (named.Count > 0)
+                {
+                    _activeIdentityCapacity[key] = named;
+                    return;
+                }
+            }
+
+            SawStateClear(IdentityCapacityMetric, key);
             EndStateAlert(_lastIdentityCapacityAlert, key, IdentityCapacityMetric, key);
             await RecordResolutionAsync(new AlertResolution(
                 key, serverName, IdentityCapacityMetric,
