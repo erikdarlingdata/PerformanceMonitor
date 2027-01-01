@@ -651,7 +651,7 @@ ORDER BY m.metric_name, f.alert_time DESC";
 
     /// <summary>The store's rows as the brief names them (#14548), at most the brief's own limit. One eviction gives a row for each query hash
     /// of its plan, so hashes with the same runs are one entry. The count of every kill stands in only for kills with no named session.</summary>
-    private static IReadOnlyList<InvestigationRepeatedAction> RepeatedActions(IReadOnlyList<RepeatedServerAction> rows)
+    private static List<InvestigationRepeatedAction> RepeatedActions(IReadOnlyList<RepeatedServerAction> rows)
     {
         const int MaxHashes = 5;
         var namedKills = rows.Where(r => r.Kind == AgentChangeKinds.SessionKill && !r.IsEveryKill).Sum(r => r.Runs);
