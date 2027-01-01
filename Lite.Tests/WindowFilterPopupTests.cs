@@ -8,6 +8,7 @@
 
 using System;
 using System.Windows;
+using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitorLite.Services;
 using PerformanceMonitorLite.Windows;
 using Xunit;
