@@ -36,7 +36,7 @@ public sealed class BlockingWaitAlertSequenceModelTests
     private sealed class Model(TimeSpan cooldown, bool lite)
     {
         private int _streak, _failures;
-        private bool _open, _told;
+        private bool _open, _told, _announced;
         private DateTime _judged, _next, _lastFailure;
 
         /// <summary>What is due for this check: a send result, "clear", "unread" for an end that no run confirmed, or null.</summary>
@@ -68,8 +68,14 @@ public sealed class BlockingWaitAlertSequenceModelTests
             if (_open && ended)
             {
                 var told = _told;
-                (_open, _told, _streak) = (false, false, 0);
+                (_open, _told, _announced, _streak) = (false, false, false, 0);
                 return !told ? null : over && !runAfter ? "unread" : "clear";
+            }
+
+            /* A later run found no blocking: an alert that was sent is not repeated. One that failed is still tried again. */
+            if (_announced && runAfter)
+            {
+                return null;
             }
 
             /* The cooldown belongs to the server and the alert, so an alert that opens again soon waits for it too. */
@@ -80,6 +86,7 @@ public sealed class BlockingWaitAlertSequenceModelTests
 
             Sent(w.Now, w.SendResult == "failed");
             /* Lite shows a toast beside a failed send. */
+            _announced |= w.SendResult != "failed";
             _told |= w.SendResult == "told" || (lite && w.SendResult == "failed");
             return w.SendResult;
         }
@@ -94,7 +101,7 @@ public sealed class BlockingWaitAlertSequenceModelTests
         }
 
         /* A told alert is not repeated by the restart. One that reached nobody has no reason to wait. */
-        public void Restart(DateTime now) => (_failures, _next) = (0, _told ? now + cooldown : default);
+        public void Restart(DateTime now) => (_failures, _next, _announced) = (0, _told ? now + cooldown : default, _told);
     }
 
     private readonly record struct Step(string Do, int Arg = 0)
@@ -241,6 +248,12 @@ public sealed class BlockingWaitAlertSequenceModelTests
 
         return null;
     }
+
+    private static readonly AlertDelivery Held = AlertDelivery.FromFanout(
+        new EmailFanoutResult(
+            EmailOutcome: AlertChannelOutcome.Throttled, SendError: null,
+            WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
+        muted: false, trayChannelPresent: false);
 
     private static readonly AlertDelivery Failed = AlertDelivery.FromFanout(
         new EmailFanoutResult(
@@ -424,5 +437,116 @@ public sealed class BlockingWaitAlertSequenceModelTests
         Assert.False(clear.NotRechecked);
         Assert.False(clear.ReachedNobody);
         Assert.Single(h.Deliverer.Outcomes);
+    }
+
+    /// <summary>
+    /// An open alert repeats on the cooldown, but not once a later run read every blocked database and found nothing to store. The next
+    /// snapshot over the limit repeats it again.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false, false, 2)]
+    [InlineData(false, true, true, 1)]
+    [InlineData(true, false, false, 2)]
+    [InlineData(true, true, false, 2)]
+    [InlineData(true, true, true, 1)]
+    public async Task AnAlertIsNotRepeated_OnceALaterRunFoundNoBlocking(bool azure, bool ledgerRead, bool shopRead, int alerts)
+    {
+        var h = WaitHarness();
+        DateTime run = h.Now, ledger = h.Now, shop = h.Now;
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, run, Cadence,
+            azure ? new Dictionary<string, DateTime?> { ["ledger"] = ledger, ["shop"] = shop } : null);
+        h.Adapter.BlockingWait = new CurrentBlockingWaitResult(h.Now, 600_000, 2, true, Cadence) { BlockedDatabases = ["ledger", "shop"] };
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: azure));
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = h.Now.AddMinutes(6);
+        run = ledgerRead || shopRead ? h.Now : run;
+        ledger = ledgerRead ? h.Now : ledger;
+        shop = shopRead ? h.Now : shop;
+        await engine.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: azure));
+        Assert.Equal(alerts, h.Deliverer.Outcomes.Count);
+        Assert.Empty(h.Resolutions);
+
+        h.Now = h.Now.AddMinutes(6);
+        (run, ledger, shop) = (h.Now, h.Now, h.Now);
+        h.Adapter.BlockingWait = h.Adapter.BlockingWait with { SnapshotTime = h.Now };
+        await engine.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: azure));
+        Assert.Equal(alerts + 1, h.Deliverer.Outcomes.Count);
+    }
+
+    /// <summary>The stores keep microseconds and a run's start has finer ticks. The run that wrote the snapshot is not a later run.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheRunThatWroteTheSnapshot_IsNotALaterRun(bool azure)
+    {
+        const int server = 1;
+        var h = WaitHarness();
+        var reach = new PerformanceMonitor.Collectors.SnapshotPassReach();
+        string[] databases = azure ? ["shop"] : [];
+        reach.PassEnded(server, databases, databases, h.Now.AddTicks(9), storedRows: true);
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, reach.NewestRead(server), Cadence, reach.DatabaseReads(server));
+        h.Adapter.BlockingWait = new CurrentBlockingWaitResult(h.Now, 600_000, 2, true, Cadence) { BlockedDatabases = ["shop"] };
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: azure));
+        h.Now = h.Now.AddMinutes(6);
+        await engine.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: azure));
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+    }
+
+    /// <summary>An alert that reached nobody is tried again, also after a later run found no blocking. Its send failed or a channel's cooldown held it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUnsentFirstAlert_IsTriedAgain_AfterALaterRunFoundNoBlocking(bool held)
+    {
+        var h = WaitHarness();
+        var run = h.Now;
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, run, Cadence);
+        h.Adapter.BlockingWait = new CurrentBlockingWaitResult(h.Now, 600_000, 2, true, Cadence);
+        h.Deliverer.Report = _ => held ? Held : Failed;
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        h.Deliverer.Report = _ => null;
+        for (var check = 0; check < 2; check++)
+        {
+            run = h.Now = h.Now.AddMinutes(6);
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+            Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        }
+    }
+
+    /// <summary>A new incident that waited for the cooldown of the one before it is announced, also after a later run found no blocking.</summary>
+    [Fact]
+    public async Task ANewIncidentHeldByTheCooldown_IsAnnounced_AfterALaterRunFoundNoBlocking()
+    {
+        var h = WaitHarness();
+        var run = h.Now;
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, run, Cadence);
+        var engine = h.Build();
+        foreach (var waitMs in new[] { 600_000L, 1_000L, 600_000L })
+        {
+            run = h.Now = h.Now.AddMinutes(1);
+            h.Adapter.BlockingWait = new CurrentBlockingWaitResult(h.Now, waitMs, 2, true, Cadence);
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+        }
+
+        Assert.Single(h.Resolutions);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        run = h.Now = h.Now.AddMinutes(6);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+    }
+
+    private static Harness WaitHarness()
+    {
+        var h = new Harness();
+        h.Settings.CooldownMinutes = 5;
+        h.Settings.BlockingEnabled = true;
+        h.Settings.BlockingWaitSecondsThreshold = 60;
+        return h;
     }
 }

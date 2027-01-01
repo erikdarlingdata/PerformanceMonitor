@@ -251,6 +251,7 @@ public sealed partial class AlertEngine
                     _openEventSources[(key, BlockingWaitPersistenceMetric)] =
                         [new AlertEventSource([], 1, DateTime.MinValue, _utcNow(), WorstWaitMs: long.MaxValue, Unknown: true)];
                     _lastBlockingWaitAlert[key] = _utcNow();
+                    _blockingWaitAnnounced[key] = true;
                     _restoredOpen[(key, BlockingWaitPersistenceMetric)] = true;
                 }
             }
