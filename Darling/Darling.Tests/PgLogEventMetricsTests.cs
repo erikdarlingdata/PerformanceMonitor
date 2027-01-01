@@ -526,9 +526,6 @@ public sealed class PgLogEventMetricsRungTests
         /* 53 since #12844: the three PgBouncer collectors (V410). */
         Assert.Equal(53, CollectorCatalog.All.Count(c => c.TargetEngine == CollectorTargetEngine.PostgreSql));
         Assert.Equal(30, CollectorScheduleDefaults.All["pg_log_events"].RetentionDays);
-        Assert.Contains(
-            $"{DarlingMcpInstructions.RegisteredToolNames().Count(n => n.StartsWith("get_pg_", StringComparison.Ordinal))} are the PostgreSQL reads",
-            DarlingMcpInstructions.Text, StringComparison.Ordinal);
     }
 
     [Fact]

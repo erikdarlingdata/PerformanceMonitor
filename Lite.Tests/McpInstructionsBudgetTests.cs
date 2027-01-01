@@ -14,38 +14,42 @@ using Xunit;
 
 namespace PerformanceMonitorLite.Tests;
 
-/// <summary>
-/// #3898 Phase 2 (D2, D5, D6): Lite moves in lockstep with Darling's instructions rewrite. See
-/// <c>DarlingMcpInstructionsBudgetTests</c> for the full rationale — the per-tool "Tool Reference" tables and
-/// prose are gone because nothing enforced they stayed in sync with the tool descriptions that are the real
-/// interface. A red-watch confirmed this fails against the pre-#3898-Phase-2 instructions (52,942 characters,
-/// with the old per-family table headings present).
-/// </summary>
+/// <summary>The size and content rules of the instructions Lite sends (#3898, #14474). Twin of Darling's <c>DarlingMcpInstructionsBudgetTests</c>.</summary>
 [Trait("Covers", "AllMcpTools")]
 public sealed class McpInstructionsBudgetTests
 {
-    /* The rule for this ceiling (#5944). The instructions text is sent to every MCP client at the start of every session,
-       so its length is a real cost the client pays in context before it calls a tool. 8,000 is a round figure with
-       headroom, not a number set a few bytes above today's length: the tests below fail only when the text really
-       crosses it. A change that needs more room either shortens something else or raises this number on purpose, in
-       the same PR, with the reason. Never trim to land a few bytes under, and never raise it just to merge. */
-    /* #10245: raised from 8,000 to 8,100 on purpose. The investigation flow had to name the new correct_investigation_report tool (a test
-       holds that the paragraph names every tool the policy can serve) and the setting's count line is now "claim, report and correction
-       tools": about 56 characters, which crossed 8,000. Nothing else in the text was long enough to trade for it. */
-    private const int InstructionsBudget = 8_100;
+    /* Claude Code shows the model only the first 4,096 characters of a server's instructions (#14474). */
+    private const int InstructionsBudget = 4_096;
 
-    [Fact]
-    public void Instructions_AreWithinTheD2Budget()
+    /// <summary>The text of a start that asked for the given switches with <paramref name="token"/>, over the tools it serves.</summary>
+    internal static string TextFor(bool writes, bool serverAdmin, bool investigations, string? token = "0123456789abcdefghij", bool tokenless = false)
     {
-        var length = McpInstructions.Text.Length;
-        Assert.True(length <= InstructionsBudget,
-            $"McpInstructions.Text is {length} characters; D2's budget is {InstructionsBudget}");
+        var all = McpWritePolicyTests.RegisteredTools();
+        var serving = McpHostService.DecideServing(token, tokenless, writes, investigations);
+        bool Registered(string n) => serving.Investigations || !McpInvestigationPolicy.IsInvestigationTool(n);
+        var catalog = McpWritePolicy.ToolNames(all).Where(Registered).ToList();
+        var served = McpWritePolicy.ToolNames(McpWritePolicy.FilterToolCollection(all, serving.Writes, serving.Writes && serverAdmin)).Where(Registered).ToList();
+        return McpInstructions.Build(catalog, served, serving);
+    }
+
+    /// <summary>The length counts CRLF, which the raw string literals of a Windows build carry.</summary>
+    [Theory]
+    [InlineData(false, false, false, "0123456789abcdefghij", false)]
+    [InlineData(true, false, false, "0123456789abcdefghij", false)]
+    [InlineData(true, true, false, "0123456789abcdefghij", false)]
+    [InlineData(false, false, true, "0123456789abcdefghij", false)]
+    [InlineData(true, false, false, "short", false)]
+    [InlineData(true, false, false, null, true)]
+    public void Instructions_FitWhatClaudeCodeShows(bool writes, bool serverAdmin, bool investigations, string? token, bool tokenless)
+    {
+        var length = TextFor(writes, serverAdmin, investigations, token, tokenless).ReplaceLineEndings("\r\n").Length;
+        Assert.True(length <= InstructionsBudget, $"the instructions are {length} characters; the limit is {InstructionsBudget}");
     }
 
     [Fact]
     public void Instructions_CarryNoPerFamilyToolReferenceTable()
     {
-        var text = McpInstructions.Text;
+        var text = TextFor(writes: true, serverAdmin: true, investigations: false);
         Assert.DoesNotContain("### Wait Statistics Tools", text, StringComparison.Ordinal);
         Assert.DoesNotContain("### Query Performance Tools", text, StringComparison.Ordinal);
         Assert.DoesNotContain("### Blocking & Deadlock Tools", text, StringComparison.Ordinal);
@@ -65,7 +69,7 @@ public sealed class McpInstructionsBudgetTests
     [Fact]
     public void InstructionsAndToolDescriptions_UsePlainEmphasis()
     {
-        Assert.DoesNotMatch(ShoutedEmphasis, McpInstructions.Text);
+        Assert.DoesNotMatch(ShoutedEmphasis, TextFor(writes: true, serverAdmin: true, investigations: false));
 
         var offenders = global::Lite.Tests.McpToolsListBudgetTests.Measure().Tools
             .Where(t => t.Description is not null && ShoutedEmphasis.IsMatch(t.Description))

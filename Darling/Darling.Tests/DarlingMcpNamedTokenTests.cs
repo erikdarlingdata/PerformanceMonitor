@@ -96,9 +96,7 @@ public sealed class DarlingMcpNamedTokenTests
             .OrderBy(n => n, StringComparer.Ordinal).ToList();
 
     /// <summary>The tools the text points a client at: backticked names, the convention #5789's
-    /// <c>RenderedInstructions_NameOnlyServedTools</c> checks. The legacy settings paragraph
-    /// (<c>DarlingMcpWritePolicy.InstructionsLine</c>) names the claim and submit tools bare, to say which switch serves
-    /// them, and that is not pointing at them.</summary>
+    /// <c>RenderedInstructions_NameOnlyServedTools</c> checks.</summary>
     private static List<string> ToolsPointedAtIn(string text, IEnumerable<string> catalog) =>
         catalog.Where(n => text.Contains("`" + n + "`", StringComparison.Ordinal)).OrderBy(n => n, StringComparer.Ordinal).ToList();
 
@@ -169,14 +167,14 @@ public sealed class DarlingMcpNamedTokenTests
         Assert.Contains("operator role", operatorText, StringComparison.Ordinal);
         foreach (var text in new[] { operatorText, agentText })
         {
-            Assert.DoesNotContain("are served when darling.json sets mcp.allowWrites", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("In darling.json", text, StringComparison.Ordinal);
             Assert.DoesNotContain("mcp.allowInvestigations", text, StringComparison.Ordinal);
         }
 
         /* The two roles are told different things, and the unnamed start-wide union text is neither. */
         Assert.NotEqual(operatorText, agentText);
-        Assert.DoesNotContain("claim_investigation_request", operatorText, StringComparison.Ordinal);
-        Assert.Contains("claim_investigation_request", agentText, StringComparison.Ordinal);
+        Assert.Contains("The investigation tools need an agent token.", operatorText, StringComparison.Ordinal);
+        Assert.Contains("it is served the reads, the investigation tools", agentText, StringComparison.Ordinal);
     }
 
     /// <summary>With a legacy token beside the named ones, the legacy token's instructions are the ones its own settings give it.</summary>

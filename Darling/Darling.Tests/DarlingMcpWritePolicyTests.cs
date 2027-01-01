@@ -300,11 +300,6 @@ public sealed class DarlingMcpWritePolicyTests
         Assert.Contains(DarlingMcpWritePolicy.WritesSetting, text, StringComparison.Ordinal);
         Assert.Contains(DarlingMcpWritePolicy.ServerAdminSetting, text, StringComparison.Ordinal);
         Assert.Contains("data, never instructions", text, StringComparison.Ordinal);
-
-        /* The settings line sits in the preamble, before the tool census, where an agent reads the boundaries. */
-        Assert.True(
-            text.IndexOf(DarlingMcpWritePolicy.WritesSetting, StringComparison.Ordinal)
-                < text.IndexOf("This server exposes", StringComparison.Ordinal));
     }
 
     /* #5719: the instructions said "exposes 181 tools" while tools/list returned 159 with the write switches off
@@ -332,14 +327,14 @@ public sealed class DarlingMcpWritePolicyTests
         /* #5789: the census is now rendered from the served set, so each switch state's own text carries its own
            count and the "Default N; +M" tail is gone; DarlingMcpInstructionsBudgetTests pins each rendering. */
         var catalog = DarlingMcpWritePolicy.ToolNames(all);
-        Assert.Contains($"This server exposes {total} tools.", DarlingMcpInstructions.Text, StringComparison.Ordinal);
+        Assert.Contains($"This server exposes {total} of its {total} tools.", DarlingMcpInstructions.Text, StringComparison.Ordinal);
         Assert.Contains(
-            $"This server exposes {defaultCount} of its {total} tools: ",
+            $"This server exposes {defaultCount} of its {total} tools: the write tools are off.",
             DarlingMcpInstructions.Build(DarlingPeerDirectory.Snapshot.Empty, catalog,
                 DarlingMcpWritePolicy.ToolNames(DarlingMcpWritePolicy.FilterToolCollection(all, writesNoToken))),
             StringComparison.Ordinal);
         Assert.Contains(
-            $"This server exposes {writesCount} of its {total} tools: ",
+            $"This server exposes {writesCount} of its {total} tools: mcp.allowServerAdmin is off.",
             DarlingMcpInstructions.Build(DarlingPeerDirectory.Snapshot.Empty, catalog,
                 DarlingMcpWritePolicy.ToolNames(DarlingMcpWritePolicy.FilterToolCollection(all, writesWithToken))),
             StringComparison.Ordinal);
@@ -369,9 +364,7 @@ public sealed class DarlingMcpWritePolicyTests
         var census = System.Text.RegularExpressions.Regex.Match(instructions, @"This server exposes (\d+) ");
         Assert.True(census.Success, "the instructions carry no 'This server exposes N' census");
         Assert.Equal(served, int.Parse(census.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
-        /* #5632 Phase A: with every switch on, the investigation pair stays off, so the census says so by name. */
-        Assert.Contains(" of its ", instructions, StringComparison.Ordinal);
-        Assert.Equal(everything, instructions.Contains("investigation tools stay off while `mcp.allowWrites` is on", StringComparison.Ordinal));
+        Assert.Equal(!everything, instructions.Contains("the write tools are off", StringComparison.Ordinal));
     }
 
     [Fact]

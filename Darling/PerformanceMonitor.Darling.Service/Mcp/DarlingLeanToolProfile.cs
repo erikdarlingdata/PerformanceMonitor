@@ -45,14 +45,7 @@ internal static class DarlingLeanToolProfile
 
     /// <summary>The note a <c>/lean</c> session's instructions lead with.</summary>
     internal static readonly string LeanNote =
-        "## This is the /lean endpoint\n\nIt lists a few tools: " + NamesInSentence(ListedToolNames()) +
-        ". Use find_tools to find any other tool by what it does. Use call_tool with the tool's name and its arguments to run a read tool. " +
-        "call_tool runs read tools only. A tool that writes is not run here: use the / endpoint for writes. " +
-        "The tool count below describes the full set.";
-
-    /// <summary>"a, b and c": the names as a sentence, so the note is built from the listed tools and cannot drift from them.</summary>
-    private static string NamesInSentence(string[] names) =>
-        names.Length < 2 ? string.Join("", names) : string.Join(", ", names[..^1]) + " and " + names[^1];
+        $"## This is the /lean endpoint\n\ntools/list is short here: {FindToolsName} finds any other tool, {CallToolName} runs a read by name. Writes need the / endpoint.";
 
     internal static string LeanInstructions(string? fullInstructions) =>
         string.IsNullOrEmpty(fullInstructions) ? LeanNote : LeanNote + "\n\n" + fullInstructions;

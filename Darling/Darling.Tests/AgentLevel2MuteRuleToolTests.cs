@@ -93,31 +93,23 @@ public sealed class AgentLevel2ToolPolicyTests
         }
     }
 
+    /// <summary>#7414: with mcp.allowAgentMuteRules off every direct mute call is refused, so neither text offers one. The count sentence
+    /// still says the writes are off while the action tools are served.</summary>
     [Fact]
-    public void TheInstructionsCensus_UnderTheInvestigationsArm_CountsTheActionToolsAsServed_AndStillSaysTheWritesAreOff()
-    {
-        var catalog = DarlingMcpWritePolicy.ToolNames(McpToolsListBudgetTests.BuildServedTools().Tools);
-        var served = AgentServed().Select(t => t.ProtocolTool.Name).ToList();
-        var writes = catalog.Count(n => DarlingMcpWritePolicy.IsWrite(n) && !DarlingMcpWritePolicy.IsServerAdmin(n));
-        var admin = catalog.Count(DarlingMcpWritePolicy.IsServerAdmin);
-        var text = DarlingMcpInstructions.Build(DarlingPeerDirectory.Snapshot.Empty, catalog, served);
-        Assert.Contains($"the write tools are off, so the {writes + admin - ActionTools.Length - DarlingMcpWritePolicy.ChangeWindowTools.Count} that change monitoring configuration or list personal tokens are not served", text, StringComparison.Ordinal);
-        Assert.Contains($"the {ActionTools.Length} mute, custom-rule, threshold override, signature merge, plan force, plan evict, session kill, recompile and plan guide tools are served only to an agent with an `agent_action` (Level 2; the last five listed need Level 3 and the server's own switch), except the four mute rule tools, which an agent token (named, or the unnamed one under `mcp.allowInvestigations`) may also call without one for {DarlingMcpInstructions.DirectMuteLimits} (reason and expires_at required)", text, StringComparison.Ordinal);
-    }
-
-    /// <summary>#7414: with mcp.allowAgentMuteRules off every direct mute call is refused, so neither census offers one.</summary>
-    [Fact]
-    public void TheInstructionsCensus_WithAgentMuteRulesOff_DoesNotOfferTheFourMuteTools()
+    public void TheInstructions_UnderTheInvestigationsArm_SayTheWritesAreOff_AndOfferDirectMutesOnlyWhileTheyAreAllowed()
     {
         var catalog = DarlingMcpWritePolicy.ToolNames(McpToolsListBudgetTests.BuildServedTools().Tools);
         var served = AgentServed().Select(t => t.ProtocolTool.Name).ToList();
         var agentRole = new DarlingMcpWritePolicy.Effective(false, false, true);
         var peers = DarlingPeerDirectory.Snapshot.Empty;
+        const string Offer = "The mute rule tools also work without an agent_action.";
 
-        Assert.Contains("the four mute rule tools", DarlingMcpInstructions.Build(peers, catalog, served), StringComparison.Ordinal);
-        Assert.DoesNotContain("the four mute rule tools", DarlingMcpInstructions.Build(peers, catalog, served, agentMuteRules: false), StringComparison.Ordinal);
-        Assert.Contains("the four mute rule tools", DarlingMcpInstructions.BuildForNamedToken(peers, catalog, served, agentRole), StringComparison.Ordinal);
-        Assert.DoesNotContain("the four mute rule tools", DarlingMcpInstructions.BuildForNamedToken(peers, catalog, served, agentRole, agentMuteRules: false), StringComparison.Ordinal);
+        var on = DarlingMcpInstructions.Build(peers, catalog, served);
+        Assert.Contains($"exposes {served.Count} of its {catalog.Count} tools: the write tools are off", on, StringComparison.Ordinal);
+        Assert.Contains(Offer, on, StringComparison.Ordinal);
+        Assert.DoesNotContain(Offer, DarlingMcpInstructions.Build(peers, catalog, served, agentMuteRules: false), StringComparison.Ordinal);
+        Assert.Contains(Offer, DarlingMcpInstructions.BuildForNamedToken(peers, catalog, served, agentRole), StringComparison.Ordinal);
+        Assert.DoesNotContain(Offer, DarlingMcpInstructions.BuildForNamedToken(peers, catalog, served, agentRole, agentMuteRules: false), StringComparison.Ordinal);
     }
 
     [Fact]

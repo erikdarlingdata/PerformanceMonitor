@@ -1509,13 +1509,6 @@ public sealed class DarlingMcpStoreMetricsToolsTests
         Assert.Contains("timescaledb_information.hypertables never lists a materialization", description!, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void GetStoreMetrics_IsInTheServerInstructions()
-    {
-        /* The instructions body is how an agent discovers the tool exists — the get_ag_health precedent. */
-        Assert.Contains("get_store_metrics", DarlingMcpInstructions.Text, StringComparison.Ordinal);
-    }
-
     /* ---------------- the pure per-server ingest computation ---------------- */
 
     private static DarlingStoreMetricsReader.StoreMetricDailyPoint StoreDay(

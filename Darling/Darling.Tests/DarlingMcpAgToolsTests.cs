@@ -106,15 +106,6 @@ public sealed class DarlingMcpAgToolsSurfaceTests
 
     /* ---------------- host + instructions wiring ---------------- */
 
-    [Fact]
-    public void Instructions_DocumentTheAgTool()
-    {
-        /* The instructions are the model's only map of this server; a tool the prose never names is one an agent
-           will not reach for. Pinned because nothing else fails when the table row is forgotten. */
-        Assert.Contains("get_ag_health", DarlingMcpInstructions.Text, StringComparison.Ordinal);
-        Assert.Contains("Availability Group", DarlingMcpInstructions.Text, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// #3653 A15/A16: the description says the two things the reader's own doc comment warns about, because a
     /// caller reads the description and never the reader. <see cref="DarlingAgReader"/>'s summary carries two
