@@ -3165,7 +3165,7 @@ public static class FactAdvice
         /* #14426: both values come from the plan check, and only for a pair compiled for different parameter values. */
         var currentPlanCpu = f.Metadata.GetValueOrDefault(CheaperPlanForOtherValues.CurrentPlanKey);
         var cheaperPlanCpu = f.Metadata.GetValueOrDefault(CheaperPlanForOtherValues.CheaperPlanKey);
-        var hasCheaperPlan = currentPlanCpu < 0 && cheaperPlanCpu < 0;
+        var hasCheaperPlan = currentPlanCpu > 0 && cheaperPlanCpu > 0;
         if (hasCheaperPlan)
             inv.Append($" Query Store also holds a cheaper plan for this query: {PlanCpuText(cheaperPlanCpu)} ms CPU a run against {PlanCpuText(currentPlanCpu)} ms for the newest plan. The two were compiled for different parameter values. The newest plan may suit one value and serve the others badly, or its values may need more work. The collected data cannot tell which.");
 

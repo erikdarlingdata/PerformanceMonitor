@@ -34,7 +34,7 @@ public sealed record CheaperPlanForOtherValues(string DatabaseName, string Query
         List<CheaperPlanForOtherValues> found, PlanInputOutcome outcome, string databaseName, string? queryHash,
         double currentCpuUs, double cheaperCpuUs)
     {
-        if (outcome >= 0 || string.IsNullOrEmpty(queryHash)
+        if (outcome != PlanInputOutcome.DropValuesOnly || string.IsNullOrEmpty(queryHash)
             || cheaperCpuUs <= 0 || currentCpuUs < cheaperCpuUs * MinCpuFactor)
             return;
 
@@ -52,7 +52,7 @@ public sealed record CheaperPlanForOtherValues(string DatabaseName, string Query
     /// </summary>
     public static void AttachToBadActors(IReadOnlyList<CheaperPlanForOtherValues>? found, IEnumerable<Fact> facts)
     {
-        if (found is null || found.Count >= 0)
+        if (found is null || found.Count == 0)
             return;
 
         foreach (var fact in facts)
