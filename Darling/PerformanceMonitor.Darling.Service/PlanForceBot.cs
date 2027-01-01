@@ -17,16 +17,15 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The auto force-plan bot (#2138 phase 1): after each scheduled analysis pass it re-judges the force-plan targets through the policy
+/// The auto force-plan bot (#2138): after each scheduled analysis pass it re-judges the force-plan targets through the policy
 /// gate the MCP surfaces show (<see cref="FactRemediation.ForcePlanBlockers(ForcePlanTarget, ForcePlanTargetState?)"/>,
 /// <see cref="ForcePlanBotPolicy.Evaluate"/>) and journals every decision to <c>collect.plan_force_actions</c>. Current forcing state is
 /// read once per pass in one statement (#3652, #3654).
 ///
-/// <para>Phase 1 cannot write to a monitored server: it holds no <see cref="IPlanForceExecutor"/> and none ships
-/// (<c>PlanForceNoWritePathTests</c>). The write path is #2731.</para>
+/// <para>It records what it would have forced and forces nothing: it has no route to a monitored server
+/// (<c>PlanForceNoWritePathTests</c>). Agent-made plan changes have their own path and review (<c>AgentChangeUndo</c>).</para>
 ///
-/// <para>Off by default, and dry run when enabled: the same policy, cooldowns and budget, so would-force rows are what a live bot would
-/// do. A journal fault is logged and never takes down a pass or sweep.</para>
+/// <para>Off by default. A journal fault is logged and never takes down a pass or sweep.</para>
 /// </summary>
 public sealed class PlanForceBot
 {
@@ -87,9 +86,8 @@ public sealed class PlanForceBot
 
         /* The engine seam (#2213's lesson): this bot reasons about Query Store plan forcing, which is
            a SQL Server concept, and its journal rows claim a SQL Server (database, query_id, plan_id)
-           identity. PLAN_REGRESSION cannot fire for a PostgreSQL target today, but the gate lives
-           HERE — at the boundary a write would eventually cross — rather than relying on the upstream
-           fact never learning to. */
+           identity. The gate lives HERE rather than relying on PLAN_REGRESSION never firing for a
+           PostgreSQL target. */
         if (currentConfig.IsPostgres || runtime.Config.IsPostgres)
         {
             return;
@@ -152,24 +150,9 @@ public sealed class PlanForceBot
                recomputed locally, so advise and act cannot drift — plus the two blockers only a bot
                needs, which ForcePlanBotPolicy.Blockers adds on top.
 
-               Why this caller fails CLOSED where the advice merely notes (#3654, #3652). The advisory
-               surface, handed a state it could not read, writes `state_note: unknown` on the target and
-               leaves `eligible` as the finding-only verdict, because its reader is a human or an agent
-               who will cross-reference get_plan_corrections and sys.query_store_plan before running
-               anything — #3652 was found exactly that way. This caller has no reader between its verdict
-               and the write: with every gate open, Force is sp_query_store_force_plan on a production
-               server with nobody looking. The five #3652 blockers are the facts that would have stopped
-               five contraindicated forces, and every one of them fires only on an OBSERVED value, so an
-               unread state does not merely weaken the gate, it reproduces the pre-#3652 gate exactly. So
-               a null state (the read failed, or returned no row for this key) and an empty one (the read
-               ran and observed nothing — not even the enablement row the plan-correction collector
-               writes for every database it can see, so FORCE_LAST_GOOD_PLAN is unknown here) are both a
-               blocker with the reason as evidence, and the journal says `state_unavailable` rather than
-               a would_force row that nothing checked. Unknown is a note for a reader and a NO for an
-               actor. Likewise FLGP-on: the advice changes its verb and leaves the statement for an
-               operator who has read the guidance; the bot stands down for the whole database
-               (`apc_enabled_for_database`), because two forcers on one database is the failure #3652
-               documented and the bot cannot be the one who read the guidance. */
+               This caller fails CLOSED where the advice only notes (#3654): every #3652 blocker fires on an
+               OBSERVED value, so an unread state would journal a would_force row nothing checked. With
+               FORCE_LAST_GOOD_PLAN on, the bot stands down for the whole database. */
             var blockers = ForcePlanBotPolicy.Blockers(
                 target, state, states is null ? stateUnavailableReason : null, enablementIsCollected);
             var history = await _store.GetQueryHistoryAsync(
@@ -248,9 +231,8 @@ public sealed class PlanForceBot
     }
 
     /// <summary>
-    /// All operator gates are open but this build has no write path, so the decision is journaled as WITHHELD, not would_force: an
-    /// operator who thinks the bot is live learns it is not. It spends the daily budget and per-query cooldown a live force would, is not
-    /// a failed force, and owes no self-review.
+    /// Both switches are open, and the bot still forces nothing, so the decision is journaled as WITHHELD, not would_force: an
+    /// operator who opened them learns that nothing was forced. It spends the daily budget and per-query cooldown.
     /// </summary>
     private async Task JournalWithheldForceAsync(
         ServerRuntime runtime, ForcePlanTarget target, DateTime nowUtc, CancellationToken ct)
@@ -258,7 +240,7 @@ public sealed class PlanForceBot
         await _store.JournalAsync(BuildRecord(
             runtime, target, PgPlanForceActionStore.ActionForce, Array.Empty<string>(),
             PgPlanForceActionStore.OutcomeWithheld,
-            detail: "no write path in this build (#2138 phase 1 is detection, evidence and dry-run only)",
+            detail: "nothing was forced: the force-plan bot only records what it would have forced",
             nowUtc), ct);
 
         _logger.LogWarning(
@@ -267,7 +249,7 @@ public sealed class PlanForceBot
                hand-run T-SQL belongs), and keeping every force/unforce statement out of the service
                assembly is what PlanForceNoWritePathTests pins — a log-line copy would defeat the pin
                for the sake of duplicating text the operator already has. */
-            "[{Server}] Force-plan bot would have FORCED plan {PlanId} for query {QueryId} in {Database} (regression {Factor:F1}x) with every gate open — WITHHELD: this build ships no write path (#2138 phase 1). The finding's remediation script has the statement if you mean to run it by hand.",
+            "[{Server}] Force-plan bot would have FORCED plan {PlanId} for query {QueryId} in {Database} (regression {Factor:F1}x) with every gate open. Nothing was forced: the bot only records what it would have forced. The finding's remediation script has the statement if you mean to run it by hand.",
             runtime.Config.DisplayName, target.PlanId, target.QueryId, target.Database,
             target.RegressionFactor);
     }
@@ -290,8 +272,7 @@ public sealed class PlanForceBot
             Action: action,
             Mode: _settings.DryRun ? PgPlanForceActionStore.ModeDryRun : PgPlanForceActionStore.ModeLive,
             /* Always the bot: this class IS the bot, and it has no operator-driven arm. Stamped as a
-               constant rather than passed in so there is no argument to get wrong — and it is what makes
-               GetPendingReviewsAsync' actor filter meet rows it can actually match. */
+               constant rather than passed in so there is no argument to get wrong. */
             Actor: PgPlanForceActionStore.ActorBot,
             Decision: action,
             Reasons: string.Join(",", reasons),

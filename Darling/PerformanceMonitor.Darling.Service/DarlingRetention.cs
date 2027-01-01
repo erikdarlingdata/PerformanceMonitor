@@ -101,7 +101,7 @@ public static partial class DarlingRetention
 
     /// <summary>
     /// collect.plan_force_actions, the auto force-plan bot's decision journal, has no other purge path. A year, the longest in
-    /// the store: the audit trail of a bot writing to production servers must outlive the metrics behind each decision.
+    /// the store: the record of what the bot would have forced must outlive the metrics behind each decision.
     /// No operator setting.
     /// </summary>
     internal const int PlanForceLedgerRetentionDays = 365;
@@ -955,7 +955,7 @@ public static partial class DarlingRetention
                the loop above skips it, and it is append-only with no other purge path, which makes this the
                only thing bounding it.
                A batched DELETE, never a hypertable: action_id is a PRIMARY KEY that related_action_id points
-               back to (a self-review row references the force row it re-judges), and TimescaleSupport already
+               back to, and TimescaleSupport already
                excludes PK-bearing tables for exactly that reason — conversion would reject the key or force it
                onto the partition column, breaking the self-reference the append-only design is built on.
                The work bound is the one-day SLICE, not an index seek: idx_plan_force_actions_time leads with

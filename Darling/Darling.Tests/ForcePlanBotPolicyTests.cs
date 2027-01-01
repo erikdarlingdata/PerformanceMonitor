@@ -516,10 +516,6 @@ public sealed class ForcePlanBotPolicyTests
             MaxActionsPerServerPerDay = 0,
             FailedForceThreshold = 0,
             FailedForceCooldownHours = -5,
-            FirstReviewMinutes = 0,
-            FinalReviewMinutes = -1,
-            MinReviewExecutions = 0,
-            NetBenefitRatio = 5.0,
         }.Normalize();
 
         Assert.Equal(1.0, reckless.MinRegressionFactor);
@@ -527,11 +523,6 @@ public sealed class ForcePlanBotPolicyTests
         Assert.Equal(1, reckless.MaxActionsPerServerPerDay);
         Assert.Equal(1, reckless.FailedForceThreshold);
         Assert.Equal(1, reckless.FailedForceCooldownHours);
-        Assert.Equal(5, reckless.FirstReviewMinutes);
-        /* The final checkpoint can never precede the first. */
-        Assert.Equal(5, reckless.FinalReviewMinutes);
-        Assert.Equal(1, reckless.MinReviewExecutions);
-        Assert.Equal(1.0, reckless.NetBenefitRatio);
         /* Normalize clamps knobs, never flips gates — an operator's explicit arm survives. */
         Assert.True(reckless.Enabled);
         Assert.False(reckless.DryRun);

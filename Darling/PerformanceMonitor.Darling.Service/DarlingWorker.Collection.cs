@@ -1185,12 +1185,10 @@ public sealed partial class DarlingWorker
                 [new PerformanceMonitor.Analysis.AnalysisFinding { Remediation = new PerformanceMonitor.Analysis.RemediationAction("PLAN_REGRESSION", "force", targets) }],
                 ServiceCommandDeadlines.NotificationForcePlanStateSeconds, logger: _logger, cancellationToken: stoppingToken));
 
-        /* #2138 phase 1: the auto force-plan bot, hooked onto the SCHEDULED analysis pass only (the
+        /* #2138: the auto force-plan bot, hooked onto the SCHEDULED analysis pass only (the
            interactive analyze_now command deliberately does not trigger it — an operator poking a
-           server should not spend the bot's blast-radius budget). Settings are file-level and OFF by
-           default. The bot is constructed with the JOURNAL and nothing else — no executor, no
-           connection factory — because phase 1 has no write path at all; the store it writes to is
-           the monitoring store, never a monitored server. */
+           server should not spend the bot's daily budget). Settings are file-level and OFF by default.
+           The bot gets the journal and nothing that reaches a monitored server. */
         _planForceBot = new PlanForceBot(
             new PgPlanForceActionStore(postgres, _loggerFactory.CreateLogger<PgPlanForceActionStore>()),
             config.ForcePlanBot.ToSettings(),

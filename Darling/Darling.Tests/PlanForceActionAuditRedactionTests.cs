@@ -242,21 +242,4 @@ public sealed class PlanForceActionAuditRedactionTests
         Assert.Equal(detail, PgPlanForceActionStore.SanitizeDetailForAudit(detail));
         Assert.Contains("ran and observed nothing for this target inside the last", detail);
     }
-
-    /// <summary>Both journal reads apply the sanitizer. Exercises
-    /// <see cref="PgPlanForceActionStore.SanitizeDetailForAudit"/> the way both
-    /// <c>GetRecentActionsAsync</c> and <c>GetPendingReviewsAsync</c> get it: both route through
-    /// <see cref="PgPlanForceActionStore"/>'s shared <c>ReadRecord</c> mapper, which
-    /// applies the sanitizer once per row, so a legacy exception-bearing line never survives either
-    /// read's output shape.</summary>
-    [Fact]
-    public void BothReads_ApplyTheSameSanitizer()
-    {
-        var legacy = "state_unavailable: the forcing and automatic-plan-correction state read failed (NpgsqlException: 28P01: password authentication failed for user \"darling_ro\" at host db-primary-02.internal)";
-        var recentActionsShape = legacy;
-        var pendingReviewShape = legacy;
-
-        Assert.DoesNotContain("db-primary-02", PgPlanForceActionStore.SanitizeDetailForAudit(recentActionsShape));
-        Assert.DoesNotContain("db-primary-02", PgPlanForceActionStore.SanitizeDetailForAudit(pendingReviewShape));
-    }
 }
