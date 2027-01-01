@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Ui;
 

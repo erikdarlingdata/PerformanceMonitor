@@ -33,12 +33,14 @@ internal static class WindowFilterPopupProbe
         Action<List<TRow>>? load, (string Count, string Empty)? texts)
         where TRow : class
     {
+        var owner = window.Content as UserControl ?? (Control)window;
+        var grid = (DataGrid)owner.FindName(gridName);
+        /* Every header's button is in the visual tree, also for a column past the edge and for a grid with no rows. */
+        grid.EnableColumnVirtualization = false;
         StaTestThread.ShowOffScreen(window);
         try
         {
             ClippedTextProbe.Settle(window);
-            var owner = window.Content as UserControl ?? (Control)window;
-            var grid = (DataGrid)owner.FindName(gridName);
             var manager = (DataGridFilterManager<TRow>)owner.GetType()
                 .GetField("_filterManager", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(owner)!;
             load ??= manager.UpdateData;
@@ -99,9 +101,7 @@ internal static class WindowFilterPopupProbe
 
     private static ColumnFilterPopup Open(Window window, DataGrid grid, string columnName)
     {
-        /* Headers are virtualized, so the column is scrolled into view before its button exists in the visual tree. */
         var column = grid.Columns.Single(c => c.Header is Panel header && header.Children.OfType<Button>().Any(b => (string?)b.Tag == columnName));
-        grid.ScrollIntoView(grid.Items.Count > 0 ? grid.Items[0] : null, column);
         ClippedTextProbe.Settle(window);
 
         var button = ((Panel)column.Header).Children.OfType<Button>().First();
