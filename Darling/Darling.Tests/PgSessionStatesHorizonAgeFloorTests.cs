@@ -46,6 +46,8 @@ public sealed class PgSessionStatesHorizonAgeFloorTests
         /* The age counts transactions, not rows, so both reads point at the tables it can keep past their line (#14508). */
         Assert.Contains("get_pg_autovacuum_health", finding, StringComparison.Ordinal);
         Assert.Contains("get_pg_autovacuum_health", DarlingMcpPgXminTools.RemedyFor("session", 2, null), StringComparison.Ordinal);
+        foreach (var source in new[] { "replication_slot", "standby_feedback", "prepared_transaction" })
+            Assert.DoesNotContain("get_pg_autovacuum_health", DarlingMcpPgXminTools.RemedyFor(source, 2, null), StringComparison.Ordinal);
     }
 
     /// <summary>#13898: a small horizon age makes a short writer only when no sample saw its transaction open for long. A row

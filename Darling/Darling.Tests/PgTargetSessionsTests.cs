@@ -1295,6 +1295,87 @@ public sealed class PgTargetSessionsTests
         }
     }
 
+    /// <summary>The hold on the idle fact is one transaction's (#14508): not the longest reader's of the same pool, and not two
+    /// transactions of one pid joined. An identity that never held carries no hold.</summary>
+    [Fact]
+    public async Task TheHorizonHold_IsMeasuredOnOneTransaction_AgainstDevPostgres()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the session-family e2e.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            var windowEnd = TruncateToMinutes(DateTime.UtcNow).AddMinutes(-1);
+
+            async Task Plant(int serverId, string serverName, int pid, int secondsBeforeEnd, long openMs, long horizonAge) =>
+                await PlantSessionCaptureAsync(connection, serverId, serverName, windowEnd.AddSeconds(-secondsBeforeEnd),
+                    total: 20, active: 4, idleInTransaction: 2, rows: 1, redactedRows: 0, ct,
+                    xactDurationMs: openMs, horizonAge: horizonAge, firstPid: pid);
+
+            async Task<Fact> IdleFact(int serverId, string serverName)
+            {
+                var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(new AnalysisContext
+                {
+                    ServerId = serverId,
+                    ServerName = serverName,
+                    TimeRangeStart = windowEnd.AddHours(-4),
+                    TimeRangeEnd = windowEnd,
+                    ServerUtcOffset = TimeSpan.Zero,
+                });
+                return Assert.Single(facts, f => f.Key == PgTargetFactKeys.IdleInTransaction);
+            }
+
+            foreach (var (serverId, serverName) in new[] { (BusyServerId, BusyServerName), (ParkedServerId, ParkedServerName), (LevelServerId, LevelServerName) })
+            {
+                await PgTargetFactCollectorTests.RegisterServerAsync(connection, serverId, serverName, "postgres", 18, ct);
+                await PgTargetFactCollectorTests.PlantDatabaseStatsAsync(connection, serverId, serverName, windowEnd.AddHours(-25), ct);
+            }
+
+            /* One pool: a reader open for 4 hours that holds nothing, and a writer that holds for 90 seconds. */
+            await Plant(BusyServerId, BusyServerName, 5000, 30, 14_370_000, -1);
+            await Plant(BusyServerId, BusyServerName, 5000, 0, 14_400_000, -1);
+            await Plant(BusyServerId, BusyServerName, 5001, 30, 60_000, 5);
+            await Plant(BusyServerId, BusyServerName, 5001, 0, 90_000, 7);
+
+            /* One pid: a transaction that ended, then one seen in three captures, its start off by milliseconds. */
+            await Plant(ParkedServerId, ParkedServerName, 5000, 7_200, 3_600_000, 40);
+            await Plant(ParkedServerId, ParkedServerName, 5000, 1_200, 600_000, 10);
+            await Plant(ParkedServerId, ParkedServerName, 5000, 600, 1_200_040, 20);
+            await Plant(ParkedServerId, ParkedServerName, 5000, 300, 1_499_970, 30);
+
+            await Plant(LevelServerId, LevelServerName, 5000, 0, 14_400_000, -1);
+
+            var pool = await IdleFact(BusyServerId, BusyServerName);
+            Assert.Equal(14_400_000, pool.Metadata[PgTargetScorer.IdleInTransactionDurationMsKey]);
+            Assert.Equal(7, pool.Metadata[PgTargetScorer.IdleInTransactionHolderHorizonAgeKey]);
+            Assert.InRange(pool.Metadata.GetValueOrDefault(PgTargetScorer.IdleInTransactionHorizonHoldMsKey, -1), 0, 90_000);
+            Assert.Equal(0, pool.Metadata[PgTargetScorer.IdleInTransactionHorizonHoldLastSeenAgeKey]);
+
+            var onePid = await IdleFact(ParkedServerId, ParkedServerName);
+            Assert.Equal(900_000, onePid.Metadata[PgTargetScorer.IdleInTransactionHorizonHoldMsKey]);
+            Assert.Equal(300, onePid.Metadata[PgTargetScorer.IdleInTransactionHorizonHoldLastSeenAgeKey]);
+
+            var neverHeld = await IdleFact(LevelServerId, LevelServerName);
+            Assert.False(neverHeld.Metadata.ContainsKey(PgTargetScorer.IdleInTransactionHorizonHoldMsKey));
+            Assert.False(neverHeld.Metadata.ContainsKey(PgTargetScorer.IdleInTransactionHorizonHoldLastSeenAgeKey));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     /* ───────────────────────── gated: the exit criterion ───────────────────────── */
 
     [Fact]
@@ -1884,7 +1965,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Test', 'postmaster', 'integer', $8, $9, $9,
     private static async Task PlantSessionCaptureAsync(
         NpgsqlConnection connection, int serverId, string serverName, DateTime at,
         int total, int active, int idleInTransaction, int rows, int redactedRows, CancellationToken ct,
-        long xactDurationMs = 45_000L, long horizonAge = -1L, string applicationName = "pool-worker", string username = "app")
+        long xactDurationMs = 45_000L, long horizonAge = -1L, string applicationName = "pool-worker", string username = "app",
+        int firstPid = 5000)
     {
         var collectionId = CollectionIdGenerator.Next();
         for (var row = 0; row < rows; row++)
@@ -1907,7 +1989,7 @@ VALUES ($1, $2, $3, $4, $5, $6, 'appdb', $18, $19, NULL,
             command.Parameters.AddWithValue(serverId);
             command.Parameters.AddWithValue(serverName);
             command.Parameters.AddWithValue(1000L + row);
-            command.Parameters.AddWithValue(5000 + row);
+            command.Parameters.AddWithValue(firstPid + row);
             command.Parameters.Add(new NpgsqlParameter { Value = redacted ? DBNull.Value : "client backend", NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
             command.Parameters.Add(new NpgsqlParameter { Value = redacted ? DBNull.Value : "idle in transaction", NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
             command.Parameters.Add(new NpgsqlParameter { Value = redacted ? DBNull.Value : "UPDATE", NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });

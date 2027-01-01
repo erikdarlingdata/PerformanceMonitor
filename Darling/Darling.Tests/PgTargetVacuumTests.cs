@@ -486,33 +486,36 @@ public sealed class PgTargetVacuumTests
             Assert.Contains($"autovacuum_vacuum_insert_scale_factor = {expected});", advice.Remediation, StringComparison.Ordinal);
     }
 
-    /// <summary>A transaction open in the same database for the whole run, with an xid or xmin held, is the first thing to end, and no
-    /// tuning is offered (#14508). Each row changes one of those conditions, and the tuning stays.</summary>
+    /// <summary>A transaction in the same database that held for at least the run and was seen near the window's end is the first
+    /// thing to end, and no tuning is offered (#14508). Each row changes one of those conditions, and the tuning stays.</summary>
     [Theory]
-    [InlineData("otherdb", 4, 200)]
-    [InlineData("appdb", 2, 200)]
-    [InlineData("appdb", 4, -1)]
-    public void TheBacklogAdvice_EndsTheOpenTransactionFirst_OnlyWhenItCanKeepTheRows(string database, double heldHours, double horizonAge)
+    [InlineData("otherdb", 4.0, 300)]
+    [InlineData("appdb", 2.0, 300)]
+    [InlineData("appdb", 4.0, 3_600)]
+    [InlineData("appdb", null, 0)]
+    public void TheBacklogAdvice_EndsTheOpenTransactionFirst_OnlyWhenItCanKeepTheRows(string database, double? heldHours, double lastSeenSeconds)
     {
         foreach (var runs in new double[] { 0, 2 })
         {
-            var held = BacklogBeside(runs, IdleHolder("appdb", 4, 200));
+            var held = BacklogBeside(runs, IdleHolder("appdb", 4, 300));
             Assert.Contains("billing-worker", held.Investigation, StringComparison.Ordinal);
             Assert.Contains("4 h", held.Investigation, StringComparison.Ordinal);
-            Assert.Contains("pg_terminate_backend", held.Remediation, StringComparison.Ordinal);
-            Assert.Contains("get_pg_session_states", held.Remediation, StringComparison.Ordinal);
+            Assert.DoesNotContain("9 h", held.Investigation, StringComparison.Ordinal);
+            /* Confirm that it is still open, then end it. */
+            Assert.InRange(held.Remediation.IndexOf("get_pg_session_states", StringComparison.Ordinal), 0,
+                held.Remediation.IndexOf("pg_terminate_backend", StringComparison.Ordinal));
             Assert.Contains("Never switch autovacuum off", held.Remediation, StringComparison.Ordinal);
             Assert.DoesNotContain("ALTER TABLE", held.Remediation, StringComparison.Ordinal);
             Assert.DoesNotContain("autovacuum_max_workers", held.Remediation, StringComparison.Ordinal);
             AssertNeverDisablesAutovacuum(held);
 
-            var notHeld = BacklogBeside(runs, IdleHolder(database, heldHours, horizonAge));
+            var notHeld = BacklogBeside(runs, IdleHolder(database, heldHours, lastSeenSeconds));
             Assert.DoesNotContain("pg_terminate_backend", notHeld.Remediation, StringComparison.Ordinal);
             Assert.Contains("ALTER TABLE", notHeld.Remediation, StringComparison.Ordinal);
         }
 
         /* A table whose own autovacuum is off still needs it back on. */
-        var disabled = BacklogBeside(0, IdleHolder("appdb", 4, 200), (PgTargetScorer.BacklogTableAutovacuumDisabledKey, 1)).Remediation;
+        var disabled = BacklogBeside(0, IdleHolder("appdb", 4, 300), (PgTargetScorer.BacklogTableAutovacuumDisabledKey, 1)).Remediation;
         Assert.InRange(disabled.IndexOf("pg_terminate_backend", StringComparison.Ordinal), 0,
             disabled.IndexOf("autovacuum_enabled = true", StringComparison.Ordinal));
     }
@@ -550,20 +553,31 @@ public sealed class PgTargetVacuumTests
         return FactAdvice.Compose(PgTargetFactKeys.AutovacuumBacklog, Lookup(facts))!;
     }
 
-    private static Fact IdleHolder(string database, double heldHours, double horizonAge) => new()
+    /// <summary>An identity whose longest transaction is 9 hours and whose horizon age is 200, with its newest hold given apart.</summary>
+    private static Fact IdleHolder(string database, double? heldHours, double lastSeenSeconds)
     {
-        Source = PgTargetSources.SessionsSource,
-        Key = PgTargetFactKeys.IdleInTransaction,
-        Value = heldHours * 3_600,
-        ServerId = 1,
-        DatabaseName = database,
-        ObjectName = "billing-worker as billing",
-        Metadata =
+        var fact = new Fact
         {
-            [PgTargetScorer.IdleInTransactionDurationMsKey] = heldHours * 3_600_000,
-            [PgTargetScorer.IdleInTransactionHolderHorizonAgeKey] = horizonAge,
-        },
-    };
+            Source = PgTargetSources.SessionsSource,
+            Key = PgTargetFactKeys.IdleInTransaction,
+            Value = 9 * 3_600,
+            ServerId = 1,
+            DatabaseName = database,
+            ObjectName = "billing-worker as billing",
+            Metadata =
+            {
+                [PgTargetScorer.IdleInTransactionDurationMsKey] = 9 * 3_600_000,
+                [PgTargetScorer.IdleInTransactionHolderHorizonAgeKey] = 200,
+            },
+        };
+        if (heldHours is { } held)
+        {
+            fact.Metadata[PgTargetScorer.IdleInTransactionHorizonHoldMsKey] = held * 3_600_000;
+            fact.Metadata[PgTargetScorer.IdleInTransactionHorizonHoldLastSeenAgeKey] = lastSeenSeconds;
+        }
+
+        return fact;
+    }
 
     /// <summary>A fact that carries <c>autovacuum_vacuum_max_threshold</c> comes from PostgreSQL 18, where the stored line is not
     /// base + scale x rows: the insert arm gets a fixed line at half, and a dead row line at the cap gets half the cap (#12636).</summary>
