@@ -409,7 +409,8 @@ public sealed class McpHealthTools
                 run_time_note = runTime?.SkippedDayNote,
             };
 
-            if (rows.Count == 0)
+            /* #14511: a named collector is answered further down, where its own reason is known. */
+            if (rows.Count == 0 && asked is null)
             {
                 var downMessage = serverConnection is null
                     ? null
@@ -494,7 +495,7 @@ public sealed class McpHealthTools
                     : missedRows.Select(r => MissedCollectionHealthRow(r, runTimeReadings.GetValueOrDefault(r.CollectorName)))
                         .Concat(notCollected)
                         .FirstOrDefault(r => string.Equals(McpResponseBudget.CollectorNameOf(r, McpHelpers.JsonOptions), asked, StringComparison.Ordinal))
-                        ?? await McpEngineCapability.NotCollectedRowAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, asked);
+                        ?? await McpEngineCapability.NotCollectedRowAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, asked, alwaysOnOff);
                 if (oneRow is null)
                 {
                     return WithUnread(JsonSerializer.Serialize(new

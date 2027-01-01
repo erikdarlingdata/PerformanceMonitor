@@ -255,6 +255,12 @@ internal static class DarlingGatedCollectorRows
         NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, CancellationToken cancellationToken) =>
         (await ReadMessagesAsync(postgres, serverId, serverName, cancellationToken))?.MessageFor(collectorName);
 
+    /// <summary>#14511: the Always On or readable-secondary sentence for a collector with no log row, or null when neither applies to it.</summary>
+    internal static string? KnownReasonWithoutARow(string collectorName, bool alwaysOnOff, string? queryStoreSecondary) =>
+        alwaysOnOff && IsAlwaysOnCollector(collectorName) ? AlwaysOnOffMessage
+        : string.Equals(collectorName, QueryStoreSecondaryCollector, StringComparison.Ordinal) ? queryStoreSecondary
+        : null;
+
     /// <summary>The server's engine kind and its not-collected sentence per collector with no log row, or null when the registry read fails.</summary>
     private static async Task<(string? EngineKind, Func<string, string?> MessageFor)?> ReadMessagesAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken)

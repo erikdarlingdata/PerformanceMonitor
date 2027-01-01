@@ -116,13 +116,15 @@ internal static class McpEngineCapability
     }
 
     /// <summary>#14511: the <c>not_collected</c> row of one named collector with no logged run, or null when this server can run it.
-    /// Every server Lite monitors is SQL Server, so a PostgreSQL collector gets the engine's reason.</summary>
+    /// Every server Lite monitors is SQL Server, so a PostgreSQL collector gets the engine's reason. An Always On collector gets the
+    /// Always On sentence when <paramref name="alwaysOnOff"/>.</summary>
     public static async Task<object?> NotCollectedRowAsync(
-        LocalDataService dataService, ServerManager serverManager, int serverId, string serverName, string collectorName)
+        LocalDataService dataService, ServerManager serverManager, int serverId, string serverName, string collectorName, bool alwaysOnOff)
     {
         var message = CollectorEngineCapability.NotCollectedMessage(
             serverName, await EngineEditionAsync(dataService, serverId), MonitoredEngineKind.SqlServer, collectorName,
-            AwsRdsKindOf(serverManager, serverId), sqlMajorVersion: SqlMajorVersionOf(serverManager, serverId));
+            AwsRdsKindOf(serverManager, serverId), sqlMajorVersion: SqlMajorVersionOf(serverManager, serverId))
+            ?? (alwaysOnOff && CollectorHealthClassifier.IsAlwaysOnCollector(collectorName) ? CollectorHealthClassifier.AlwaysOnOffMessage : null);
         return message is null ? null : new { collector = collectorName, status = CollectorRuntimePrecondition.NotCollectedStatusWord, message };
     }
 

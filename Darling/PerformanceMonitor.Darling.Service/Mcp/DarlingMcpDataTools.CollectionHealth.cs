@@ -336,7 +336,8 @@ ORDER BY server_name";
                 run_time_note = r.RunTime.SkippedDayNote,
             };
 
-            if (rows.Count == 0)
+            /* #14511: a named collector is answered further down, where its own reason is known. */
+            if (rows.Count == 0 && asked is null)
             {
                 /* #7590: a server whose connect is failing may have no collector rows in the window (the outage outlasted it, or retention
                    dropped them), and that is exactly when the reason matters most. The word stays unavailable, as it is without a failed
@@ -452,14 +453,17 @@ ORDER BY server_name";
                 var logged = shownRows.Find(r => string.Equals(r.CollectorName, asked, StringComparison.Ordinal));
                 var oneRow = logged is not null
                     ? FullCollectionHealthRow(logged, runTimes.GetValueOrDefault(asked))
-                    : noRunRows.Select(NoRunCollectionHealthRow).Concat(notCollected).FirstOrDefault(r => string.Equals(NameOf(r), asked, StringComparison.Ordinal));
-                if (oneRow is null
-                    && await DarlingGatedCollectorRows.NotCollectedMessageAsync(postgres, resolved.ServerId, resolved.DisplayName, asked, cancellationToken) is { } gap)
+                    : notCollected.Find(r => string.Equals(NameOf(r), asked, StringComparison.Ordinal));
+                if (oneRow is null)
                 {
-                    oneRow = new { collector = asked, status = DarlingGatedCollectorRows.NotCollectedStatus, message = gap };
+                    var reason = await DarlingGatedCollectorRows.NotCollectedMessageAsync(postgres, resolved.ServerId, resolved.DisplayName, asked, cancellationToken)
+                        ?? DarlingGatedCollectorRows.KnownReasonWithoutARow(asked, alwaysOnOff, queryStoreSecondary);
+                    oneRow = reason is null
+                        ? noRunRows.Select(NoRunCollectionHealthRow).FirstOrDefault()
+                        : new { collector = asked, status = DarlingGatedCollectorRows.NotCollectedStatus, message = reason };
                 }
 
-                var connection = await ReadServerConnectionAsync(postgres, resolved.ServerId, nowUtc, logger, cancellationToken);
+                var connection = await ReadServerConnectionAsync(postgres, resolved.ServerId, nowUtc, logger, cancellationToken, hasCollectorRows: rows.Count > 0);
                 if (oneRow is null)
                 {
                     return WithUnread(JsonSerializer.Serialize(new
