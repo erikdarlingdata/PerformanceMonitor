@@ -108,6 +108,7 @@ public sealed class McpEveryReadStore : IAsyncLifetime
     private readonly HashSet<string> _idColumns = new(StringComparer.Ordinal);
     private readonly SortedDictionary<string, string> _unseeded = new(StringComparer.Ordinal);
     private int _nextRequestId;
+    private int _addedServers;
 
     /// <summary>False when <c>DARLING_TEST_PG</c> is not set, so there is no store and a test skips.</summary>
     public bool Available => _server is not null;
@@ -327,6 +328,38 @@ CROSS JOIN generate_series($4::timestamp, now() AT TIME ZONE 'UTC', interval '1 
             id, name,
             CollectorCatalog.All.Where(c => (c.TargetEngine == CollectorTargetEngine.SqlServer) == (engine == SqlServer)).Select(c => c.Name).ToArray(),
             Naive(WindowStart.AddHours(-WideHours)));
+        return name;
+    }
+
+    /// <summary>
+    /// Adds one enabled server of <paramref name="engine"/> whose collectors all ran without error each hour for the day ending at
+    /// <paramref name="lastRunUtc"/> and found nothing, and then never ran again. A SQL Server one holds one index with no contention. Not part of the seed.
+    /// </summary>
+    public async Task<string> AddServerLastCollectedAsync(string engine, string label, DateTime lastRunUtc, CancellationToken ct)
+    {
+        var name = ServerName(engine, label);
+        var id = FirstServerId - 80 + _addedServers++;
+        await using var connection = new NpgsqlConnection(_scratch!.ConnectionString);
+        await connection.OpenAsync(ct);
+        await ExecAsync(connection, ct,
+            "INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, engine_kind, sql_major_version, postgres_major_version, created_date, modified_date) "
+            + "SELECT $1, $2, $2, TRUE, engine_kind, sql_major_version, postgres_major_version, $3, $3 FROM collect.servers WHERE server_name = $4",
+            id, name, Naive(lastRunUtc.AddDays(-2)), ServerName(engine, Full));
+        await ExecAsync(connection, ct, @"
+INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT $1::bigint * 1000000 - row_number() OVER (), $1, $2, c.name, t.at, 100, 'SUCCESS', 0
+FROM unnest($3::text[]) c(name)
+CROSS JOIN generate_series($4::timestamp - interval '1 day', $4::timestamp, interval '1 hour') t(at)",
+            id, name,
+            CollectorCatalog.All.Where(c => (c.TargetEngine == CollectorTargetEngine.SqlServer) == (engine == SqlServer)).Select(c => c.Name).ToArray(),
+            Naive(lastRunUtc));
+        if (engine == SqlServer)
+        {
+            await ExecAsync(connection, ct, @"
+INSERT INTO collect.index_object_stats (collection_id, collection_time, server_id, server_name, database_name, object_id, schema_name, table_name, index_id, index_name, reserved_mb)
+VALUES ($1::bigint * 1000000, $2, $1, $3, 'QuietDb', 1, 'dbo', 'QuietTable', 1, 'PK_QuietTable', 1)", id, Naive(lastRunUtc), name);
+        }
+
         return name;
     }
 

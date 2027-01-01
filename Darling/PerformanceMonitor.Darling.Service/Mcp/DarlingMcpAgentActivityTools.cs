@@ -225,6 +225,7 @@ public sealed class DarlingMcpAgentActivityTools
             postgres, Collector, s.StorageName, filter.StartUtc, filter.EndUtc, emptyAnswer: true, null, cancellationToken);
         if (marks == 0)
         {
+            ReadScope.NoteAnswersFromSettings();
             return DarlingMcpWindowNotice.FinishEmpty(
                 McpHelpers.Status("empty", $"No agent identity is marked on {s.DisplayName}, so its capture is off. {nothing}.", notice.AsHints()), notice);
         }

@@ -1754,8 +1754,8 @@ public sealed class DarlingMcpHostService : BackgroundService
                letter case, and a tool that changes state is refused with that spelling instead. A spelling one of the
                server's hourly lists in the look-back holds passes as given.
 
-               The statement filter (#4348, SensitiveStatementOutputFilter) is registered LAST, after GCF. The SDK
-               documents the first filter added as the outermost, so the last one added sits next to the tool and
+               The statement filter (#4348, SensitiveStatementOutputFilter) is registered after GCF, and only the offline
+               answer filter (#14514) sits inside it. The SDK documents the first filter added as the outermost, so it
                reads each result as the tool's own JSON, before GCF re-encodes it (a GCF wire escapes a line feed
                and so would defeat the filter's token match). It covers every tool on / and /core, error results
                included, with no per-tool change; SensitiveStatementHostFilterTests pins the slot and fails if an
@@ -1810,6 +1810,12 @@ public sealed class DarlingMcpHostService : BackgroundService
 
                 filters.AddCallToolFilter(McpDataDetailFilter.Instance);
                 filters.AddCallToolFilter(SensitiveStatementOutputFilter.Instance);
+
+                /* #14514: inside the masking filters, because its sentence can quote the server's connect error. A front door has no store to ask. */
+                if (frontDoor is null)
+                {
+                    filters.AddCallToolFilter(DarlingOfflineAnswerFilter.Create());
+                }
 
                 /* #11112: the same statement filter over a resource read, which is how a skill's guide files are served. */
                 filters.AddReadResourceFilter(SensitiveStatementOutputFilter.ReadResourceInstance);

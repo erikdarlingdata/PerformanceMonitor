@@ -136,7 +136,7 @@ ORDER BY server_name";
         if (answer.error is null)
         {
             /* #5097: the slow-read record names the server a read resolved; one site covers every server-scoped tool. */
-            ReadScope.NoteServer(answer.resolved.ServerId, servers.Find(s => s.ServerId == answer.resolved.ServerId)?.AddedUtc);
+            ReadScope.NoteServer(answer.resolved.ServerId, servers.Find(s => s.ServerId == answer.resolved.ServerId)?.AddedUtc, answer.resolved.DisplayName);
             DarlingWebFailureLog.NoteResolvedServer(answer.resolved.ServerName);
         }
 

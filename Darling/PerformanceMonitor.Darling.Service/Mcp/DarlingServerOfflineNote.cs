@@ -378,6 +378,54 @@ internal static class DarlingServerOfflineNote
     internal static string OfflineInsteadOfEmpty(string lead) =>
         McpHelpers.Status("unavailable", lead + " An empty result here is missing data, not a finding.", new { server_offline = true });
 
+    /// <summary>
+    /// #14514: what <see cref="DarlingOfflineAnswerFilter"/> puts in place of a one-server read's <c>empty</c> or <c>unavailable</c>
+    /// <paramref name="answer"/>: <see cref="EmptyAsync"/>'s offline answer with the read's own hints and other keys kept, and
+    /// <c>server_offline</c> in <c>hints</c>. An answer that already has the sentence only gains that hint. Null leaves the answer as it is.
+    /// </summary>
+    internal static async Task<JsonObject?> OfflineAnswerAsync(
+        NpgsqlDataSource postgres, int serverId, string displayName, JsonObject answer, DateTime? windowStartUtc, DateTime windowEndUtc,
+        CancellationToken cancellationToken)
+    {
+        var message = WordOf(answer, "message") ?? string.Empty;
+        if (!message.Contains($"{displayName} is offline: ", StringComparison.Ordinal))
+        {
+            var (lead, newest) = await LeadWithNewestAsync(postgres, serverId, displayName, windowEndUtc, windowEndUtc, cancellationToken);
+            if (lead is null)
+            {
+                return null;
+            }
+
+            var partWatched = WordOf(answer, "status") == "empty" ? windowStartUtc : null;
+            var (unwatched, watchedTo) = McpHelpers.WatchOfAnswer(answer.ToJsonString(McpHelpers.JsonOptions));
+            if (McpHelpers.OfflineEmptyAnswer(lead, newest, windowEndUtc, partWatched, OfflineInsteadOfEmpty(lead), unwatched, watchedTo) is not { } offline
+                || JsonNode.Parse(offline) is not JsonObject replacement)
+            {
+                return null;
+            }
+
+            foreach (var (key, value) in replacement)
+            {
+                if (key != "hints")
+                {
+                    answer[key] = value?.DeepClone();
+                }
+            }
+        }
+        else if (WordOf(answer, "status") != "unavailable")
+        {
+            return null;
+        }
+
+        if (answer["hints"] is not JsonObject hints)
+        {
+            answer["hints"] = hints = new JsonObject();
+        }
+
+        hints["server_offline"] = true;
+        return answer;
+    }
+
     /// <summary>True when <paramref name="answer"/> is a JSON object whose <c>status</c> is <c>empty</c>.</summary>
     internal static bool IsEmptyAnswer(string answer)
     {
