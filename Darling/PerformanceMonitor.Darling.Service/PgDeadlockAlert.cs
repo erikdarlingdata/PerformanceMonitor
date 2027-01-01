@@ -106,6 +106,8 @@ internal sealed class PgDeadlockAlert
     /// <summary>Whether the last deadlocks this alert sent were counted from the counter.</summary>
     public bool CountsFromCounter(string key) => _counterSent.ContainsKey(key);
 
+    public bool IsOpen(string key) => _activePgDeadlockAlert.TryGetValue(key, out var active) && active;
+
     /// <summary>Loads what the alert saves beside its watermark. Nothing is kept in memory when one of the loads fails.</summary>
     public async Task LoadSavedStateAsync(IAlertStateStore stateStore, string key)
     {

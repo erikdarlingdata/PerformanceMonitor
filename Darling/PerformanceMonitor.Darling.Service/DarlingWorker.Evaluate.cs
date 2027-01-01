@@ -1293,12 +1293,7 @@ public sealed partial class DarlingWorker
             var counter = new PgDeadlockCounter(
                 until > from ? await DarlingPgDeadlockReader.GetCounterRisesAsync(_postgres!, runtime.ServerId, from, until, cancellationToken) : [],
                 logWasRead, notLooked ?? run?.StoredMessage);
-            if (!countsFromCounter)
-            {
-                return (true, counter.Count > 0 ? counter : null);
-            }
-
-            if (counter.Count < threshold)
+            if (counter.Count < threshold && (countsFromCounter || _pgDeadlockAlert.IsOpen(key)))
             {
                 counterClock.Restart();
                 var all = await DarlingPgDeadlockReader.GetCounterRisesAsync(_postgres!, runtime.ServerId, from, now, cancellationToken);
@@ -1308,7 +1303,7 @@ public sealed partial class DarlingWorker
                 }
             }
 
-            return (true, counter);
+            return (true, countsFromCounter || counter.Count > 0 ? counter : null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
