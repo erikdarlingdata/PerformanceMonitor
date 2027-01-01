@@ -188,7 +188,7 @@ public sealed class PgTargetTableScansTests
         Assert.Contains("public.events", card.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("public.quiet", card.Investigation, StringComparison.Ordinal);
         Assert.Contains("get_pg_top_queries", card.Investigation, StringComparison.Ordinal);
-        Assert.Contains("EXPLAIN", card.Investigation, StringComparison.Ordinal);
+        Assert.Contains("Seq Scan", card.Investigation, StringComparison.Ordinal);
         Assert.Contains("auto_explain", card.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("CREATE INDEX", card.Investigation + card.Remediation, StringComparison.OrdinalIgnoreCase);
     }
