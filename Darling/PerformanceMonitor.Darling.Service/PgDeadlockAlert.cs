@@ -208,11 +208,15 @@ internal sealed class PgDeadlockAlert
         return new DarlingWorker.PgDeadlockPatterns { ByReport = patterns.ByReport, NewKeys = left, StoreOk = patterns.StoreOk };
     }
 
+    /// <summary>Whether a page or a digest row of the alert still waits for its Cleared.</summary>
+    private bool AlertStands(string key) =>
+        _lastAlertedPgDeadlockCount.GetValueOrDefault(key) > 0 || _clearWaiting.GetValueOrDefault(key);
+
     private async Task SaveWatermarkAsync(IAlertStateStore stateStore, string key, int watermark, Action restartReadClock)
     {
         var saved = _lastAlertedPgDeadlockCount.GetValueOrDefault(key);
         /* Saved before the watermark goes to 0, so a stop between the two, or a run log that cannot be read, keeps the alert open. */
-        if (IsOpen(key) && watermark == 0 && (saved > 0 || _clearWaiting.GetValueOrDefault(key)))
+        if (IsOpen(key) && watermark == 0 && AlertStands(key))
         {
             await SaveClearWaitingAsync(stateStore, key, waiting: true, restartReadClock);
         }
@@ -275,6 +279,7 @@ internal sealed class PgDeadlockAlert
             count, threshold, patterns.NewKeys.Count > 0 ? 0 : watermark, cooldownElapsed || !pageWorthy, suppressed: false);
         var newWatermark = decision.Active && !decision.Fire ? Math.Min(watermark, count) : decision.Watermark;
         var wasActive = IsOpen(key);
+        var alertStands = AlertStands(key);
         await SaveWatermarkAsync(stateStore, key, newWatermark, restartReadClock);
 
         if (reportsTakeOver)
