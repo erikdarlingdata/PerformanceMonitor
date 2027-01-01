@@ -238,9 +238,9 @@ public sealed class NotificationRoutesRungTests
         Assert.Equal(new[] { "RouteId", "MetricMatch", "TeamsUrl", "SlackUrl", "GenericUrl", "PagerDutyRoutingKey", "SmtpRecipients", "Enabled" }, ctor);
 
         var viewerSelect = ColumnsOf(ViewerDataService.NotificationRoutesSelectSql, "SELECT", "FROM");
-        Assert.Equal(new[] { "route_id", "metric_match" }.Concat(DestinationColumns).Concat(new[] { "enabled", "modified_at", "configured_channels", "scope_server_id", "scope_tag_id" }).Concat(AgentColumns).Concat(new[] { "fallback_route_id" }), viewerSelect);
+        Assert.Equal(new[] { "route_id", "metric_match" }.Concat(DestinationColumns).Concat(new[] { "enabled", "modified_at", "configured_channels", "scope_server_id", "scope_tag_id" }).Concat(AgentColumns).Concat(new[] { "fallback_route_id", "severities", "report_notice", "action_approval", "approval_single_person", "slack_bot_channel" }), viewerSelect);
         Assert.Equal(
-            new[] { "route_id", "metric_match", "smtp_recipients", "enabled", "modified_at", "configured_channels", "scope_server_id", "scope_tag_id" }.Concat(AgentColumns).Concat(new[] { "fallback_route_id" }),
+            new[] { "route_id", "metric_match", "smtp_recipients", "enabled", "modified_at", "configured_channels", "scope_server_id", "scope_tag_id" }.Concat(AgentColumns).Concat(new[] { "fallback_route_id", "severities", "report_notice", "action_approval", "approval_single_person", "slack_bot_channel" }),
             ColumnsOf(ViewerDataService.NotificationRoutesSelectNoSecretSql, "SELECT", "FROM"));
 
         var insert = ColumnsOf(ViewerDataService.NotificationRouteInsertSql, "(", ")");
