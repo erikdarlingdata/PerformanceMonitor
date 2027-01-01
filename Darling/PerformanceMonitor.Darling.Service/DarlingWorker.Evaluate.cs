@@ -1246,8 +1246,9 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// The deadlock counter's rises of an hour that holds no report (#14431), or null when the alert counts the reports: no alert came from
-    /// the counter, and the hour has no run of the log collector or no rise. Only a rise that a later run has looked for is taken,
-    /// so a report that is late is not announced twice. Not answered when a read failed, or when only rises that no run has looked for keep
+    /// the counter, and the last two hours have no run of the log collector or the hour has no rise. Only a rise that a later run has
+    /// looked for is taken, or one older than <see cref="s_pgDeadlockLateReportWait"/> when the newest run did not read the log, so a
+    /// report that is late is not announced twice. Not answered when a read failed, or when only rises that no run has looked for keep
     /// the alert at its threshold: the pass then ends and changes nothing.
     /// </summary>
     private async Task<(bool Answered, PgDeadlockCounter? Counter)> ReadPgDeadlockCounterAsync(
@@ -1257,8 +1258,9 @@ public sealed partial class DarlingWorker
         var runClock = Stopwatch.StartNew();
         try
         {
+            /* A refused collector waits up to an hour and a few minutes for its next run, so its newest run can be older than the hour. */
             run = await CollectorWatchReader.NewestRunAsync(
-                _postgres!, runtime.ServerId, PgDeadlocksCollector.Instance.Name, windowStart, now, cancellationToken);
+                _postgres!, runtime.ServerId, PgDeadlocksCollector.Instance.Name, windowStart.AddHours(-1), now, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -1280,9 +1282,17 @@ public sealed partial class DarlingWorker
             /* A backend can add a deadlock to the counter some seconds after it logged it. The minute keeps such a rise out once its
                report has left the hour. */
             var from = windowStart.AddMinutes(1);
+            var notLooked = CollectorHealthClassifier.DidNotLookReason(run?.StoredMessage);
+            var logWasRead = run?.Status == "SUCCESS" && notLooked is null;
+            var until = run?.StartedUtc ?? from;
+            if (run is not null && !logWasRead && now - s_pgDeadlockLateReportWait > until)
+            {
+                until = now - s_pgDeadlockLateReportWait;
+            }
+
             var counter = new PgDeadlockCounter(
-                run is null ? [] : await DarlingPgDeadlockReader.GetCounterRisesAsync(_postgres!, runtime.ServerId, from, run.StartedUtc, cancellationToken),
-                LogWasRead: run?.Status == "SUCCESS", run?.StoredMessage);
+                until > from ? await DarlingPgDeadlockReader.GetCounterRisesAsync(_postgres!, runtime.ServerId, from, until, cancellationToken) : [],
+                logWasRead, notLooked ?? run?.StoredMessage);
             if (!countsFromCounter)
             {
                 return (true, counter.Count > 0 ? counter : null);
@@ -1308,6 +1318,10 @@ public sealed partial class DarlingWorker
             return (false, null);
         }
     }
+
+    /// <summary>How long a rise waits for its report when the newest run of the log collector did not read the log (#14431): a run or two
+    /// more, in case the log can be read again.</summary>
+    private static readonly TimeSpan s_pgDeadlockLateReportWait = TimeSpan.FromMinutes(10);
 
     /// <summary>The distinct deadlock reports in the last hour at which a PostgreSQL Deadlocks Detected fire pages whatever
     /// its pair (#7082). Below it a known pair is held.</summary>

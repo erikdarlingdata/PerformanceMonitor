@@ -93,7 +93,8 @@ public static class DarlingPgDeadlockReader
 
     /// <summary>
     /// The rises of <c>pg_stat_database.deadlocks</c> in the window, by database: $1 server_id, $2 start, $3 end. Both samples of a
-    /// rise are in the window, so its deadlocks are too. A falling counter is a reset and a step to another node counts nothing.
+    /// rise are in the window, so its deadlocks are too. A falling counter is a reset and counts nothing.
+    /// So does a step to another node, where the nodes have different <c>stats_reset</c> times.
     /// </summary>
     public const string CounterRisesSql = """
         WITH steps AS (
