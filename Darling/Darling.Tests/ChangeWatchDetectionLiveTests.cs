@@ -13,6 +13,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service.ChangeWatch;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -395,6 +396,29 @@ public sealed class ChangeWatchDetectionLiveTests
 
             /* Marked at the unforcing capture, it was seen already; and nothing reads Billing, which has no capture after its first. */
             Assert.DoesNotContain(await h.NewPass().ReadChangesAsync(ServerId, second, h.Now, ct), c => c.Kind == "plan_force");
+        });
+    }
+
+    /// <summary>A capture at the collector's row cap lists the plans that fail most, so a plan can enter or leave it with its force unchanged.</summary>
+    [Fact]
+    public async Task APlanThatACutCaptureDoesNotList_IsNotAChange()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var first = h.Now.AddMinutes(-50);
+            var second = h.Now.AddMinutes(-40);
+            var third = h.Now.AddMinutes(-30);
+            var full = Enumerable.Range(1, QueryStoreForcedPlansCollector.MaxRowsPerDatabase).Select(i => ((long)i, (long)i)).ToArray();
+
+            await ForcedPlanCaptureAsync(h.Connection, first, "Sales", ct, full);
+            await ForcedPlanCaptureAsync(h.Connection, second, "Sales", ct, [.. full[..^1], (9001, 9001)]);
+            /* The third capture is whole, so the plans it does not list are unforced. Plan 9002 can have been forced before it. */
+            await ForcedPlanCaptureAsync(h.Connection, third, "Sales", ct, [.. full[2..^1], (9001, 9001), (9002, 9002)]);
+
+            var found = await h.NewPass().ReadChangesAsync(ServerId, first.AddMinutes(-1), h.Now, ct);
+            Assert.Equal(
+                new[] { "plan_force:unforced:Sales:1:1:" + Stamp(third), "plan_force:unforced:Sales:2:2:" + Stamp(third) },
+                Keys(found.Where(c => c.Kind == "plan_force").ToList()));
         });
     }
 

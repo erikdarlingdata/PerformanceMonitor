@@ -215,6 +215,34 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
         Assert.Equal(0, await life.FiresAsync());
     });
 
+    /// <summary>The reports have left the hour and the log collector stopped. The counter still rose inside the hour.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(5)]
+    public Task AClearWithoutARun_SaysWhatTheCounterCounted(int rise) => RunAsync(async life =>
+    {
+        life.Restart(threshold: 3);
+        await life.ReportAsync(50, "FIRST", "update a set x = 1");
+        await life.ReportAsync(49, "SECOND", "update b set x = 1");
+        await life.ReportAsync(48, "THIRD", "update c set x = 1");
+        /* A clear needs two good runs after the newest report. */
+        await life.LogRunAsync("pg_deadlocks", 45, "SUCCESS", null);
+        await life.LogRunAsync("pg_deadlocks", 44, "SUCCESS", null);
+        await life.PassAsync();
+        Assert.Equal(1, await life.FiresAsync());
+
+        await life.AgeAsync(90);
+        await life.SampleAsync(30, ("appdb", 7));
+        await life.SampleAsync(20, ("appdb", 7 + rise));
+        await life.PassAsync();
+
+        Assert.Equal(1, await life.FiresAsync());
+        var text = Assert.Single(await life.ClearTextsAsync());
+        Assert.Matches($@"\b{rise}\b", text);
+        Assert.DoesNotContain("No deadlocks", text, StringComparison.Ordinal);
+        Assert.Equal(rise < 3, text.Contains("below the threshold", StringComparison.Ordinal));
+    });
+
     private static async Task RunAsync(Func<Life, Task> body)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -267,9 +295,10 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
         public Task PassAsync() => _pass();
 
         /// <summary>Starts a new service over the same store.</summary>
-        public void Restart()
+        public void Restart(int? threshold = null)
         {
             var config = new DarlingConfig();
+            config.Alerts.PgDeadlockCountThreshold = threshold ?? config.Alerts.PgDeadlockCountThreshold;
             config.Webhooks.GenericUrl = _endpoint.Url;
             var settings = new DarlingAlertSettings(config);
             var history = new PgAlertHistoryStore(_dataSource, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, NullLogger.Instance);
@@ -359,6 +388,22 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
         public Task<long> FiresAsync() => CountAsync(OpenEngineAlerts.DeadlocksDetectedMetric);
 
         public Task<long> ClearsAsync() => CountAsync(OpenEngineAlerts.DeadlocksClearedTitle);
+
+        public async Task<IReadOnlyList<string>> ClearTextsAsync()
+        {
+            await using var command = new NpgsqlCommand(
+                "SELECT COALESCE(detail_text, '') FROM config.config_alert_log WHERE server_id = $1 AND metric_name = $2", _connection);
+            command.Parameters.AddWithValue(ServerId);
+            command.Parameters.AddWithValue(OpenEngineAlerts.DeadlocksClearedTitle);
+            var texts = new List<string>();
+            await using var reader = await command.ExecuteReaderAsync(_ct);
+            while (await reader.ReadAsync(_ct))
+            {
+                texts.Add(reader.GetString(0));
+            }
+
+            return texts;
+        }
 
         private async Task<long> CountAsync(string metric)
         {

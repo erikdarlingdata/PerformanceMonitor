@@ -1207,9 +1207,10 @@ public sealed partial class DarlingWorker
             var rateTiers = alertSettings.DeadlockRateThresholds;
 
             PgDeadlockCounter? counter = null;
+            int? risesOfHour = null;
             if (rows.Count == 0)
             {
-                (var answered, counter) = await ReadPgDeadlockCounterAsync(runtime, key, threshold, windowStart, now, cancellationToken);
+                (var answered, counter, risesOfHour) = await ReadPgDeadlockCounterAsync(runtime, key, threshold, windowStart, now, cancellationToken);
                 readClock.Restart();
                 if (!answered)
                 {
@@ -1231,7 +1232,7 @@ public sealed partial class DarlingWorker
             var patterns = await CountPgDeadlockPatternsAsync(key, runtime.ServerId, rows, now, cancellationToken);
             readClock.Restart();
             await _pgDeadlockAlert.ApplyAsync(
-                snapshot, runtime.ServerId, rows, patterns, counter, threshold, rateTiers,
+                snapshot, runtime.ServerId, rows, patterns, counter, risesOfHour, threshold, rateTiers,
                 TimeSpan.FromMinutes(Math.Max(1, _alertCooldownMinutes)), now, stateStore, stateStore.ReplaceUnannouncedPairsAsync,
                 readClock.Restart, cancellationToken);
         }
@@ -1253,8 +1254,9 @@ public sealed partial class DarlingWorker
     /// looked for is taken, or one older than <see cref="s_pgDeadlockLateReportWait"/> when the newest run did not read the log, so a
     /// report that is late is not announced twice. Not answered when a read failed, or when only rises that no run has looked for keep
     /// the alert at its threshold: the answer then holds the rises that were looked for, and the alert stays open.
+    /// <c>RisesOfHour</c> is every rise of the hour, read only for an open alert that can clear: its text says it, and nothing pages from it.
     /// </summary>
-    private async Task<(bool Answered, PgDeadlockCounter? Counter)> ReadPgDeadlockCounterAsync(
+    private async Task<(bool Answered, PgDeadlockCounter? Counter, int? RisesOfHour)> ReadPgDeadlockCounterAsync(
         ServerRuntime runtime, string key, int threshold, DateTime windowStart, DateTime now, CancellationToken cancellationToken)
     {
         CollectorWatchReader.NewestRun? run;
@@ -1270,13 +1272,13 @@ public sealed partial class DarlingWorker
             _logger.LogError(ex, "[{Server}] PostgreSQL deadlock log status read failed after {ElapsedMs} ms: {Message}",
                 runtime.Config.DisplayName, runClock.ElapsedMilliseconds, ex.Message);
             _readFailures.RecordReadFailure(key, "PostgreSQL deadlock log status read", runClock.ElapsedMilliseconds);
-            return (false, null);
+            return (false, null, null);
         }
 
         var countsFromCounter = _pgDeadlockAlert.CountsFromCounter(key);
-        if (run is null && !countsFromCounter)
+        if (run is null && !countsFromCounter && !_pgDeadlockAlert.IsOpen(key))
         {
-            return (true, null);
+            return (true, null, null);
         }
 
         var counterClock = Stopwatch.StartNew();
@@ -1296,24 +1298,27 @@ public sealed partial class DarlingWorker
             var counter = new PgDeadlockCounter(
                 until > from ? await DarlingPgDeadlockReader.GetCounterRisesAsync(_postgres!, runtime.ServerId, from, until, cancellationToken) : [],
                 logWasRead, notLooked ?? run?.StoredMessage);
+            int? risesOfHour = null;
             if (counter.Count < threshold && (countsFromCounter || _pgDeadlockAlert.IsOpen(key)))
             {
                 counterClock.Restart();
                 var all = await DarlingPgDeadlockReader.GetCounterRisesAsync(_postgres!, runtime.ServerId, from, now, cancellationToken);
-                if (all.Sum(d => d.Deadlocks) >= threshold)
+                risesOfHour = (int)Math.Min(int.MaxValue, all.Sum(d => d.Deadlocks));
+                /* With no run in two hours, nothing will look for these rises, so they do not hold an alert of reports open. */
+                if (risesOfHour >= threshold && (run is not null || countsFromCounter))
                 {
-                    return (false, counter);
+                    return (false, counter, risesOfHour);
                 }
             }
 
-            return (true, countsFromCounter || counter.Count > 0 ? counter : null);
+            return (true, countsFromCounter || counter.Count > 0 ? counter : null, risesOfHour);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogError(ex, "[{Server}] PostgreSQL deadlock counter read failed after {ElapsedMs} ms: {Message}",
                 runtime.Config.DisplayName, counterClock.ElapsedMilliseconds, ex.Message);
             _readFailures.RecordReadFailure(key, "PostgreSQL deadlock counter read", counterClock.ElapsedMilliseconds);
-            return (false, null);
+            return (false, null, null);
         }
     }
 

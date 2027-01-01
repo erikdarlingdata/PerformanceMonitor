@@ -71,7 +71,10 @@ public sealed class QueryStoreForcedPlansCollector : CollectorDefinitionBase<Que
         public string? PlanGuideScope { get; set; }
     }
 
-    /// <summary>The most forced plans one database ships in one pass. A database with more forces than this is not a normal one.</summary>
+    /// <summary>
+    /// The most forced plans one database ships in one pass, those with the most failures first. A plan can enter or leave a capture at this
+    /// cap while its force stays, so a reader that compares captures must not read its absence as an unforce.
+    /// </summary>
     public const int MaxRowsPerDatabase = 500;
 
     /// <summary>The per-command deadline: a few rows per database should take milliseconds, so this is a backstop, not a budget.</summary>
@@ -191,7 +194,9 @@ SELECT TOP ({MaxRowsPerDatabase})
 INTO #pm_forced_plans
 FROM sys.query_store_plan AS PerformanceMonitorLite
 WHERE PerformanceMonitorLite.is_forced_plan = 1
-ORDER BY PerformanceMonitorLite.plan_id
+ORDER BY
+    PerformanceMonitorLite.force_failure_count DESC,
+    PerformanceMonitorLite.plan_id
 OPTION(RECOMPILE);
 
 /* #6221: the object id comes from sys.query_store_query in a SECOND statement, joined to the few forced rows in the temp table. On a
