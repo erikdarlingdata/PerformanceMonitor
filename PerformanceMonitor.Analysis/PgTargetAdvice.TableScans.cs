@@ -20,7 +20,8 @@ public static partial class PgTargetAdvice
 {
     private const string TableScansUnknowns =
         "These are the table's own counters, so they prove the reads but not their cause. They do not name the statement, and they " +
-        "do not say whether an index would help: a report that needs every row is right to read the whole table. ";
+        "do not say whether an index would help: a report that needs every row is right to read the whole table. " +
+        "The reads can come from memory, so they cost CPU even when nothing is read from disk. ";
 
     private const string TableScansFindStatement =
         "To find the statement, look in get_pg_top_queries for one that reads many rows or buffers per call, and run EXPLAIN on it " +
@@ -32,15 +33,18 @@ public static partial class PgTargetAdvice
         "index costs disk space and extra work on every write, so test it first. If the statement needs most of the table, an " +
         "index does not help: run it less often, or read from a summary table instead.";
 
+    private static string TableScansLine =>
+        $"{FmtBytes(PgTargetScorer.TableScansConcerningBytesPerHour)} an hour and {Fmt(PgTargetScorer.TableScansMinReadsPerHour)} full reads an hour";
+
     private static readonly AdviceBlock s_tableScansStatic = new(
         Headline: "A large table is read whole again and again",
         Investigation:
-            $"Sequential scans read a table of at least {FmtBytes(PgTargetScorer.SeqScanLargeRelationBytes)} from start to end at least " +
-            $"{Fmt(PgTargetScorer.TableScansConcerningPerHour)} times an hour. Full reads are the rows its scans read divided by its live rows, from " +
-            "hourly samples. The line is chosen, not measured. " + TableScansUnknowns + TableScansFindStatement.TrimEnd(),
+            $"Sequential scans read a table of at least {FmtBytes(PgTargetScorer.SeqScanLargeRelationBytes)} from start to end again and again, at least " +
+            $"{TableScansLine}. Full reads are the rows its scans read divided by its live rows, from " +
+            "hourly samples. Both bars are chosen, not measured. " + TableScansUnknowns + TableScansFindStatement.TrimEnd(),
         Remediation: TableScansRemediation);
 
-    private static AdviceBlock ComposeTableScans(Fact fact, IReadOnlyDictionary<string, Fact> facts)
+    private static AdviceBlock ComposeTableScans(Fact fact)
     {
         var m = fact.Metadata;
         /* A fact with no reading (a hand-built or older stored one) has nothing to state but the general text. */
@@ -52,7 +56,7 @@ public static partial class PgTargetAdvice
         var reads = m.GetValueOrDefault(PgTargetScorer.TableScansReadsKey);
         var hours = m.GetValueOrDefault(PgTargetScorer.TableScansObservedHoursKey);
 
-        var headline = $"{fact.ObjectName}{db} ({FmtBytes(heap)}) was read whole about {FmtReads(reads)} times in {FmtHours(hours)}, {FmtReads(perHour)} times an hour";
+        var headline = $"{fact.ObjectName}{db} ({FmtBytes(heap)}) was read whole about {FmtReads(reads)} times in {FmtHours(hours)}, {FmtReads(perHour)} times and {FmtBytes(m.GetValueOrDefault(PgTargetScorer.TableScansBytesPerHourKey))} an hour";
 
         var inv = new StringBuilder();
         inv.Append($"Sequential scans read about {FmtReads(reads)} times the table's {Fmt(m.GetValueOrDefault(PgTargetScorer.TableScansLiveRowsKey))} live rows across {Fmt(m.GetValueOrDefault(PgTargetScorer.TableScansSamplesKey))} samples. ");
@@ -60,20 +64,16 @@ public static partial class PgTargetAdvice
             inv.Append($"Its indexes were also used {Fmt(indexScans)} times, which does not make these scans cheaper. ");
         inv.Append("The row count is the planner's estimate, and a statistics reset between two samples is counted as no reads. ");
 
-        inv.Append(perHour >= PgTargetScorer.TableScansConcerningPerHour
-            ? $"The line is {Fmt(PgTargetScorer.TableScansConcerningPerHour)} full reads an hour for a table of at least {FmtBytes(PgTargetScorer.SeqScanLargeRelationBytes)}. It is chosen, not measured. "
-            : $"That is under the line of {Fmt(PgTargetScorer.TableScansConcerningPerHour)} full reads an hour, so this is context and not a finding. ");
-
-        if (facts.TryGetValue(PgTargetFactKeys.SeqScanAdvisory, out var advisory) && advisory.BaseSeverity > 0
-            && PgTargetScorer.SeqScanAdvisoryNamesTheTable(advisory, fact))
-            inv.Append("PG_SEQ_SCAN_ADVISORY names the statement that scans this table. Work that finding. ");
+        inv.Append(PgTargetScorer.TableScansOverTheBars(m)
+            ? $"A finding needs at least {TableScansLine}, for a table of at least {FmtBytes(PgTargetScorer.SeqScanLargeRelationBytes)}. Both bars are chosen, not measured. "
+            : $"A finding needs at least {TableScansLine}, so this is context and not a finding. ");
 
         var others = fact.Ranked.Skip(1)
-            .Where(r => r.Value >= PgTargetScorer.TableScansConcerningPerHour)
-            .Select(r => $"{r.ObjectName}{(string.IsNullOrEmpty(r.DatabaseName) ? string.Empty : $" in {r.DatabaseName}")} ({FmtBytes(r.Figures?.GetValueOrDefault(PgTargetScorer.TableScansHeapBytesKey) ?? 0)}, {FmtReads(r.Value)} times an hour)")
+            .Where(r => PgTargetScorer.TableScansOverTheBars(r.Figures))
+            .Select(r => $"{r.ObjectName}{(string.IsNullOrEmpty(r.DatabaseName) ? string.Empty : $" in {r.DatabaseName}")} ({FmtBytes(r.Figures!.GetValueOrDefault(PgTargetScorer.TableScansHeapBytesKey))}, {FmtReads(r.Figures!.GetValueOrDefault(PgTargetScorer.TableScansReadsPerHourKey))} times and {FmtBytes(r.Value)} an hour)")
             .ToList();
         if (others.Count > 0)
-            inv.Append($"{Fmt(m.GetValueOrDefault(PgTargetScorer.TableScansTablesClearingKey))} tables are over the line, this one and: {string.Join(", ", others)}. ");
+            inv.Append($"{Fmt(m.GetValueOrDefault(PgTargetScorer.TableScansTablesClearingKey))} tables are over both bars, this one and: {string.Join(", ", others)}. ");
 
         inv.Append(TableScansUnknowns).Append(TableScansFindStatement);
 

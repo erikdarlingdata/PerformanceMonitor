@@ -89,13 +89,9 @@ public class FactScorer
             && !FactRemediation.IsAzureSqlDatabase(facts.ToFactLookup()))
             maxMemoryFact.BaseSeverity = UnlimitedMaxMemorySeverity;
 
-        // #14430: the plan finding names the statement behind the same table's scans, so the counter finding steps back.
-        var tableScansFact = facts.Find(f => f.Key == PgTargetFactKeys.TableScans);
-        if (tableScansFact is not null
-            && facts.Exists(f => f.Key == PgTargetFactKeys.SeqScanAdvisory
-                && f.BaseSeverity > 0
-                && PgTargetScorer.SeqScanAdvisoryNamesTheTable(f, tableScansFact)))
-            tableScansFact.BaseSeverity = 0;
+        // #14430: the plan finding names the statement behind the same table's scans, so the counter finding leaves that table to it.
+        if (facts.Find(f => f.Key == PgTargetFactKeys.TableScans) is { } tableScansFact)
+            PgTargetScorer.LeaveTheTableToThePlanFinding(tableScansFact, facts);
 
         // Build lookup for amplifier evaluation (include context facts that amplifiers reference)
         var contextSources = new HashSet<string>

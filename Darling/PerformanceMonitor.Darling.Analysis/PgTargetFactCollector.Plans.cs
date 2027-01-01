@@ -992,10 +992,11 @@ LIMIT $5";
 
     /// <summary>
     /// How often each large table was read whole in the window: rows its sequential scans read / its live rows, per hour between its
-    /// first and last sample, so a gap in the samples does not lower the rate. Tables over the rate bar come first, then by rate x size.
+    /// first and last sample, so a gap in the samples does not lower the rate. Tables over both bars come first, then by bytes an hour (rate x size).
     /// <para>The counters are cumulative. The clamp is a CASE because <c>GREATEST</c> ignores NULL. One scan reads the table at most
     /// once, so <c>seq_scan</c> caps the reads when <c>live_tuples</c> (an estimate) is far too low.</para>
-    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> heap floor bytes, <c>$5</c> full reads an hour, <c>$6</c> tables returned.
+    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> heap floor bytes, <c>$5</c> full reads an hour, <c>$6</c> bytes an hour,
+    /// <c>$7</c> tables returned.
     /// </summary>
     public const string PgTargetTableScansSql = @"
 WITH " + PgCurrentCapture.TableBloatCte + @",
@@ -1040,8 +1041,14 @@ rated AS (
     SELECT
         r.*,
         r.full_reads / r.observed_hours AS reads_per_hour,
-        COUNT(*) FILTER (WHERE r.full_reads / r.observed_hours >= $5) OVER () AS tables_clearing
+        r.full_reads / r.observed_hours * r.heap_bytes AS scan_bytes_per_hour
     FROM read_whole AS r
+),
+judged AS (
+    SELECT
+        r.*,
+        (r.reads_per_hour >= $5 AND r.scan_bytes_per_hour >= $6) AS over_bars
+    FROM rated AS r
 )
 SELECT
     database_name,
@@ -1054,10 +1061,11 @@ SELECT
     idx_scans,
     full_reads,
     reads_per_hour,
-    tables_clearing
-FROM rated
-ORDER BY (reads_per_hour >= $5) DESC, reads_per_hour * heap_bytes DESC, database_name, schema_name, table_name
-LIMIT $6";
+    COUNT(*) FILTER (WHERE over_bars) OVER () AS tables_clearing,
+    scan_bytes_per_hour
+FROM judged
+ORDER BY over_bars DESC, scan_bytes_per_hour DESC, database_name, schema_name, table_name
+LIMIT $7";
 
     /// <summary><c>PG_TABLE_SCANS</c> (#14430): one fact for the window, its subject the first table of the read. No table with two
     /// samples, counters and live rows gives no fact.</summary>
@@ -1072,7 +1080,8 @@ LIMIT $6";
             cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
             cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
             cmd.Parameters.AddWithValue(PgTargetScorer.SeqScanLargeRelationBytes);
-            cmd.Parameters.AddWithValue(PgTargetScorer.TableScansConcerningPerHour);
+            cmd.Parameters.AddWithValue(PgTargetScorer.TableScansMinReadsPerHour);
+            cmd.Parameters.AddWithValue(PgTargetScorer.TableScansConcerningBytesPerHour);
             cmd.Parameters.AddWithValue(PgTargetScorer.TableScansCarriedTables);
 
             Fact? fact = null;
@@ -1082,10 +1091,12 @@ LIMIT $6";
                 var databaseName = reader.IsDBNull(0) ? null : reader.GetString(0);
                 var schema = reader.IsDBNull(1) ? null : reader.GetString(1);
                 var table = reader.IsDBNull(2) ? null : reader.GetString(2);
-                var perHour = reader.GetDouble(9);
+                var relation = PgRelationName.From(schema, table);
+                var bytesPerHour = reader.GetDouble(11);
                 var figures = new Dictionary<string, double>(StringComparer.Ordinal)
                 {
-                    [PgTargetScorer.TableScansReadsPerHourKey] = perHour,
+                    [PgTargetScorer.TableScansReadsPerHourKey] = reader.GetDouble(9),
+                    [PgTargetScorer.TableScansBytesPerHourKey] = bytesPerHour,
                     [PgTargetScorer.TableScansReadsKey] = reader.GetDouble(8),
                     [PgTargetScorer.TableScansHeapBytesKey] = ToInt64(reader.GetValue(5)),
                     [PgTargetScorer.TableScansLiveRowsKey] = ToInt64(reader.GetValue(6)),
@@ -1101,18 +1112,18 @@ LIMIT $6";
                     {
                         Source = PgTargetSources.PlansSource,
                         Key = PgTargetFactKeys.TableScans,
-                        Value = perHour,
+                        Value = bytesPerHour,
                         ServerId = context.ServerId,
                         DatabaseName = databaseName,
                         ObjectName = TableObjectName(schema, table),
-                        Relation = PgRelationName.From(schema, table),
+                        Relation = relation,
                         Metadata = { [PgTargetScorer.TableScansTablesClearingKey] = ToInt64(reader.GetValue(10)) },
                     };
                     foreach (var (key, value) in figures)
                         fact.Metadata[key] = value;
                 }
 
-                fact.Ranked.Add(new RankedObject(TableObjectName(schema, table), databaseName, perHour, figures));
+                fact.Ranked.Add(new RankedObject(TableObjectName(schema, table), databaseName, bytesPerHour, figures, relation));
             }
 
             if (fact is not null)
