@@ -138,6 +138,37 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
         Assert.Equal(2, life.Posts.Count);
     });
 
+    /// <summary>A collector that is refused waits up to an hour for its next run, so the newest run is often older than the rises.</summary>
+    [Theory]
+    [InlineData("PERMISSIONS", Reason)]
+    [InlineData("SUCCESS", DarlingCollectorRunner.RdsDeadlockLogNotReachedNote)]
+    public Task ALogThatNobodyReads_DoesNotHoldTheRisesBack(string status, string message) => RunAsync(async life =>
+    {
+        await life.LogRunAsync("pg_deadlocks", 55, status, message);
+        await life.SampleAsync(50, ("appdb", 7));
+        await life.SampleAsync(30, ("appdb", 9));
+        await life.PassAsync();
+        Assert.Equal(1, await life.FiresAsync());
+        var post = Assert.Single(life.Posts);
+        Assert.Contains("appdb: 2", post, StringComparison.Ordinal);
+        Assert.Contains("cannot read the server log", post, StringComparison.Ordinal);
+
+        /* The run is older than the hour by now, and the counter goes on rising. */
+        await life.AgeAsync(50);
+        await life.SampleAsync(25, ("appdb", 10));
+        await life.SampleAsync(1, ("appdb", 10));
+        await life.PassAsync();
+        await life.PassAsync();
+        Assert.Equal(0, await life.ClearsAsync());
+
+        await life.AgeAsync(65);
+        await life.SampleAsync(2, ("appdb", 10));
+        await life.SampleAsync(1, ("appdb", 10));
+        await life.PassAsync();
+        await life.PassAsync();
+        Assert.Equal(1, await life.ClearsAsync());
+    });
+
     /// <summary>The report left the hour a few minutes before the sample that counted it.</summary>
     [Fact]
     public Task ARiseWhoseReportLeftTheHour_IsNotSentFromTheCounter() => RunAsync(async life =>
