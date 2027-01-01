@@ -522,6 +522,23 @@ public sealed class PgTargetSeqScanTests
         Assert.Equal(1, named);
     }
 
+    [Theory]
+    [InlineData(5, false)]
+    [InlineData(2, false)]
+    [InlineData(5, true)]
+    public void TheInvestigation_GivesTheLargeRelationBarOnce(double perHour, bool qualstatsAbsent)
+    {
+        var scan = Scan(qualstatsAbsent ? null : 0.99, GiB, perHour);
+        if (qualstatsAbsent)
+        {
+            scan.Metadata[PgTargetScorer.PlanUnavailableKey] = 1;
+            scan.Metadata[PgTargetScorer.PlanReasonQualstatsAbsentKey] = 1;
+        }
+
+        var block = PgTargetAdvice.Compose(PgTargetFactKeys.SeqScanAdvisory, new[] { scan }.ToFactLookup())!;
+        Assert.Equal(2, block.Investigation.Split("256 MB").Length);
+    }
+
     [Fact]
     public void TheUnavailableShapes_SayWhichInstrumentIsMissing_AndTheStaticBlockNamesNoIndex()
     {
