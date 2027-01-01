@@ -59,7 +59,7 @@ public sealed class PlanRegressionDrillDownWindowStartLiveTests
         Assert.Equal(windowFloor, PgFactCollector.PlanRegressionWindowFloor(timeRangeStart.AddDays(-14)));
 
         await InsertIntervalAsync(connection, planId: 1, first: windowFloor.AddHours(3), executions: 100, cpuUs: 1000, ct);
-        await InsertIntervalAsync(connection, planId: 2, first: today.AddDays(-1).AddHours(8), executions: 1000, cpuUs: 50000, ct);
+        await InsertIntervalAsync(connection, planId: 2, first: timeRangeStart.AddMinutes(10), executions: 1000, cpuUs: 50000, ct);
 
         /* The fact set M: the cheap plan's day is in the window. */
         var withFloor = NewContext(timeRangeStart);
@@ -70,6 +70,12 @@ public sealed class PlanRegressionDrillDownWindowStartLiveTests
         Assert.Equal(1L, row.GetProperty("best_plan_id").GetInt64());
         Assert.Equal("hash1", row.GetProperty("best_plan_hash").GetString());
         Assert.Equal(7L, row.GetProperty("query_id").GetInt64());
+
+        /* A window that starts later the same day, after the costly plan's last run. */
+        var laterWindow = NewContext(timeRangeStart.AddHours(2));
+        laterWindow.PlanRegressionReadsIntervalTable = true;
+        laterWindow.PlanRegressionWindowStart = windowFloor;
+        Assert.Empty(await DrillDownRowsAsync(postgres, laterWindow));
 
         /* No day totals this pass: the exact edge, as before #5448. The cheap plan ran before it. */
         var withoutFloor = NewContext(timeRangeStart);
