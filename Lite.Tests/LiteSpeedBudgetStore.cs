@@ -70,6 +70,10 @@ internal static class LiteSpeedBudgetStore
         /// table for each stamp month, and for query_stats, query_store_stats and query_snapshots for each stamp day.</summary>
         internal IReadOnlyList<string> ArchiveStampDays { get; init; } = [];
 
+        /// <summary>The stamp periods (day or month, as the compaction merges the table) of the passes that found rows of the table to archive.
+        /// A pass writes no file for a table without any, and a table collected once a day has rows for one pass only.</summary>
+        internal IReadOnlyDictionary<string, HashSet<string>> ArchivePeriodsByTable { get; init; } = new Dictionary<string, HashSet<string>>();
+
         /// <summary>Parquet files in the archive folder, by table.</summary>
         internal IReadOnlyDictionary<string, int> ArchiveFilesByTable { get; init; } = new Dictionary<string, int>();
     }
@@ -279,6 +283,7 @@ internal static class LiteSpeedBudgetStore
         var passes = 0;
         var passSeconds = new List<double>();
         var stampDays = new List<string>();
+        var periodsByTable = ArchiveService.ArchivableTables.ToDictionary(t => t.Table, _ => new HashSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
         /* A Lite archives every hour: each pass takes the hours older than its cutoff, so the archived span arrives one hour at a time
            (#11715). The pass stamps its files with the minute it ran, so each pass's stamp is the simulated time of the pass, the newest
            pass at the end of the window. Lite's own compaction runs at the end of every pass, as it does in a running Lite. */
@@ -290,6 +295,10 @@ internal static class LiteSpeedBudgetStore
             var stamp = passTime.ToString("yyyyMMdd_HHmm", CultureInfo.InvariantCulture);
             if (!stampDays.Contains(stamp[..8])) stampDays.Add(stamp[..8]);
             archiveService.TimestampForTests = stamp;
+            foreach (var table in TablesWithRowsBefore(duckDb, DateTime.UtcNow.AddHours(-passHours)))
+            {
+                periodsByTable[table].Add(ParquetCompaction.IsDailyTable(table) ? stamp[..8] : stamp[..6]);
+            }
 
             /* ArchiveService takes one process-wide lock and a pass that finds it taken returns at once having written nothing (a test
                class archiving in the same process holds it for its own pass). A pass is done when no row older than its cutoff is left. */
@@ -344,8 +353,27 @@ internal static class LiteSpeedBudgetStore
             ArchivePassSeconds = passSeconds,
             NewestRowSeconds = newestSeconds,
             ArchiveStampDays = stampDays,
+            ArchivePeriodsByTable = periodsByTable,
             ArchiveFilesByTable = byTable,
         };
+    }
+
+    /// <summary>The archivable tables that hold a row older than <paramref name="cutoff"/>.</summary>
+    private static List<string> TablesWithRowsBefore(DuckDbInitializer duckDb, DateTime cutoff)
+    {
+        using var readLock = duckDb.AcquireReadLock();
+        using var connection = duckDb.CreateConnection();
+        connection.Open();
+        var found = new List<string>();
+        foreach (var (table, timeColumn) in ArchiveService.ArchivableTables)
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = $"SELECT 1 FROM {table} WHERE {timeColumn} < $1 LIMIT 1";
+            cmd.Parameters.Add(new DuckDBParameter { Value = cutoff });
+            if (cmd.ExecuteScalar() is not null) found.Add(table);
+        }
+
+        return found;
     }
 
     /// <summary>True when a collection_log row older than <paramref name="cutoff"/> is still in the hot table: the pass for that cutoff has not run.</summary>
