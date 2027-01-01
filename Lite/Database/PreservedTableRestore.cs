@@ -42,14 +42,6 @@ internal static class PreservedTableRestore
     /// </summary>
     internal const string ResetExportMarkerFileName = "archive_reset_pending.txt";
 
-    /// <summary>
-    /// The configuration tables a user edits by hand. While a restore of one is pending the live table is empty or partial, so a
-    /// user-initiated write to it is refused: it would collide with the rows the next start puts back.
-    /// </summary>
-    internal static readonly string[] UserChoiceTables =
-        ["config_mute_rules", "dismissed_archive_alerts", "analysis_muted", "server_tags", "server_tag_map", "notification_routes",
-         "query_tags", "query_tag_assignments", "query_tag_rules"];
-
     /// <summary>Prefix of the marker line that carries the database file's identity.</summary>
     internal const string IdentityLinePrefix = "identity:";
 
@@ -138,8 +130,9 @@ internal static class PreservedTableRestore
     }
 
     /// <summary>
-    /// Refuses a user-initiated write to <paramref name="table"/> while its restore is pending. Called after the
-    /// write lock is taken, because the marker changes only under that lock.
+    /// Refuses a user-initiated write to <paramref name="table"/> while its restore is pending: the next start puts the saved
+    /// rows back, which undoes a delete and collides with an insert. Called after the store lock is taken, because the marker
+    /// changes only under the write lock.
     /// </summary>
     internal static void ThrowIfRestorePending(string archivePath, string table)
     {

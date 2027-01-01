@@ -1257,6 +1257,7 @@ ON CONFLICT (once_key) DO NOTHING";
         decidedBy = decidedBy.Trim();
         var now = Now();
         using var writeLock = _db.AcquireWriteLock(_lockBudget);
+        PreservedTableRestore.ThrowIfRestorePending(_db.ArchivePath, "investigation_notes");
         using var connection = await OpenAsync(cancellationToken);
         using var transaction = connection.BeginTransaction();
         Guid? sourceRequest;

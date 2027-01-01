@@ -515,6 +515,7 @@ RETURNING mute_id, story_path, muted_date, reason";
     public async Task<IReadOnlyList<RemovedMute>> UnmuteStoryAsync(int serverId, string storyPathHash, CancellationToken cancellationToken = default)
     {
         using var writeLock = _duckDb.AcquireWriteLock();
+        PreservedTableRestore.ThrowIfRestorePending(_duckDb.ArchivePath, "analysis_muted");
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(cancellationToken);
 

@@ -2,13 +2,16 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Darling.Tests;
 using DuckDB.NET.Data;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Services;
 using Xunit;
 
@@ -895,5 +898,61 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         await _duckDb.InitializeAsync();
 
         Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM config_mute_rules WHERE id = 'm1' AND enabled AND reason = 'first'"));
+    }
+
+    /* Another table's failed restore keeps the marker, and the marker lists every preserved table. So analysis_muted is back in
+       the live store, and a delete there is undone by the next start. */
+    [Fact]
+    public async Task PendingRestore_RefusesTheUnmuteToolLikeTheMuteTool_ThenRestartLetsItThrough()
+    {
+        await SeedAsync(
+            $"INSERT INTO config_mute_rules (id, enabled, created_at_utc, reason, metric_name) VALUES ('m1', true, {Ts(T1)}, 'first', 'High CPU')",
+            "INSERT INTO analysis_muted (mute_id, story_path_hash, story_path, reason) VALUES (41, 'hash41', 'a>b>c', 'noise')");
+        await ResetWithFailedRestoreAsync("config_mute_rules");
+        Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM analysis_muted WHERE story_path_hash = 'hash41'"));
+
+        var service = new AnalysisService(_duckDb);
+        var servers = new ServerManager(Path.Combine(_tempDir, "config"));
+        using var unmute = JsonDocument.Parse(await McpAnalysisTools.UnmuteAnalysisFinding(service, servers, "hash41"));
+        using var mute = JsonDocument.Parse(await McpAnalysisTools.MuteAnalysisFinding(service, servers, "hash42"));
+
+        Assert.Equal("unavailable", unmute.RootElement.GetProperty("status").GetString());
+        Assert.Equal("unavailable", mute.RootElement.GetProperty("status").GetString());
+        var why = unmute.RootElement.GetProperty("message").GetString();
+        Assert.Contains(Path.Combine(_archiveDir, PendingMarkerName), why);
+        Assert.Equal(mute.RootElement.GetProperty("message").GetString(), why);
+        Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM analysis_muted WHERE story_path_hash = 'hash41'"));
+
+        await _duckDb.InitializeAsync();
+        using var later = JsonDocument.Parse(await McpAnalysisTools.UnmuteAnalysisFinding(service, servers, "hash41"));
+        Assert.Equal("unmuted", later.RootElement.GetProperty("status").GetString());
+
+        await _duckDb.InitializeAsync();
+        Assert.Equal(0, await CountAsync("SELECT COUNT(*) FROM analysis_muted"));
+    }
+
+    [Fact]
+    public async Task FailedNoteRestore_RefusesANoteDecision_ThenRestartKeepsTheNotePending()
+    {
+        await SeedAsync(
+            $"INSERT INTO investigation_notes (note_id, note_text, author, state, created_at, expires_at) VALUES (1, 'n', 'agent:a', 'pending', {Ts(T1)}, {Ts(T2)})");
+        await ResetWithFailedRestoreAsync("investigation_notes");
+
+        var store = new DuckDbInvestigationStore(_duckDb);
+        await Assert.ThrowsAsync<PendingRestoreException>(() => store.ApproveNoteAsync(1, "person:tester", TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<PendingRestoreException>(() => store.RejectNoteAsync(1, "person:tester", TestContext.Current.CancellationToken));
+
+        await _duckDb.InitializeAsync();
+        Assert.True(await store.ApproveNoteAsync(1, "person:tester", TestContext.Current.CancellationToken));
+    }
+
+    private async Task ResetWithFailedRestoreAsync(string table)
+    {
+        ArchiveService.BeforePreservedTableRestoreForTests = t =>
+        {
+            if (t == table) throw new InvalidOperationException("restore failed");
+        };
+        await ResetAsync();
+        ArchiveService.BeforePreservedTableRestoreForTests = null;
     }
 }
