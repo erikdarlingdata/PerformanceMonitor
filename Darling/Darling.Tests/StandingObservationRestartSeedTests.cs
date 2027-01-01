@@ -285,13 +285,15 @@ public sealed class StandingObservationRestartSeedTests
         Assert.Equal(before + 1, Fires(h, MetricOf(alert)));
     }
 
-    /// <summary>The file growth check needs the history to end an alert, so it reads until the history answers.</summary>
+    /// <summary>Both checks need the history to end an alert, so they read until the history answers.</summary>
     [Theory]
-    [InlineData(Alert.ForcePlan, 1)]
-    [InlineData(Alert.FileGrowth, 3)]
-    public async Task AFailedHistoryRead_FallsBackToFiring_AndIsReadAgainOnlyForFileGrowth(Alert alert, int reads)
+    [InlineData(Alert.ForcePlan)]
+    [InlineData(Alert.FileGrowth)]
+    public async Task AFailedHistoryRead_FallsBackToFiring_AndIsReadUntilItAnswers(Alert alert)
     {
         var h = Armed();
+        /* The reads of one alert are counted. */
+        h.Settings.ForcePlanFailureEnabled = alert == Alert.ForcePlan;
         var history = new History(h);
         var before = await FirstLifeAsync(alert, h, h.Build(), history);
 
@@ -304,6 +306,6 @@ public sealed class StandingObservationRestartSeedTests
         await SweepAsync(h, engine, history);
 
         Assert.Equal(before + 1, Fires(h, MetricOf(alert)));
-        Assert.Equal(reads, history.ReadsAsked);
+        Assert.Equal(3, history.ReadsAsked);
     }
 }

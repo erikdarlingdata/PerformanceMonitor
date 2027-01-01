@@ -54,6 +54,10 @@ public static class AlertHistoryServerIdentity
             "Store Plan Content Default Rows",
             "Store Plan Content Expiry Held",
             "Store Plan Content Dangling Stamps",
+            "Store Settings Need Attention",
+            "Stale Mute Rules",
+            "Web TLS Certificate Expiring",
+            "MCP TLS Certificate Expiring",
         };
 
     /// <summary>The <c>server_id</c> a standing-incident read (<c>GetStandingAsync</c>) may use: <see cref="SeedScope"/>, or 0 for
