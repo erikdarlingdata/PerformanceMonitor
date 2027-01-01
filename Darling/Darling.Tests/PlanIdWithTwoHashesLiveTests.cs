@@ -192,12 +192,12 @@ public sealed class PlanIdWithTwoHashesLiveTests
 
         await SeedDaysAsync(runner,
         [
-            (1, 500, 5001, "0xP5C", 600, 100), (8, 500, 5001, "0xP5D", 40000, 1000),
-            (1, 510, 5101, "0xP51C", 600, 100), (2, 510, 5102, "0xP51C", 300, 100), (8, 510, 5101, "0xP51D", 40000, 1000),
+            (1, 500, 5001, "0xP5C", 600, 100), (9, 500, 5001, "0xP5D", 40000, 1000),
+            (1, 510, 5101, "0xP51C", 600, 100), (2, 510, 5102, "0xP51C", 300, 100), (9, 510, 5101, "0xP51D", 40000, 1000),
             (1, 520, 5201, "0xP52C", 600, 100), (7, 520, 5202, "0xP52D", 20000, 1000), (9, 520, 5201, "0xP52D", 20000, 1000),
-            (1, 700, 7001, "0xP7A", 600, 100), (7, 700, 7002, "0xP7B", 40000, 1000), (9, 700, 7003, null, 5000, 5000),
-            (1, 710, 7101, "0xP71A", 600, 100), (8, 710, 7102, "0xP71B", 40000, 1000), (3, 710, 7103, null, 3000, 10),
-            (1, 720, 7201, "0xP72A", 600, 100), (4, 720, 7201, null, 100, 100), (2, 720, 7203, "0xP72A", 300, 100), (8, 720, 7202, "0xP72B", 40000, 1000),
+            (1, 700, 7001, "0xP7A", 600, 100), (9, 700, 7002, "0xP7B", 40000, 1000), (10, 700, 7003, null, 5000, 5000),
+            (1, 710, 7101, "0xP71A", 600, 100), (9, 710, 7102, "0xP71B", 40000, 1000), (3, 710, 7103, null, 3000, 10),
+            (1, 720, 7201, "0xP72A", 600, 100), (4, 720, 7201, null, 100, 100), (2, 720, 7203, "0xP72A", 300, 100), (9, 720, 7202, "0xP72B", 40000, 1000),
         ], ct);
         await ExecAsync(connection, "UPDATE collect.query_store_interval_latest_coverage SET filled_since = @a WHERE server_id = @s",
             ct, ("a", WindowStart.AddDays(-2)));
@@ -249,11 +249,11 @@ public sealed class PlanIdWithTwoHashesLiveTests
 
         await SeedDaysAsync(runner,
         [
-            (1, 800, 8002, "0xC82", 600, 100), (2, 800, 8001, "0xC81", 600, 100), (8, 800, 8003, "0xL8", 40000, 1000),
-            (1, 810, 8103, "0xB81", 600, 100), (8, 810, 8101, "0xR81", 40000, 900), (8, 810, 8102, "0xR82", 40000, 1000),
-            (1, 820, 8201, "0xC92", 600, 100), (2, 820, 8202, "0xC91", 600, 100), (8, 820, 8203, "0xL9", 40000, 1000),
-            (1, 830, 8303, "0xB83", 600, 100), (8, 830, 8302, "0xR91", 40000, 900), (8, 830, 8301, "0xR92", 40000, 1000),
-            (1, 840, 8401, "0xD92", 600, 100), (2, 840, 8402, "0xD91", 600, 100), (8, 840, 8403, "0x0A9", 40000, 1000),
+            (1, 800, 8002, "0xC82", 600, 100), (2, 800, 8001, "0xC81", 600, 100), (9, 800, 8003, "0xL8", 40000, 1000),
+            (1, 810, 8103, "0xB81", 600, 100), (9, 810, 8101, "0xR81", 40000, 900), (9, 810, 8102, "0xR82", 40000, 1000),
+            (1, 820, 8201, "0xC92", 600, 100), (2, 820, 8202, "0xC91", 600, 100), (9, 820, 8203, "0xL9", 40000, 1000),
+            (1, 830, 8303, "0xB83", 600, 100), (9, 830, 8302, "0xR91", 40000, 900), (9, 830, 8301, "0xR92", 40000, 1000),
+            (1, 840, 8401, "0xD92", 600, 100), (2, 840, 8402, "0xD91", 600, 100), (9, 840, 8403, "0x0A9", 40000, 1000),
         ], ct);
         await ExecAsync(connection, "UPDATE collect.query_store_interval_latest_coverage SET filled_since = @a WHERE server_id = @s",
             ct, ("a", WindowStart.AddDays(-2)));
@@ -331,14 +331,14 @@ public sealed class PlanIdWithTwoHashesLiveTests
 
         await SeedDaysAsync(runner,
         [
-            (1, 11, 1101, "0xB11", 600, 100), (8, 11, 1101, "0xL11", 40000, 1000),
-            (1, 12, 1201, "0xB12", 300, 100), (2, 12, 1202, "0xB12", 300, 100), (8, 12, 1201, "0xL12", 40000, 1000),
-            (1, 13, 1309, "0xB13", 300, 100), (3, 13, 1305, "0xB13", 300, 100), (8, 13, 1307, "0xL13", 40000, 1000),
-            (1, 14, 1401, "0xB14", 600, 100), (8, 14, 1402, "0xL14", 40000, 1000),
-            (1, 15, 1501, "0xB15", 600, 100), (5, 15, 1503, null, 100, 10), (8, 15, 1502, "0xL15", 40000, 1000),
-            (1, 16, 1601, "0xB16", 600, 100), (8, 16, 1602, "0xL16", 40000, 1000),
-            (1, 17, 1701, "0xB17", 600, 100), (5, 17, 1701, null, 100, 200), (8, 17, 1702, "0xL17", 40000, 1000),
-            (1, 18, 1801, "0xB18", 600, 100), (8, 18, 1802, "0xL18", 40000, 1000),
+            (1, 11, 1101, "0xB11", 600, 100), (9, 11, 1101, "0xL11", 40000, 1000),
+            (1, 12, 1201, "0xB12", 300, 100), (2, 12, 1202, "0xB12", 300, 100), (9, 12, 1201, "0xL12", 40000, 1000),
+            (1, 13, 1309, "0xB13", 300, 100), (3, 13, 1305, "0xB13", 300, 100), (9, 13, 1307, "0xL13", 40000, 1000),
+            (1, 14, 1401, "0xB14", 600, 100), (9, 14, 1402, "0xL14", 40000, 1000),
+            (1, 15, 1501, "0xB15", 600, 100), (5, 15, 1503, null, 100, 10), (9, 15, 1502, "0xL15", 40000, 1000),
+            (1, 16, 1601, "0xB16", 600, 100), (9, 16, 1602, "0xL16", 40000, 1000),
+            (1, 17, 1701, "0xB17", 600, 100), (5, 17, 1701, null, 100, 200), (9, 17, 1702, "0xL17", 40000, 1000),
+            (1, 18, 1801, "0xB18", 600, 100), (9, 18, 1802, "0xL18", 40000, 1000),
         ], ct);
         await ExecAsync(connection, "UPDATE collect.query_store_interval_latest_coverage SET filled_since = @a WHERE server_id = @s",
             ct, ("a", WindowStart.AddDays(-2)));
@@ -380,7 +380,7 @@ public sealed class PlanIdWithTwoHashesLiveTests
 
     /// <summary>
     /// The daily route reads built days from the totals, whose last_exec can be NULL, with no time filter on them (the raw and table routes filter last_execution_time,
-    /// so a NULL never reaches them). A hash group whose only time is NULL is the oldest, as in the fact read: query 21's newest plan is 0xM21 (day 5), not 0xN21 (day 8,
+    /// so a NULL never reaches them). A hash group whose only time is NULL is the oldest, as in the fact read: query 21's newest plan is 0xM21 (day 9), not 0xN21 (the same day,
     /// its daily row's last_exec NULL).
     /// </summary>
     [Fact]
@@ -399,7 +399,7 @@ public sealed class PlanIdWithTwoHashesLiveTests
 
         await SeedDaysAsync(runner,
         [
-            (1, 21, 2101, "0xB21", 600, 100), (5, 21, 2102, "0xM21", 40000, 800), (8, 21, 2103, "0xN21", 40000, 400),
+            (1, 21, 2101, "0xB21", 600, 100), (9, 21, 2102, "0xM21", 40000, 800), (9, 21, 2103, "0xN21", 40000, 400),
         ], ct);
         await ExecAsync(connection, "UPDATE collect.query_store_interval_latest_coverage SET filled_since = @a WHERE server_id = @s",
             ct, ("a", WindowStart.AddDays(-2)));
