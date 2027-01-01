@@ -125,7 +125,7 @@ public static class AnomalyIncidentReconciler
                 continue;
 
             var db = anomaly.DatabaseName ?? string.Empty;
-            var families = ResolveFamilies(anomaly);
+            var families = ResolveFamilies(anomaly.RootFactKey, anomaly.RootFactMetadata);
             var isMaintenance = families.Any(MaintenanceFamilies.Contains);
 
             // #3704: a maintenance-family anomaly tries its own family first (a fired regular symptom is the closer parent) and the
@@ -192,11 +192,11 @@ public static class AnomalyIncidentReconciler
     /// regular counterpart. <c>ANOMALY_WAIT_PROFILE</c> resolves to the family of its dominant <c>contrib_&lt;TYPE&gt;</c>
     /// driver and <c>ANOMALY_CPU_SPIKE</c> to both CPU families (sustained then burst).
     /// </summary>
-    private static string[] ResolveFamilies(AnalysisStory anomaly)
+    internal static string[] ResolveFamilies(string anomalyKey, Dictionary<string, double>? metadata)
     {
-        if (string.Equals(anomaly.RootFactKey, "ANOMALY_WAIT_PROFILE", StringComparison.Ordinal))
+        if (string.Equals(anomalyKey, "ANOMALY_WAIT_PROFILE", StringComparison.Ordinal))
         {
-            var family = DominantWaitFamily(anomaly.RootFactMetadata);
+            var family = DominantWaitFamily(metadata);
             return family is null ? Array.Empty<string>() : new[] { family };
         }
 
@@ -206,16 +206,16 @@ public static class AnomalyIncidentReconciler
            name becomes a PG_WAIT_* key). One arm here, so the wait family's shape stays in its own file; the
            predicate (lane 24) admits both instruments — the Aurora profile and the stock SAMPLED one — which stamp
            the same contributor metadata and fold onto the same PG_WAIT_* cards. */
-        if (PgTargetFactKeys.IsWaitProfileAnomaly(anomaly.RootFactKey))
-            return PgTargetFactKeys.WaitProfileFamilies(anomaly.RootFactMetadata);
+        if (PgTargetFactKeys.IsWaitProfileAnomaly(anomalyKey))
+            return PgTargetFactKeys.WaitProfileFamilies(metadata);
 
-        if (AnomalyToFamilies.TryGetValue(anomaly.RootFactKey, out var families))
+        if (AnomalyToFamilies.TryGetValue(anomalyKey, out var families))
             return families;
 
         /* #3542: the PostgreSQL-target anomalies register their parents in PgTargetFactKeys.AnomalyToFamilies
            (ANOMALY_PG_DEADLOCK_RATE -> PG_DEADLOCK_RATE and so on) — one lookup here, so the content lanes
            add a parent in the shared keys file and never edit this map. A key in neither map stays solo. */
-        return PgTargetFactKeys.AnomalyToFamilies.TryGetValue(anomaly.RootFactKey, out var pgFamilies)
+        return PgTargetFactKeys.AnomalyToFamilies.TryGetValue(anomalyKey, out var pgFamilies)
             ? pgFamilies
             : Array.Empty<string>();
     }

@@ -151,6 +151,10 @@ public static partial class PgTargetAdvice
 
     /* ── lane 24 (#3691): the stock SAMPLED wait-profile anomaly ── */
 
+    private const string SampledWaitProfileLaterWindow =
+        "If the elevated profile persists across windows the threshold-based sampled wait finding for the leading wait will " +
+        "fire and the standard advice applies.";
+
     private static readonly AdviceBlock s_sampledWaitProfileStatic = new(
         Headline: "The server's sampled wait profile shifted well above its normal for this time of week (estimated from sampling)",
         Investigation:
@@ -164,8 +168,7 @@ public static partial class PgTargetAdvice
             "get_pg_wait_sampling over this window shows which wait types and which statements drove the shift; chase the " +
             "dominant one with its own playbook (Lock, the holder via get_pg_blocking, lock_timeout, " +
             "idle_in_transaction_session_timeout; IO, the buffer-cache and checkpoint findings; LWLock:WALWrite, the WAL " +
-            "device and commit batching). If the elevated profile persists across windows the threshold-based sampled wait " +
-            "finding for the leading wait will fire and the standard advice applies.");
+            "device and commit batching). " + SampledWaitProfileLaterWindow);
 
     /// <summary>
     /// The block for <c>ANOMALY_PG_SAMPLED_WAIT_PROFILE</c>, in the sampled grade's words: "estimated from sampling", never

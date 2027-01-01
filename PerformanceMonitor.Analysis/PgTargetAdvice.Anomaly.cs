@@ -34,10 +34,13 @@ public static partial class PgTargetAdvice
         "sustained problem: check whether it lines up with a workload change, a deploy, or a one-off job before " +
         "treating it as chronic.";
 
-    private static readonly string s_anomalyRemediation =
+    private const string AnomalyLaterWindow =
         "If it was a one-time event (a report run, a backfill, a deploy), no action beyond awareness. If it " +
         "recurs or sustains, it will cross the standard thresholds and get its own recommendation with its " +
-        "own detail on a later window; treat it then with the matching PostgreSQL advice. The hour-of-week " +
+        "own detail on a later window; treat it then with the matching PostgreSQL advice.";
+
+    private static readonly string s_anomalyRemediation =
+        AnomalyLaterWindow + " The hour-of-week " +
         "baseline is this server's own 30 days of one-minute history, so a server whose workload changed for " +
         "good will re-baseline itself over the following weeks.";
 
@@ -80,6 +83,13 @@ public static partial class PgTargetAdvice
             "under its ceiling." + s_anomalyHedge,
         Remediation: s_anomalyRemediation);
 
+    private const string DeadlockLaterWindow =
+        "If the rate recurs it will cross the deadlock-rate threshold and get its own recommendation as a deadlock-rate finding.";
+
+    private const string WaitProfileLaterWindow =
+        "If the elevated profile persists across windows the threshold-based finding for the leading wait will fire and " +
+        "the standard advice applies.";
+
     private static readonly AdviceBlock s_deadlockStatic = new(
         Headline: "The deadlock rate ran well above this server's normal for this time of week",
         Investigation:
@@ -92,8 +102,7 @@ public static partial class PgTargetAdvice
             "Read the exemplars: get_pg_deadlocks shows the captured graphs for the window, the statements, the " +
             "relations and the lock modes on each side. A deadlock is a transaction-ordering fault in the " +
             "application; the durable fix is a consistent lock order or shorter transactions, and " +
-            "deadlock_timeout only changes how long the engine waits before checking. If the rate recurs it will " +
-            "cross the deadlock-rate threshold and get its own recommendation as a deadlock-rate finding.");
+            "deadlock_timeout only changes how long the engine waits before checking. " + DeadlockLaterWindow);
 
     private static readonly AdviceBlock s_waitProfileStatic = new(
         Headline: "The server's wait profile shifted well above its normal for this time of week (Aurora)",
@@ -106,13 +115,26 @@ public static partial class PgTargetAdvice
             "get_pg_wait_stats over this window shows which wait types drove the shift; chase the dominant one " +
             "with its own playbook (Lock, lock_timeout, transaction scoping, idle_in_transaction_session_timeout; " +
             "IO, the buffer-cache and checkpoint findings; LWLock:WALWrite, commit rate and synchronous_commit " +
-            "posture). If the elevated profile persists across windows the threshold-based finding for the " +
-            "leading wait will fire and the standard advice applies.");
+            "posture). " + WaitProfileLaterWindow);
 
     /// <summary>The composed block for an <c>ANOMALY_PG_*</c> root, or the static block when the fact set lacks the key.
     /// Null for an uncomposed key. The shared <c>ANOMALY_PG_</c> prefix routing sends every v2 anomaly here, so each
     /// adds one delegating arm to its family's composer.</summary>
     private static partial AdviceBlock? ComposeAnomaly(string key, IReadOnlyDictionary<string, Fact> factsByKey)
+    {
+        var block = ComposeAnomalyBlock(key, factsByKey);
+
+        /* #14422. The plan regression fact can name another statement than the anomaly does. */
+        return block is null || key == PgTargetFactKeys.AnomalyPlanRegression || !FactAdvice.StandardFactFired(factsByKey, key)
+            ? block
+            : block with
+            {
+                Remediation = new[] { AnomalyLaterWindow, DeadlockLaterWindow, WaitProfileLaterWindow, SampledWaitProfileLaterWindow }
+                    .Aggregate(block.Remediation, (text, later) => text.Replace(later, FactAdvice.SameRunFindingText, StringComparison.Ordinal))
+            };
+    }
+
+    private static AdviceBlock? ComposeAnomalyBlock(string key, IReadOnlyDictionary<string, Fact> factsByKey)
     {
         switch (key)
         {

@@ -2353,6 +2353,7 @@ public static class FactAdvice
             return fallback;
 
         var samples = FactMeta(facts, key, "baseline_samples");
+        var standardFired = StandardFactFired(facts, key);
 
         if ((FactMeta(facts, key, "baseline_zero_history") ?? 0) >= 1)
         {
@@ -2369,9 +2370,12 @@ public static class FactAdvice
                     "with a workload change, a deploy, or a one-off job before treating it as chronic.",
                 Remediation =
                     "This is the first time this hour has seen it at all, which makes the change itself the lead: find what " +
-                    "changed. If it was a one-time event (a report run, a backfill, a deploy), awareness is enough, but a " +
-                    "quantity that was reliably zero and now is not will usually recur; the standard threshold finding will " +
-                    "pick it up on a later window with its own detail, and treat it then with the matching wait or resource advice."
+                    "changed. " +
+                    (standardFired
+                        ? SameRunFindingText
+                        : "If it was a one-time event (a report run, a backfill, a deploy), awareness is enough, but a " +
+                          "quantity that was reliably zero and now is not will usually recur; the standard threshold finding will " +
+                          "pick it up on a later window with its own detail, and treat it then with the matching wait or resource advice.")
             };
         }
         /* #5633 item 8: name the centre the sigma was MEASURED from. When AnomalyGate.Decide ran in the robust
@@ -2394,10 +2398,11 @@ public static class FactAdvice
         }
         inv.Append($". {meaning} This is a deviation from normal for this time of day and week, not necessarily a sustained problem: check whether it lines up with a workload change, a deploy, or a one-off job before treating it as chronic.");
 
-        var rem =
-            "If it was a one-time event (a report run, a backfill, a deploy), no action beyond awareness. " +
-            "If it recurs or sustains, it will cross the standard thresholds and get its own recommendation " +
-            "with its own detail on a later window; treat it then with the matching wait or resource advice.";
+        var rem = standardFired
+            ? SameRunFindingText
+            : "If it was a one-time event (a report run, a backfill, a deploy), no action beyond awareness. " +
+              "If it recurs or sustains, it will cross the standard thresholds and get its own recommendation " +
+              "with its own detail on a later window; treat it then with the matching wait or resource advice.";
 
         return fallback with
         {
@@ -2478,6 +2483,23 @@ public static class FactAdvice
         "the blocking event count, which counts each wait once; the two figures for the same window will differ. " +
         "The baseline it is compared with is built from snapshot rows too.";
 
+    /// <summary>#14422: a standard fact for the same problem is in this run at a severity that makes it a finding.</summary>
+    internal static bool StandardFactFired(IReadOnlyDictionary<string, Fact> facts, string anomalyKey)
+    {
+        return facts.TryGetValue(anomalyKey, out var anomaly)
+            && (AnomalyIncidentReconciler.ResolveFamilies(anomalyKey, anomaly.Metadata).Any(Fired)
+                || (anomalyKey == "ANOMALY_BLOCKING_SPIKE" && Fired("BLOCKING_CHAIN")));
+
+        /* The bad actor family is an alias: each card's own key ends in the queryid that the anomaly names. */
+        bool Fired(string family)
+            => facts.TryGetValue(family == PgTargetFactKeys.BadActorFamily ? PgTargetFactKeys.BadActorKeyPrefix + anomaly!.ObjectName : family, out var fact)
+                && fact.Severity >= InferenceEngine.MinimumSeverityThreshold;
+    }
+
+    /// <summary>#14422: severity includes amplifiers, so this names no threshold. Mutes are applied after the advice is written.</summary>
+    internal const string SameRunFindingText =
+        "A standard finding for the same problem is already in this analysis run, unless it is muted. It has the detail to act on.";
+
     /// <summary>
     /// Ratio-anomaly composed (blocking or deadlock spike): the event count and its multiple of the baseline rate.
     /// <para>A <c>baseline_zero_history</c> fact prints no multiple (a multiple of a zero rate is infinite), and is checked
@@ -2486,6 +2508,7 @@ public static class FactAdvice
     private static AdviceBlock ComposeAnomalyRatio(IReadOnlyDictionary<string, Fact> facts, string key, string noun, string? countNoun = null, string unitNote = "", string? dmvCountNoun = null, string dmvUnitNote = "")
     {
         var fallback = _byKey[key];
+        var standardFired = StandardFactFired(facts, key);
         // #7537: what the number counts. The remediation still names the regular finding's threshold by `noun`.
         var counted = countNoun ?? noun;
         // #7537: the detector stamps the arm that counted. On the DMV snapshot arm the rows are not reports, and (#7588) the baseline is built from snapshot rows too.
@@ -2510,9 +2533,12 @@ public static class FactAdvice
                 "treating it as chronic." + unitNote;
             var remZero =
                 "This is the first time this hour has seen it at all, which makes the change itself the lead: find what " +
-                "changed. If it was a one-time event (a report run, a backfill, a deploy), awareness is enough, but a count " +
-                "that was reliably zero and now is not will usually recur; if it recurs or sustains, it will cross the standard " +
-                $"{noun} threshold and get its own recommendation with its chain or graph detail on a later window; treat it then.";
+                "changed. " +
+                (standardFired
+                    ? SameRunFindingText
+                    : "If it was a one-time event (a report run, a backfill, a deploy), awareness is enough, but a count " +
+                      "that was reliably zero and now is not will usually recur; if it recurs or sustains, it will cross the standard " +
+                      $"{noun} threshold and get its own recommendation with its chain or graph detail on a later window; treat it then.");
             return fallback with
             {
                 Headline = $"{Plural(current.Value, counted)} this window, against a month in which this hour saw none",
@@ -2531,9 +2557,10 @@ public static class FactAdvice
                 $"{Plural(current.Value, counted)} this window: a first occurrence, with no established baseline for this " +
                 "hour-of-week yet to compare against. Treat it as a new event, not a proven regression: check whether it " +
                 "coincides with a workload change, a deploy, or a one-off before treating it as chronic." + unitNote;
-            var remNew =
-                $"If it recurs or sustains, it will cross the standard {noun} threshold and get its own recommendation " +
-                "with its chain or graph detail on a later window; treat it then. A one-time event that matches a known cause needs only awareness.";
+            var remNew = standardFired
+                ? SameRunFindingText
+                : $"If it recurs or sustains, it will cross the standard {noun} threshold and get its own recommendation " +
+                  "with its chain or graph detail on a later window; treat it then. A one-time event that matches a known cause needs only awareness.";
             return fallback with
             {
                 Headline = $"{Plural(current.Value, counted)} this window: first occurrence, no baseline yet",
@@ -2549,9 +2576,10 @@ public static class FactAdvice
         inv.Append(". This is a spike against the time-of-week baseline, not necessarily a sustained problem: check whether it coincides with a workload change or a one-off event.");
         inv.Append(unitNote);
 
-        var rem =
-            $"If it recurs or sustains, it will cross the standard {noun} threshold and get its own recommendation " +
-            "with its chain or graph detail on a later window; treat it then. A one-time spike that matches a known event needs only awareness.";
+        var rem = standardFired
+            ? SameRunFindingText
+            : $"If it recurs or sustains, it will cross the standard {noun} threshold and get its own recommendation " +
+              "with its chain or graph detail on a later window; treat it then. A one-time spike that matches a known event needs only awareness.";
 
         return fallback with
         {
@@ -2640,8 +2668,11 @@ public static class FactAdvice
 
         var rem =
             $"Open the Wait Stats tab and zoom to this {span} to see which of the named types drove the shift, then chase " +
-            "the dominant one with its normal playbook. If the elevated profile persists across windows, the threshold-based " +
-            "finding for the leading wait type will fire and the standard advice applies.";
+            "the dominant one with its normal playbook. " +
+            (StandardFactFired(facts, "ANOMALY_WAIT_PROFILE")
+                ? SameRunFindingText
+                : "If the elevated profile persists across windows, the threshold-based " +
+                  "finding for the leading wait type will fire and the standard advice applies.");
 
         return fallback with
         {

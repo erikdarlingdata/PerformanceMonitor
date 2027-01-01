@@ -202,6 +202,76 @@ public sealed class CountFamilyZeroHistoryTests
         Assert.Equal(Compose(trusted).Investigation, Compose(unstampedTrusted).Investigation);
     }
 
+    /// <summary>#14422: a standard finding of the same run is there to read now. One under the finding bar is not.</summary>
+    [Theory]
+    [InlineData("ANOMALY_DEADLOCK_SPIKE", "DEADLOCKS", "trusted")]
+    [InlineData("ANOMALY_DEADLOCK_SPIKE", "DEADLOCKS", "zero")]
+    [InlineData("ANOMALY_DEADLOCK_SPIKE", "DEADLOCKS", "thin")]
+    [InlineData("ANOMALY_BLOCKING_SPIKE", "BLOCKING_EVENTS", "trusted")]
+    [InlineData("ANOMALY_BLOCKING_SPIKE", "BLOCKING_EVENTS", "zero")]
+    [InlineData("ANOMALY_BLOCKING_SPIKE", "BLOCKING_EVENTS", "thin")]
+    [InlineData("ANOMALY_BLOCKING_SPIKE", "BLOCKING_CHAIN", "trusted")]
+    public void Spike_DoesNotSendTheReaderToALaterWindow_WhenTheStandardFactFiredInTheSameRun(string spikeKey, string standardKey, string baseline)
+    {
+        var bucket = baseline switch { "trusted" => Trusted(), "zero" => ZeroHistory(), _ => Thin() };
+        var spike = CountFact(spikeKey, 24, perHour: 6.0, bucket);
+
+        string RemediationWith(double severity) => FactAdvice.Compose(spikeKey, new Dictionary<string, Fact>
+        {
+            [spikeKey] = spike,
+            [standardKey] = new Fact { Source = "blocking", Key = standardKey, Value = 24, Severity = severity },
+        })!.Remediation;
+
+        var alone = Compose(spike).Remediation;
+
+        Assert.Equal(alone, RemediationWith(severity: 0.3));
+        var fired = RemediationWith(severity: 1.0);
+        Assert.NotEqual(alone, fired);
+        Assert.DoesNotContain("later window", fired, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>#14422: the same for a spike measured in deviations from its baseline.</summary>
+    [Theory]
+    [InlineData("ANOMALY_READ_LATENCY", "current_latency_ms", "IO_READ_LATENCY_MS", false)]
+    [InlineData("ANOMALY_READ_LATENCY", "current_latency_ms", "IO_READ_LATENCY_MS", true)]
+    [InlineData("ANOMALY_WRITE_LATENCY", "current_latency_ms", "IO_WRITE_LATENCY_MS", false)]
+    [InlineData("ANOMALY_CPU_SPIKE", "peak_cpu", "CPU_SQL_PERCENT", false)]
+    [InlineData("ANOMALY_CPU_SPIKE", "peak_cpu", "CPU_SPIKE", false)]
+    [InlineData("ANOMALY_MEMORY_PRESSURE", "peak_memory_pressure_pct", "RESOURCE_SEMAPHORE", false)]
+    [InlineData("ANOMALY_WAIT_PROFILE", "contrib_WRITELOG", "WRITELOG", false)]
+    public void DeviationSpike_DoesNotSendTheReaderToALaterWindow_WhenTheStandardFactFiredInTheSameRun(
+        string spikeKey, string observedKey, string standardKey, bool zeroHistory)
+    {
+        var spike = new Fact
+        {
+            Source = "anomaly",
+            Key = spikeKey,
+            Value = 90,
+            Metadata = new Dictionary<string, double>
+            {
+                [observedKey] = 90,
+                ["deviation_sigma"] = 8,
+                ["baseline_mean"] = zeroHistory ? 0 : 10,
+                ["baseline_samples"] = 30,
+                ["baseline_distinct_days"] = 30,
+                ["baseline_zero_history"] = zeroHistory ? 1 : 0,
+            },
+        };
+
+        string RemediationWith(double severity) => FactAdvice.Compose(spikeKey, new Dictionary<string, Fact>
+        {
+            [spikeKey] = spike,
+            [standardKey] = new Fact { Source = "io", Key = standardKey, Value = 90, Severity = severity },
+        })!.Remediation;
+
+        var alone = Compose(spike).Remediation;
+        Assert.Equal(alone, RemediationWith(severity: 0.3));
+
+        var fired = RemediationWith(severity: 1.0);
+        Assert.NotEqual(alone, fired);
+        Assert.DoesNotContain("later window", fired, StringComparison.OrdinalIgnoreCase);
+    }
+
     // #7537: ANOMALY_BLOCKING_SPIKE counts blocked process report rows, BLOCKING_EVENTS counts waits. The spike
     // text names its unit and says it is not the event count, so two figures for one window are not read as one.
     [Fact]
