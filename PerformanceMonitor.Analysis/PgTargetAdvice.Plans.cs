@@ -95,6 +95,9 @@ public static partial class PgTargetAdvice
         PgTargetFactKeys.SeqScanAdvisory => factsByKey.TryGetValue(key, out var scan)
             ? ComposeSeqScanAdvisory(scan, factsByKey)
             : s_seqScanStatic,
+        PgTargetFactKeys.TableScans => factsByKey.TryGetValue(key, out var tableScans)
+            ? ComposeTableScans(tableScans)
+            : s_tableScansStatic,
         _ => null,
     };
 

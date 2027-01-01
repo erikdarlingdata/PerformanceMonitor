@@ -34,7 +34,7 @@ public class PgTargetNamedHopsTests
         [
             PgTargetFactKeys.IdleInTransaction, PgTargetFactKeys.BlockingChain, PgTargetFactKeys.LongRunningQuery,
             PgTargetFactKeys.LockWaitEvents, PgTargetFactKeys.AutovacuumBacklog, PgTargetFactKeys.XminHold,
-            PgTargetFactKeys.BloatTrend, PgTargetFactKeys.IndexBloatTrend,
+            PgTargetFactKeys.BloatTrend, PgTargetFactKeys.IndexBloatTrend, PgTargetFactKeys.TableScans,
             PgTargetFactKeys.ReplicationLag, PgTargetFactKeys.SlotRetention, PgTargetFactKeys.SlotXmin, PgTargetFactKeys.SlotDecodingSpill,
             PgTargetFactKeys.SessionsDropped,
         ], FactIdentity.PostgresKeys);
@@ -67,6 +67,8 @@ public class PgTargetNamedHopsTests
             FactIdentity.Describe(new Fact { Key = PgTargetFactKeys.AutovacuumBacklog, ObjectName = "public.hot", DatabaseName = "appdb" }));
         Assert.Equal("table `public.hot` in `appdb`",
             FactIdentity.Describe(new Fact { Key = PgTargetFactKeys.BloatTrend, ObjectName = "public.hot", DatabaseName = "appdb" }));
+        Assert.Equal("table `public.hot` in `appdb`",
+            FactIdentity.Describe(new Fact { Key = PgTargetFactKeys.TableScans, ObjectName = "public.hot", DatabaseName = "appdb" }));
         Assert.Equal("index `public.hot.hot_pkey` in `appdb`",
             FactIdentity.Describe(new Fact { Key = PgTargetFactKeys.IndexBloatTrend, ObjectName = "public.hot.hot_pkey", DatabaseName = "appdb" }));
         Assert.Equal("horizon holder `session:12345`",

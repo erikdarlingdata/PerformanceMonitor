@@ -46,7 +46,7 @@ public sealed class PgTargetV3PlumbingTests
     public void TheV3Families_AreFilled_SelfGateOnBareFacts_AndRouteTheMemoryCheckByNameAheadOfThePrefixArms()
     {
         /* Lane 27's and lane 30's filled keys: a bare fact scores 0 (self-gated) and composes the family's static block, not null. */
-        var filled = new[] { PgTargetFactKeys.PlanRegression, PgTargetFactKeys.ParameterSensitivity, PgTargetFactKeys.SeqScanAdvisory }
+        var filled = new[] { PgTargetFactKeys.PlanRegression, PgTargetFactKeys.ParameterSensitivity, PgTargetFactKeys.SeqScanAdvisory, PgTargetFactKeys.TableScans }
             .Select(k => new Fact { Source = PgTargetSources.PlansSource, Key = k, Value = 42, ServerId = 1 })
             .ToList();
         new FactScorer().ScoreAll(filled);

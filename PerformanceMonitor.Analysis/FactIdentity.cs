@@ -64,6 +64,7 @@ public static class FactIdentity
         PgTargetFactKeys.XminHold,
         PgTargetFactKeys.BloatTrend,
         PgTargetFactKeys.IndexBloatTrend,
+        PgTargetFactKeys.TableScans,
         PgTargetFactKeys.ReplicationLag,
         PgTargetFactKeys.SlotRetention,
         PgTargetFactKeys.SlotXmin,
@@ -128,7 +129,7 @@ public static class FactIdentity
             return subject is null ? null : OnDatabase($"lead blocker `{subject}`", fact.DatabaseName);
         if (key == PgTargetFactKeys.LockWaitEvents)
             return subject is null ? null : $"relation `{subject}`";
-        if (key == PgTargetFactKeys.AutovacuumBacklog || key == PgTargetFactKeys.BloatTrend)
+        if (key == PgTargetFactKeys.AutovacuumBacklog || key == PgTargetFactKeys.BloatTrend || key == PgTargetFactKeys.TableScans)
             return subject is null ? null : InDatabase($"table `{subject}`", fact.DatabaseName);
         if (key == PgTargetFactKeys.IndexBloatTrend)
             return subject is null ? null : InDatabase($"index `{subject}`", fact.DatabaseName);

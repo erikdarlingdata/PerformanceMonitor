@@ -122,7 +122,7 @@ public static partial class PgTargetAdvice
                ANOMALY_PG_ prefix arm above into ComposeAnomaly, whose per-key cases delegate back to the family files.
                CONFIG_PG_MEMORY_OVERCOMMIT is pg_memory-sourced and named here ahead of the config prefix arm, which
                would compose null for it (the ConfigAutovacuumDisabled precedent above). */
-            PgTargetFactKeys.PlanRegression or PgTargetFactKeys.ParameterSensitivity or PgTargetFactKeys.SeqScanAdvisory
+            PgTargetFactKeys.PlanRegression or PgTargetFactKeys.ParameterSensitivity or PgTargetFactKeys.SeqScanAdvisory or PgTargetFactKeys.TableScans
                 => ComposePlan(rootFactKey, factsByKey),
             PgTargetFactKeys.CpuBurnCores or PgTargetFactKeys.CpuDecomposition or PgTargetFactKeys.HostDiskLow or PgTargetFactKeys.TlsCertificateExpiry or PgTargetFactKeys.HostMountLow or PgTargetFactKeys.DiskFullForecast
                 => ComposeKernel(rootFactKey, factsByKey),

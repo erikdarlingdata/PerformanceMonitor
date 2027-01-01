@@ -533,6 +533,9 @@ public static class PgTargetFactKeys
     /// and is stated WITH its cost only where <c>pg_qualstats</c> named the columns. An impact figure is labelled as one operator's estimate, a sample count as sampled,
     /// and every suggestion says a new index can cause regressions elsewhere and must be tested. An advisory band: one card per relation.</summary>
     public const string SeqScanAdvisory = "PG_SEQ_SCAN_ADVISORY";
+    /// <summary>A large table read whole again and again, from the hourly scan counters in <c>pg_table_bloat_stats</c> (#14430). It needs no
+    /// <c>auto_explain</c> and cannot name the statement. It leaves a table <see cref="SeqScanAdvisory"/> fires on to that finding.</summary>
+    public const string TableScans = "PG_TABLE_SCANS";
     /// <summary>A statement's mean execution ms against its own baseline (<c>pg_statement_mean_ms</c>) — z-score
     /// shape; folds onto <see cref="PlanRegression"/>, the regular fact that names the plan flip behind the
     /// deviation. The detector is lane 27's.</summary>
