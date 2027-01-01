@@ -479,7 +479,7 @@ public sealed partial class DarlingWorker : BackgroundService
                 logger,
                 ct) ? 1 : 0),
 
-        /* #3573 and the composer's covering indexes: CREATE INDEX IF NOT EXISTS (a catalog check) and the
+        /* The composer's covering indexes: CREATE INDEX IF NOT EXISTS (a catalog check) and the
            per-table autovacuum overrides, plus the catalog-FILTERED hypertable insert-tuning sweep, which
            finds nothing once every hypertable carries the reloption. Wrapped whole rather than per-statement
            at its own call site today, which the issue names: one failure costs every index in the pass — so
