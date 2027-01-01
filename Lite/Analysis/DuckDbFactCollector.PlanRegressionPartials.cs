@@ -115,6 +115,14 @@ public partial class DuckDbFactCollector
 
     private static readonly string s_mergedSql = BuildMergedSql();
 
+    /// <summary>The ranking over the merged partials, with the two windows' starts written as constants: its two steps bind different parameters.</summary>
+    private static string MergedSql(DateTime firstStart, DateTime secondStart)
+    {
+        static string Constant(DateTime at) => "TIMESTAMP '" + at.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture) + "'";
+        return s_mergedSql.Replace(PairWindowStartSql,
+            $"(CASE win WHEN 0 THEN {Constant(firstStart)} ELSE {Constant(secondStart)} END)", StringComparison.Ordinal);
+    }
+
     private static string BuildMergedSql()
     {
         var text = BuildPlanRegressionCostSql(pair: true, overlapPass: false);

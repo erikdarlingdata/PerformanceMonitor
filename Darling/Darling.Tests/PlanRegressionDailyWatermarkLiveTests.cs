@@ -59,10 +59,12 @@ public sealed class PlanRegressionDailyWatermarkLiveTests
         const int queries = 200;
         var now = LiveClock.Now(); // #5608: whole UTC days from here
         var today = now.Date;
-        var window = today.AddDays(-14);
+        var window = today.AddDays(-16);
 
-        /* Closed days only (T-16 through T-3), so the live half has nothing of its own but the stale days. */
-        await SeedAsync(connection, today.AddDays(-16), today.AddDays(-3), queries, ct);
+        /* The closed days T-14 through T-3 and two days below the window, so the live half has nothing of its own but the stale
+           days. The window ends at T-2, a day after the last runs. */
+        await SeedAsync(connection, today.AddDays(-18), today.AddDays(-17), queries, ct);
+        await SeedAsync(connection, today.AddDays(-14), today.AddDays(-3), queries, ct);
         await CoverageAsync(connection, today.AddDays(-20), ct);
 
         var closed = Enumerable.Range(3, 12).Select(i => DateOnly.FromDateTime(today.AddDays(-i))).OrderBy(d => d).ToList();
@@ -313,12 +315,14 @@ VALUES (@s, 'wmdb', 1, 1, NULL, 1, @f, @f + interval '35 minutes', 'hashb', 'qhb
         Assert.Equal(0L, await ScalarAsync(connection, "SELECT count(*) FROM collect.plan_regression_daily WHERE day = @d", ct, ("d", todayDay.AddDays(1))));
         Assert.Equal(1L, await ScalarAsync(connection, "SELECT count(*) FROM collect.plan_regression_daily WHERE server_id = @s AND day = @d", ct, ("s", ServerB), ("d", todayDay)));
 
-        var built = await BuiltDaysAsync(connection, window, ct);
+        /* Yesterday is idle, so the analysed window starts a day earlier: the last runs, on T-2, are inside its one day of grace. */
+        var readWindow = window.AddDays(-1);
+        var built = await BuiltDaysAsync(connection, readWindow, ct);
         Assert.Null(built.Single(b => b.Day == tMinus2).Through);
-        Assert.Equal(watermark, PgFactCollector.PlanRegressionLiveFloorWithWatermarks(PgFactCollector.PlanRegressionWindowFloor(window), built));
-        var daily = await DailyRowsAsync(connection, window, built, ct);
+        Assert.Equal(watermark, PgFactCollector.PlanRegressionLiveFloorWithWatermarks(PgFactCollector.PlanRegressionWindowFloor(readWindow), built));
+        var daily = await DailyRowsAsync(connection, readWindow, built, ct);
         Assert.NotEmpty(daily);
-        Assert.Equal(await TableRowsAsync(connection, window, ct), daily);
+        Assert.Equal(await TableRowsAsync(connection, readWindow, ct), daily);
     }
 
     /// <summary>

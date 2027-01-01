@@ -833,6 +833,7 @@ compared AS
         -- #3953 parity with Darling: when the best plan last ran, which the shared force-plan remediation and
         -- advice read. Lite already reads a true 14-day window, so its best plans could always be this old.
         b.last_exec AS best_plan_last_seen,
+        l.last_exec AS latest_last_exec,
         l.query_text,
         -- #2138: the SAME CPU-primary scoring as the PLAN_REGRESSION fact (DuckDbFactCollector.QueryPerf.cs,
         -- where the rationale lives). The drill-down must agree with the fact that displays it: under the
@@ -882,6 +883,8 @@ top_rows AS
     AND   latest_total_cpu_us >= 10000000
     -- #7417: the fact's lost-CPU floor on the CPU path, and its order. The first row is the fact's lead offender.
     AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LostCpuFloorSql + @"
+    -- #14459: a query whose latest plan stopped running is not a regression to act on.
+    AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LatestStillRunsSql("$2::TIMESTAMP", DuckDbFactCollector.PlanRegressionWindowDays) + @"
     -- #10262: the fact's statements only ($8/$9, PlanRegressionOffender.StatementFilter's two key lists), before the LIMIT. A row of a
     -- query every offender of names a known statement is kept only when its own statement is one of them, so a statement the input
     -- check left out never reaches the list or a force. A NULL-hash row of such a query is dropped too: the fact named no NULL-hash

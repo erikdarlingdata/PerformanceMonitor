@@ -131,7 +131,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
             var cheap = q * 10 + 1;
             var costly = q * 10 + 2;
             statements.AddRange(Plan(database, q, cheap, "0xCHEAP" + cheap, 1, Anchor.AddDays(-5), 20_000));
-            statements.AddRange(Plan(database, q, costly, "0xCOSTLY" + costly, 11, Anchor.AddHours(mixed && q % 2 == 0 ? -2 : -30), 200_000 + q * 1_000));
+            statements.AddRange(Plan(database, q, costly, "0xCOSTLY" + costly, 11, Anchor.AddHours(mixed && q % 2 == 0 ? -2 : -27), 200_000 + q * 1_000));
         }
 
         using var readLock = _duckDb.AcquireReadLock();

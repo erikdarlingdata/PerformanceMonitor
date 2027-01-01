@@ -101,12 +101,19 @@ VALUES ({id}, {Ts(lastExecution)}, {ServerId}, '{ServerName}', 'Db1', {queryId},
     /// <summary>
     /// Three queries with two plans each: a cheap plan that ran ten days back and a costly plan that is the latest. The costly plan of two
     /// queries ran nine days back, so its rows (and its text) are in the archive file the pass writes, and the third's ran two hours back,
-    /// so its text is in the hot table. A second archive file holds the same rows with ids a trillion lower, whose range holds no id a
+    /// so its text is in the hot table. Each of the two also ran its costly plan once two hours back, so it still runs. That row is written
+    /// first: a text is read from the plan's highest collection_id, which stays the archived row's.
+    /// A second archive file holds the same rows with ids a trillion lower, whose range holds no id a
     /// candidate uses and whose name bounds nothing, so the name cut keeps it.
     /// </summary>
     private async Task SeedAndArchiveAsync()
     {
         var token = TestContext.Current.CancellationToken;
+        foreach (var queryId in new[] { 301L, 302L })
+        {
+            await SeedPlanAsync(queryId, queryId * 10 + 2, "0xCOSTLY" + queryId, 50_000, 1, Now.AddHours(-2));
+        }
+
         foreach (var (queryId, costlyAt) in new[] { (301L, Now.AddDays(-9)), (302L, Now.AddDays(-9).AddHours(1)), (303L, Now.AddHours(-2)) })
         {
             await SeedPlanAsync(queryId, queryId * 10 + 1, "0xCHEAP" + queryId, 1_000, 50, Now.AddDays(-10));

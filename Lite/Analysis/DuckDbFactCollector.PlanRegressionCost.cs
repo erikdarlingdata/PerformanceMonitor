@@ -44,6 +44,12 @@ public partial class DuckDbFactCollector
     /// <summary>A row's test for window 1 of <see cref="PlanRegressionCostPairSql"/>.</summary>
     private const string PairSecondWindowSql = "last_execution_time >= $6 AND collection_time <= $7";
 
+    /// <summary>How many days before the analysed window the cost statement's comparison starts.</summary>
+    internal const int PlanRegressionWindowDays = 14;
+
+    /// <summary>The start of a row's own window in <see cref="PlanRegressionCostPairSql"/>, by its <c>win</c>.</summary>
+    private const string PairWindowStartSql = "(CASE win WHEN 0 THEN $4::TIMESTAMP ELSE $6::TIMESTAMP END)";
+
     /// <summary>
     /// The two-window test of a query with two plans, over its rows: two distinct non-NULL plan hashes in either window. The two-window
     /// statement's first step and the compare's key pass (<see cref="PlanRegressionKeyPass"/>) both apply it, so they keep the same queries.
@@ -411,6 +417,7 @@ compared AS
         -- #3953: when the best plan last ran, so the advice can state its age. The window reaches a full 14 days
         -- on both SKUs, so a best plan can be two weeks old.
         b.last_exec AS best_last_exec,
+        l.last_exec AS latest_last_exec,
         -- #5630: the two groups' representative plans, for the OPTION (RECOMPILE) and compiled-inputs checks the C# side
         -- makes before it reports. The statement text comes after the ranking (#9195), see `texts` below.
         l.newest_plan_id AS latest_plan_id,
@@ -449,6 +456,8 @@ candidates AS
     -- #7417: and a CPU-path regression must have LOST that much of it (PlanRegressionRanking). A duration-path row keeps the
     -- bar above: it got slower through waits more than CPU, so its CPU loss is small by construction.
     AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LostCpuFloorSql + @"
+    -- #14459: a query whose latest plan stopped running is not a regression to act on.
+    AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LatestStillRunsSql(pair ? PairWindowStartSql : "$2::TIMESTAMP", PlanRegressionWindowDays) + @"
 )" + TextsMarker + @",
 texts AS
 (
@@ -2243,7 +2252,7 @@ HAVING bool_or(two_plans)";
     {
         /// <summary>The context's own window: an anchored read, or a read whose store held no recent row to clamp to.</summary>
         internal static PlanRegressionCostWindow Exact(AnalysisContext context) =>
-            new(context.TimeRangeStart.AddDays(-14), context.TimeRangeEnd);
+            new(context.TimeRangeStart.AddDays(-PlanRegressionWindowDays), context.TimeRangeEnd);
     }
 
     /// <summary>How far before a clock window's end the newest row is looked for. A server with no row that recent keeps its exact window.</summary>

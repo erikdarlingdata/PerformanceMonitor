@@ -168,6 +168,24 @@ public class PlanRegressionRankingAndReplyTextTests : IClassFixture<SharedDuckDb
     }
 
     [Fact]
+    public async Task AQueryThatStoppedRunning_IsNotReported_AndOneThatRanTheDayBeforeTheWindowIs()
+    {
+        var now = DateTime.UtcNow;
+        var window = now.AddHours(-4);
+        /* Query 1 loses the most CPU, and its newest plan last ran five days ago. */
+        await SeedPlanAsync(1, 11, "A1", 30, 74_000, now.AddDays(-6));
+        await SeedPlanAsync(1, 12, "B1", 30, 2_400_000, now.AddDays(-5));
+        await SeedPlanAsync(2, 21, "A2", 30, 74_000, now.AddDays(-5));
+        await SeedPlanAsync(2, 22, "B2", 30, 1_200_000, window.AddHours(-20));
+
+        var (fact, targets) = await RunPassAsync(window, now);
+
+        Assert.Equal(1.0, fact.Metadata["offender_count"]);
+        Assert.Equal(2.0, fact.Metadata["worst_query_id"]);
+        Assert.Equal([2L], targets.Select(t => t.QueryId));
+    }
+
+    [Fact]
     public async Task ACpuPathRowThatLostTooLittle_IsLeftOutOfTheDrillDownToo()
     {
         var now = DateTime.UtcNow;

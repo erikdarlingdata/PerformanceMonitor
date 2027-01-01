@@ -104,6 +104,9 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
 
         /// <summary>The four kinds above in turn.</summary>
         Mixed,
+
+        /// <summary>The costly plan is the newest in both windows and last ran within a day of the baseline window's start, but not of the comparison window's.</summary>
+        StoppedBeforeComparison,
     }
 
     /// <summary>Seeds <paramref name="queries"/> queries over three databases, each with a cheap plan five days back and a second plan placed by <paramref name="kind"/>.</summary>
@@ -121,17 +124,20 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
             switch (own)
             {
                 case Regresses.InBoth:
+                    statements.AddRange(Plan(database, q, second, "0xCOSTLY" + second, 11, Anchor.AddHours(-27), costly));
+                    break;
+                case Regresses.StoppedBeforeComparison:
                     statements.AddRange(Plan(database, q, second, "0xCOSTLY" + second, 11, Anchor.AddHours(-30), costly));
                     break;
                 case Regresses.InComparisonOnly:
                     statements.AddRange(Plan(database, q, second, "0xCOSTLY" + second, 11, Anchor.AddHours(-2), costly));
                     break;
                 case Regresses.InBaselineOnly:
-                    statements.AddRange(Plan(database, q, second, "0xCOSTLY" + second, 11, Anchor.AddHours(-30), costly));
+                    statements.AddRange(Plan(database, q, second, "0xCOSTLY" + second, 11, Anchor.AddHours(-27), costly));
                     statements.AddRange(Plan(database, q, cheap, "0xCHEAP" + cheap, 21, Anchor.AddHours(-2), 20_000));
                     break;
                 default:
-                    statements.AddRange(Plan(database, q, second, "0xSAME" + second, 11, Anchor.AddHours(-30), 20_000));
+                    statements.AddRange(Plan(database, q, second, "0xSAME" + second, 11, Anchor.AddHours(-27), 20_000));
                     break;
             }
         }
@@ -240,6 +246,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
     [InlineData(Regresses.InBaselineOnly, 6, null)]
     [InlineData(Regresses.InNeither, null, null)]
     [InlineData(Regresses.Mixed, 4, 4)]
+    [InlineData(Regresses.StoppedBeforeComparison, 6, null)]
     public async Task TheFactsAndTheReplyOfBothWindows_AreThoseOfACompareWithAStatementPerWindow(Regresses kind, int? baselineOffenders, int? comparisonOffenders)
     {
         Seed(kind, queries: kind == Regresses.Mixed ? 8 : 6);
@@ -276,6 +283,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
     [InlineData(Regresses.InNeither, false)]
     [InlineData(Regresses.Mixed, false)]
     [InlineData(Regresses.Mixed, true)]
+    [InlineData(Regresses.StoppedBeforeComparison, false)]
     public async Task EachWindowsRows_AreTheRowsItsOwnStatementReturns_WithTheDatabasesReadTogetherOrInTurn(Regresses kind, bool clock)
     {
         Seed(kind, queries: 12);
