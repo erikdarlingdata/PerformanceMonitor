@@ -403,6 +403,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                    this process already saw the condition clear. */
                 _activeCaptureDown[key] = true;
                 _standingCaptureDown[key] = CaptureDownFromBeforeRestart(leftOpen);
+                /* The episode has not ended: after a Forget the history is read again. */
+                _endedEpisodeChecked.TryRemove(StateRetryKey(CaptureDownMetric, key), out _);
                 if (_standingSeedDone.TryAdd(StateRetryKey(CaptureDownMetric, key), true))
                 {
                     _lastCaptureDownAlert.TryAdd(key, leftOpen.FireAtUtc);
@@ -1134,6 +1136,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 if (named.Count > 0)
                 {
                     _activeDatabaseProtection[stateKey] = named;
+                    /* The episode has not ended: after a Forget the history is read again. */
+                    _endedEpisodeChecked.TryRemove(stateKey, out _);
                     if (firstLook)
                     {
                         _lastDatabaseProtectionAlert.TryAdd(stateKey, leftOpen.FireAtUtc);
@@ -1321,6 +1325,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 if (named.Count > 0)
                 {
                     _activeIdentityCapacity[key] = named;
+                    /* The episode has not ended: after a Forget the history is read again. */
+                    _endedEpisodeChecked.TryRemove(StateRetryKey(IdentityCapacityMetric, key), out _);
                     return;
                 }
             }

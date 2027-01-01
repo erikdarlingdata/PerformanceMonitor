@@ -182,7 +182,7 @@ public sealed class LiteSpeedBudgetStoreTests : IClassFixture<LiteSpeedBudgetSto
         var firstDayEnd = seeded.WindowStartUtc.AddDays(1);
         Assert.True(seeded.ArchiveFileCount >= ArchiveService.ArchivableTables.Length);
 
-        /* A Lite archives every hour (one pass per hour of the archived span) and its compaction folds each pass's files into the
+        /* One pass archives ArchiveStepHours hours of the archived span, and Lite's compaction folds each pass's files into the
            stamp period's file: one per month for most tables, one per day for query_stats, query_store_stats and query_snapshots. The
            oldest day is read back through every file of its table, and a table has a file for each period in which a pass had rows of it. */
         Assert.Equal(24 / LiteSpeedBudgetStore.ArchiveStepHours, seeded.ArchivePasses);

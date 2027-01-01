@@ -315,7 +315,7 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
         /* N sends, N rows: the split reports the one delivery the engine acts on (#4822). */
         var report = FailedSendBackoff.ReportForSplit(deliveries);
 
-        /* The split reports null when nothing was attempted, and the engine reads null as delivered. */
+        /* Null: nothing was attempted or held by the cooldown. The engine reads null as delivered. */
         return report is null && !isMuted && !trayShown && deliveries.TrueForAll(d => d is not null)
             ? AlertDelivery.NoChannelApplies()
             : report;
