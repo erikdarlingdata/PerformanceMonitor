@@ -1774,7 +1774,7 @@ ORDER BY file_id";
     /// Lite's anomalous-jobs read. $2 threshold percent, $3 the newest snapshot time as a literal so chunks are excluded at
     /// plan time (#8013), $4 absolute limit in minutes (#10165, 0 off) for jobs with a successful run in 30 days (by count:
     /// a sub-second average truncates to 0). <c>start_time</c> is the server's clock, so offset and time zone id come with
-    /// it, not coalesced to 0, for DST (#4821).
+    /// it, not coalesced to 0, for DST (#4821). No LIMIT: the alert states how many jobs are slow and skips the muted ones.
     /// </summary>
     public const string AnomalousJobsSql = @"
 WITH svr AS (
@@ -1802,8 +1802,7 @@ AND (
         (avg_duration_seconds >= 60 AND percent_of_average >= $2)
      OR ($4 > 0 AND successful_run_count > 0 AND current_duration_seconds >= $4 * 60)
 )
-ORDER BY percent_of_average DESC NULLS LAST, current_duration_seconds DESC
-LIMIT 5";
+ORDER BY percent_of_average DESC NULLS LAST, current_duration_seconds DESC";
 
     /// <summary>The newest <c>running_jobs</c> snapshot inside a window: $1 server_id, $2 window start. Bounded below so
     /// the planner excludes every chunk before the window at plan time; not bounded above, because the collector host's

@@ -363,6 +363,7 @@ ORDER BY current_duration_seconds DESC";
     /// <para>#10165: <paramref name="maxMinutes"/> above 0 (0 is off) also returns a job running at least that long with a
     /// successful run in the last 30 days. It tests <c>successful_run_count</c>, not the average, which truncates to 0 for a
     /// sub-second job. Such a job has a NULL <c>percent_of_average</c>, so the ORDER BY says NULLS LAST.</para>
+    /// <para>No LIMIT: the alert states how many jobs are slow and skips the muted ones.</para>
     /// </summary>
     public async Task<List<AnomalousJobInfo>> GetAnomalousJobsAsync(int serverId, int multiplier, int maxMinutes = 0)
     {
@@ -406,8 +407,7 @@ AND (
         (avg_duration_seconds >= 60 AND percent_of_average >= $2)
      OR ($3 > 0 AND successful_run_count > 0 AND current_duration_seconds >= $3 * 60)
 )
-ORDER BY percent_of_average DESC NULLS LAST, current_duration_seconds DESC
-LIMIT 5";
+ORDER BY percent_of_average DESC NULLS LAST, current_duration_seconds DESC";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = thresholdPercent });
