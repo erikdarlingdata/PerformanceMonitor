@@ -170,9 +170,8 @@ public sealed class PlanRegressionRenumberedQueryIdLiveTests
         await SeedAndBuildAsync(connection, postgres,
         [
             (1, 500, "0xQE", 5001, "0xE1", 600, 400), (2, 500, "0xQE", 5001, "0xE1", 600, 400),
-            (3, 500, "0xQE", 5002, "0xX1", 20000, 1000), (4, 500, "0xQE", 5002, "0xX1", 20000, 1000),
-            (7, 500, "0xQF", 5003, "0xF1", 600, 400), (8, 500, "0xQF", 5003, "0xF1", 600, 400),
-            (9, 500, "0xQF", 5004, "0xX1", 20000, 1200), (10, 500, "0xQF", 5004, "0xX1", 20000, 1200),
+            (8, 500, "0xQE", 5002, "0xX1", 20000, 1000), (9, 500, "0xQE", 5002, "0xX1", 20000, 1000),
+            (10, 500, "0xQF", 5003, "0xF1", 1200, 400), (11, 500, "0xQF", 5004, "0xX1", 40000, 1200),
         ], ct);
 
         /* query, latest plan_id, best plan_id: the dearer statement leads (it lost more CPU). */
@@ -263,13 +262,13 @@ public sealed class PlanRegressionRenumberedQueryIdLiveTests
         await SeedAndBuildAsync(connection, postgres,
         [
             (1, 500, "0xQE", 5001, "0xE1", 600, 400), (2, 500, "0xQE", 5001, "0xE1", 600, 400),
-            (3, 500, "0xQE", 5002, "0xX1", 20000, 1000), (4, 500, "0xQE", 5002, "0xX1", 20000, 1000),
-            (7, 500, "0xQF", 5003, "0xF1", 20000, 400), (8, 500, "0xQF", 5003, "0xF1", 20000, 400),
+            (8, 500, "0xQE", 5002, "0xX1", 20000, 1000), (9, 500, "0xQE", 5002, "0xX1", 20000, 1000),
+            (10, 500, "0xQF", 5003, "0xF1", 20000, 400), (11, 500, "0xQF", 5003, "0xF1", 20000, 400),
         ], ct);
         await ExecAsync(connection,
             "INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, last_seen, query_hash, first_compiled) VALUES (@s, 'qsA', 500, 'SELECT newer', @t, '0xQF', @c) "
             + "ON CONFLICT (server_id, database_name, query_id) DO UPDATE SET query_sql_text = EXCLUDED.query_sql_text, query_hash = EXCLUDED.query_hash, first_compiled = EXCLUDED.first_compiled",
-            ct, ("t", TimeRangeStart), ("c", T0.AddDays(6)));
+            ct, ("t", T0.AddDays(12)), ("c", T0.AddDays(10)));
 
         var row = Assert.Single(await FactRowsAsync(connection, route, ct)).Split('|');
         Assert.Equal("500|5002|5001|<null>", $"{row[0]}|{row[10]}|{row[11]}|{row[12]}");
@@ -335,9 +334,8 @@ public sealed class PlanRegressionRenumberedQueryIdLiveTests
         await SeedAndBuildAsync(connection, postgres,
         [
             (1, 500, "0xQE", 5001, "0xE1", 600, 400), (2, 500, "0xQE", 5001, "0xE1", 600, 400),
-            (3, 500, "0xQE", 5002, "0xX1", 20000, 1000), (4, 500, "0xQE", 5002, "0xX1", 20000, 1000),
-            (7, 500, "0xQF", 5001, "0xF1", 600, 400), (8, 500, "0xQF", 5001, "0xF1", 600, 400),
-            (9, 500, "0xQF", 5002, "0xX2", 20000, 1200), (10, 500, "0xQF", 5002, "0xX2", 20000, 1200),
+            (8, 500, "0xQE", 5002, "0xX1", 20000, 1000), (9, 500, "0xQE", 5002, "0xX1", 20000, 1000),
+            (10, 500, "0xQF", 5001, "0xF1", 1200, 400), (11, 500, "0xQF", 5002, "0xX2", 40000, 1200),
         ], ct);
 
         /* query, latest plan_id, best plan_id, latest hash, best hash: the dearer statement leads. */

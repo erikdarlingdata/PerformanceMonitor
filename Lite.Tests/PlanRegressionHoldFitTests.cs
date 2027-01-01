@@ -101,7 +101,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_seedServerId}, '{ServerName}', '{databas
         var cheap = query * 10 + 1;
         var rows = Plan(database, query, cheap, "0xCHEAP" + cheap, 1, Anchor.AddDays(-5), 20_000).ToList();
         rows.AddRange(regressed
-            ? Plan(database, query, query * 10 + 2, "0xCOSTLY" + (query * 10 + 2), 11, Anchor.AddHours(-30), costly)
+            ? Plan(database, query, query * 10 + 2, "0xCOSTLY" + (query * 10 + 2), 11, Anchor.AddHours(-27), costly)
             : Plan(database, query, cheap, "0xCHEAP" + cheap, 21, Anchor.AddHours(-2), 20_000));
         return rows;
     }

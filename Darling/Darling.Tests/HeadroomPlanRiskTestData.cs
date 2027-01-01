@@ -65,8 +65,14 @@ VALUES ($3, $4, $1, $2, 'db', $5, $5 || '_SQL', $10, 0, 400, $6, $6, 10, $11, 36
         (object?)planXml ?? DBNull.Value, planBytes is { } b ? (object)b : DBNull.Value, maxGrantKb,
         (object?)planHandle ?? DBNull.Value, spills, (object?)digest ?? DBNull.Value);
 
-    internal static Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>> Rollups(RollupAvailability availability) =>
-        (_, _) => ValueTask.FromResult((availability, new RollupCoverage(new Dictionary<string, DateTime>(StringComparer.Ordinal), new Dictionary<string, DateTime>(StringComparer.Ordinal))));
+    internal static Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>> Rollups(RollupAvailability availability, DateTime? queryStatsOldest = null) =>
+        (_, _) => ValueTask.FromResult((availability, new RollupCoverage(new Dictionary<string, DateTime>(StringComparer.Ordinal), RawOldest(queryStatsOldest))));
+
+    /// <summary>The measured oldest raw query_stats row, or no measured row for null.</summary>
+    internal static Dictionary<string, DateTime> RawOldest(DateTime? queryStats) =>
+        queryStats is { } oldest
+            ? new(StringComparer.Ordinal) { ["query_stats"] = DarlingMcpTestData.Naive(oldest) }
+            : new(StringComparer.Ordinal);
 
     /// <summary>#11039: a crossing plan and a spilling query, so both signals have a query to list.</summary>
     internal static async Task GrantAndSpillAsync(NpgsqlConnection c, CancellationToken ct)

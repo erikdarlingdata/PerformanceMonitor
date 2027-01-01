@@ -166,12 +166,16 @@ public sealed partial class PlanRegressionReducedSourceTests
     {
         var store = await StoreWithADayInEachFileAsync();
         Assert.True(Directory.Exists(QueryStoreDayFiles.FolderFor(store.ArchivePath!)), "the store made no day files");
+        /* Query 4 regressed and stopped running three days ago, so neither read may return it (#14459). */
+        Publish(store, Query(4, costly: 400_000, latest: Now.AddDays(-3)));
+        await RefreshAsync(store);
         /* The read builds no file of a day the hot table holds rows of (#9994): these tests pin the files the pass built, and the tests of the hot day files build them. */
         var byDays = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionHotDayFilesOffForTests = true };
         var keyed = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionByDaysOffForTests = true };
 
         var (returned, _) = await AssertTheDaysReadEqualsTheKeyedReadAsync(store, byDays, keyed);
         Assert.True(returned.Count > 0, "no window returned a row, so the equality proves nothing");
+        Assert.DoesNotContain(4L, returned);
         Assert.True(byDays.PlanRegressionDaysForTests.FromFiles >= 1, $"no day was taken from a file {byDays.PlanRegressionDaysForTests}");
         Assert.True(byDays.PlanRegressionDayHoldsForTests <= 3, $"{byDays.PlanRegressionDayHoldsForTests} holds");
         Assert.Equal(0, byDays.KeyPassReadsForTests);

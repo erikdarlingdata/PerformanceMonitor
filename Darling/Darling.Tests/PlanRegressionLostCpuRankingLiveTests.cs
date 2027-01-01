@@ -42,7 +42,24 @@ public sealed class PlanRegressionLostCpuRankingLiveTests
     private static DateTime TruncateToSeconds(DateTime t) =>
         DateTime.SpecifyKind(new DateTime(t.Ticks - (t.Ticks % TimeSpan.TicksPerSecond)), DateTimeKind.Unspecified);
 
-    private sealed record Plan(long QueryId, long PlanId, string Hash, long Execs, double CpuUs, double DurUs, bool Latest);
+    private sealed record Plan(long QueryId, long PlanId, string Hash, long Execs, double CpuUs, double DurUs, bool Latest, double? LastRunHoursBack = null);
+
+    [Fact]
+    public async Task AQueryThatStoppedRunning_IsNotReported_AndOneThatRanTheDayBeforeTheWindowIs_AgainstDevPostgres()
+    {
+        var (fact, targets) = await RunAsync(
+        [
+            /* Query 1 loses the most CPU, and its newest plan last ran five days before the window's end. */
+            new(1, 11, "A1", 30, 74_000, 74_000, false, LastRunHoursBack: 144), new(1, 12, "B1", 30, 2_400_000, 2_400_000, true, LastRunHoursBack: 120),
+            /* Query 2's newest plan last ran 20 hours before the 4-hour window's start. */
+            new(2, 21, "A2", 30, 74_000, 74_000, false), new(2, 22, "B2", 30, 1_200_000, 1_200_000, true, LastRunHoursBack: 24),
+        ]);
+
+        Assert.NotNull(fact);
+        Assert.Equal(1.0, fact!.Metadata["offender_count"]);
+        Assert.Equal(2.0, fact.Metadata["worst_query_id"]);
+        Assert.Equal([2L], targets.Select(t => t.QueryId));
+    }
 
     [Fact]
     public async Task TheForceTargetsLeadWithTheQueryThatLostTheMostCpu_NotTheHighestFactor_AgainstDevPostgres()
@@ -179,7 +196,7 @@ public sealed class PlanRegressionLostCpuRankingLiveTests
 
     private static async Task SeedPlanAsync(NpgsqlConnection connection, Plan plan, DateTime periodEnd, CancellationToken ct)
     {
-        var lastExec = plan.Latest ? periodEnd : periodEnd.AddDays(-5);
+        var lastExec = periodEnd.AddHours(-(plan.LastRunHoursBack ?? (plan.Latest ? 0 : 120)));
         var firstExec = lastExec.AddHours(-1);
         await using var cmd = new NpgsqlCommand(@"
 INSERT INTO query_store_stats

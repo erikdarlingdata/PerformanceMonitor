@@ -386,6 +386,28 @@ public sealed class PerfCastPlanRiskEngineTests
         Assert.Contains(", and the 1 query with the most CPU has no spill in reach.", read.Sentence, StringComparison.Ordinal);
     }
 
+    /// <summary>#14461: an answer ranked over part of the lookback names where that part starts.</summary>
+    [Fact]
+    public void TheRankingStart_IsNamedOnlyWhenItIsLaterThanTheLookbackStart()
+    {
+        var from = new DateTime(2026, 11, 26, 7, 0, 0, DateTimeKind.Utc);
+        var moment = PlanRiskEngine.Moment(from);
+        PlanRiskCandidate[] candidates = [Candidate("0xA", Grant(1000, 11000))];
+
+        foreach (var whole in new[] { new PlanRiskRequest(candidates, 20000), new PlanRiskRequest([], null) })
+        {
+            var read = PlanRiskEngine.Compute(whole);
+            Assert.DoesNotContain(moment, read.Sentence, StringComparison.Ordinal);
+            Assert.DoesNotContain(read.Assumptions, a => a.Sentence.Contains(moment, StringComparison.Ordinal));
+
+            var part = PlanRiskEngine.Compute(whole with { RankedFromUtc = from });
+            Assert.Equal(read.State, part.State);
+            Assert.Contains(moment, part.Sentence, StringComparison.Ordinal);
+            Assert.Contains(moment, Assert.Single(part.Assumptions, a => a.Key == "newest_plan").Sentence, StringComparison.Ordinal);
+            Assert.Equal(whole.Candidates.Count, part.Assumptions.Count(a => a.Key == "top_queries_only" && a.Sentence.Contains(moment, StringComparison.Ordinal)));
+        }
+    }
+
     [Fact]
     public void QueryCountSentences_ReadInTheSingularAtOne_AndThePluralAboveIt()
     {
