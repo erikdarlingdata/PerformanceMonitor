@@ -1,0 +1,91 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using PerformanceMonitor.Ui;
+using Xunit;
+
+/// <summary>
+/// Opens the column filter popup of a window the way a click on the header's filter button does, and filters through its controls.
+/// Lives in Darling.Tests and is compiled into Lite.Tests by a link; global namespace so both suites use it without a <c>using</c>.
+/// </summary>
+internal static class WindowFilterPopupProbe
+{
+    /// <summary>The window's popup lists a text column's values, filters stay over a refresh, and Clear all shows every row again.</summary>
+    internal static void Check<TRow>(Window window, string gridName, string textColumn, string numberColumn, Func<string, long, TRow> row)
+        where TRow : class
+    {
+        StaTestThread.ShowOffScreen(window);
+        try
+        {
+            ClippedTextProbe.Settle(window);
+            var grid = (DataGrid)window.FindName(gridName);
+            var manager = (DataGridFilterManager<TRow>)window.GetType()
+                .GetField("_filterManager", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+            List<TRow> Rows() => [row("ValueA", 1), row("ValueB", 77), row("ValueB", 2)];
+            manager.UpdateData(Rows());
+
+            var popup = Open(window, grid, textColumn);
+            Assert.NotNull(popup.ListModel);
+            Assert.Equal(["ValueA", "ValueB"], popup.ListModel.Entries.Where(e => !e.IsBlank).Select(e => e.Value!));
+            Assert.Equal(Visibility.Collapsed, ClearAll(popup).Visibility);
+
+            popup.ListModel.Entries.Single(e => e.Value == "ValueA").IsTicked = false;
+            Click(ApplyButton(popup));
+            Assert.Equal(2, grid.Items.Count);
+
+            manager.UpdateData(Rows());
+            Assert.Equal(2, grid.Items.Count);
+
+            popup = Open(window, grid, numberColumn);
+            Assert.Null(popup.ListModel);
+            ((TextBox)popup.FindName("ValueTextBox")).Text = "77";
+            Click(ApplyButton(popup));
+            Assert.Single(grid.Items);
+
+            popup = Open(window, grid, textColumn);
+            Assert.Equal(Visibility.Visible, ClearAll(popup).Visibility);
+            Click(ClearAll(popup));
+            Assert.Empty(manager.Filters);
+            Assert.Equal(3, grid.Items.Count);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    private static ColumnFilterPopup Open(Window window, DataGrid grid, string columnName)
+    {
+        /* Headers are virtualized, so the column is scrolled into view before its button exists in the visual tree. */
+        var column = grid.Columns.Single(c => c.Header is Panel header && header.Children.OfType<Button>().Any(b => (string?)b.Tag == columnName));
+        grid.ScrollIntoView(grid.Items[0], column);
+        ClippedTextProbe.Settle(window);
+
+        var button = ((Panel)column.Header).Children.OfType<Button>().First();
+        Click(button);
+        return PresentationSource.CurrentSources.OfType<PresentationSource>()
+            .Where(source => source.RootVisual is not null)
+            .SelectMany(source => ClippedTextProbe.Descendants(source.RootVisual))
+            .OfType<ColumnFilterPopup>()
+            .Single(content => content.Parent is Popup popup && popup.PlacementTarget == button);
+    }
+
+    private static Button ClearAll(ColumnFilterPopup popup) => (Button)popup.FindName("ClearAllButton");
+
+    private static Button ApplyButton(ColumnFilterPopup popup) =>
+        ClippedTextProbe.Descendants(popup).OfType<Button>().Single(b => b.Content is "Apply");
+
+    private static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+}

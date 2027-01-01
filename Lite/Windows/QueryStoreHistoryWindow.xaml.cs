@@ -11,7 +11,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Services;
 using ScottPlot;
@@ -41,8 +40,7 @@ public partial class QueryStoreHistoryWindow : Window
     private ChartHoverHelper? _chartHover;
     private ScottPlot.IPanel? _legendPanel;
     private DataGridFilterManager<QueryStoreHistoryRow>? _filterManager;
-    private Popup? _filterPopup;
-    private ColumnFilterPopup? _filterPopupContent;
+    private readonly ColumnFilterPopupController _filterPopup;
 
     public QueryStoreHistoryWindow(LocalDataService dataService, int serverId, string serverName, string databaseName, long queryId, long planId, string queryText, int hoursBack, string? connectionString, Func<TimeZoneInfo> displayZone, DateTime? fromUtc = null, DateTime? toUtc = null)
     {
@@ -74,6 +72,7 @@ public partial class QueryStoreHistoryWindow : Window
             serverName);
 
         _filterManager = new DataGridFilterManager<QueryStoreHistoryRow>(HistoryDataGrid);
+        _filterPopup = new ColumnFilterPopupController(new Dictionary<DataGrid, IDataGridFilterManager> { [HistoryDataGrid] = _filterManager });
         DataGridFilterColumns.AddFilterButtons(HistoryDataGrid, Filter_Click);
         _filterManager.UpdateFilterButtonStyles();
 
@@ -265,56 +264,7 @@ public partial class QueryStoreHistoryWindow : Window
         _filterManager?.UpdateFilterButtonStyles();
     }
 
-    #region Column Filter Popup
-
-    private void EnsureFilterPopup()
-    {
-        if (_filterPopup == null)
-        {
-            _filterPopupContent = new ColumnFilterPopup();
-            _filterPopup = new Popup
-            {
-                Child = _filterPopupContent,
-                StaysOpen = false,
-                Placement = PlacementMode.Bottom,
-                AllowsTransparency = true
-            };
-        }
-    }
-
-    private void Filter_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button button || button.Tag is not string columnName) return;
-        if (_filterManager == null) return;
-
-        EnsureFilterPopup();
-
-        _filterPopupContent!.FilterApplied -= FilterPopup_FilterApplied;
-        _filterPopupContent.FilterCleared -= FilterPopup_FilterCleared;
-        _filterPopupContent.FilterApplied += FilterPopup_FilterApplied;
-        _filterPopupContent.FilterCleared += FilterPopup_FilterCleared;
-
-        _filterManager.Filters.TryGetValue(columnName, out var existingFilter);
-        _filterPopupContent.Initialize(columnName, existingFilter, columnHeader: ColumnFilterPopup.ColumnHeaderFor(button));
-
-        _filterPopup!.PlacementTarget = button;
-        _filterPopup.IsOpen = true;
-    }
-
-    private void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e)
-    {
-        if (_filterPopup != null)
-            _filterPopup.IsOpen = false;
-        _filterManager?.SetFilter(e.FilterState);
-    }
-
-    private void FilterPopup_FilterCleared(object? sender, EventArgs e)
-    {
-        if (_filterPopup != null)
-            _filterPopup.IsOpen = false;
-    }
-
-    #endregion
+    private void Filter_Click(object sender, RoutedEventArgs e) => _filterPopup.HandleFilterButtonClick(sender);
 
     private void CopyCell_Click(object sender, RoutedEventArgs e) => DataGridExport.CopyCell(sender);
     private void CopyRow_Click(object sender, RoutedEventArgs e) => DataGridExport.CopyRow(sender);

@@ -12,7 +12,6 @@ using System.ComponentModel;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Helpers;
 using PerformanceMonitorLite.Models;
@@ -39,8 +38,7 @@ public partial class WaitDrillDownWindow : Window
 
     // Filter state
     private DataGridFilterManager<QuerySnapshotRow>? _filterManager;
-    private Popup? _filterPopup;
-    private ColumnFilterPopup? _filterPopupContent;
+    private readonly ColumnFilterPopupController _filterPopup;
 
     /// <param name="displayZone">#4766: the zone the opening server tab words its times in (its own clock or the
     /// display mode's zone), so the range line names the same wall times the tab does. It is required, so no caller
@@ -88,6 +86,7 @@ public partial class WaitDrillDownWindow : Window
             });
 
         _filterManager = new DataGridFilterManager<QuerySnapshotRow>(ResultsDataGrid);
+        _filterPopup = new ColumnFilterPopupController(new Dictionary<DataGrid, IDataGridFilterManager> { [ResultsDataGrid] = _filterManager });
 
         Title = $"Wait Drill-Down: {waitType}";
 
@@ -346,58 +345,7 @@ public partial class WaitDrillDownWindow : Window
         _filterManager?.UpdateFilterButtonStyles();
     }
 
-    #region Column Filter Popup
-
-    private void EnsureFilterPopup()
-    {
-        if (_filterPopup == null)
-        {
-            _filterPopupContent = new ColumnFilterPopup();
-            _filterPopup = new Popup
-            {
-                Child = _filterPopupContent,
-                StaysOpen = false,
-                Placement = PlacementMode.Bottom,
-                AllowsTransparency = true
-            };
-        }
-    }
-
-    private void Filter_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button button || button.Tag is not string columnName) return;
-        if (_filterManager == null) return;
-
-        EnsureFilterPopup();
-
-        // Detach/reattach to avoid double-fire
-        _filterPopupContent!.FilterApplied -= FilterPopup_FilterApplied;
-        _filterPopupContent.FilterCleared -= FilterPopup_FilterCleared;
-        _filterPopupContent.FilterApplied += FilterPopup_FilterApplied;
-        _filterPopupContent.FilterCleared += FilterPopup_FilterCleared;
-
-        _filterManager.Filters.TryGetValue(columnName, out var existingFilter);
-        _filterPopupContent.Initialize(columnName, existingFilter, columnHeader: ColumnFilterPopup.ColumnHeaderFor(button));
-
-        _filterPopup!.PlacementTarget = button;
-        _filterPopup.IsOpen = true;
-    }
-
-    private void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e)
-    {
-        if (_filterPopup != null)
-            _filterPopup.IsOpen = false;
-
-        _filterManager?.SetFilter(e.FilterState);
-    }
-
-    private void FilterPopup_FilterCleared(object? sender, EventArgs e)
-    {
-        if (_filterPopup != null)
-            _filterPopup.IsOpen = false;
-    }
-
-    #endregion
+    private void Filter_Click(object sender, RoutedEventArgs e) => _filterPopup.HandleFilterButtonClick(sender);
 
     private void CopyCell_Click(object sender, RoutedEventArgs e) => DataGridExport.CopyCell(sender);
     private void CopyRow_Click(object sender, RoutedEventArgs e) => DataGridExport.CopyRow(sender);
