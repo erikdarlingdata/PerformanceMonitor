@@ -449,6 +449,7 @@ public sealed partial class AlertEngine
         /* Inner set is only touched under this server's evaluation gate (see class remarks), so a
            plain HashSet is safe; the outer dictionary is concurrent across servers. */
         var active = _activeDatabaseStateAlerts.GetOrAdd(key, _ => new HashSet<string>(StringComparer.Ordinal));
+        await SeedOpenDatabaseStatesAsync(key, active, ct);
 
         foreach (var (dbName, db) in current)
         {
@@ -608,9 +609,46 @@ public sealed partial class AlertEngine
 
                 await ClearAsync(new AlertResolution(
                     key, serverName, DatabaseStateTokens.MetricName,
-                    "Database State Resolved",
+                    DatabaseStateResolvedTitle,
                     $"{serverName}: {dbName} back to expected state",
                     Subject: dbName), suppressed, now, ct);
+            }
+        }
+    }
+
+    private const string DatabaseStateResolvedTitle = "Database State Resolved";
+
+    private readonly ConcurrentDictionary<string, bool> _databaseStatesSeeded = new();
+
+    /// <summary>
+    /// Takes over the databases whose alert a restart left open, once per server, so that their recovery is announced. A failed
+    /// history read is tried again on the next sweep.
+    /// </summary>
+    private async Task SeedOpenDatabaseStatesAsync(string key, HashSet<string> active, CancellationToken ct)
+    {
+        if (_databaseStatesSeeded.ContainsKey(key)
+            || await ReadStandingAsync(key, DatabaseStateTokens.MetricName, DatabaseStateResolvedTitle, ct, countMuted: false, onlyReached: true) is not { } standing)
+        {
+            return;
+        }
+
+        _databaseStatesSeeded[key] = true;
+        _owedClears.TryGetValue(key, out var owed);
+        foreach (var dbName in standing.Fires.Select(f => AlertResolutionRecords.ReadFiredSubject(f.ContextJson)).Distinct(StringComparer.Ordinal))
+        {
+            /* An alert that ended while the server was silenced has no clear row from before the start. */
+            if (dbName is null
+                || _clearedSinceStart.ContainsKey((key, DatabaseStateTokens.MetricName, dbName))
+                || (owed?.Any(o => o.MetricName == DatabaseStateTokens.MetricName && o.Subject == dbName) ?? false))
+            {
+                continue;
+            }
+
+            if (standing.OpenFor(
+                fire => AlertResolutionRecords.ReadFiredSubject(fire.ContextJson) == dbName,
+                clear => AlertResolutionRecords.ReadResolvesSubject(clear.ContextJson) is not { } subject || subject == dbName) is not null)
+            {
+                active.Add(dbName);
             }
         }
     }
