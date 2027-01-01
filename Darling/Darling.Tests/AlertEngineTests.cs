@@ -2670,6 +2670,35 @@ public sealed class AlertEngineTests
         Assert.Equal("1", Assert.Single(h.Deliverer.Outcomes).CurrentValue);
     }
 
+    /// <summary>One session behind three blockers and two sessions of another database page as three waits. With the other database
+    /// excluded, the wait that is left is under the threshold, so the alert clears without a new run.</summary>
+    [Fact]
+    public async Task Blocking_AnExcludedDatabase_LeavesOneWaitWithThreeBlockers_AndTheAlertClears()
+    {
+        var h = new Harness();
+        h.Settings.BlockingEnabled = true;
+        h.Settings.BlockingCountThreshold = 3;
+        var run = h.Now.AddMinutes(-10);
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, run, 1);
+        for (var blocker = 60; blocker < 63; blocker++)
+        {
+            var row = BlockingRow(55);
+            row.BlockingSpid = blocker;
+            h.Adapter.Blocking.Add(row);
+        }
+
+        h.Adapter.Blocking.AddRange([BlockingRow(77, database: "Billing"), BlockingRow(78, database: "Billing")]);
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal("3", Assert.Single(h.Deliverer.Outcomes).CurrentValue);
+
+        h.Settings.ExcludedDatabasesList.Add("Billing");
+        h.Now = h.Now.AddMinutes(1);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        Assert.Single(h.Resolutions);
+    }
+
     /* ---------------- Azure SQL Database master target: databases monitored as their own targets ---------------- */
 
     private static readonly string[] Gp = ["GP"];
