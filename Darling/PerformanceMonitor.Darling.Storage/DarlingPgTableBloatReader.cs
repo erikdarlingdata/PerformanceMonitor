@@ -287,7 +287,8 @@ public static class DarlingPgTableBloatReader
     /// <summary>
     /// Table access counters differenced over the window for the page's tables: positive differences summed, so a reset counts
     /// zero and the figure is a lower bound. The clamp is a CASE because <c>GREATEST</c> ignores NULL and would turn an
-    /// unsampled column into zero. Only tables of at least 1 MB are collected.
+    /// unsampled column into zero. A step to another node of a cluster counts nothing, and a table with no counted step
+    /// has NULL in every sum. Only tables of at least 1 MB are collected.
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4/$5/$6 the page's database, schema and table names by position.</para>
     /// </summary>
     public const string PgTableCountersSql = """
@@ -295,9 +296,13 @@ public static class DarlingPgTableBloatReader
             SELECT database_name, schema_name, table_name
             FROM unnest($4::text[], $5::text[], $6::text[]) AS w(database_name, schema_name, table_name)
         ),
+
+        """ + PostmasterRestart.NodeChangesCte + """
+        ,
         sampled AS (
             SELECT
-                t.database_name, t.schema_name, t.table_name,
+                t.database_name, t.schema_name, t.table_name, t.collection_time,
+                LAG(t.collection_time) OVER series AS previous_time,
                 t.seq_scan      - LAG(t.seq_scan)      OVER series AS c_seq_scan,
                 t.seq_tup_read  - LAG(t.seq_tup_read)  OVER series AS c_seq_tup_read,
                 t.idx_scan      - LAG(t.idx_scan)      OVER series AS c_idx_scan,
@@ -318,18 +323,24 @@ public static class DarlingPgTableBloatReader
                 PARTITION BY t.database_name, t.schema_name, t.table_name
                 ORDER BY t.collection_time
             )
+        ),
+        steps AS (
+            SELECT s.*,
+        """ + PostmasterRestart.NotAcrossNodesSql + """
+         AS counts
+            FROM sampled AS s
         )
         SELECT
             database_name, schema_name, table_name,
-            CAST(SUM((CASE WHEN c_seq_scan < 0 THEN 0 ELSE c_seq_scan END)) AS bigint)      AS seq_scan,
-            CAST(SUM((CASE WHEN c_seq_tup_read < 0 THEN 0 ELSE c_seq_tup_read END)) AS bigint)  AS seq_tup_read,
-            CAST(SUM((CASE WHEN c_idx_scan < 0 THEN 0 ELSE c_idx_scan END)) AS bigint)      AS idx_scan,
-            CAST(SUM((CASE WHEN c_idx_tup_fetch < 0 THEN 0 ELSE c_idx_tup_fetch END)) AS bigint) AS idx_tup_fetch,
-            CAST(SUM((CASE WHEN c_n_tup_ins < 0 THEN 0 ELSE c_n_tup_ins END)) AS bigint)     AS n_tup_ins,
-            CAST(SUM((CASE WHEN c_n_tup_upd < 0 THEN 0 ELSE c_n_tup_upd END)) AS bigint)     AS n_tup_upd,
-            CAST(SUM((CASE WHEN c_n_tup_del < 0 THEN 0 ELSE c_n_tup_del END)) AS bigint)     AS n_tup_del,
-            CAST(SUM((CASE WHEN c_n_tup_hot_upd < 0 THEN 0 ELSE c_n_tup_hot_upd END)) AS bigint) AS n_tup_hot_upd
-        FROM sampled
+            CAST(SUM(CASE WHEN c_seq_scan < 0 THEN 0 ELSE c_seq_scan END) FILTER (WHERE counts) AS bigint) AS seq_scan,
+            CAST(SUM(CASE WHEN c_seq_tup_read < 0 THEN 0 ELSE c_seq_tup_read END) FILTER (WHERE counts) AS bigint) AS seq_tup_read,
+            CAST(SUM(CASE WHEN c_idx_scan < 0 THEN 0 ELSE c_idx_scan END) FILTER (WHERE counts) AS bigint) AS idx_scan,
+            CAST(SUM(CASE WHEN c_idx_tup_fetch < 0 THEN 0 ELSE c_idx_tup_fetch END) FILTER (WHERE counts) AS bigint) AS idx_tup_fetch,
+            CAST(SUM(CASE WHEN c_n_tup_ins < 0 THEN 0 ELSE c_n_tup_ins END) FILTER (WHERE counts) AS bigint) AS n_tup_ins,
+            CAST(SUM(CASE WHEN c_n_tup_upd < 0 THEN 0 ELSE c_n_tup_upd END) FILTER (WHERE counts) AS bigint) AS n_tup_upd,
+            CAST(SUM(CASE WHEN c_n_tup_del < 0 THEN 0 ELSE c_n_tup_del END) FILTER (WHERE counts) AS bigint) AS n_tup_del,
+            CAST(SUM(CASE WHEN c_n_tup_hot_upd < 0 THEN 0 ELSE c_n_tup_hot_upd END) FILTER (WHERE counts) AS bigint) AS n_tup_hot_upd
+        FROM steps
         GROUP BY database_name, schema_name, table_name
         """;
 

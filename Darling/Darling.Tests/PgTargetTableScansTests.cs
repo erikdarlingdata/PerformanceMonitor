@@ -25,7 +25,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// <c>PG_TABLE_SCANS</c> (#14430): the hourly scan counters of a large table through the real collector and <c>analyze_server</c>, the
-/// grade at its bars and beside the plan finding, and the facts the card states. The live test is gated on <c>DARLING_TEST_PG</c>.
+/// grade at its bars and beside the plan finding, and the facts the card states. Also the two other reads that difference the same table
+/// counters, at a step to another node (#14438). The live tests are gated on <c>DARLING_TEST_PG</c>.
 /// </summary>
 [Collection("live-postgres")]
 public sealed class PgTargetTableScansTests
@@ -131,6 +132,79 @@ public sealed class PgTargetTableScansTests
         Assert.Equal(otherNode ? 30.0 : 25.0, busy[PgTargetScorer.TableScansReadsPerHourKey], precision: 6);
         Assert.Equal(otherNode ? 10.0 : 5_000.0, busy[PgTargetScorer.TableScansIndexScansKey], precision: 6);
     });
+
+    /// <summary>The access counters of <c>get_pg_table_bloat</c>: a step to another node counts nothing, and a table with no other step has no figure.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task TableCounters_LeaveOutAStepToAnotherNode(bool otherNode) => RunLiveAsync(async (connection, postgres, windowEnd, ct) =>
+    {
+        await PlantNodeStepAsync(connection, windowEnd, otherNode, ct);
+
+        var page = new[] { "steady", "pair" }.Select(table => new DarlingPgTableBloatReader.PgTableBloatRow(
+            "appdb", "public", table, windowEnd, 0, 0, 0, 0, 0, 0, 0, null, 0, 0, 100, 0, 0, true, 8, false, 0, 0, windowEnd, 1)).ToList();
+        var rows = await DarlingPgTableBloatReader.GetPgTableCountersAsync(postgres, ServerId, windowEnd.AddHours(-6), windowEnd, page, ct);
+
+        var steady = Assert.Single(rows, r => r.TableName == "steady");
+        long steps = otherNode ? 3 : 4;
+        Assert.Equal(
+            new long?[] { steps, steps * 2, steps * 3, steps * 4, steps * 5, steps * 6, steps * 7, steps * 8 },
+            [steady.SeqScan, steady.SeqTupRead, steady.IdxScan, steady.IdxTupFetch, steady.TupIns, steady.TupUpd, steady.TupDel, steady.TupHotUpd]);
+
+        var pair = Assert.Single(rows, r => r.TableName == "pair");
+        Assert.Equal(otherNode ? null : 1L, pair.SeqScan);
+        Assert.Equal(otherNode ? null : 5L, pair.TupIns);
+    });
+
+    /// <summary>The write rates of the index reads: a step to another node counts neither its rows nor its seconds.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task TableWriteRates_LeaveOutAStepToAnotherNode(bool otherNode) => RunLiveAsync(async (connection, postgres, windowEnd, ct) =>
+    {
+        await PlantNodeStepAsync(connection, windowEnd, otherNode, ct);
+
+        var rates = await PgIndexCandidateRates.ReadAsync(postgres, ServerId, windowEnd, [("appdb", "public", "steady"), ("appdb", "public", "pair")], ct);
+
+        long steps = otherNode ? 3 : 4;
+        Assert.Equal(
+            new PgIndexGapsFinding.TableRate(steps * 5, steps * 6, steps * 7, steps * 8, steps * 3600.0),
+            rates[PgIndexGapsFinding.TableKey("appdb", "public", "steady")]);
+        Assert.Equal(!otherNode, rates.ContainsKey(PgIndexGapsFinding.TableKey("appdb", "public", "pair")));
+    });
+
+    /// <summary>
+    /// Five hourly samples of <c>steady</c>, and of <c>pair</c> only the second and the third. Counter k grows by k an hour. Before the third
+    /// sample the server restarts and its counters go on, or another node answers, whose counters are far higher.
+    /// </summary>
+    private static async Task PlantNodeStepAsync(NpgsqlConnection connection, DateTime windowEnd, bool otherNode, CancellationToken ct)
+    {
+        for (var sample = 0; sample < 5; sample++)
+        {
+            var at = windowEnd.AddHours(sample - 5);
+            var newStart = otherNode ? windowEnd.AddDays(-5) : windowEnd.AddMinutes(-210);
+            await PlantStartAsync(connection, at, sample < 2 ? windowEnd.AddDays(-10) : newStart, ct);
+
+            var level = 100 + sample + (otherNode && sample >= 2 ? 1_000_000 : 0);
+            foreach (var table in sample is 1 or 2 ? new[] { "steady", "pair" } : ["steady"])
+            {
+                using var command = new NpgsqlCommand(@"
+INSERT INTO pg_table_bloat_stats
+    (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name,
+     heap_bytes, heap_pages, toast_bytes, index_bytes, live_tuples, dead_tuples, estimate_unavailable,
+     seq_scan, seq_tup_read, idx_scan, idx_tup_fetch, n_tup_ins, n_tup_upd, n_tup_del, n_tup_hot_upd)
+VALUES ($1, $2, $3, $4, 'appdb', 'public', $5, 8192000, 1000, 0, 0, 1000, 0, TRUE,
+        $6, $6 * 2, $6 * 3, $6 * 4, $6 * 5, $6 * 6, $6 * 7, $6 * 8)", connection);
+                command.Parameters.AddWithValue(CollectionIdGenerator.Next());
+                command.Parameters.AddWithValue(at);
+                command.Parameters.AddWithValue(ServerId);
+                command.Parameters.AddWithValue(ServerName);
+                command.Parameters.AddWithValue(table);
+                command.Parameters.AddWithValue((long)level);
+                await command.ExecuteNonQueryAsync(ct);
+            }
+        }
+    }
 
     private static async Task RunLiveAsync(Func<NpgsqlConnection, NpgsqlDataSource, DateTime, CancellationToken, Task> body)
     {

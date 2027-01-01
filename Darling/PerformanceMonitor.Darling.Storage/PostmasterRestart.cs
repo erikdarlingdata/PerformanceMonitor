@@ -66,6 +66,35 @@ public static class PostmasterRestart
         + "AND postmaster_start_time < LAG(collection_time) OVER series, false)";
 
     /// <summary>
+    /// The CTE <c>node_changes</c>: each pair of <c>pg_write_stats</c> samples that is a step to another node (<see cref="OtherNodeSql"/>),
+    /// for a read whose own samples carry no start time. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC). Used with <see cref="NotAcrossNodesSql"/>.
+    /// </summary>
+    public const string NodeChangesCte = @"node_changes AS MATERIALIZED (
+    /* The extra day finds the sample before the window. */
+    SELECT previous_sample, changed_by
+    FROM (
+        SELECT
+            collection_time AS changed_by,
+            LAG(collection_time) OVER series AS previous_sample,
+            " + OtherNodeSql + @" AS other_node
+        FROM pg_write_stats
+        WHERE server_id = $1
+        AND   collection_time >= $2::timestamp - interval '1 day'
+        AND   collection_time <= $3
+        AND   postmaster_start_time IS NOT NULL
+        WINDOW series AS (ORDER BY collection_time)
+    ) AS samples
+    WHERE other_node
+)";
+
+    /// <summary>
+    /// The step from <c>s.previous_time</c> to <c>s.collection_time</c> does not span a row of <see cref="NodeChangesCte"/>. True for a first
+    /// sample, whose <c>previous_time</c> is NULL.
+    /// </summary>
+    public const string NotAcrossNodesSql =
+        "NOT EXISTS (SELECT 1 FROM node_changes AS n WHERE s.collection_time > n.previous_sample AND s.previous_time < n.changed_by)";
+
+    /// <summary>
     /// The same from a <c>stats_reset</c> column: the stamp moved to a time before the previous sample. A reset on one server always
     /// stamps a later time, so the counters belong to another node and their step counts nothing (#13421).
     /// </summary>

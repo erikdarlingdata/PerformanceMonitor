@@ -226,10 +226,10 @@ public sealed class DarlingMcpPgTableBloatTools
         + "Measured sizes, the dead-tuple fraction from the server's own counters, and the growth across the "
         + "window are always reported, so a suppressed estimate degrades the answer rather than removing it. "
         + "ACCESS COUNTERS: each table also carries windowed differences of its server counters, clamped per "
-        + "interval so a statistics reset gives a lower bound rather than a negative. seq_tup_read with a high "
+        + "interval so a statistics reset gives a lower bound rather than a negative. An interval across a failover is left out. seq_tup_read with a high "
         + "seq_scan_pct_of_scans on a large table is the missing-index signal, avg_rows_per_seq_scan says how much "
         + "each scan reads, and hot_update_pct low on a heavily updated table says updates are rewriting indexes "
-        + "(fillfactor and unneeded indexes are the levers). Null means the sample carried no counter, as on rows "
+        + "(fillfactor and unneeded indexes are the levers). Null means no interval counted, as on rows "
         + "stored before they were kept, and is not zero. "
         + "Every row ships the exact pgstattuple command that would settle the question. Collected hourly per "
         + "database on writers only, for tables of at least 1 MB. Maximum tables to return, biggest "
@@ -400,7 +400,7 @@ public sealed class DarlingMcpPgTableBloatTools
                     measured_at = McpHelpers.FormatUtcInstant(r.MeasuredAt),
 
                     /* #12051 (V367): the table's access counters, windowed differences. Null, never zero, when no
-                       sample in the window carried them (rows stored before V367). A statistics reset in the window
+                       step between two samples counted (rows stored before V367, a failover). A statistics reset in the window
                        makes each a lower bound. seq_tup_read is rows read by sequential scans, the missing-index
                        signal: a large table scanned whole again and again. */
                     seq_scan = k?.SeqScan,

@@ -208,7 +208,8 @@ public sealed partial class PgTargetFactCollector
     /// <summary>
     /// The newest <c>pg_table_bloat_stats</c> samples for the wanted tables, differenced like
     /// <c>DarlingPgTableBloatReader.PgTableCountersSql</c> (positive differences summed, so a counter that went down after a reset adds
-    /// nothing), over only samples that carry the counters (rows stored before V367 hold none), with the seconds from the first to the last.
+    /// nothing), over only samples that carry the counters (rows stored before V367 hold none), with the seconds of the counted steps. A step
+    /// to another node of a cluster counts neither rows nor seconds, and a table with no counted step has NULL in every figure.
     /// $1 server_id, $2/$3 window (naive UTC), $4/$5/$6 database, schema and table names, position by position.
     /// </summary>
     internal const string IndexGapsTableRatesSql = @"
@@ -216,8 +217,10 @@ WITH wanted AS (
     SELECT database_name, schema_name, table_name
     FROM unnest($4::text[], $5::text[], $6::text[]) AS w(database_name, schema_name, table_name)
 ),
+" + PostmasterRestart.NodeChangesCte + @",
 sampled AS (
     SELECT t.database_name, t.schema_name, t.table_name, t.collection_time,
+           LAG(t.collection_time) OVER series AS previous_time,
            t.n_tup_ins     - LAG(t.n_tup_ins)     OVER series AS c_ins,
            t.n_tup_upd     - LAG(t.n_tup_upd)     OVER series AS c_upd,
            t.n_tup_del     - LAG(t.n_tup_del)     OVER series AS c_del,
@@ -232,14 +235,18 @@ sampled AS (
     AND   t.collection_time <= $3
     AND   t.n_tup_ins IS NOT NULL
     WINDOW series AS (PARTITION BY t.database_name, t.schema_name, t.table_name ORDER BY t.collection_time)
+),
+steps AS (
+    SELECT s.*, " + PostmasterRestart.NotAcrossNodesSql + @" AS counts
+    FROM sampled AS s
 )
 SELECT database_name, schema_name, table_name,
-       CAST(SUM(CASE WHEN c_ins < 0 THEN 0 ELSE c_ins END) AS bigint) AS n_tup_ins,
-       CAST(SUM(CASE WHEN c_upd < 0 THEN 0 ELSE c_upd END) AS bigint) AS n_tup_upd,
-       CAST(SUM(CASE WHEN c_del < 0 THEN 0 ELSE c_del END) AS bigint) AS n_tup_del,
-       CAST(SUM(CASE WHEN c_hot < 0 THEN 0 ELSE c_hot END) AS bigint) AS n_tup_hot_upd,
-       CAST(EXTRACT(EPOCH FROM (MAX(collection_time) - MIN(collection_time))) AS double precision) AS span_seconds
-FROM sampled
+       CAST(SUM(CASE WHEN c_ins < 0 THEN 0 ELSE c_ins END) FILTER (WHERE counts) AS bigint) AS n_tup_ins,
+       CAST(SUM(CASE WHEN c_upd < 0 THEN 0 ELSE c_upd END) FILTER (WHERE counts) AS bigint) AS n_tup_upd,
+       CAST(SUM(CASE WHEN c_del < 0 THEN 0 ELSE c_del END) FILTER (WHERE counts) AS bigint) AS n_tup_del,
+       CAST(SUM(CASE WHEN c_hot < 0 THEN 0 ELSE c_hot END) FILTER (WHERE counts) AS bigint) AS n_tup_hot_upd,
+       CAST(EXTRACT(EPOCH FROM SUM(collection_time - previous_time) FILTER (WHERE counts)) AS double precision) AS span_seconds
+FROM steps
 GROUP BY database_name, schema_name, table_name";
 
     /// <summary>
