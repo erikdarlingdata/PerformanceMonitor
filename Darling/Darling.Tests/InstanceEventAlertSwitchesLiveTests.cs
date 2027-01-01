@@ -169,7 +169,7 @@ public sealed class InstanceEventAlertSwitchesLiveTests
 
             await using var viewer = new ViewerDataService(scratch.ConnectionString);
             /* The store has climbed the whole ladder, so the probe names the newest rung. */
-            Assert.Equal(PgMigrations.Scripts[^1].Version, await viewer.GetStoreSchemaVersionAsync(ct));
+            Assert.Equal(PgMigrations.Scripts[^1].Version, (await viewer.ReadStoreVersionAsync(ct)).Version);
             var row = await viewer.GetAlertSettingsAsync(ct);
             Assert.NotNull(row);
             Assert.True(row.InstanceRestartedEnabled);

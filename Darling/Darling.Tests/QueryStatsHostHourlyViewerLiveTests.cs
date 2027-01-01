@@ -53,6 +53,6 @@ public sealed class QueryStatsHostHourlyViewerLiveTests
         await ExecuteAsync(connection, PgMigrations.Scripts.Single(s => s.Version == HostHourlyHashIndexDrop.Version).Sql, ct);
 
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
-        Assert.Equal(StorageVersion.SchemaVersion, await viewer.GetStoreSchemaVersionAsync(ct));
+        Assert.Equal(StorageVersion.SchemaVersion, (await viewer.ReadStoreVersionAsync(ct)).Version);
     }
 }

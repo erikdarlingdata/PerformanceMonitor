@@ -278,7 +278,7 @@ CROSS JOIN LATERAL (SELECT CAST(1000 + (q * 131 + d * 17 + h * 7) % 90000 AS big
         }
 
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
-        Assert.Equal(StorageVersion.SchemaVersion, await viewer.GetStoreSchemaVersionAsync(ct));
+        Assert.Equal(StorageVersion.SchemaVersion, (await viewer.ReadStoreVersionAsync(ct)).Version);
     }
 
     /// <summary>#9287: the read result the slow-load line and the grid banner are built from names the UTC days a read took from the

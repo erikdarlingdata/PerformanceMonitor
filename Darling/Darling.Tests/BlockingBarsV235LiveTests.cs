@@ -73,7 +73,7 @@ public sealed class BlockingBarsV235LiveTests
         Assert.Equal("3/60/3", await BarsAsync(connection, ct));
         await using (var viewer = new ViewerDataService(scratch.ConnectionString))
         {
-            Assert.Equal(StorageVersion.SchemaVersion, await viewer.GetStoreSchemaVersionAsync(ct));
+            Assert.Equal(StorageVersion.SchemaVersion, (await viewer.ReadStoreVersionAsync(ct)).Version);
         }
 
         /* Applies once: an operator who sets 1 after the upgrade keeps it. */

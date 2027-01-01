@@ -79,7 +79,7 @@ public sealed class JobOutcomeDailyLiveTests
         Assert.Equal(0L, await ScalarAsync<long>(connection, "SELECT count(*) FROM collect.job_outcome_daily_watermark", ct));
 
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
-        Assert.Equal(StorageVersion.SchemaVersion, await viewer.GetStoreSchemaVersionAsync(ct));
+        Assert.Equal(StorageVersion.SchemaVersion, (await viewer.ReadStoreVersionAsync(ct)).Version);
 
         /* With every newer rung's sentinel gone, the store reads as this rung, and without one of this rung's tables as the rung below. */
         await RungRewindArtifacts.DropSentinelsAboveAsync(connection, JobOutcomeDaily.Version, ct);

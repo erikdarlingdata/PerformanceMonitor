@@ -168,7 +168,7 @@ public sealed class SevereErrorAlertLiveTests
             Assert.Equal(PgMigrations.Scripts.Count(m => m.Version >= SevereErrorAlertSwitch.Version), applied);
 
             await using var viewer = new ViewerDataService(scratch.ConnectionString);
-            Assert.Equal(PgMigrations.Scripts[^1].Version, await viewer.GetStoreSchemaVersionAsync(ct));
+            Assert.Equal(PgMigrations.Scripts[^1].Version, (await viewer.ReadStoreVersionAsync(ct)).Version);
             var row = await viewer.GetAlertSettingsAsync(ct);
             Assert.NotNull(row);
             Assert.False(row.SevereErrorEnabled);

@@ -139,7 +139,7 @@ public sealed class OrderFreeRungsTests
             var read = await viewer.TryReadStoreRungsAsync(ct);
             Assert.NotNull(read);
             Assert.Equal(expected, read!.OrderBy(v => v).ToList());
-            Assert.Equal(StorageVersion.SchemaVersion, await viewer.GetStoreSchemaVersionAsync(ct));
+            Assert.Equal(StorageVersion.SchemaVersion, (await viewer.ReadStoreVersionAsync(ct)).Version);
 
             await using var asRole = new NpgsqlConnection(roleConnectionString);
             await asRole.OpenAsync(ct);
