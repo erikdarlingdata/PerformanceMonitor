@@ -204,6 +204,38 @@ public sealed class BlockingWaitCountTests
         Assert.Contains("55", waitRange, StringComparison.Ordinal);
     }
 
+    /// <summary>#14445: a session behind several blockers is one wait. Each blocker holds its own statement and resolves no object, so
+    /// each has its own incident, and a wait that is in several incidents counts once in the value.</summary>
+    [Theory]
+    [InlineData(1, 3, false)]
+    [InlineData(3, 3, true)]
+    public async Task Engine_CountsASessionBehindSeveralBlockersOnce_AndTheCardListsEachBlocker(int sessions, int blockers, bool pages)
+    {
+        var h = new AlertEngineTests.Harness();
+        h.Settings.BlockingEnabled = true;
+        h.Settings.BlockingCountThreshold = 2;
+        for (var s = 0; s < sessions; s++)
+        {
+            for (var b = 0; b < blockers; b++)
+            {
+                var rows = OneWait(200 + s, 100 + b, T0, 4, obj: "");
+                rows.ForEach(r => r.BlockingSqlText = "UPDATE Holder" + (char)('A' + b) + " SET x = 1");
+                h.Adapter.Blocking.AddRange(rows);
+            }
+        }
+
+        await h.Build().EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+
+        if (pages)
+            Assert.Equal(sessions, Assert.Single(h.Deliverer.Outcomes).NumericCurrentValue);
+        else
+            Assert.Empty(h.Deliverer.Outcomes);
+
+        var context = AlertContextBuilders.BuildBlockingContext("srv", h.Adapter.Blocking, Array.Empty<string>())!;
+        Assert.Equal(blockers, context.Details.SelectMany(d => d.Fields).Where(f => f.Label == "Blocking Query").Select(f => f.Value).Distinct().Count());
+        Assert.All(context.Incidents!, i => Assert.Equal(sessions, i.OccurrenceCount));
+    }
+
     /* ---- #5644 review (W1/W2): the XE-or-DMV choice is made BEFORE the excluded-database filter ---- */
 
     private static List<BlockedProcessAlertRow> InDb(List<BlockedProcessAlertRow> rows, string db)
