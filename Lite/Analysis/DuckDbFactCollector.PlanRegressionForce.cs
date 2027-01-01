@@ -10,6 +10,7 @@ using System;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitorLite.Database;
 
 namespace PerformanceMonitorLite.Analysis;
@@ -49,10 +50,16 @@ AND   COALESCE(lower(f.query_plan_hash) <> lower(CAST($6 AS VARCHAR)), true)
 ORDER BY f.force_failure_count DESC, f.plan_id
 LIMIT 1";
 
-    /// <summary>The lead query's failing force: its failures and last reason, 0 when the force does not fail, or null when the read failed.
+    /// <summary>The lead query's failing force: its failures and last reason, 0 when the force does not fail, or null when it is not known.
     /// The caller holds no read lock: the archive plan is taken first, then the lock for this one statement.</summary>
     private async Task<(long Failures, string? Reason)?> ReadPlanRegressionForceAsync(AnalysisContext context, PlanRegressionCandidate lead)
     {
+        /* The capture holds the primary's forced plans and not where a force applies, so it says nothing about a plan a secondary ran. */
+        if (QueryStoreCapturingSecondaryTracker.IsNonPrimaryRole(lead.ReplicaRole))
+        {
+            return null;
+        }
+
         try
         {
             var oldest = context.TimeRangeEnd.AddHours(-ForcedPlanCaptureMaxAgeHours);

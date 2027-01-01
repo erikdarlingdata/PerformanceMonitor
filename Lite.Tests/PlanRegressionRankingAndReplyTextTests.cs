@@ -130,6 +130,23 @@ public class PlanRegressionRankingAndReplyTextTests : IClassFixture<SharedDuckDb
         Assert.Equal(fails ? "NO_INDEX" : null, fact.ForceFailureReason);
     }
 
+    [Theory]
+    [InlineData("Primary", true)]
+    [InlineData("Secondary", false)]
+    public async Task AFailingForceIsNotBlamedForAPlanASecondaryRan(string role, bool said)
+    {
+        var now = DateTime.UtcNow;
+        await SeedPlanAsync(1, 11, "A1", 30, 74_000, now.AddDays(-5));
+        await SeedPlanAsync(1, 12, "B1", 30, 1_200_000, now.AddMinutes(-20));
+        await ExecAsync("UPDATE query_store_stats SET replica_role = $1", role);
+        await SeedForcedPlanCaptureAsync(now.AddMinutes(-5), "A1");
+
+        var (fact, _) = await RunPassAsync(now.AddHours(-4), now);
+
+        Assert.Equal(1.0, fact.Metadata["worst_query_id"]);
+        Assert.Equal(said, fact.Metadata.ContainsKey("lead_force_failing"));
+    }
+
     [Fact]
     public async Task TheForceTargetsLeadWithTheQueryThatLostTheMostCpu_NotTheHighestFactor()
     {

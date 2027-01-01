@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitor.Darling.Analysis;
 
@@ -49,10 +50,16 @@ AND   (lower(f.query_plan_hash) = lower($6)) IS NOT TRUE
 ORDER BY f.force_failure_count DESC, f.plan_id
 LIMIT 1";
 
-    /// <summary>The lead query's failing force: its failures and last reason, 0 when the force does not fail, or null when the read failed.</summary>
+    /// <summary>The lead query's failing force: its failures and last reason, 0 when the force does not fail, or null when it is not known.</summary>
     private async Task<(long Failures, string? Reason)?> ReadPlanRegressionForceAsync(
         NpgsqlConnection connection, AnalysisContext context, PlanRegressionCandidate lead)
     {
+        /* The capture holds the primary's forced plans and not where a force applies, so it says nothing about a plan a secondary ran. */
+        if (QueryStoreCapturingSecondaryTracker.IsNonPrimaryRole(lead.ReplicaRole))
+        {
+            return null;
+        }
+
         try
         {
             var end = AsNaive(context.TimeRangeEnd);

@@ -149,10 +149,21 @@ public sealed class PlanRegressionLostCpuRankingLiveTests
         Assert.Equal(0.0, fact.Metadata["force_failure_count"]);
     }
 
+    [Theory]
+    [InlineData("Primary", true)]
+    [InlineData("Secondary", false)]
+    public async Task AFailingForce_IsNotBlamedForAPlanASecondaryRan_AgainstDevPostgres(string role, bool said)
+    {
+        var (fact, _) = await RunAsync(s_regressedQuery, [new(5), new(5, 11, "A1", 334, "NO_INDEX")], role);
+
+        Assert.NotNull(fact);
+        Assert.Equal(said, fact!.Metadata.ContainsKey("lead_force_failing"));
+    }
+
     /// <summary>Seeds the plans, runs the fact and then the drill-down on one context, and returns the fact and the force
     /// targets built from the drill-down's rows. A null fact means the test was skipped for want of a store.</summary>
     private static async Task<(Fact? Fact, IReadOnlyList<ForcePlanTarget> Targets)> RunAsync(
-        IReadOnlyList<Plan> plans, IReadOnlyList<Forced>? forced = null)
+        IReadOnlyList<Plan> plans, IReadOnlyList<Forced>? forced = null, string? replicaRole = null)
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
@@ -181,7 +192,7 @@ public sealed class PlanRegressionLostCpuRankingLiveTests
             {
                 foreach (var plan in plans)
                 {
-                    await SeedPlanAsync(connection, plan, periodEnd, ct);
+                    await SeedPlanAsync(connection, plan, periodEnd, replicaRole, ct);
                 }
 
                 foreach (var row in forced ?? [])
@@ -223,7 +234,7 @@ public sealed class PlanRegressionLostCpuRankingLiveTests
         }
     }
 
-    private static async Task SeedPlanAsync(NpgsqlConnection connection, Plan plan, DateTime periodEnd, CancellationToken ct)
+    private static async Task SeedPlanAsync(NpgsqlConnection connection, Plan plan, DateTime periodEnd, string? replicaRole, CancellationToken ct)
     {
         var lastExec = plan.Latest ? periodEnd : periodEnd.AddDays(-5);
         var firstExec = lastExec.AddHours(-1);
@@ -234,7 +245,7 @@ INSERT INTO query_store_stats
      runtime_stats_interval_id, interval_start_time_utc, first_execution_time, last_execution_time,
      query_hash, query_plan_hash, execution_count,
      avg_cpu_time_us, avg_duration_us, is_forced_plan, force_failure_count)
-VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $10, $11, $12, $13, $14, $15, $16, false, 0)", connection)
+VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $17, $8, $9, $10, $11, $12, $13, $14, $15, $16, false, 0)", connection)
         {
             CommandTimeout = LiveTimeoutSeconds
         };
@@ -254,6 +265,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $10, $11, $12, $13,
         cmd.Parameters.AddWithValue(plan.Execs);
         cmd.Parameters.AddWithValue((long)plan.CpuUs);
         cmd.Parameters.AddWithValue((long)plan.DurUs);
+        cmd.Parameters.AddWithValue((object?)replicaRole ?? DBNull.Value);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 

@@ -1997,7 +1997,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                 fact.Metadata["regressed_dimension"] = worstDimension;
                 PlanRegressionRanking.AddLargestOtherFactor(fact, kept.Select(k => (k.DatabaseName, k.QueryId, k.Factor)));
 
-                /* #14460: both keys are absent when the read failed, so the fact claims nothing about the force. */
+                /* #14460: both keys are absent when the state is not known, so the fact claims nothing about the force. */
                 if (await ReadPlanRegressionForceAsync(connection, context, kept[0]) is { } force)
                 {
                     fact.Metadata["lead_force_failing"] = force.Failures > 0 ? 1 : 0;
