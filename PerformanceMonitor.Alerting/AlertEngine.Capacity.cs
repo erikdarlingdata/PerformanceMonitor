@@ -160,7 +160,8 @@ public sealed partial class AlertEngine
                     exclusions,
                     ct);
                 readClock.Restart();
-                standing = LongRunningQueryStanding.Judge(last, now);
+                /* A repeat judges the sessions it would name. The read above can leave out a database that no pass of this process has read. */
+                standing = LongRunningQueryStanding.Judge(repeatDue ? last with { Sessions = longRunning } : last, now);
             }
 
             var readPast = repeatDue && standing is { StaysOpen: false, Reason: null };

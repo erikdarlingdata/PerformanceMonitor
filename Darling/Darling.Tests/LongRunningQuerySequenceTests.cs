@@ -447,6 +447,24 @@ public sealed class LongRunningQuerySequenceTests
         Assert.Equal((2, 1), await CheckAsync(h, w, engine, 3));
     }
 
+    /// <summary>After a restart, a pass that read only other databases says nothing about the query's database, which the last captures then leave out.</summary>
+    [Fact]
+    public async Task ARepeat_IsSent_WhenTheLaterRunDidNotReadTheQuerysDatabase()
+    {
+        var (h, w) = Start(cooldownMinutes: 3, perDatabase: false);
+        var engine = h.Build();
+        w.Snaps.Add(NextSnap(w, 45));
+        Assert.Equal((1, 0), await CheckAsync(h, w, engine, 1));
+
+        w.Snaps.Add(NextSnap(w, 0));
+        h.Now = w.Now = w.Now.AddMinutes(3);
+        StoreAnswers(h, w);
+        h.Adapter.LongRunningLastCaptures = new LongRunningQueryLastCaptures(h.Adapter.LongRunningLastCaptures!.RunEnds, true, []);
+        await engine.EvaluateServerAsync(new AlertServerSnapshot("seq", "seq", true, null, null, false, false, w.Now));
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Empty(h.Resolutions);
+    }
+
     [Fact]
     public async Task AFirstAlert_IsSent_WhenALaterRunAlreadyFoundTheQueryGone()
     {
