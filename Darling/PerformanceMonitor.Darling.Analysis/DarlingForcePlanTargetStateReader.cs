@@ -39,7 +39,7 @@ namespace PerformanceMonitor.Darling.Analysis;
 /// untyped one <c>unknown</c>. DuckDB infers, so Lite omits them.</para>
 /// <para>#13012: <c>query_store_stats</c> gets a row only for a plan that ran, so its forced state is as old as the plan's last run.
 /// <see cref="ForcedPlanCaptureSql"/> then reads the newest <c>query_store_forced_plans</c> capture, which lists every forced plan of a
-/// database, run or not, and <see cref="WithCapture"/> puts the newer of the two in the state. Darling only: Lite does not run that collector.</para>
+/// database, run or not, and <see cref="ForcedPlanStateCapture.Over"/> puts the newer of the two in the state, as in Lite.</para>
 /// </summary>
 public static class DarlingForcePlanTargetStateReader
 {
@@ -419,7 +419,7 @@ OR    EXISTS (SELECT 1 FROM target_queries AS t WHERE t.database_name = r.databa
             {
                 if (captures.TryGetValue(key.Database, out var capture))
                 {
-                    states[key] = WithCapture(key, states[key], capture);
+                    states[key] = capture.Over(key, states[key]);
                 }
             }
 
@@ -452,13 +452,7 @@ OR    EXISTS (SELECT 1 FROM target_queries AS t WHERE t.database_name = r.databa
         }
     }
 
-    /// <summary>One forced plan of a capture. <paramref name="RemovedSince"/>: a stats row newer than the capture says it is not forced any more.</summary>
-    private sealed record CapturedForce(long QueryId, long PlanId, string? ForcingType, long? FailureCount, string? FailureReason, bool RemovedSince);
-
-    /// <summary>A database's newest capture: its time, whether it stopped at the collector's row cap, and the forced plans of the target queries.</summary>
-    private sealed record ForcedPlanCapture(DateTime CapturedAtUtc, bool IsCut, List<CapturedForce> Forces);
-
-    private static async Task<Dictionary<string, ForcedPlanCapture>> ReadCapturesAsync(
+    private static async Task<Dictionary<string, ForcedPlanStateCapture>> ReadCapturesAsync(
         NpgsqlDataSource postgres, int serverId, IEnumerable<ForcePlanTargetKey> keys, DateTime nowUtc, int commandTimeoutSeconds, DateTime? endUtc, CancellationToken cancellationToken)
     {
         var queries = keys.Select(k => (k.Database, k.QueryId)).Distinct().ToList();
@@ -471,14 +465,14 @@ OR    EXISTS (SELECT 1 FROM target_queries AS t WHERE t.database_name = r.databa
         /* Npgsql sends DateTime.MaxValue as infinity: no upper bound, like the first statement without an end. */
         command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, endUtc is { } end ? DateTime.SpecifyKind(end, DateTimeKind.Unspecified) : DateTime.MaxValue);
 
-        var captures = new Dictionary<string, ForcedPlanCapture>(StringComparer.Ordinal);
+        var captures = new Dictionary<string, ForcedPlanStateCapture>(StringComparer.Ordinal);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
             var database = reader.GetString(0);
             if (!captures.TryGetValue(database, out var capture))
             {
-                capture = new ForcedPlanCapture(
+                capture = new ForcedPlanStateCapture(
                     DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc),
                     reader.GetInt64(2) >= QueryStoreForcedPlansCollector.MaxRowsPerDatabase,
                     new List<CapturedForce>());
@@ -497,68 +491,6 @@ OR    EXISTS (SELECT 1 FROM target_queries AS t WHERE t.database_name = r.databa
         }
 
         return captures;
-    }
-
-    /// <summary>
-    /// The stats state with the newest forced-plan capture of the database over it (#13012): a stats row counts only when it is newer than the
-    /// capture. SQL Server keeps one forced plan per query, so of two forced at different times the later force replaced the earlier one. A plan
-    /// that a cut capture does not list keeps its stats answer.
-    /// </summary>
-    private static ForcePlanTargetState WithCapture(ForcePlanTargetKey key, ForcePlanTargetState stats, ForcedPlanCapture capture)
-    {
-        var at = capture.CapturedAtUtc;
-        var state = stats with { ForcedPlansCapturedAtUtc = at, ForcedPlansCaptureIsCut = capture.IsCut };
-        var forces = capture.Forces.Where(f => f.QueryId == key.QueryId).ToList();
-
-        if (!(stats.PlanObservedAtUtc > at))
-        {
-            if (forces.Find(f => f.PlanId == key.PlanId) is { } own)
-            {
-                /* A new force starts the engine's failure count at 0, so the capture's own count replaces an older one. */
-                state = state with
-                {
-                    PlanIsForced = true,
-                    PlanForcingType = own.ForcingType,
-                    ForceFailureCount = own.FailureCount,
-                    LastForceFailureReason = own.FailureReason,
-                    PlanObservedAtUtc = at,
-                };
-            }
-            else if (!capture.IsCut)
-            {
-                /* The failure count stays: removing a force does not clear it, and only the stats row can say it. */
-                state = state with
-                {
-                    PlanIsForced = false,
-                    PlanForcingType = null,
-                    PlanObservedAtUtc = at,
-                    ForceFailureObservedAtUtc = stats.PlanObservedAtUtc,
-                };
-            }
-        }
-
-        if (!(stats.OtherForcedPlanObservedAtUtc > at))
-        {
-            var other = forces.Where(f => f.PlanId != key.PlanId && !f.RemovedSince).MinBy(f => f.PlanId);
-            if (other is not null || !capture.IsCut)
-            {
-                state = state with
-                {
-                    OtherForcedPlanId = other?.PlanId,
-                    OtherForcedPlanForcingType = other?.ForcingType,
-                    OtherForcedPlanObservedAtUtc = other is null ? null : at,
-                };
-            }
-        }
-
-        if (state.PlanIsForced == true && state.OtherForcedPlanObservedAtUtc is { } otherAt && state.PlanObservedAtUtc is { } planAt && otherAt != planAt)
-        {
-            state = otherAt > planAt
-                ? state with { PlanIsForced = false, PlanForcingType = null, PlanObservedAtUtc = otherAt, ForceFailureObservedAtUtc = planAt }
-                : state with { OtherForcedPlanId = null, OtherForcedPlanForcingType = null, OtherForcedPlanObservedAtUtc = null };
-        }
-
-        return state;
     }
 
     private static async Task<Dictionary<ForcePlanTargetKey, ForcePlanTargetState>> ReadStatsStatesAsync(
