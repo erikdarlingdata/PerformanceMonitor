@@ -330,22 +330,28 @@ ORDER BY current_duration_seconds DESC";
 
     /// <summary>Whether a good running_jobs run after <paramref name="sinceUtc"/> found no job. Such a run writes no snapshot, only its
     /// log line. Darling twin: <c>DarlingAlertReadAdapter.RunningJobsNoneFoundSinceSql</c>.</summary>
-    public async Task<bool> FoundNoRunningJobSinceAsync(int serverId, DateTime sinceUtc)
+    public Task<bool> FoundNoRunningJobSinceAsync(int serverId, DateTime sinceUtc)
     {
-        using var connection = await OpenConnectionAsync();
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT MAX(collection_time)
-            FROM v_collection_log
-            WHERE server_id = $1
-            AND   collector_name = 'running_jobs'
-            AND   status = 'SUCCESS'
-            AND   rows_collected = 0
-            AND   collection_time > $2
-            """;
-        command.Parameters.Add(new DuckDBParameter { Value = serverId });
-        command.Parameters.Add(new DuckDBParameter { Value = sinceUtc });
-        return await command.ExecuteScalarAsync() is not (null or DBNull);
+        /* #7256: the view opens every Parquet file of the table, and every alert check of a server reads this. */
+        return ReadWindowSkippingEmptyArchiveAsync("collection_log", "collection_time", sinceUtc, ReadAsync, CancellationToken.None);
+
+        async Task<bool> ReadAsync(string relation)
+        {
+            using var connection = await OpenConnectionAsync();
+            using var command = connection.CreateCommand();
+            command.CommandText = $"""
+                SELECT MAX(collection_time)
+                FROM {relation}
+                WHERE server_id = $1
+                AND   collector_name = 'running_jobs'
+                AND   status = 'SUCCESS'
+                AND   rows_collected = 0
+                AND   collection_time > $2
+                """;
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = sinceUtc });
+            return await command.ExecuteScalarAsync() is not (null or DBNull);
+        }
     }
 
     /// <summary>

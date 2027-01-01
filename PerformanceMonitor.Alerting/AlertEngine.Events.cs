@@ -126,13 +126,15 @@ public sealed partial class AlertEngine
                 var about = judged.Exists(j => !j.Mute.Muted) ? judged.FindAll(j => !j.Mute.Muted) : judged;
                 string RunKey(AnomalousJobInfo job) => $"{key}:{job.JobId}:{job.StartTime:O}";     /* :579 */
 
-                /* Any run that no alert showed within the cooldown makes an alert due, so a worse job does not hide it. */
-                var due = suppressed ? -1 : about.FindIndex(j => CooldownElapsed(_lastLongRunningJobAlert, RunKey(j.Job), now, alertCooldown));
-                if (due >= 0)                                                       /* :581 */
+                bool IsDue(AnomalousJobInfo job) => CooldownElapsed(_lastLongRunningJobAlert, RunKey(job), now, alertCooldown);
+
+                /* Any run that no alert covered within the cooldown makes an alert due and comes first in it, so a worse job does not hide it. */
+                if (!suppressed && about.Exists(j => IsDue(j.Job)))                 /* :581 */
                 {
-                    var (worst, mute) = about[due];
+                    var ranked = about.OrderByDescending(j => IsDue(j.Job)).ToList();
+                    var (worst, mute) = ranked[0];
                     var jobKey = RunKey(worst);
-                    List<AnomalousJobInfo> fireJobs = [worst, .. about.Where((_, rank) => rank != due).Select(j => j.Job)];
+                    var fireJobs = ranked.Select(j => j.Job).ToList();
                     var currentMinutes = worst.CurrentDurationSeconds / 60;         /* :583 — feeds ShortMessage (the toast body) */
                     _lastLongRunningJobAlert[jobKey] = now;                         /* :587 */
 
@@ -169,10 +171,10 @@ public sealed partial class AlertEngine
                        stamp of a fire nobody received is dropped by the stale-entry pass above once
                        `delay` has gone by, which is when the gate opens for this run again. */
                     AfterFire("Long-Running Job", _lastLongRunningJobAlert, jobKey, now, alertCooldown, delivery);
-                    /* Every job the alert shows was announced with it, so each waits as long as the first one. */
-                    foreach (var shown in fireJobs.Take(AlertContextBuilders.AnomalousJobsShown))
+                    /* The message counts every job, also those its detail has no room for, so each waits as long as the first one. */
+                    foreach (var job in fireJobs)
                     {
-                        _lastLongRunningJobAlert[RunKey(shown)] = _lastLongRunningJobAlert[jobKey];
+                        _lastLongRunningJobAlert[RunKey(job)] = _lastLongRunningJobAlert[jobKey];
                     }
 
                     readClock.Restart();

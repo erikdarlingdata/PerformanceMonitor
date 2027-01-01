@@ -1602,9 +1602,6 @@ public static class AlertContextBuilders
     /// admitted the delivery. A constant so the engine, the tests and any reader spell it once.</summary>
     public const string BlockingWaitFiredByLabel = "Fired By";
 
-    /// <summary>How many jobs the detail of a Long-Running Job alert shows.</summary>
-    internal const int AnomalousJobsShown = 3;
-
     /// <summary>
     /// The Blocking Wait Time fire's gate item (#3653): the arm that admitted the delivery and its numbers.
     /// <para><c>Fired By</c> carries the machine token because <c>get_alert_history</c> passes it to tools.</para>
@@ -1640,7 +1637,7 @@ public static class AlertContextBuilders
         if (jobs.Count == 0) return null;
 
         var context = new AlertContext();
-        var shown = jobs.GetRange(0, Math.Min(AnomalousJobsShown, jobs.Count));
+        var shown = jobs.GetRange(0, Math.Min(3, jobs.Count));
         foreach (var j in shown)
         {
             context.Details.Add(new AlertDetailItem

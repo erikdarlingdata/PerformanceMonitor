@@ -93,17 +93,17 @@ public sealed class JobAlertSequenceTests
             }
 
             var about = over.Exists(r => !w.Muted.Contains(r.Name)) ? over.FindAll(r => !w.Muted.Contains(r.Name)) : over;
-            /* The docs do not say it: an alert shows 3 jobs, a run repeats on its own cooldown, and one alert covers every run it shows. */
-            var due = about.FindIndex(r => Of(r.Start).Open(w.Now));
-            if (w.Suppressed || due < 0)
+            /* The docs do not say it: a run that is due makes an alert, which covers every run, the due ones first, and has room for 3. */
+            about = about.OrderByDescending(r => Of(r.Start).Open(w.Now)).ToList();
+            if (w.Suppressed || !Of(about[0].Start).Open(w.Now))
             {
                 yield break;
             }
 
-            var shown = about.Where((_, i) => i == due).Concat(about.Where((_, i) => i != due)).Take(3).ToList();
+            var shown = about.Take(3).ToList();
             var result = w.Result(about.Select(r => r.Name));
             var next = Of(shown[0].Start).Sent(w.Now, result);
-            shown.ForEach(r => Of(r.Start).WaitUntil(next));
+            about.ForEach(r => Of(r.Start).WaitUntil(next));
             _told |= result is "told" or "partial";
             yield return $"{string.Join('+', shown.Select(r => r.Name))} of {about.Count} {result}";
         }
