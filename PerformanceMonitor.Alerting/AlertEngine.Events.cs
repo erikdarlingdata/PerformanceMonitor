@@ -43,12 +43,9 @@ public sealed partial class AlertEngine
         /// <summary>The first check in a row that did not return this plan (#13785), or null while it is returned.</summary>
         public DateTime? AbsentSince { get; set; }
 
-        /// <summary>The severity of this plan's open page, or null while no page is open (#14436). A muted page counts. A page that
-        /// nobody received does not.</summary>
-        public AlertSeverityLevel? PagedSeverity { get; set; }
-
-        /// <summary>A recovery is announced only for a plan that was paged (#7086).</summary>
-        public bool Paged => PagedSeverity is not null;
+        /// <summary>Whether this plan's page is open (#14436). A muted page counts. A page that nobody received does not. A recovery is
+        /// announced only for a plan that was paged (#7086).</summary>
+        public bool Paged { get; set; }
 
         /// <summary>#7086: the observation this plan was last held on, so one held row is written per collection.</summary>
         public DateTime? LastHeldObservedAtUtc { get; set; }
@@ -1248,12 +1245,10 @@ public sealed partial class AlertEngine
         var judged = new HashSet<string>(StringComparer.Ordinal);
         foreach (var fire in standing.Fires)
         {
-            if (ReadForcePlan(fire) is not { } stored)
+            if (ReadForcePlan(fire) is not { } named)
             {
                 continue;
             }
-
-            var (named, storedSeverity) = stored;
 
             /* The fires are newest first, and only a plan's newest one can be open. */
             var planKey = ForcePlanTokens.PlanKey(named.DatabaseName, named.QueryId, named.PlanId);
@@ -1289,14 +1284,14 @@ public sealed partial class AlertEngine
 
             if (!plan.Paged)
             {
-                plan.PagedSeverity = storedSeverity ?? ForcePlanTokens.SeverityFor(current.GetValueOrDefault(planKey) ?? named);
+                plan.Paged = true;
                 _lastForcePlanAlert.TryAdd(key + "|" + planKey, fire.FireAtUtc);
             }
         }
     }
 
-    /// <summary>The plan a stored fire names in its fields and the severity it carries, or null. The time of the fire stands for its collection.</summary>
-    private static (ForcePlanFailureInfo Plan, AlertSeverityLevel? Severity)? ReadForcePlan(AlertHistoryFire fire)
+    /// <summary>The plan a stored fire names in its fields, or null. The time of the fire stands for its collection.</summary>
+    private static ForcePlanFailureInfo? ReadForcePlan(AlertHistoryFire fire)
     {
         if (!AlertContextSerializer.TryDeserialize(fire.ContextJson, out var context))
         {
@@ -1310,7 +1305,7 @@ public sealed partial class AlertEngine
                 && long.TryParse(Field("Query ID"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var queryId)
                 && long.TryParse(Field("Plan ID"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var planId))
             {
-                return (new ForcePlanFailureInfo { DatabaseName = database, QueryId = queryId, PlanId = planId, ObservedAtUtc = fire.FireAtUtc }, context.SeverityOverride);
+                return new ForcePlanFailureInfo { DatabaseName = database, QueryId = queryId, PlanId = planId, ObservedAtUtc = fire.FireAtUtc };
             }
         }
 
@@ -1320,7 +1315,7 @@ public sealed partial class AlertEngine
     /// <summary>
     /// Forced Query Store plans the engine is failing to reproduce (#2157): only plans whose <c>force_failure_count</c> rose since
     /// the previous collection. The query runs on another plan, and nothing else in the product witnesses it.
-    /// <para>A plan pages once per episode (#14436): a further rise sends nothing while its page is open, unless its severity is higher.
+    /// <para>A plan pages once per episode (#14436): a further rise sends nothing while its page is open.
     /// A plan that stops appearing announces a recovery and ends the episode.</para>
     /// </summary>
     private async Task CheckForcePlanFailuresAsync(
@@ -1411,7 +1406,6 @@ public sealed partial class AlertEngine
                     }
                     else
                     {
-                        plan.IsRepeat = false;
                         _forcePlanFirstFailure[firstFailureKey] = judgedAt;
                     }
                 }
@@ -1421,10 +1415,13 @@ public sealed partial class AlertEngine
                 plan.IsRepeat = true;
             }
 
-            /* While a page is open, a rise is neither held nor paged. Only a higher severity sends again. */
-            var severity = ForcePlanTokens.SeverityFor(failure);
-            var pages = plan.PagedSeverity is { } openSeverity ? severity > openSeverity : plan.IsRepeat;
-            if (!suppressed && !plan.Paged && !plan.IsRepeat
+            /* While a page is open, a rise is neither held nor paged. */
+            if (suppressed || plan.Paged)
+            {
+                continue;
+            }
+
+            if (!plan.IsRepeat
                 && (plan.LastHeldObservedAtUtc is not { } lastHeld || failure.ObservedAtUtc > lastHeld))
             {
                 plan.LastHeldObservedAtUtc = failure.ObservedAtUtc;
@@ -1460,15 +1457,14 @@ public sealed partial class AlertEngine
                         MetricName = ForcePlanTokens.MetricName,
                         DatabaseName = failure.DatabaseName
                     }),
-                    Severity: severity,
+                    Severity: ForcePlanTokens.SeverityFor(failure),
                     ShortMessage: $"{failure.DatabaseName} plan {failure.PlanId} failed to force {failure.FailureDelta}x ({heldReasonText})",
                     Hold: new AlertHold("failed once, pages if it fails again within 24 hours"))
                 {
                     Subject = planKey,
                 }, ct);
             }
-            else if (!suppressed && pages
-                && EscalationOpensGate(ForcePlanTokens.MetricName, cooldownKey, plan.Paged, _lastForcePlanAlert, now, alertCooldown))
+            else if (plan.IsRepeat && CooldownElapsed(_lastForcePlanAlert, cooldownKey, now, alertCooldown))
             {
                 var reasonText = ForcePlanTokens.HumanizeReason(failure.FailureReason);
                 var forcingText = string.IsNullOrWhiteSpace(failure.ForcingType) ? "unknown" : failure.ForcingType.Trim();
@@ -1480,8 +1476,7 @@ public sealed partial class AlertEngine
                     DatabaseName = failure.DatabaseName
                 };
                 var mute = JudgeMute(muteCtx);
-                var priorSeverity = plan.PagedSeverity; /* #4752: what a fire nobody received puts back */
-                plan.PagedSeverity = severity;
+                plan.Paged = true;
                 _lastForcePlanAlert[cooldownKey] = now; /* stamped even when muted, like the others */
 
                 /* #2109 discipline: the same facts the prose carries, as discrete fields, so a consumer
@@ -1517,7 +1512,7 @@ public sealed partial class AlertEngine
                     reasonText,
                     Context: context, DetailText: detailText,
                     NumericCurrentValue: failure.FailureDelta, NumericThresholdValue: null,
-                    Muted: mute.Muted, Hold: mute.Hold, Severity: severity,
+                    Muted: mute.Muted, Hold: mute.Hold, Severity: ForcePlanTokens.SeverityFor(failure),
                     ShortMessage: $"{failure.DatabaseName} plan {failure.PlanId} failed to force {failure.FailureDelta}x ({reasonText})")
                 {
                     Subject = planKey,
@@ -1525,7 +1520,7 @@ public sealed partial class AlertEngine
                 /* A send that failed on every channel or that a cooldown held told nobody, so the page is not open. */
                 if (AfterFire(ForcePlanTokens.MetricName, _lastForcePlanAlert, cooldownKey, now, alertCooldown, delivery, retryHeld: true))
                 {
-                    plan.PagedSeverity = priorSeverity;
+                    plan.Paged = false;
                 }
             }
         }
