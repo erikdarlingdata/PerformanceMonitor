@@ -33,19 +33,6 @@ public class ArchivableTableBareReadSweepTests
            picks the rows reads the same table. A copy that was already archived stays until the archive ages out. */
         [("DeadlockDuplicateCleanup.cs", "deadlocks")] = 2,
 
-        /* Delta seeding: runs once at service start and wants each key's newest stored row inside the seed
-           cutoff. The 512 MB reset does not restart the service, so the in-memory baselines carry over; a restart
-           onto an empty table seeds nothing, and the first delta is then 0, not a spike. The SQL is mirrored
-           verbatim with Darling's seeder and pinned there. */
-        [("DeltaCalculator.cs", "wait_stats")] = 2,
-        [("DeltaCalculator.cs", "file_io_stats")] = 2,
-        [("DeltaCalculator.cs", "perfmon_stats")] = 2,
-        [("DeltaCalculator.cs", "memory_grant_stats")] = 2,
-        [("DeltaCalculator.cs", "latch_stats")] = 2,
-        [("DeltaCalculator.cs", "spinlock_stats")] = 2,
-        [("DeltaCalculator.cs", "procedure_stats")] = 1,
-        [("DeltaCalculator.cs", "query_stats")] = 1,
-
         /* Dismiss bookkeeping: the UPDATE marks live rows, the sidecar table covers archived ones, and these
            reads tell the two apart or verify the UPDATE. The alert history itself reads v_config_alert_log. */
         [("LocalDataService.AlertHistory.cs", "config_alert_log")] = 6,
