@@ -7,7 +7,10 @@
  */
 
 using System;
+using System.Globalization;
 using System.IO;
+using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -161,6 +164,86 @@ public sealed class SignificantWaitsToolTests : IClassFixture<SharedDuckDbFixtur
         Assert.Contains("1000", tooBig, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task ManyLongStatements_StayInTheBudget_AndSayWhatWasLeftOut()
+    {
+        for (var i = 0; i < LongRows; i++)
+        {
+            await SeedLongEventAsync(i, SystemHealthParser.WaitInfoEvent,
+                "<data name=\"wait_type\"><value>66</value><text>PAGEIOLATCH_SH</text></data><data name=\"duration\"><value>1500</value></data>"
+                + "<data name=\"signal_duration\"><value>12</value></data><action name=\"session_id\"><value>57</value></action>"
+                + $"<action name=\"sql_text\"><value>{LongText(i, 10_000)}</value></action>");
+        }
+
+        var service = new LocalDataService(_duckDb);
+        await AssertTextReadInBudgetAsync("waits", "wait_count", "query_text", 10_000,
+            fullText => McpHealthParserTools.GetSignificantWaits(service, _serverManager, ServerName, 24, LongRows, full_text: fullText));
+    }
+
+    [Fact]
+    public async Task ManyLongErrorMessages_StayInTheBudget_AndSayWhatWasLeftOut()
+    {
+        for (var i = 0; i < LongRows; i++)
+        {
+            await SeedLongEventAsync(i, SystemHealthParser.ErrorReportedEvent,
+                "<data name=\"error_number\"><value>823</value></data><data name=\"severity\"><value>24</value></data>"
+                + "<data name=\"state\"><value>2</value></data><data name=\"database_id\"><value>6</value></data>"
+                + $"<data name=\"message\"><value>{LongText(i, 2_000)}</value></data>");
+        }
+
+        var service = new LocalDataService(_duckDb);
+        await AssertTextReadInBudgetAsync("errors", "error_count", "message", 2_000,
+            fullText => McpHealthParserTools.GetSevereErrors(service, _serverManager, ServerName, 24, LongRows, full_text: fullText));
+    }
+
+    private const int LongRows = 50;
+
+    private static string LongText(int i, int length) =>
+        $"SELECT {i} AS n " + new string('x', length - 30) + $" end_{i:0000}";
+
+    private Task SeedLongEventAsync(int minutesBack, string eventType, string body)
+    {
+        var at = Truncate(DateTime.UtcNow.AddMinutes(-5 - minutesBack));
+        return SeedWaitAsync(
+            $"<event name=\"{eventType}\" package=\"sqlserver\" timestamp=\"{at.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture)}\">{body}</event>",
+            at, eventType);
+    }
+
+    private static async Task AssertTextReadInBudgetAsync(
+        string rowsKey, string countKey, string textKey, int textLength, Func<bool, Task<string>> read)
+    {
+        var preview = await read(false);
+        AssertInBudget(preview);
+        var previewRoot = JsonDocument.Parse(preview).RootElement;
+        var previews = previewRoot.GetProperty(rowsKey).EnumerateArray().ToList();
+        Assert.Equal(LongRows, previews.Count);
+        Assert.False(previewRoot.GetProperty("budget_truncated").GetBoolean());
+        Assert.All(previews, r =>
+        {
+            Assert.True(r.GetProperty(textKey + "_truncated").GetBoolean());
+            Assert.Equal(textLength, r.GetProperty(textKey + "_length").GetInt32());
+        });
+        Assert.StartsWith(previews[0].GetProperty(textKey).GetString()!, LongText(0, textLength), StringComparison.Ordinal);
+
+        var full = await read(true);
+        AssertInBudget(full);
+        var fullRoot = JsonDocument.Parse(full).RootElement;
+        var whole = fullRoot.GetProperty(rowsKey).EnumerateArray().ToList();
+        Assert.InRange(whole.Count, 2, LongRows - 1);
+        Assert.Equal(Enumerable.Range(0, whole.Count).Select(i => LongText(i, textLength)), whole.Select(r => r.GetProperty(textKey).GetString()!));
+        Assert.All(whole, r => Assert.False(r.GetProperty(textKey + "_truncated").GetBoolean()));
+        Assert.True(fullRoot.GetProperty("budget_truncated").GetBoolean());
+        Assert.Contains($"only {whole.Count} fit", fullRoot.GetProperty("budget_note").GetString()!, StringComparison.Ordinal);
+        Assert.Equal(whole.Count, fullRoot.GetProperty("shown").GetInt32());
+        Assert.Equal(LongRows, fullRoot.GetProperty(countKey).GetInt32());
+    }
+
+    private static void AssertInBudget(string reply)
+    {
+        var bytes = Encoding.UTF8.GetByteCount(reply);
+        Assert.True(bytes <= McpResponseBudget.DefaultBytes, $"{bytes:N0} bytes is over the {McpResponseBudget.DefaultBytes:N0}-byte budget");
+    }
+
     private static DateTime Truncate(DateTime value) =>
         DateTime.SpecifyKind(new DateTime(value.Ticks - (value.Ticks % TimeSpan.TicksPerSecond)), DateTimeKind.Unspecified);
 
@@ -194,7 +277,7 @@ FROM generate_series($4::TIMESTAMP, $5::TIMESTAMP, INTERVAL {everyMinutes} MINUT
         _nextId += 100_000;
     }
 
-    private async Task SeedWaitAsync(string eventXml, DateTime eventTimeUtc)
+    private async Task SeedWaitAsync(string eventXml, DateTime eventTimeUtc, string eventType = SystemHealthParser.WaitInfoEvent)
     {
         using var readLock = _duckDb.AcquireReadLock();
         var connection = await SeedConnectionAsync();
@@ -208,7 +291,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)";
         cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
         cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
         cmd.Parameters.Add(new DuckDBParameter { Value = eventTimeUtc });
-        cmd.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.WaitInfoEvent });
+        cmd.Parameters.Add(new DuckDBParameter { Value = eventType });
         cmd.Parameters.Add(new DuckDBParameter { Value = eventXml });
         await cmd.ExecuteNonQueryAsync();
     }
