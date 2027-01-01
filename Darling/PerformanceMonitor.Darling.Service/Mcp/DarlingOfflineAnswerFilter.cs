@@ -125,7 +125,8 @@ internal static partial class DarlingOfflineAnswerFilter
             return (day, Earlier(day.AddDays(1), now));
         }
 
-        DateTime? named = (TextOf(arguments, "as_of") ?? TextOf(arguments, "window_end") ?? TextOf(arguments, "end_utc")) is { } given
+        /* collection_time and event_time name one stored instant, and a read that takes one ignores as_of. */
+        DateTime? named = (TextOf(arguments, "collection_time") ?? TextOf(arguments, "event_time") ?? TextOf(arguments, "as_of") ?? TextOf(arguments, "window_end") ?? TextOf(arguments, "end_utc")) is { } given
             && McpHelpers.ResolveAsOf(given, out var parsed) is null
                 ? parsed
                 : null;
@@ -136,7 +137,7 @@ internal static partial class DarlingOfflineAnswerFilter
             return (scope.WindowStartUtc, Earlier(notedEnd, now));
         }
 
-        var end = named ?? now;
+        var end = Earlier(named ?? now, now);
         var types = request.Services?.GetService(typeof(McpToolParameterTypes)) as McpToolParameterTypes;
         return (McpToolLatencyFilter.WindowHoursOf(request.Params?.Name, arguments, types) is { } hours and > 0 ? end.AddHours(-hours) : null, end);
     }
@@ -146,7 +147,7 @@ internal static partial class DarlingOfflineAnswerFilter
     private static string? TextOf(IDictionary<string, JsonElement>? arguments, string name) =>
         arguments is not null && arguments.TryGetValue(name, out var value) && value.ValueKind == JsonValueKind.String
         && value.GetString() is { } text && !string.IsNullOrWhiteSpace(text)
-            ? text
+            ? text.Trim()
             : null;
 
     /// <summary>The answer as JSON when its status is <c>empty</c> or <c>unavailable</c>, else null. Any other answer is left unparsed.</summary>

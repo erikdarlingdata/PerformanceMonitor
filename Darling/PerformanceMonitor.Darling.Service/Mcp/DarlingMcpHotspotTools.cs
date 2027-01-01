@@ -259,6 +259,9 @@ public sealed class DarlingMcpHotspotTools
             out _, out var normalizedFocus, out var startUtc, out var endUtc);
         if (argError != null) return argError;
 
+        /* #14514: end_utc takes spellings as_of refuses, so the offline answer reads the range from this note. */
+        ReadScope.NoteWindow(startUtc, endUtc);
+
         var (resolved, serverError) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, serverName, cancellationToken);
         if (serverError != null) return serverError;
 

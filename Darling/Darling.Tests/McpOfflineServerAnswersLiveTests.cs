@@ -131,6 +131,33 @@ public sealed class McpOfflineServerAnswersLiveTests : IClassFixture<McpEveryRea
     }
 
     [Fact]
+    public async Task APastRangeOrInstant_InTheToolsOwnSpelling_KeepsTheReadsAnswer()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var lastRun = DateTime.UtcNow.AddDays(-5);
+        var gone = await _store.AddServerLastCollectedAsync(McpEveryReadStore.SqlServer, "spelling", lastRun, TestContext.Current.CancellationToken);
+        static string Spaced(DateTime at) => McpEveryReadStore.AsOfText(at).Replace('T', ' ');
+        var instant = McpEveryReadStore.AsOfText(lastRun.AddHours(-2));
+
+        var wrong = new List<string>();
+        foreach (var (tool, also) in new (string, (string, object)[])[]
+        {
+            ("analyze_window", [("area", "tempdb"), ("start_utc", Spaced(lastRun.AddHours(-4))), ("end_utc", Spaced(lastRun.AddHours(-2)))]),
+            ("get_active_queries", [("collection_time", instant)]),
+            ("get_active_query_plan_xml", [("collection_time", instant), ("session_id", 51)]),
+        })
+        {
+            var answer = await CallAsync(tool, gone, also);
+            if ((string?)answer["status"] is not ("empty" or "unavailable") || answer.ToJsonString().Contains("offline", StringComparison.Ordinal))
+            {
+                wrong.Add($"{tool}: {answer.ToJsonString()}");
+            }
+        }
+
+        Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+    }
+
+    [Fact]
     public async Task AConnectThatFailedAfterTheRangeEnded_DoesNotMakeTheRangeOffline()
     {
         Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
