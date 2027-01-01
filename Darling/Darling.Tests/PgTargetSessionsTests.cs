@@ -1185,7 +1185,7 @@ public sealed class PgTargetSessionsTests
         Assert.Contains("PINS THE XMIN HORIZON: PostgreSQL reports the xid / xmin it holds at an age of 5,000,000 transactions", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("graded one band higher", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("recurred in 6 captures", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("zero idle-in-transaction rows reached 60 s over 7 days across 50 clusters", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("1 min and 10 min of transaction duration", block.Investigation, StringComparison.Ordinal);
         /* No sibling in the set: none of the three chains is claimed. */
         Assert.DoesNotContain("PG_XMIN_HOLD fired", block.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("Lock waits fired", block.Investigation, StringComparison.Ordinal);
