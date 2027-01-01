@@ -171,6 +171,7 @@ LEFT JOIN LATERAL (
     WHERE d.server_id = $1
     AND   d.deadlock_hash = listed.latest_hash
     AND   d.collection_time = listed.latest_collected
+    AND   d.occurred_at IS NOT DISTINCT FROM listed.last_seen
     LIMIT 1
 ) AS latest ON true
 ORDER BY reports DESC, last_seen DESC NULLS LAST, participant_count DESC";
