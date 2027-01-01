@@ -39,7 +39,7 @@ public sealed class PgDeadlockAlertSequenceTests
     private sealed class World
     {
         public DateTime Now, RanAt;
-        public bool Failing, Muted;
+        public bool Failing, Muted, StoreFails;
         public int CountBar = 1;
         private readonly List<Report> _reports = [];
         public List<Report> Window => [.. _reports.Where(r => r.At > Now.AddMinutes(-WindowMinutes))];
@@ -53,6 +53,7 @@ public sealed class PgDeadlockAlertSequenceTests
     private sealed class Model(TimeSpan cooldown)
     {
         private readonly HashSet<string> _seenPairs = [], _waitingPairs = [];
+        private readonly HashSet<long> _stored = [], _pagedUnread = [];
         private int _countAtLastFire, _failures;
         private DateTime _nextPage, _lastFailure, _counted;
         private bool _open, _told, _handled, _restarted;
@@ -62,6 +63,8 @@ public sealed class PgDeadlockAlertSequenceTests
         {
             (_nextPage, _lastFailure, _failures) = (default, default, 0);
             (_open, _restarted) = (_handled, true);
+            _stored.Clear();
+            _pagedUnread.Clear();
         }
 
         public string? Check(World w)
@@ -74,8 +77,16 @@ public sealed class PgDeadlockAlertSequenceTests
                 (_restarted, _counted) = (false, _open ? w.Now : default);
             }
 
-            _waitingPairs.UnionWith(reports.Select(r => r.Pair).Where(_seenPairs.Add));
-            _waitingPairs.IntersectWith(reports.Select(r => r.Pair));
+            /* A report the store has not taken cannot be judged new or known while the store fails, so the alert pages on its count. */
+            var unread = w.StoreFails && reports.Any(r => !_stored.Contains(r.Id));
+            if (!unread)
+            {
+                _waitingPairs.UnionWith(reports.Select(r => r.Pair).Where(_seenPairs.Add));
+                _stored.UnionWith(reports.Select(r => r.Id));
+            }
+
+            /* A pair waits only while one of its reports was not in such a page. */
+            _waitingPairs.IntersectWith(reports.Where(r => !_pagedUnread.Contains(r.Id)).Select(r => r.Pair));
             if (count < w.CountBar)
             {
                 _countAtLastFire = 0;
@@ -93,7 +104,7 @@ public sealed class PgDeadlockAlertSequenceTests
                 return null;
             }
 
-            if (_waitingPairs.Count == 0 && count < 5)
+            if (_waitingPairs.Count == 0 && count < 5 && !unread)
             {
                 /* A known pair at a low rate is one digest row for each rise. It neither waits for the cooldown nor starts it. */
                 (_countAtLastFire, _handled) = (count, true);
@@ -117,6 +128,12 @@ public sealed class PgDeadlockAlertSequenceTests
             {
                 (_failures, _nextPage, _countAtLastFire, _handled) = (0, w.Now + cooldown, count, true);
                 _waitingPairs.Clear();
+                if (unread)
+                {
+                    _pagedUnread.Clear();
+                    _pagedUnread.UnionWith(reports.Select(r => r.Id));
+                }
+
                 _told |= w.SendResult == "told";
             }
 
@@ -132,6 +149,7 @@ public sealed class PgDeadlockAlertSequenceTests
 
             var sent = (_told ? "" : Untold) + "clear";
             (_open, _told, _handled, _counted) = (false, false, false, default);
+            _pagedUnread.Clear();
             return sent;
         }
     }
@@ -142,16 +160,23 @@ public sealed class PgDeadlockAlertSequenceTests
         private readonly HashSet<string> _seen = [];
         public HashSet<string> Saved { get; } = [];
 
-        public DarlingWorker.PgDeadlockPatterns Count(HashSet<string> unannounced, HashSet<string> restored, List<Report> window)
+        public DarlingWorker.PgDeadlockPatterns Count(PgDeadlockAlert alert, List<Report> window, bool storeFails)
         {
+            var (unannounced, counted) = (alert.UnannouncedNew(Key), alert.Counted(Key));
+            var storeOk = !storeFails || window.All(r => counted.ContainsKey(Hash(r)));
             var pairs = window.Select(r => r.Pair).ToHashSet();
-            unannounced.UnionWith(pairs.Where(_seen.Add));
+            if (storeOk)
+            {
+                unannounced.UnionWith(pairs.Where(_seen.Add));
+                window.ForEach(r => counted[Hash(r)] = r.At);
+            }
+
             unannounced.IntersectWith(pairs);
             Saved.Clear();
             Saved.UnionWith(unannounced);
-            var kept = restored.Any(unannounced.Contains);
-            restored.Clear();
-            return new DarlingWorker.PgDeadlockPatterns { NewKeys = [.. unannounced], RestoredPairKept = kept };
+            var patterns = new DarlingWorker.PgDeadlockPatterns { NewKeys = [.. unannounced], StoreOk = storeOk };
+            window.ForEach(r => patterns.ByReport[Hash(r)] = new PgDeadlockSignature.Key(r.Pair, [r.Pair]));
+            return patterns;
         }
     }
 
@@ -167,7 +192,7 @@ public sealed class PgDeadlockAlertSequenceTests
         var steps = new List<Step>();
         while (steps.Count < Steps)
         {
-            switch (random.Next(24))
+            switch (random.Next(26))
             {
                 case < 5: steps.AddRange(Enumerable.Repeat(new Step("known"), Pick(1, 1, 2, 5))); break;
                 case < 8: steps.AddRange(Enumerable.Repeat(new Step("newpair"), Pick(1, 1, 2))); break;
@@ -180,6 +205,7 @@ public sealed class PgDeadlockAlertSequenceTests
                 case 19: steps.Add(new Step("mute")); break;
                 case 20: steps.Add(new Step("removed", Pick(5, 45, 90))); break;
                 case 21: steps.AddRange([new Step("restart"), new Step("seedfails")]); break;
+                case < 24: steps.Add(new Step("storefails")); break;
                 default: steps.Add(new Step("restart")); break;
             }
         }
@@ -229,6 +255,7 @@ public sealed class PgDeadlockAlertSequenceTests
             {
                 case "sendfails": w.Failing = !w.Failing; continue;
                 case "mute": w.Muted = !w.Muted; continue;
+                case "storefails": w.StoreFails = !w.StoreFails; continue;
                 case "restart": alert = Build(); model.Restart(); continue;
                 /* Unclear in the docs: an alert that is open when its server is removed waits, and ends when the server is back. */
                 case "removed" or "noanswer": w.Now = w.Now.AddMinutes(arg); continue;
@@ -262,14 +289,13 @@ public sealed class PgDeadlockAlertSequenceTests
                 }
 
                 alert.UnannouncedNew(Key).UnionWith(pairs.Saved);
-                alert.RestoredForGate(Key).UnionWith(pairs.Saved);
             }
 
             store.FailEdgeLoads = 0;
             await alert.ApplyAsync(
-                snapshot, 1, [.. w.Window.Select(Row)], pairs.Count(alert.UnannouncedNew(Key), alert.RestoredForGate(Key), w.Window),
+                snapshot, 1, [.. w.Window.Select(Row)], pairs.Count(alert, w.Window, w.StoreFails),
                 w.CountBar, DeadlockRateThresholds.Default, cooldown, w.Now, store,
-                _ => { pairs.Saved.Clear(); return Task.CompletedTask; }, () => { }, CancellationToken.None);
+                (_, waiting) => { pairs.Saved.Clear(); pairs.Saved.UnionWith(waiting); return Task.CompletedTask; }, () => { }, CancellationToken.None);
 
             var expected = model.Check(w);
             if (expected?.StartsWith(Untold, StringComparison.Ordinal) == true)
@@ -287,8 +313,10 @@ public sealed class PgDeadlockAlertSequenceTests
         return null;
     }
 
+    private static string Hash(Report r) => $"report {r.Id}";
+
     private static DarlingPgDeadlockReader.PgDeadlockRow Row(Report r) =>
-        new(r.At, (int)r.Id, 2, $"report {r.Id}", "ShareLock", "transaction", r.Pair, 1);
+        new(r.At, (int)r.Id, 2, Hash(r), "ShareLock", "transaction", r.Pair, 1);
 
     private static readonly AlertDelivery Failed = AlertDelivery.FromFanout(
         new EmailFanoutResult(
@@ -346,6 +374,10 @@ public sealed class PgDeadlockAlertSequenceTests
     [Fact]
     public async Task AClearThatWaitsForACollectorRun_IsSentAfterARestart() =>
         Assert.Null(await RunAsync([new("newpair"), new("norun", 61), new("restart"), new("clean"), new("clean")], 5));
+
+    [Fact]
+    public async Task AReportPagedWhileTheSignatureStoreFails_IsNotPagedAgainWhenTheStoreAnswers() =>
+        Assert.Null(await RunAsync([new("storefails"), new("newpair"), new("storefails"), new("pass", 6), new("pass", 6)], 5));
 
     /// <summary>The new pair comes inside the cooldown, and an older report leaves the hour before the cooldown ends.</summary>
     [Fact]

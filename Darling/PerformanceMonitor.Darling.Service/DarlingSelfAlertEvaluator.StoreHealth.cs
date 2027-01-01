@@ -1300,13 +1300,16 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
     /// <summary>
     /// Isolating wrapper for the stale-mute self-alert (#3306), like <see cref="EvaluateCustomRuleHealthAsync"/>.
+    /// A rule list that was never read proves nothing, so it is not judged.
     /// </summary>
-    public async Task EvaluateStaleMuteRulesAsync(
-        IReadOnlyList<MuteRule> rules, CancellationToken cancellationToken)
+    public async Task EvaluateStaleMuteRulesAsync(MuteRuleService muteRules, CancellationToken cancellationToken)
     {
         try
         {
-            await ApplyStaleMuteRulesAsync(rules, cancellationToken);
+            if (muteRules.HasLoaded)
+            {
+                await ApplyStaleMuteRulesAsync(muteRules.GetRules(), cancellationToken);
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1314,8 +1317,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
         catch (Exception ex)
         {
-            /* NOT counted by #3013's swallowed-read counter: the rules arrive as a parameter from the live
-               MuteRuleService cache and this method performs no store read. */
+            /* NOT counted by #3013's swallowed-read counter: the rules come from the live MuteRuleService
+               cache, and a failed alert history read is caught and counted where it is made. */
             _logger?.LogError(ex, "Stale-mute self-alert failed: {Message}", ex.Message);
         }
     }
@@ -1380,7 +1383,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
         if (stale.Count == 0)
         {
-            if (_activeStaleMute.TryRemove(StaleMuteKey, out var was) && was)
+            if (SawStateClear(StaleMuteMetric, StaleMuteKey)
+                && await EpisodeEndedAsync(_activeStaleMute, StaleMuteKey, StaleMuteMetric, StoreKey(StaleMuteKey), cancellationToken))
             {
                 _lastStaleMuteAlert.TryRemove(StaleMuteKey, out _);
                 await RecordResolutionAsync(new AlertResolution(
@@ -1392,6 +1396,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         _activeStaleMute[StaleMuteKey] = true;
+        await SeedStandingStateAsync(
+            _lastStaleMuteAlert, StaleMuteKey, StaleMuteKey, StoreKey(StaleMuteKey), StaleMuteMetric, cancellationToken);
 
         /* Standing condition: fire on entry, re-fire only per StaleMuteRefire while any rule qualifies. The
            CURRENT set is rendered each time, so a rule that ages past the bound later shows up on the next
@@ -1524,16 +1530,24 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// The worker's per-tick view of the managed <c>darling-managed.conf</c> outcome (#4215). When
     /// <paramref name="IsManagedStore"/> is false the alert never fires. <paramref name="RejectedSettingNames"/> comes from
     /// <c>collect.managed_conf_verdicts</c>. Null means the read failed, so it neither fires nor resolves on its own.
+    /// <paramref name="ConfWriteRan"/> is false when this start adopted a running store and never looked at the file, so
+    /// <paramref name="UsedLastGoodConf"/> and <paramref name="HandEdited"/> say nothing about an earlier process's alert.
+    /// It is also false when this start finished a migration: there a <c>Verified</c> <paramref name="Verification"/> proves the file.
     /// </summary>
     internal sealed record StoreSettingsReport(
         bool IsManagedStore,
         bool UsedLastGoodConf,
         bool HandEdited,
         IReadOnlyList<string>? RejectedSettingNames,
-        ManagedConfMigrationOutcome? Verification = null);
+        ManagedConfMigrationOutcome? Verification = null,
+        bool ConfWriteRan = true);
 
     private readonly ConcurrentDictionary<string, bool> _activeStoreSettings = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastStoreSettingsAlert = new();
+
+    /// <summary>True while the standing alert was sent before the start: the condition that caused it is not known, so only a look at
+    /// the managed file ends it.</summary>
+    private volatile bool _storeSettingsFromHistory;
 
     /// <summary>The fixed key for the fleet-level store-settings edge (not a real server); non-numeric so the
     /// deliverer's #1236 int.TryParse override no-ops on it, like <see cref="StaleMuteKey"/>.</summary>
@@ -1657,9 +1671,14 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
         if (reasons.Count == 0)
         {
-            if (_activeStoreSettings.TryRemove(StoreSettingsKey, out var was) && was)
+            var confProven = report.ConfWriteRan || report.Verification?.Status == ManagedConfVerificationStatus.Verified;
+            if ((confProven || (_activeStoreSettings.ContainsKey(StoreSettingsKey) && !_storeSettingsFromHistory))
+                && SawStateClear(StoreSettingsMetric, StoreSettingsKey)
+                && await EpisodeEndedAsync(
+                    _activeStoreSettings, StoreSettingsKey, StoreSettingsMetric, StoreKey(StoreSettingsKey), cancellationToken))
             {
                 _lastStoreSettingsAlert.TryRemove(StoreSettingsKey, out _);
+                _storeSettingsFromHistory = false;
                 await RecordResolutionAsync(new AlertResolution(
                     StoreKey(StoreSettingsKey), _storeLabel, StoreSettingsMetric, StoreSettingsResolvedMetric,
                     "darling-managed.conf started clean, carries no kept-in-force hand edit, and PostgreSQL "
@@ -1670,6 +1689,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         _activeStoreSettings[StoreSettingsKey] = true;
+        if (await SeedStandingStateAsync(
+            _lastStoreSettingsAlert, StoreSettingsKey, StoreSettingsKey, StoreKey(StoreSettingsKey), StoreSettingsMetric, cancellationToken) is not null)
+        {
+            _storeSettingsFromHistory = true;
+        }
 
         /* Standing condition: fire on entry, re-state only per StoreSettingsRefire while any fact still
            holds — its OWN interval rather than the shared cooldown, the StaleMuteRefire reasoning: none of
@@ -2313,6 +2337,8 @@ WHERE c.is_enabled";
     /// The other fields mean something only when <paramref name="Configured"/> is true.
     /// <paramref name="RefusedNotYetValid"/> is the load-time verdict (#3517), not re-derived from the date.
     /// <paramref name="LoadRefusal"/> says why the certificate could not load (#5288). Its date fields are then blank.
+    /// <paramref name="HostSettled"/> is false until the host's listener was up or the store disabled it. Until then "not configured"
+    /// proves nothing, and a configured certificate is loaded but not served.
     /// </summary>
     internal sealed record WebTlsCertReport(
         bool Configured,
@@ -2321,7 +2347,8 @@ WHERE c.is_enabled";
         string Subject,
         string Thumbprint,
         bool RefusedNotYetValid,
-        string? LoadRefusal = null);
+        string? LoadRefusal = null,
+        bool HostSettled = true);
 
     /// <summary>
     /// The isolating entry point for the web-dashboard TLS certificate expiry self-alert (#3514), the fleet-level twin of
@@ -2355,7 +2382,8 @@ WHERE c.is_enabled";
         {
             /* NOT counted by #3013's swallowed-read counter: the report is a parameter from the listener
                host's in-memory TLS certificate state publish (WebTlsCertificateState for the web host,
-               McpTlsCertificateState for the MCP host), and this method performs no store read. Two literal
+               McpTlsCertificateState for the MCP host), and a failed alert history read is caught and
+               counted where it is made. Two literal
                messages in ONE catch rather than a templated one: the failed-read census reads this catch's
                text, and the web line's formatted message stays byte-identical to what it has always logged.
                The exception rides with each call, so the file log appends " | Type: Message" to that line, and
@@ -2392,8 +2420,10 @@ WHERE c.is_enabled";
     /// until restart.</para>
     /// <para>Load refusal (#5288) is reported, not cleared, since cleared reads healthy and would resolve a standing alert.
     /// It fires on its own re-state stamp and ignores the blank dates.</para>
-    /// <para>Re-states per <see cref="WebTlsCertRefire"/>. Resolves when renewed or <c>Configured=false</c>. A restart
-    /// makes a new evaluator and writes no resolution (#3514). Gated on alerts.</para>
+    /// <para>Re-states per <see cref="WebTlsCertRefire"/>. Resolves when renewed or <c>Configured=false</c>. The interval and the
+    /// resolution hold over a restart, read from the alert history. The history does not say which arm fired, so it restores
+    /// only the family's stamp and a load refusal is announced again by each start. A row below Critical does not hold back
+    /// the first Critical of a refused certificate. Gated on alerts.</para>
     /// </summary>
     internal async Task ApplyListenerTlsCertificateAsync(
         TlsListener listener, WebTlsCertReport report, CancellationToken cancellationToken)
@@ -2422,10 +2452,13 @@ WHERE c.is_enabled";
 
         if (healthy)
         {
-            if (_activeListenerTlsCert.TryRemove(tls.Key, out var was) && was)
+            if ((report.HostSettled || (_activeListenerTlsCert.ContainsKey(tls.Key) && !_listenerTlsCertFromHistory.ContainsKey(tls.Key)))
+                && SawStateClear(tls.ExpiryMetric, tls.Key)
+                && await EpisodeEndedAsync(_activeListenerTlsCert, tls.Key, tls.ExpiryMetric, StoreKey(tls.Key), cancellationToken))
             {
                 _lastListenerTlsCertAlert.TryRemove(tls.Key, out _);
                 _lastListenerTlsCertAlert.TryRemove(tls.Key + LoadRefusalStampSuffix, out _);
+                _listenerTlsCertFromHistory.TryRemove(tls.Key, out _);
                 /* The configured-and-healthy line names BOTH facts the family alerts on — served, and outside
                    the window — because the active alert it clears may have been either arm (#3517): a
                    dashboard toggled off and on within one supervisor tick re-publishes a now-usable
@@ -2441,7 +2474,22 @@ WHERE c.is_enabled";
             return;
         }
 
+        /* No dates exist for a load refusal, and a blank NotAfter would read as expired: never derive it there. */
+        var expired = !loadRefused && report.NotAfterUtc.UtcDateTime <= now;
+
         _activeListenerTlsCert[tls.Key] = true;
+        var standing = await SeedStandingStateAsync(
+            _lastListenerTlsCertAlert, tls.Key, tls.Key, StoreKey(tls.Key), tls.ExpiryMetric, cancellationToken);
+        if (standing is not null)
+        {
+            _listenerTlsCertFromHistory[tls.Key] = true;
+        }
+
+        if (standing is not null && (expired || refusedNotYetValid)
+            && AlertContextSerializer.TryReadSeverity(standing.ContextJson) != AlertSeverityLevel.Critical)
+        {
+            _lastListenerTlsCertAlert.TryRemove(tls.Key, out _);
+        }
 
         /* A load refusal keeps its own stamp beside the family's: a standing in-window warning (or a refusal the
            host made earlier) must not hold back the first Critical about a certificate that has just failed to
@@ -2459,8 +2507,6 @@ WHERE c.is_enabled";
 
         _lastListenerTlsCertAlert[stampKey] = now;
 
-        /* No dates exist for a load refusal, and a blank NotAfter would read as expired: never derive it there. */
-        var expired = !loadRefused && report.NotAfterUtc.UtcDateTime <= now;
         var (shortMessage, detail, currentValue) =
             RenderListenerTlsCert(tls, report, now, expired, refusedNotYetValid, loadRefusal);
 
