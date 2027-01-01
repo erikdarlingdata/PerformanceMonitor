@@ -36,6 +36,7 @@ public static partial class PgTargetScorer
     /* Metadata and ranked-figure keys the collector writes and the scorer and advice read. */
     public const string TableScansTablesClearingKey = "tables_clearing";
     public const string TableScansReadsPerHourKey = "full_reads_per_hour";
+    public const string TableScansBytesPerHourKey = "scan_bytes_per_hour";
     public const string TableScansReadsKey = "full_reads";
     public const string TableScansHeapBytesKey = "heap_bytes";
     public const string TableScansLiveRowsKey = "live_rows";
