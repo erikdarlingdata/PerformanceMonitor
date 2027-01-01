@@ -358,13 +358,14 @@ VALUES ($1, $2, $3, $4, 'appdb', 'public', $5, 8192000, 1000, 0, 0, 1000, 0, TRU
         Assert.Contains("up to 25 GB", capped.Investigation, StringComparison.Ordinal);
     }
 
-    /// <summary>Both cache cards open with the table whose full reads are behind the misses, and keep their own text after it.</summary>
+    /// <summary>Both cache cards open with a fully read 1 GB table that is too large to stay in the cache, and keep their own text after it.</summary>
     [Theory]
-    [InlineData(PgTargetFactKeys.BufferCachePressure, 128, false)]
-    [InlineData(PgTargetFactKeys.BufferCachePressure, 4096, false)]
-    [InlineData(PgTargetFactKeys.BufferCachePressure, 128, true)]
-    [InlineData(PgTargetFactKeys.ConfigSharedBuffers, 128, false)]
-    public void TheCacheCard_NamesTheScannedTableFirst_OnlyWhenTheScansFired(string card, double sharedBuffersMb, bool aurora)
+    [InlineData(PgTargetFactKeys.BufferCachePressure, 128, false, true)]
+    [InlineData(PgTargetFactKeys.BufferCachePressure, 4000, false, true)]
+    [InlineData(PgTargetFactKeys.BufferCachePressure, 4096, false, false)]
+    [InlineData(PgTargetFactKeys.BufferCachePressure, 128, true, false)]
+    [InlineData(PgTargetFactKeys.ConfigSharedBuffers, 128, false, true)]
+    public void TheCacheCard_NamesTheScannedTableFirst_OnlyWhenTheScansFired(string card, double sharedBuffersMb, bool aurora, bool named)
     {
         var without = CacheRemediation(card, sharedBuffersMb, aurora, null);
         var quiet = CacheRemediation(card, sharedBuffersMb, aurora, Scans(2));
@@ -372,6 +373,11 @@ VALUES ($1, $2, $3, $4, 'appdb', 'public', $5, 8192000, 1000, 0, 0, 1000, 0, TRU
 
         Assert.DoesNotContain(PgTargetFactKeys.TableScans, without, StringComparison.Ordinal);
         Assert.Equal(without, quiet);
+        if (!named)
+        {
+            Assert.Equal(without, fired);
+            return;
+        }
 
         Assert.EndsWith(without, fired, StringComparison.Ordinal);
         var opening = fired[..^without.Length];

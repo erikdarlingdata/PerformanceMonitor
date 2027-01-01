@@ -178,7 +178,7 @@ public class DarlingPgTableBloatReaderTests
         Assert.Contains("pg_read_all_data", reason, StringComparison.Ordinal);
     }
 
-    /// <summary>A recorded last ANALYZE rules out a table that was never analyzed, so only the login is named. Without one, both are.</summary>
+    /// <summary>A recorded last ANALYZE rules out a table that was never analyzed, so the causes that are left are named. Without one, both are.</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -187,6 +187,7 @@ public class DarlingPgTableBloatReaderTests
         var reason = DarlingMcpPgTableBloatTools.EstimateSuppressionReason(Row(estimateUnavailable: true, analyzed: analyzed))!;
 
         Assert.Equal(!analyzed, reason.Contains("never been", StringComparison.Ordinal));
+        Assert.Equal(analyzed, reason.Contains("added after the last ANALYZE", StringComparison.Ordinal));
         Assert.Contains("monitoring login", reason, StringComparison.Ordinal);
         Assert.Contains("pg_read_all_data", reason, StringComparison.Ordinal);
     }

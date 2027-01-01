@@ -377,18 +377,27 @@ public static partial class PgTargetAdvice
         return sb;
     }
 
-    /// <summary>The table whose full reads fired in the same window, or null without that finding.</summary>
+    /// <summary>
+    /// The table whose full reads fired in the same window and cannot stay in shared_buffers, or null. PostgreSQL reads a table larger
+    /// than a quarter of shared_buffers through a small ring (initscan, NBuffers / 4). A smaller one can be all cache hits. Aurora has
+    /// its own storage layer, so it is left out.
+    /// </summary>
     private static string? ScansFirstSentence(IReadOnlyDictionary<string, Fact> facts)
     {
         if (KnobFact(facts, PgTargetFactKeys.TableScans) is not { BaseSeverity: > 0 } scans || string.IsNullOrEmpty(scans.ObjectName))
             return null;
 
+        var knob = KnobFact(facts, PgTargetFactKeys.ConfigSharedBuffers);
+        var heapMb = scans.Metadata.GetValueOrDefault(PgTargetScorer.TableScansHeapBytesKey) / (1024.0 * 1024.0);
+        if (knob is null || (KnobMeta(knob, "not_applicable_on_aurora") ?? 0) > 0 || heapMb <= knob.Value / 4)
+            return null;
+
         var database = string.IsNullOrEmpty(scans.DatabaseName) ? string.Empty : $" in {scans.DatabaseName}";
         var bytes = FmtBytes(scans.Metadata.GetValueOrDefault(PgTargetScorer.TableScansBytesPerHourKey));
         return $"Look at the full reads of {scans.ObjectName}{database} first: {PgTargetFactKeys.TableScans} fired in the same window with " +
-               $"{(TableScansAreCapped(scans.Metadata) ? "up to" : "about")} {bytes} an hour. Every read of a table that does not fit in " +
-               "shared_buffers counts as cache misses, so a larger cache changes little until those reads stop. Fix them, then judge " +
-               "this finding again on the next pass. ";
+               $"{(TableScansAreCapped(scans.Metadata) ? "up to" : "about")} {bytes} an hour. The table is {KnobMb(heapMb)}, and PostgreSQL does not keep a " +
+               "full read of a table larger than a quarter of shared_buffers in the cache, so those reads count as misses again and " +
+               "again. Fix them, then judge this finding again on the next pass. ";
     }
 
     private static string SharedBuffersRemediation(Fact? knob, Fact? pressure, string? sizing, string? noMemory, string? scansFirst)
