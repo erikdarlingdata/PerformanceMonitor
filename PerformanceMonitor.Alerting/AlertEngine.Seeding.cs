@@ -27,8 +27,8 @@ public sealed partial class AlertEngine
 
     private readonly (string Metric, string ResolutionTitle, bool CountMuted, bool TierlessRowIsWarning, TierEscalation Escalation)[] _escalationSeedFamilies;
 
-    /// <summary>#7068: the history reader that tells an alert such as Volume Free Space or Long-Running Query its
-    /// incident is already open after a restart; null leaves that state in memory only.</summary>
+    /// <summary>#7068: the history reader that tells an alert its incident is already open after a restart; null leaves that state in
+    /// memory only.</summary>
     private readonly Func<OpenFireQuery, CancellationToken, Task<AlertHistoryStanding>>? _openFireReader;
 
     /// <summary>

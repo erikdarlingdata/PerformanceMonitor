@@ -33,6 +33,7 @@ public sealed class AlertNotebookSmallDefectsTests
     [Theory]
     [InlineData("Capture Down", "Capture Restored")]
     [InlineData("Capture Down", "Capture Cleared")]
+    [InlineData("Collector Cost Regression", "Cost Regression Cleared")]
     [InlineData("Collection Stopped", "Collection Resumed")]
     public void ARecoveryRow_ReadsAsTheResolutionOfItsFiring(string firing, string recovery)
     {
@@ -48,6 +49,7 @@ public sealed class AlertNotebookSmallDefectsTests
     [Theory]
     [InlineData("Capture Down", "Capture Restored")]
     [InlineData("Capture Down", "Capture Cleared")]
+    [InlineData("Collector Cost Regression", "Cost Regression Cleared")]
     [InlineData("Collection Stopped", "Collection Resumed")]
     public void AFiringRow_ReadsResolvedAt_WhenItsRecoveryRowFollows(string firing, string recovery)
     {

@@ -109,6 +109,7 @@ public static class PerEventNotification
         return new AlertContext
         {
             SeverityOverride = source.SeverityOverride,
+            CollectorAddedMsPerRun = source.CollectorAddedMsPerRun,
             AttachmentXml = attachment?.Xml,
             AttachmentFileName = attachment?.FileName,
             AgReplicaIdentity = source.AgReplicaIdentity,

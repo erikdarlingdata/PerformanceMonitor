@@ -141,7 +141,7 @@ internal static class DarlingTriageEndpoint
     {
         "Collection Stopped",
         "Capture Down",
-        "Collector Cost Regression",
+        DarlingSelfAlertEvaluator.CostRegressionMetric,
     };
 
     /// <summary>Exact alert <c>MetricName</c> (plus <see cref="ResolutionAliases"/>) to its reads. Hours are lookback before

@@ -139,6 +139,12 @@ public class AlertContext
     public string? CollectorName { get; set; }
 
     /// <summary>
+    /// The milliseconds per run that <see cref="CollectorName"/> cost above its baseline when the alert was sent. Persisted, so
+    /// after a restart the alert clears after the same number of runs. Null on every other alert.
+    /// </summary>
+    public double? CollectorAddedMsPerRun { get; set; }
+
+    /// <summary>
     /// The AG replica this firing is about. <see cref="WebhookAlertService.PairedReplicaScope"/> scopes the dedup and cooldown keys
     /// by it (#5469), so one replica's reconnect closes only its own incident. Persisted (#13872), so a restart can tell which
     /// group's incident a history row is. Null on every other alert.
@@ -381,7 +387,9 @@ public record AlertContextDto(
     /* #13872: left out of the JSON when null, so only an AG replica alert carries it. */
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AgReplicaIdentity = null,
     /* #14256: left out of the JSON when null, so only an alert that stands for several databases or rules carries it. */
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? StandingFor = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? StandingFor = null,
+    /* Left out of the JSON when null, so only a Collector Cost Regression carries it. */
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? CollectorAddedMsPerRun = null);
 
 /// <summary>
 /// The engine alert a held analysis finding was attached to (#7084), as the delivered row's metric and its UTC fire time.
@@ -756,7 +764,8 @@ public static class AlertContextSerializer
             context.AttachedTo,
             context.ValueUnit,
             context.AgReplicaIdentity,
-            context.StandingFor);
+            context.StandingFor,
+            context.CollectorAddedMsPerRun);
         return JsonSerializer.Serialize(dto);
     }
 
@@ -867,6 +876,30 @@ public static class AlertContextSerializer
             }
 
             return names.EnumerateArray().Where(n => n.ValueKind == JsonValueKind.String).Select(n => n.GetString()!).ToList();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The added cost per run a persisted alert-history row carries (<see cref="AlertContext.CollectorAddedMsPerRun"/>), or
+    /// <c>null</c> when it carries none or the JSON is unparseable.
+    /// </summary>
+    public static double? TryReadCollectorAddedMsPerRun(string? contextJson)
+    {
+        if (string.IsNullOrWhiteSpace(contextJson))
+            return null;
+
+        try
+        {
+            using var document = JsonDocument.Parse(contextJson);
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty(nameof(AlertContextDto.CollectorAddedMsPerRun), out var added)
+                && added.ValueKind == JsonValueKind.Number
+                    ? added.GetDouble()
+                    : null;
         }
         catch (JsonException)
         {
@@ -1165,6 +1198,7 @@ public static class AlertContextSerializer
             /* #4223: the collector this firing is about, null on every non-Collector-Cost-Regression alert
                and every row written before this member existed. */
             context.CollectorName = dto.CollectorName;
+            context.CollectorAddedMsPerRun = dto.CollectorAddedMsPerRun;
 
             /* #5642: the fire-time sample age, null on every alert without a UTC sample instant and every row
                written before this member existed. */
