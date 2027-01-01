@@ -181,7 +181,8 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
             using var defaultDoc = JsonDocument.Parse(defaultJson);
             var defaultRows = defaultDoc.RootElement.GetProperty("collectors").EnumerateArray()
                 .ToDictionary(r => r.GetProperty("collector").GetString()!, r => r);
-            Assert.Equal(sqlServerCollectors.Length, defaultRows.Count);
+            var named = Names(defaultDoc.RootElement, "healthy_collectors").Concat(Names(defaultDoc.RootElement, "healthy_zero_rows_collectors")).ToArray();
+            Assert.Equal(sqlServerCollectors.Order(StringComparer.Ordinal), named.Concat(defaultRows.Keys).Order(StringComparer.Ordinal));
 
             foreach (var name in neverCompact)
             {
@@ -205,10 +206,8 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
                 "tempdb_stats' only issue is abandoned cycles; the partial row must say how many.");
             Assert.Equal(JsonValueKind.String, defaultRows["query_store_health"].GetProperty("last_denied_at").ValueKind);
 
-            Assert.True(defaultRows["deadlocks"].TryGetProperty("compact", out var deadlocksCompact) && deadlocksCompact.GetBoolean(),
-                "an event collector resting at zero rows should compact.");
-            Assert.True(defaultRows.Values.Count(r => r.TryGetProperty("compact", out _)) >= sqlServerCollectors.Length - neverCompact.Length,
-                "every boring-healthy collector should compact.");
+            Assert.Contains("deadlocks", Names(defaultDoc.RootElement, "healthy_zero_rows_collectors"));
+            Assert.Equal(neverCompact.Order(StringComparer.Ordinal), defaultRows.Keys.Order(StringComparer.Ordinal));
 
             using var fullDoc = JsonDocument.Parse(fullJson);
 
@@ -217,9 +216,9 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
             Assert.True(fullBytes <= McpResponseBudget.DefaultBytes,
                 $"full_detail get_collection_health is {fullBytes:N0} bytes, over the {McpResponseBudget.DefaultBytes:N0}-byte budget.");
             Assert.True(fullDoc.RootElement.GetProperty("truncated").GetBoolean(), "full_detail on this store is over the budget, so it must say it was cut.");
-            Assert.Equal(defaultRows.Count, fullDoc.RootElement.GetProperty("collectors_total").GetInt32());
+            Assert.Equal(sqlServerCollectors.Length, fullDoc.RootElement.GetProperty("collectors_total").GetInt32());
             Assert.Equal(fullDoc.RootElement.GetProperty("collectors").GetArrayLength(), fullDoc.RootElement.GetProperty("collectors_returned").GetInt32());
-            Assert.True(fullDoc.RootElement.GetProperty("collectors_returned").GetInt32() < defaultRows.Count);
+            Assert.True(fullDoc.RootElement.GetProperty("collectors_returned").GetInt32() < sqlServerCollectors.Length);
             Assert.Contains("without full_detail", fullDoc.RootElement.GetProperty("size_note").GetString(), StringComparison.Ordinal);
             Assert.False(defaultDoc.RootElement.GetProperty("truncated").GetBoolean());
             Assert.Equal(JsonValueKind.Null, defaultDoc.RootElement.GetProperty("size_note").ValueKind);
@@ -231,7 +230,7 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
             });
 
             var note = defaultDoc.RootElement.GetProperty("collector_detail_note").GetString();
-            Assert.Contains($"of {sqlServerCollectors.Length} collector", note, StringComparison.Ordinal);
+            Assert.Contains($"Of {sqlServerCollectors.Length} collector", note, StringComparison.Ordinal);
             Assert.Contains($"{neverCompact.Length} need a look", note, StringComparison.Ordinal);
 
             bodySucceeded = true;
@@ -415,21 +414,18 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
             _output.WriteLine($"kept {kept.Length}, left off {omitted.Length}, total {root.GetProperty("collectors_total").GetInt32()}.");
 
             Assert.NotEmpty(omitted);
-            Assert.Equal(kept.Length, root.GetProperty("collectors_returned").GetInt32());
+            Assert.Equal(kept.Length + healthy.Count, root.GetProperty("collectors_returned").GetInt32());
             Assert.Equal(root.GetProperty("collectors_total").GetInt32(), root.GetProperty("collectors_returned").GetInt32() + omitted.Length);
-            Assert.Equal(failing.Count + needsLook.Count + healthy.Count, kept.Length + omitted.Length);
+            Assert.Equal(failing.Count + needsLook.Count, kept.Length + omitted.Length);
             Assert.Empty(kept.Intersect(omitted, StringComparer.Ordinal));
             Assert.Equal(omitted.Length, omitted.Distinct(StringComparer.Ordinal).Count());
             Assert.Equal(JsonValueKind.String, root.GetProperty("size_note").ValueKind);
 
-            /* The healthy row that sorts first goes before every row that needs a look. A row with a failing run is left off only once every row
-               that does not fail is gone, and a row that needs a look only once every healthy row is gone. */
-            Assert.Contains(healthy.Single(), omitted);
-            Assert.DoesNotContain(kept, n => healthy.Contains(n));
+            /* The healthy collector is a name and is never cut. A row with a failing run is left off only once every row
+               that does not fail is gone. */
+            Assert.Equal(healthy, Names(root, "healthy_collectors"));
             Assert.True(!omitted.Any(failing.Contains) || kept.All(failing.Contains),
                 "a row with a failing run is left off while a row that does not fail is kept.");
-            Assert.True(!omitted.Any(needsLook.Contains) || !kept.Any(healthy.Contains),
-                "a row that needs a look is left off while a healthy row is kept.");
 
             bodySucceeded = true;
         }
@@ -593,9 +589,8 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
             Assert.Equal(names.Length, root.GetProperty("collectors_total").GetInt32());
 
             var rows = root.GetProperty("collectors").EnumerateArray().ToArray();
-            Assert.Equal(storeOrder.ToArray(), rows.Select(r => r.GetProperty("collector").GetString()!).ToArray());
-            Assert.True(rows.Single(r => healthy.Contains(r.GetProperty("collector").GetString()!)).TryGetProperty("compact", out _),
-                "the seeded healthy collector compacts, so it is a row of the healthy group.");
+            Assert.Equal(storeOrder.Except(healthy).ToArray(), rows.Select(r => r.GetProperty("collector").GetString()!).ToArray());
+            Assert.Equal(healthy, Names(root, "healthy_collectors"));
 
             bodySucceeded = true;
         }
@@ -626,6 +621,9 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
         /// <summary>Succeeded days ago and has not run since: a band other than HEALTHY with no error and no denial.</summary>
         Stopped,
     }
+
+    private static string[] Names(JsonElement root, string key) =>
+        root.GetProperty(key).EnumerateArray().Select(n => n.GetString()!).ToArray();
 
     private static string[] SqlServerCollectorNames() =>
         CollectorCatalog.All
@@ -723,7 +721,7 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
             Assert.True(root.GetProperty("truncated").GetBoolean(), "the seeded store is over the budget, so the reply must say it was cut.");
             var kept = root.GetProperty("collectors").EnumerateArray().Select(r => r.GetProperty("collector").GetString()!).ToArray();
             var omitted = root.GetProperty("collectors_omitted").EnumerateArray().Select(n => n.GetString()!).ToArray();
-            Assert.Equal(roles.Count, kept.Length + omitted.Length);
+            Assert.Equal(roles.Count(r => r.Role is not (CutRole.Healthy or CutRole.ExplainedZero)), kept.Length + omitted.Length);
 
             assert(kept, omitted);
             bodySucceeded = true;
@@ -735,14 +733,10 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
     }
 
     /// <summary>
-    /// #12214: over the budget, a zero the finding explains (#9086) is left off before a did-not-look row, whatever their names. The explained
-    /// zeros are the catalog's collectors whose zero is their normal answer, and the first of them sorts before most of the did-not-look rows,
-    /// which take the latest names, so a cut by name alone would keep it and leave a later did-not-look row off. The first row is healthy and the
-    /// next rows fail with a long error text and fit the budget on their own. The cut reaches the did-not-look rows, and by then every explained
-    /// zero is gone.
+    /// #12214, #14511: over the budget, explained zeros (#9086) are names and are never cut, and the did-not-look rows go before the rows with an error.
     /// </summary>
     [Fact]
-    public async Task OverBudget_LeavesOffExplainedZerosBeforeDidNotLookRows_WhateverTheirNames()
+    public async Task OverBudget_NeverLeavesOffAnExplainedZero_AndCutsDidNotLookRowsBeforeFailures()
     {
         var ordered = SqlServerCollectorNames();
         var healthy = ordered[0];
@@ -763,10 +757,10 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
                 .ToArray(),
             (kept, omitted) =>
             {
-                Assert.Contains(healthy, omitted);
+                Assert.DoesNotContain(healthy, omitted);
                 Assert.All(failing, name => Assert.Contains(name, kept));
                 Assert.Contains(omitted, n => didNotLook.Contains(n));
-                Assert.All(explainedZero, name => Assert.Contains(name, omitted));
+                Assert.All(explainedZero, name => Assert.DoesNotContain(name, omitted));
             });
     }
 
@@ -920,8 +914,7 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
                 Assert.True(defaultRows[name].TryGetProperty("partial_detail", out var partial) && partial.GetBoolean(), $"{name} must be a partial row by default.");
             }
 
-            Assert.True(defaultRows["waiting_tasks"].TryGetProperty("compact", out var compact) && compact.GetBoolean(),
-                "an activity-only collector 71 hours quiet is healthy and should compact.");
+            Assert.Contains("waiting_tasks", Names(defaultDoc.RootElement, "healthy_collectors"));
 
             bodySucceeded = true;
         }

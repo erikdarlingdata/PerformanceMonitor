@@ -701,7 +701,7 @@ VALUES ($1, $2, $3, $4, 'db1', 'READ_ONLY', 'READ_WRITE', 8, 100, 1000, 'AUTO', 
             Assert.True(outcome.Success, outcome.ResultJson);
 
             using var doc = System.Text.Json.JsonDocument.Parse(
-                await PerformanceMonitor.Darling.Service.Mcp.DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, cancellationToken: ct));
+                await PerformanceMonitor.Darling.Service.Mcp.DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, full_detail: true, cancellationToken: ct));
             var row = Assert.Single(doc.RootElement.GetProperty("collectors").EnumerateArray());
             Assert.Equal(fails, row.TryGetProperty("errors", out var errors) && errors.GetInt64() == 1);
             Assert.Equal(held.AddDays(3), server.NextDue[Weekly]);

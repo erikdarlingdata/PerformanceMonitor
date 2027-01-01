@@ -203,7 +203,7 @@ public sealed class PerServerReplicaGateLiveTests
     /// <summary>The collectors the tool lists as <c>not_collected</c>, with their messages.</summary>
     private static async Task<Dictionary<string, string>> NotCollectedAsync(NpgsqlDataSource postgres, bool full, CancellationToken ct)
     {
-        using var doc = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, full_detail: full, cancellationToken: ct));
+        using var doc = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, full_detail: true, logger: null, collector_name: null, hours_back: null, responseByteBudget: full ? PerformanceMonitor.Common.McpResponseBudget.DefaultBytes : null, ct));
         return doc.RootElement.GetProperty("collectors").EnumerateArray()
             .Where(r => r.TryGetProperty("status", out var s) && s.GetString() == "not_collected")
             .ToDictionary(r => r.GetProperty("collector").GetString()!, r => r.GetProperty("message").GetString()!);

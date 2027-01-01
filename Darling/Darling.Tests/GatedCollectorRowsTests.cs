@@ -269,9 +269,16 @@ public sealed class GatedCollectorRowsLiveTests
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
+    private static async Task<(string Json, JsonDocument Doc)> DefaultHealthAsync(NpgsqlDataSource postgres, string server, CancellationToken ct)
+    {
+        var json = await DarlingMcpDataTools.GetCollectionHealth(postgres, server, cancellationToken: ct);
+        return (json, JsonDocument.Parse(json));
+    }
+
+    /// <summary>The row-per-collector answer: with the reply budget when <paramref name="full"/>, else uncut as the web asks for it.</summary>
     private static async Task<(string Json, JsonDocument Doc)> HealthAsync(NpgsqlDataSource postgres, string server, bool full, CancellationToken ct)
     {
-        var json = await DarlingMcpDataTools.GetCollectionHealth(postgres, server, full_detail: full, cancellationToken: ct);
+        var json = await DarlingMcpDataTools.GetCollectionHealth(postgres, server, full_detail: true, logger: null, collector_name: null, hours_back: null, responseByteBudget: full ? McpResponseBudget.DefaultBytes : null, ct);
         return (json, JsonDocument.Parse(json));
     }
 
@@ -837,7 +844,7 @@ public sealed class GatedCollectorRowsLiveTests
     }
 
     [Fact]
-    public async Task OnASqlServerWithoutAlwaysOn_TheCompactNoteCountsOnlyTheRowsListedAsCollected()
+    public async Task OnASqlServerWithoutAlwaysOn_TheNoteCountsThemAsNotCollected_UnderOneReason()
     {
         await RunAsync(async (connection, postgres, ct) =>
         {
@@ -851,18 +858,15 @@ public sealed class GatedCollectorRowsLiveTests
             foreach (var name in others.Concat(ag)) await LogAsync(connection, id, server, name, 5, ct);
             await PlantHadrAsync(connection, id, server, false, ct);
 
-            var (_, doc) = await HealthAsync(postgres, server, false, ct);
+            var (_, doc) = await DefaultHealthAsync(postgres, server, ct);
             using (doc)
             {
-                var rows = doc.RootElement.GetProperty("collectors").EnumerateArray().ToArray();
-                var shown = rows.Where(r => !ag.Contains(r.GetProperty("collector").GetString()!)).ToArray();
-                Assert.Equal(others.Length, shown.Length);
-                Assert.All(rows.Where(r => ag.Contains(r.GetProperty("collector").GetString()!)),
-                    r => Assert.Equal("not_collected", r.GetProperty("status").GetString()));
-                var compact = shown.Count(r => r.TryGetProperty("compact", out var c) && c.GetBoolean());
-                Assert.True(compact > 0, "the seeded collectors should be compact-eligible");
-                var note = doc.RootElement.GetProperty("collector_detail_note").GetString()!;
-                Assert.StartsWith($"{compact} of {PerformanceMonitor.Common.CountText.Plural(shown.Length, "collector")} below", note);
+                var root = doc.RootElement;
+                Assert.Equal(others.Order(StringComparer.Ordinal), root.GetProperty("healthy_collectors").EnumerateArray().Select(n => n.GetString()!).Order(StringComparer.Ordinal));
+                var group = Assert.Single(root.GetProperty("not_collected").EnumerateArray());
+                Assert.Equal(ag, group.GetProperty("collectors").EnumerateArray().Select(n => n.GetString()!));
+                Assert.Equal(DarlingGatedCollectorRows.AlwaysOnOffMessage, group.GetProperty("reason").GetString());
+                Assert.Equal(CollectorDetailNote.BuildDefault(4, 0, 4, 2, 0), root.GetProperty("collector_detail_note").GetString());
             }
         });
     }
@@ -885,10 +889,10 @@ public sealed class GatedCollectorRowsLiveTests
             foreach (var full in new[] { false, true })
             {
                 await SetKindAsync(connection, id, null, ct);
-                var (before, b) = await HealthAsync(postgres, server, full, ct);
+                var (before, b) = full ? await HealthAsync(postgres, server, true, ct) : await DefaultHealthAsync(postgres, server, ct);
                 b.Dispose();
                 await SetKindAsync(connection, id, MonitoredEngineKind.Postgres, ct);
-                var (after, a) = await HealthAsync(postgres, server, full, ct);
+                var (after, a) = full ? await HealthAsync(postgres, server, true, ct) : await DefaultHealthAsync(postgres, server, ct);
                 a.Dispose();
                 var beforeBytes = Encoding.UTF8.GetByteCount(before);
                 var afterBytes = Encoding.UTF8.GetByteCount(after);

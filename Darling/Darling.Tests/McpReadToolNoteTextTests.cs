@@ -194,7 +194,7 @@ public sealed class CollectionHealthDetailNoteLiveTests
 
             Assert.Contains("1 needs a look", note, StringComparison.Ordinal);
             Assert.DoesNotContain("1 need a look", note, StringComparison.Ordinal);
-            Assert.Contains($"of {CountText.Plural(total, "collector")} below", note, StringComparison.Ordinal);
+            Assert.Contains($"Of {CountText.Plural(total, "collector")},", note, StringComparison.Ordinal);
 
             bodySucceeded = true;
         }
