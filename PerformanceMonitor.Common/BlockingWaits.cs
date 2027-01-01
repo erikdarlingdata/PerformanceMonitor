@@ -158,12 +158,23 @@ public static class BlockingWaits
     }
 
     /// <summary>
-    /// #7028: one DMV snapshot's total blocked wait in ms (PostgreSQL aggregate): summed <c>wait_time_ms</c> of the real
-    /// waits (<see cref="NotSelfWaitSql"/>), 0 when none, as bigint. The <c>Blocking Wait Time</c> alert and
-    /// <see cref="GatedSnapshotWaitSql"/> both aggregate it.
+    /// One row per session of each DMV snapshot (PostgreSQL and DuckDB): <paramref name="snapshotKey"/>, <c>session_scope</c>,
+    /// <c>blocked_spid</c>, <c>session_wait_ms</c> (its longest real wait, <see cref="NotSelfWaitSql"/>) and
+    /// <c>is_blocked</c> (it has one). A session that waits for several blockers has one snapshot row per blocker with the
+    /// same wait. A session with only self-waits keeps its row, so its snapshot still reads as one with nothing blocked.
+    /// <paramref name="snapshots"/> gives the key, <c>session_scope</c>, both spids and <c>wait_time_ms</c>.
     /// </summary>
-    public const string SnapshotTotalWaitMsSql =
-        "CAST(COALESCE(SUM(wait_time_ms) FILTER (WHERE " + NotSelfWaitSql + "), 0) AS bigint)";
+    public static string SnapshotSessionWaitsSql(string snapshotKey, string snapshots) => $@"SELECT {snapshotKey}, session_scope, blocked_spid,
+        MAX(wait_time_ms) FILTER (WHERE {NotSelfWaitSql}) AS session_wait_ms,
+        BOOL_OR({NotSelfWaitSql}) AS is_blocked
+    FROM ({snapshots}) AS snapshot_rows
+    GROUP BY {snapshotKey}, session_scope, blocked_spid";
+
+    /// <summary>
+    /// One DMV snapshot's total blocked wait in ms over the rows of <see cref="SnapshotSessionWaitsSql"/>, 0 when none. The
+    /// cast is needed in both stores: PostgreSQL sums to numeric, DuckDB to HUGEINT.
+    /// </summary>
+    public const string SnapshotTotalWaitMsSql = "CAST(COALESCE(SUM(session_wait_ms), 0) AS bigint)";
 
     /// <summary>
     /// #7028: a server's effective <c>dmv_blocking_snapshot</c> cadence in minutes, as a SQL scalar (PostgreSQL only). The
@@ -201,7 +212,7 @@ public static class BlockingWaits
     /// row per server (per day with <paramref name="byDay"/>): <c>server_id</c>, <c>d</c>, <c>peak_snapshot_wait_ms</c>.
     /// It mirrors the <c>Blocking Wait Time</c> paging gate, so a snapshot that would not page does not colour the band.
     /// <para><paramref name="snapshots"/> holds every row of each snapshot (<c>server_id</c>, <c>collection_time</c>,
-    /// <c>wait_time_ms</c>, <c>blocked_spid</c>, <c>blocking_spid</c>), read from <see cref="SnapshotLookbackFloorSql"/>
+    /// <c>session_scope</c>, <c>wait_time_ms</c>, <c>blocked_spid</c>, <c>blocking_spid</c>), read from <see cref="SnapshotLookbackFloorSql"/>
     /// before the window start.</para>
     /// <para>Gate, per server in time order and never split at a day or window edge: the larger of (a) the smallest total
     /// over the last <paramref name="breachSamples"/> adjacent snapshots (0 if fewer) and (b) the total divided by
@@ -223,7 +234,7 @@ public static class BlockingWaits
         return $@"
 {name}_totals AS (
     SELECT s.server_id, s.collection_time, {SnapshotTotalWaitMsSql} AS total_wait_ms
-    FROM ({snapshots}) AS s
+    FROM ({SnapshotSessionWaitsSql("server_id, collection_time", snapshots)}) AS s
     GROUP BY s.server_id, s.collection_time
 ),
 {name}_cad AS MATERIALIZED (

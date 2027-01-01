@@ -342,8 +342,8 @@ AND   " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyB
     /* ---------------- current blocking wait (#1839) ---------------- */
 
     /// <summary>
-    /// Lite's latest-blocking-snapshot sum (<c>collection_time = MAX</c>), $1 server_id used twice. Self-blocking rows
-    /// (#6645) use FILTER, not WHERE, so a snapshot of only those still reads as nothing blocked (#7028). One statement:
+    /// Lite's latest-blocking-snapshot sum (<c>collection_time = MAX</c>), $1 server_id used twice. Each session counts once
+    /// (<see cref="BlockingWaits.SnapshotSessionWaitsSql"/>). One statement:
     /// Npgsql fails silently on multi-statement commands with positional parameters. The last column names the databases with
     /// a blocked session, only where each database numbers its own sessions.
     /// </summary>
@@ -351,9 +351,9 @@ AND   " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyB
 SELECT
     collection_time,
     {BlockingWaits.SnapshotTotalWaitMsSql} AS total_wait_ms,
-    CAST(COUNT(DISTINCT (session_scope, blocked_spid)) FILTER (WHERE blocked_spid IS NOT NULL AND {BlockingWaits.NotSelfWaitSql}) AS integer) AS blocked_sessions,
-    ARRAY_AGG(DISTINCT session_scope) FILTER (WHERE session_scope <> '' AND {BlockingWaits.NotSelfWaitSql}) AS blocked_databases
-FROM (
+    CAST(COUNT(*) FILTER (WHERE blocked_spid IS NOT NULL AND is_blocked) AS integer) AS blocked_sessions,
+    ARRAY_AGG(DISTINCT session_scope) FILTER (WHERE session_scope <> '' AND is_blocked) AS blocked_databases
+FROM ({BlockingWaits.SnapshotSessionWaitsSql("collection_time", $@"
     SELECT collection_time, wait_time_ms, blocked_spid, blocking_spid, {SnapshotSessionScope.Of("")} AS session_scope
     FROM dmv_blocking_snapshots
     WHERE server_id = $1
@@ -362,7 +362,7 @@ FROM (
         FROM dmv_blocking_snapshots
         WHERE server_id = $1
     )
-) AS newest
+")}) AS newest
 GROUP BY collection_time";
 
     public Task<CurrentBlockingWaitResult?> GetCurrentBlockingWaitAsync(
