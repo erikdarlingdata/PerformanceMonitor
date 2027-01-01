@@ -365,14 +365,9 @@ public class RelationshipGraph
 
     private void BuildLatchEdges()
     {
-        // LATCH_EX → TEMPDB_USAGE (latch contention often from TempDB allocation)
-        AddEdge("LATCH_EX", "TEMPDB_USAGE", "latch_contention",
-            "TempDB usage: latch contention may be on TempDB allocation pages",
-            facts => HasFact(facts, "TEMPDB_USAGE") && FactScorer.ClearsRootBar(facts["TEMPDB_USAGE"]));
-
         // LATCH_EX → CXPACKET (parallel operations amplifying latch contention)
         AddEdge("LATCH_EX", "CXPACKET", "latch_contention",
-            "Parallelism waits: parallel operations amplifying page latch contention",
+            "Parallelism waits: parallel operations amplifying latch contention",
             facts => HasFact(facts, "CXPACKET") && facts["CXPACKET"].Severity >= 0.5);
     }
 

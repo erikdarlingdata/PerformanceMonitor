@@ -109,11 +109,6 @@ public class AmplifierRootBarTests
             "Reader/writer lock waits present",
             () => [Wait("LCK_M_S", 1E-06), Wait("LCK_M_IS", 1E-06)],
             () => [Wait("LCK_M_S", 0.10)]),
-        ["latch_tempdb"] = new(
-            () => Wait("LATCH_EX", 0.30),
-            "TempDB usage elevated: latch contention",
-            () => [TempDb(0.000673, 2.75)],
-            () => [TempDb(0.80, 4000)]),
         ["disk_space_tempdb"] = new(
             () => new Fact { Source = "disk", Key = "DISK_SPACE", Value = 0.07, Metadata = new() },
             "TempDB usage elevated: growing TempDB",
@@ -236,8 +231,6 @@ public class AmplifierRootBarTests
             () => [Wait("WRITELOG", 0.001)], () => [Wait("WRITELOG", 0.10)]),
         ["writelog_to_write_latency"] = new("WRITELOG", "IO_WRITE_LATENCY_MS",
             () => [Io("IO_WRITE_LATENCY_MS", 1)], () => [Io("IO_WRITE_LATENCY_MS", 25)]),
-        ["latch_to_tempdb"] = new("LATCH_EX", "TEMPDB_USAGE",
-            () => [TempDb(0.000673, 2.75)], () => [TempDb(0.80, 4000)]),
         ["spills_to_tempdb"] = new("QUERY_SPILLS", "TEMPDB_USAGE",
             () => [TempDb(0.000673, 2.75)], () => [TempDb(0.80, 4000)]),
         ["regression_to_cpu_percent"] = new("PLAN_REGRESSION", "CPU_SQL_PERCENT",
