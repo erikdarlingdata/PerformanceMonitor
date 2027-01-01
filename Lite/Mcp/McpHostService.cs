@@ -591,8 +591,8 @@ public sealed class McpHostService : BackgroundService
 
     /// <summary>
     /// The call-tool filters, in registration order: the <c>identity_id</c> number (#14085, Lite only), the unknown-argument guard (#3870), the write
-    /// confirmation (#9562), the <c>database_name</c> resolution (#9065), the data-detail filter (#5820), then
-    /// the statement filter (#4348). The others are the same objects in the same order as Darling's host. Lite's write and investigation gates are not filters: an
+    /// confirmation (#9562), the <c>database_name</c> resolution (#9065), the data-detail filter (#5820),
+    /// the statement filter (#4348), then the offline answer (#14514). The others are the same objects in the same order as Darling's host. Lite's write and investigation gates are not filters: an
     /// unserved tool is absent from the served collection. One method so a test can start a server with the real list.
     /// </summary>
     internal static void AddCallToolFilters(IMcpRequestFilterBuilder filters) =>
@@ -617,6 +617,8 @@ public sealed class McpHostService : BackgroundService
         .AddCallToolFilter(McpDatabaseNameFilter.Using(McpDatabaseNames.CandidatesAsync, lookupDeadline))
         .AddCallToolFilter(McpDataDetailFilter.Instance)
         .AddCallToolFilter(SensitiveStatementOutputFilter.Instance)
+        /* #14514: last, so it sits next to the tool and the masking filters cover its text. */
+        .AddCallToolFilter(McpOfflineAnswerFilter.Instance)
         /* #11112: the same statement filter over a resource read, which is how the reading-guide skill's files are served. */
         .AddReadResourceFilter(SensitiveStatementOutputFilter.ReadResourceInstance);
 

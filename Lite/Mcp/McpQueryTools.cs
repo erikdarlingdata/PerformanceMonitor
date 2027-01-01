@@ -2491,8 +2491,9 @@ public sealed class McpQueryTools
         return answer;
     }
 
-    /// <summary>The sentence that opens an offline answer, and the newest SUCCESS collection it judged by (null when the log holds none), or a null lead when the server is not offline as of <paramref name="windowEnd"/> (or the read failed).</summary>
-    internal static async Task<(string? Lead, DateTime? Newest)> OfflineLeadOrNullAsync(LocalDataService dataService, int serverId, DateTime windowEnd)
+    /// <summary>The sentence that opens an offline answer, and the newest SUCCESS collection it judged by (null when the log holds none), or a null lead when the server is not offline as of <paramref name="windowEnd"/> (or the read failed and <paramref name="throwOnFailure"/> is off).</summary>
+    internal static async Task<(string? Lead, DateTime? Newest)> OfflineLeadOrNullAsync(
+        LocalDataService dataService, int serverId, DateTime windowEnd, bool throwOnFailure = false)
     {
         DateTime? last;
         bool attempted;
@@ -2501,7 +2502,7 @@ public sealed class McpQueryTools
             last = await dataService.GetLastSuccessfulCollectionAsync(serverId);
             attempted = last.HasValue || await dataService.HasAnyCollectorRowAsync(serverId);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!throwOnFailure && ex is not OperationCanceledException)
         {
             return (null, null);
         }
@@ -2538,6 +2539,55 @@ public sealed class McpQueryTools
             + "so nothing is arriving to read, whatever the collectors would otherwise report.";
 
         return (lead, newest);
+    }
+
+    /// <summary>
+    /// #14514: what <see cref="McpOfflineAnswerFilter"/> puts in place of a one-server read's <c>empty</c> or <c>unavailable</c>
+    /// <paramref name="answer"/>: the offline answer with the read's own hints and other keys kept, and <c>server_offline</c> in
+    /// <c>hints</c>. An answer that already has the sentence only gains that hint. Null leaves the answer as it is. Throws when the check
+    /// fails. Darling's twin is <c>DarlingServerOfflineNote.OfflineAnswerAsync</c>.
+    /// </summary>
+    internal static async Task<System.Text.Json.Nodes.JsonObject?> OfflineAnswerAsync(
+        LocalDataService dataService, int serverId, System.Text.Json.Nodes.JsonObject answer, DateTime? windowStart, DateTime windowEnd)
+    {
+        var text = answer.ToJsonString(McpHelpers.JsonOptions);
+        var status = ReadStatus(text);
+        if (status.Message?.Contains($"{OfflineSubject(dataService, serverId)} is offline: ", StringComparison.Ordinal) != true)
+        {
+            var (lead, newest) = await OfflineLeadOrNullAsync(dataService, serverId, windowEnd, throwOnFailure: true);
+            if (lead is null)
+            {
+                return null;
+            }
+
+            var (unwatched, watchedTo) = McpHelpers.WatchOfAnswer(text);
+            if (McpHelpers.OfflineEmptyAnswer(
+                    lead, newest, windowEnd, status.IsEmpty ? windowStart : null, McpHelpers.Status("unavailable", lead + " " + OfflineAnswerEnd), unwatched, watchedTo) is not { } offline
+                || System.Text.Json.Nodes.JsonNode.Parse(offline) is not System.Text.Json.Nodes.JsonObject replacement)
+            {
+                return null;
+            }
+
+            foreach (var (key, value) in replacement)
+            {
+                if (key != "hints")
+                {
+                    answer[key] = value?.DeepClone();
+                }
+            }
+        }
+        else if (status.Word != "unavailable")
+        {
+            return null;
+        }
+
+        if (answer["hints"] is not System.Text.Json.Nodes.JsonObject hints)
+        {
+            answer["hints"] = hints = new System.Text.Json.Nodes.JsonObject();
+        }
+
+        hints["server_offline"] = true;
+        return answer;
     }
 
     private const string OfflineAnswerEnd = "An empty result here is missing data, not a finding.";

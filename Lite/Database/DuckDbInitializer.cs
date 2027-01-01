@@ -3123,7 +3123,7 @@ public partial class DuckDbInitializer : IDisposable
     /// </summary>
     private DuckDBConnection NewMainConnection()
     {
-        var connection = new DuckDBConnection(ConnectionString);
+        var connection = new StoreConnection(ConnectionString);
         connection.StateChange += (sender, e) =>
         {
             if (e.CurrentState == ConnectionState.Open && sender is DuckDBConnection opened)
