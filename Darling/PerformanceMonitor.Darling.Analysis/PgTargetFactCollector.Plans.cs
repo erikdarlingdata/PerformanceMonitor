@@ -408,8 +408,8 @@ ORDER BY (top_value_frequency IS NULL), top_value_frequency DESC, hash_count DES
 LIMIT $5";
 
     /// <summary>
-    /// <c>PG_PLAN_REGRESSION</c>, <c>PG_PARAMETER_SENSITIVITY</c> and <c>PG_SEQ_SCAN_ADVISORY</c>, one fact per key, the
-    /// worst of the window. 64-bit query ids travel in <c>ObjectName</c> because <c>Fact.Metadata</c> is doubles-only.
+    /// <c>PG_PLAN_REGRESSION</c>, <c>PG_PARAMETER_SENSITIVITY</c> and <c>PG_SEQ_SCAN_ADVISORY</c> from captured plans, and
+    /// <c>PG_TABLE_SCANS</c> from the table counters: one fact per key, the worst of the window. 64-bit query ids travel in <c>ObjectName</c> because <c>Fact.Metadata</c> is doubles-only.
     /// Plans are walked in C#: a <c>::jsonb</c> cast would fail the whole read on one malformed row.
     /// <para>A missing capture means "not slow enough to log", never "no plan". Only <c>auto_explain</c> KNOWN off is
     /// <c>unavailable</c>, and unknown is silence. No observed window, no fact (#3538).</para>
@@ -991,18 +991,35 @@ LIMIT $5";
     }
 
     /// <summary>
-    /// How often each large table was read whole in the window: rows its sequential scans read / its live rows, per hour between its
-    /// first and last sample, so a gap in the samples does not lower the rate. Tables over both bars come first, then by bytes an hour (rate x size).
-    /// <para>The counters are cumulative. The clamp is a CASE because <c>GREATEST</c> ignores NULL. One scan reads the table at most
-    /// once, so <c>seq_scan</c> caps the reads when <c>live_tuples</c> (an estimate) is far too low.</para>
+    /// How often each large table was read whole: rows its sequential scans read / its live rows, per hour between its first and last
+    /// sample. <c>seq_scan</c> caps the reads, because <c>live_tuples</c> is an estimate and one scan reads the table at most once. A step to
+    /// another node of a cluster (<see cref="PostmasterRestart.OtherNodeSql"/>) counts neither reads nor hours.
     /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> heap floor bytes, <c>$5</c> full reads an hour, <c>$6</c> bytes an hour,
     /// <c>$7</c> tables returned.
     /// </summary>
     public const string PgTargetTableScansSql = @"
 WITH " + PgCurrentCapture.TableBloatCte + @",
+/* The extra day finds the sample before the window. */
+node_changes AS MATERIALIZED (
+    SELECT previous_sample, changed_by
+    FROM (
+        SELECT
+            collection_time AS changed_by,
+            LAG(collection_time) OVER series AS previous_sample,
+            " + PostmasterRestart.OtherNodeSql + @" AS other_node
+        FROM pg_write_stats
+        WHERE server_id = $1
+        AND   collection_time >= $2::timestamp - interval '1 day'
+        AND   collection_time <= $3
+        AND   postmaster_start_time IS NOT NULL
+        WINDOW series AS (ORDER BY collection_time)
+    ) AS samples
+    WHERE other_node
+),
 sampled AS (
     SELECT
         database_name, schema_name, table_name, collection_time, heap_bytes, live_tuples,
+        LAG(collection_time) OVER series AS previous_time,
         seq_tup_read - LAG(seq_tup_read) OVER series AS c_seq_tup_read,
         seq_scan     - LAG(seq_scan)     OVER series AS c_seq_scan,
         idx_scan     - LAG(idx_scan)     OVER series AS c_idx_scan,
@@ -1014,21 +1031,29 @@ sampled AS (
     AND   seq_tup_read IS NOT NULL
     WINDOW series AS (PARTITION BY database_name, schema_name, table_name ORDER BY collection_time)
 ),
+steps AS (
+    SELECT
+        s.*,
+        previous_time IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM node_changes AS n WHERE s.collection_time > n.previous_sample AND s.previous_time < n.changed_by) AS counts
+    FROM sampled AS s
+),
 per_table AS (
     SELECT
         database_name, schema_name, table_name,
         COUNT(*) AS samples,
-        EXTRACT(EPOCH FROM MAX(collection_time) - MIN(collection_time))::double precision / 3600.0 AS observed_hours,
+        EXTRACT(EPOCH FROM SUM(collection_time - previous_time) FILTER (WHERE counts))::double precision / 3600.0 AS observed_hours,
         MAX(heap_bytes)  FILTER (WHERE is_newest) AS heap_bytes,
         MAX(live_tuples) FILTER (WHERE is_newest) AS live_tuples,
-        SUM(CASE WHEN c_seq_tup_read < 0 THEN 0 ELSE c_seq_tup_read END)::double precision AS rows_read,
-        SUM(CASE WHEN c_seq_scan < 0 THEN 0 ELSE c_seq_scan END)::double precision AS seq_scans,
-        SUM(CASE WHEN c_idx_scan < 0 THEN 0 ELSE c_idx_scan END)::double precision AS idx_scans
-    FROM sampled
+        /* A CASE, because GREATEST ignores NULL. */
+        SUM(CASE WHEN c_seq_tup_read < 0 THEN 0 ELSE c_seq_tup_read END) FILTER (WHERE counts)::double precision AS rows_read,
+        SUM(CASE WHEN c_seq_scan < 0 THEN 0 ELSE c_seq_scan END) FILTER (WHERE counts)::double precision AS seq_scans,
+        SUM(CASE WHEN c_idx_scan < 0 THEN 0 ELSE c_idx_scan END) FILTER (WHERE counts)::double precision AS idx_scans
+    FROM steps
     GROUP BY database_name, schema_name, table_name
     /* Only tables the newest run still found (#12636). */
     HAVING MAX(collection_time) > " + PgCurrentCapture.CutSql + @"
-    AND    MAX(collection_time) > MIN(collection_time)
+    AND    COUNT(*) FILTER (WHERE counts) > 0
 ),
 read_whole AS (
     SELECT p.*, LEAST(p.rows_read / p.live_tuples, p.seq_scans) AS full_reads
