@@ -218,8 +218,8 @@ public sealed class RunnableQueueIncidentReplayTests
         Assert.Equal(At("15:43:45.000"), warningHeldAt);
 
         /* #5641 (seat decision): the Critical is delivered on the FIRST evaluation at or after the 15:45:00.871 collection
-           that took the average to 17.94, not four to five minutes later. Since #7086 nothing stamped the page cooldown
-           before it (the held Warning leaves it alone), so it needs no bypass flag to go out at once. */
+           that took the average to 17.94, not four to five minutes later. The held Warning leaves the page cooldown
+           alone, and the rise from it carries the bypass flag. */
         Assert.Equal(At("15:45:15.000"), criticalFiredAt);
         Assert.True(criticalFiredAt - warningHeldAt < TimeSpan.FromMinutes(5));
         Assert.Equal(
@@ -227,7 +227,7 @@ public sealed class RunnableQueueIncidentReplayTests
             h.Deliverer.Outcomes.Take(2).Select(o => o.Severity!.Value).ToArray());
         Assert.NotNull(h.Deliverer.Outcomes[0].Hold);
         Assert.Null(h.Deliverer.Outcomes[1].Hold);
-        Assert.False(h.Deliverer.Outcomes[1].Context!.EscalationBypassesCooldown);
+        Assert.True(h.Deliverer.Outcomes[1].Context!.EscalationBypassesCooldown);
         Assert.Equal(new[] { At("15:55:45.000") }, cleared);
         Assert.All(h.Deliverer.Outcomes, o => Assert.Equal("Runnable Queue", o.MetricName));
         Assert.Contains(h.Deliverer.Outcomes, o => o.Severity == AlertSeverityLevel.Critical);

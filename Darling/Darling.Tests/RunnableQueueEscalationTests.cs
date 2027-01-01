@@ -118,15 +118,15 @@ public sealed class RunnableQueueEscalationTests
     {
         var (h, engine) = Engine();
 
-        /* #7086: the Warning is held, not paged, and it leaves the page cooldown and the tier alone. */
+        /* #7086: the Warning is held, not paged, and it leaves the page cooldown alone. */
         Assert.Equal(0, await EvaluateAsync(h, engine, T0, 9, 9, 9));
         Assert.Equal(AlertSeverityLevel.Warning, LastHeld(h).Severity);
 
-        /* A minute later, a fresh collection takes the average over the Critical bar: it pages at once. Nothing stamped the
-           cooldown, so it is an ordinary first page and needs no bypass flag. */
+        /* A minute later, a fresh collection takes the average over the Critical bar: it pages at once, with the flag that
+           passes a channel cooldown left by a page from before a restart. */
         Assert.Equal(1, await EvaluateAsync(h, engine, T0.AddMinutes(1), 9, 9, 9, 60));
         Assert.Equal(AlertSeverityLevel.Critical, h.Deliverer.Outcomes[^1].Severity);
-        Assert.False(h.Deliverer.Outcomes[^1].Context!.EscalationBypassesCooldown);
+        Assert.True(h.Deliverer.Outcomes[^1].Context!.EscalationBypassesCooldown);
 
         /* The clock restarted at the Critical: the next Critical evaluations are held by the normal cooldown. */
         Assert.Equal(0, await EvaluateAsync(h, engine, T0.AddMinutes(2), 9, 9, 60, 60));
