@@ -8,9 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using PerformanceMonitor.Darling.Service;
@@ -22,20 +20,15 @@ namespace Darling.Tests;
 /// <summary>
 /// #10130: with the investigations arm on and the writes off, the tools that change state a client is served are three groups, the
 /// investigation tools, the agent action tools and the change window tools (#9485), and the instructions it reads account for each
-/// group with the right number. Each case starts the real host, reads the token's own <c>tools/list</c> and the instructions its
+/// group in words. Each case starts the real host, reads the token's own <c>tools/list</c> and the instructions its
 /// <c>initialize</c> returns, and holds every served write tool to a group, so a tool the arm starts serving that no group (and so no
-/// instructions text) covers fails here. The counts come from what the host served, not from the policy's helpers that write the text.
+/// instructions text) covers fails here.
 /// </summary>
 [Trait("Covers", "AllMcpTools")]
 public sealed class DarlingMcpInstructionsChangeWindowToolsTests
 {
     private const string LegacyToken = "0123456789abcdef0123456789abcdef";
     private const string AgentToken = "agent-token-value-bbbbbbbbbbbbbbb-2";
-
-    private static bool Names(string text, string tool) =>
-        Regex.IsMatch(text, "(?<![a-z0-9_])" + Regex.Escape(tool) + "(?![a-z0-9_])", RegexOptions.CultureInvariant);
-
-    private static string Count(int count, string family) => count.ToString(CultureInfo.InvariantCulture) + " " + family;
 
     /// <summary>The legacy token under the arm, or a named agent token under the same settings: both are served the arm's tools.</summary>
     private static async Task<(HashSet<string> Tools, string Instructions)> ServedAsync(bool namedAgent, bool agentMuteRules)
@@ -97,12 +90,10 @@ public sealed class DarlingMcpInstructionsChangeWindowToolsTests
         Assert.Equal(DarlingMcpWritePolicy.ChangeWindowTools.Order(StringComparer.Ordinal), changeWindow.Order(StringComparer.Ordinal));
         Assert.NotEmpty(changeWindow);
 
-        /* The instructions name the investigation tools and the change window tools, and count the agent action tools and the change window tools. */
-        Assert.All(investigation, tool => Assert.True(Names(instructions, tool), $"{tool} is served and the instructions do not name it"));
-        Assert.All(changeWindow, tool => Assert.True(Names(instructions, tool), $"{tool} is served and the instructions do not name it"));
-        Assert.Contains(Count(changeWindow.Length, "change window tools"), instructions, StringComparison.Ordinal);
-        Assert.Contains(Count(agentActions.Length, "agent action tools"), instructions, StringComparison.Ordinal);
-        Assert.True(instructions.Length <= DarlingMcpInstructionsBudgetTests.InstructionsBudget,
-            $"the served instructions are {instructions.Length} characters; the budget is {DarlingMcpInstructionsBudgetTests.InstructionsBudget}");
+        /* The instructions offer each group in words (#14474), and say when the change window tools refuse. */
+        Assert.Contains("investigation tools", instructions, StringComparison.Ordinal);
+        Assert.Contains("change window tools", instructions, StringComparison.Ordinal);
+        Assert.Contains("agent action tools", instructions, StringComparison.Ordinal);
+        Assert.Equal(!agentMuteRules, instructions.Contains("they refuse every call while mcp.allowAgentMuteRules is off", StringComparison.Ordinal));
     }
 }

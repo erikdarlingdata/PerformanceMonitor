@@ -2568,11 +2568,6 @@ public sealed class PgLogEventsPipelineTests
         logColumns = logColumns[..logColumns.IndexOf("];", StringComparison.Ordinal)];
         Assert.DoesNotContain("statement_fingerprint", logColumns, StringComparison.Ordinal);
         Assert.DoesNotContain("raw_line_hash", logTab, StringComparison.Ordinal);
-
-        /* The instructions' census moved with the tool. */
-        Assert.Contains(
-            $"{DarlingMcpInstructions.RegisteredToolNames().Count(n => n.StartsWith("get_pg_", StringComparison.Ordinal))} are the PostgreSQL reads",
-            DarlingMcpInstructions.Text, StringComparison.Ordinal);
     }
 
     /* ---- the RDS transport --------------------------------------------------------------------------- */

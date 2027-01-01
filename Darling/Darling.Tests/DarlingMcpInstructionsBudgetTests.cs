@@ -16,45 +16,71 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>
-/// #3898 Phase 2 (D2, D5): the server instructions dropped their per-tool "Tool Reference" tables and prose —
-/// duplicated content nothing enforced stayed in sync with the tool descriptions that are the real interface
-/// (#3696, #3821 both drifted). D2's target is 8,000 characters or less; this pins the shape rather than a
-/// single measured number, so a future PR can grow the instructions back toward the old size one paragraph
-/// at a time without ever noticing it crossed the line back into a "Tool Reference" table. A red-watch
-/// confirmed this fails against the pre-#3898-Phase-2 instructions (88,532 / 52,942 characters, and the old
-/// "### Diagnostic-analysis tools" family headers present).
-/// </summary>
+/// <summary>The size and content rules of the instructions the service sends (#3898, #14474).</summary>
 [Trait("Covers", "AllMcpTools")]
 public sealed class DarlingMcpInstructionsBudgetTests
 {
-    /* The rule for this ceiling (#5944). The instructions text is sent to every MCP client at the start of every session,
-       so its length is a real cost the client pays in context before it calls a tool. 8,000 is a round figure with
-       headroom, not a number set a few bytes above today's length: the tests below fail only when the text really
-       crosses it. A change that needs more room either shortens something else or raises this number on purpose, in
-       the same PR, with the reason. Never trim to land a few bytes under, and never raise it just to merge. */
-    /* Raised from 8,000 to 8,500 on purpose (#9642): the settings paragraph names every server admin tool, so a test can check the text
-       against the set (DarlingMcpWriteGateTextTests), and the set grew by the alert source login tools, the personal token tools and the
-       web access group tools, which put the writes-on text 55 characters over 8,000. */
-    internal const int InstructionsBudget = 8_500;
+    /* Claude Code shows the model only the first 4,096 characters of a server's instructions (#14474). */
+    internal const int InstructionsBudget = 4_096;
 
+    /// <summary>The length as sent by a Windows build, whose raw string literals carry CRLF.</summary>
+    internal static int SentLength(string text) => text.ReplaceLineEndings("\r\n").Length;
+
+    /// <summary>Every configuration the host can send, on /, /core and /lean, with and without a front door: the legacy token under each
+    /// write policy, and each named role.</summary>
     [Fact]
-    public void Instructions_AreWithinTheD2Budget()
+    public void Instructions_FitWhatClaudeCodeShows_InEveryConfiguration()
     {
-        var length = DarlingMcpInstructions.Text.Length;
-        Assert.True(length <= InstructionsBudget,
-            $"DarlingMcpInstructions.Text is {length} characters; D2's budget is {InstructionsBudget}");
+        var peers = DarlingPeerDirectory.Snapshot.Empty;
+        var catalog = Catalog();
+        var texts = new Dictionary<string, string>(StringComparer.Ordinal);
+        var policies = new (string Name, DarlingMcpWritePolicy.Effective Policy)[]
+        {
+            ("writes off", DarlingMcpWritePolicy.Effective.Off),
+            ("writes on", new(Writes: true, ServerAdmin: false)),
+            ("server admin on", new(Writes: true, ServerAdmin: true)),
+            ("investigations", new(Writes: false, ServerAdmin: false, Investigations: true)),
+        };
+        foreach (var (name, policy) in policies)
+        {
+            var served = Served(policy);
+            foreach (var mute in new[] { true, false })
+            {
+                foreach (var frontDoor in new[] { false, true })
+                {
+                    var suffix = (mute ? "" : ", agent mute rules off") + (frontDoor ? ", front door" : "");
+                    texts[name + suffix] = DarlingMcpInstructions.Build(peers, catalog, served, mute, frontDoor);
+                    texts["named token, " + name + suffix] = DarlingMcpInstructions.BuildForNamedToken(peers, catalog, served, policy, mute, frontDoor);
+                }
+            }
+        }
+
+        foreach (var (name, text) in texts.ToList())
+        {
+            texts["/core, " + name] = DarlingCoreToolProfile.CoreInstructions(text);
+            texts["/lean, " + name] = DarlingLeanToolProfile.LeanInstructions(text);
+        }
+
+        var over = texts.Where(t => SentLength(t.Value) > InstructionsBudget).Select(t => $"{t.Key}: {SentLength(t.Value)}").ToList();
+        Assert.True(over.Count == 0, $"over {InstructionsBudget} characters: " + string.Join("; ", over));
     }
 
-    /// <summary>No fleet-coverage declaration reproduces <see cref="DarlingMcpInstructions.Text"/> exactly
-    /// (<c>DarlingPeerDisclosureTests</c> pins that identity); this just confirms the budget holds through the
-    /// public entry point a real host calls, not only the internal constant.</summary>
+    /// <summary>The picks lead, and /core keeps only the picks it serves.</summary>
     [Fact]
-    public void Build_WithNoDeclaredPeers_StaysWithinTheD2Budget()
+    public void PickingATool_ComesFirst_AndCoreNamesOnlyPicksItServes()
     {
-        var length = DarlingMcpInstructions.Build(DarlingPeerDirectory.Snapshot.Empty).Length;
-        Assert.True(length <= InstructionsBudget,
-            $"DarlingMcpInstructions.Build with no peers is {length} characters; D2's budget is {InstructionsBudget}");
+        static List<string> Picked(string text)
+        {
+            var start = text.IndexOf("## Picking a tool", StringComparison.Ordinal);
+            var end = text.IndexOf("\n## ", start, StringComparison.Ordinal);
+            return Regex.Matches(text[start..end], "`([a-z_]+)`").Select(m => m.Groups[1].Value).ToList();
+        }
+
+        var text = DarlingMcpInstructions.Text;
+        Assert.Equal(text.IndexOf("## ", StringComparison.Ordinal), text.IndexOf("## Picking a tool", StringComparison.Ordinal));
+        Assert.Contains("get_job_history", Picked(text));
+        Assert.All(Picked(text), name => Assert.Contains(name, Catalog()));
+        Assert.All(Picked(DarlingCoreToolProfile.CoreInstructions(text)), name => Assert.Contains(name, DarlingCoreToolProfile.Closure));
     }
 
     /// <summary>The defect this whole phase fixes: a "Tool Reference" table restates what a tool's own
@@ -93,10 +119,6 @@ public sealed class DarlingMcpInstructionsBudgetTests
         Assert.True(offenders.Count == 0, "tool descriptions with shouted emphasis: " + string.Join("; ", offenders));
     }
 
-    /* #5789: initialize said "This server exposes 182 tools" while tools/list served 160, because the census was a
-       fixed catalog count and the write switches narrow the served set after it. The host now renders the census
-       from the names before and after DarlingMcpWritePolicy.Apply; these pin that rendering for each switch state. */
-
     private static List<string> Catalog() => DarlingMcpWritePolicy.ToolNames(McpToolsListBudgetTests.BuildServedTools().Tools);
 
     private static List<string> Served(DarlingMcpWritePolicy.Effective policy)
@@ -107,96 +129,19 @@ public sealed class DarlingMcpInstructionsBudgetTests
         return DarlingMcpWritePolicy.ToolNames(DarlingMcpWritePolicy.FilterToolCollection(all, policy));
     }
 
-    [Fact]
-    public void ServedCensus_WritesOff_CountsTheServedTools_AndSaysTheWritesAreOff()
+    /// <summary>#5789: the count is the served set's, and the sentence names the switch that is off.</summary>
+    [Theory]
+    [InlineData(false, false, ": the write tools are off.")]
+    [InlineData(true, false, ": mcp.allowServerAdmin is off.")]
+    [InlineData(true, true, ".")]
+    public void ServedCount_IsTheServedSet_AndNamesTheSwitchThatIsOff(bool writes, bool serverAdmin, string ending)
     {
         var catalog = Catalog();
-        var served = Served(DarlingMcpWritePolicy.Effective.Off);
-        var writes = catalog.Count(n => DarlingMcpWritePolicy.IsWrite(n) && !DarlingMcpWritePolicy.IsServerAdmin(n));
-        var admin = catalog.Count(DarlingMcpWritePolicy.IsServerAdmin);
-        var shared = served.Count(DarlingMcpInstructions.LiteToolNames.Contains);
-        var postgres = served.Count(n => n.StartsWith("get_pg_", StringComparison.Ordinal));
+        var served = Served(new DarlingMcpWritePolicy.Effective(writes, serverAdmin));
+        Assert.True(served.Count < catalog.Count);
 
-        Assert.True(served.Count < catalog.Count, "the writes-off configuration should serve fewer tools than the catalog");
-        var investigations = catalog.Count(DarlingMcpWritePolicy.IsInvestigation);
-        Assert.Equal(catalog.Count - served.Count, writes + admin + investigations);
-
-        var text = DarlingMcpInstructions.Build(DarlingPeerDirectory.Snapshot.Empty, catalog, served);
-        Assert.Contains(
-            $"This server exposes {served.Count} of its {catalog.Count} tools: the write tools are off, so the {writes + admin} that change " +
-            $"monitoring configuration or list personal tokens are not served (`mcp.allowWrites` with a token adds {writes}, `mcp.allowServerAdmin` {admin} more); " +
-            $"`mcp.allowInvestigations` with a token adds the {investigations} investigation tools. " +
-            $"{shared} are the same names Lite exposes. The remaining {served.Count - shared} are unique to Darling: {postgres} are the " +
-            "PostgreSQL reads (`get_pg_*`), plus the Custom Views, custom-alert-rule and query-tag reads and the investigation-wait tool, and central-store-only reads",
-            text, StringComparison.Ordinal);
-        Assert.DoesNotContain($"This server exposes {catalog.Count} tools.", text, StringComparison.Ordinal);
-        Assert.DoesNotContain("onboarding", text, StringComparison.Ordinal);
-        Assert.True(text.Length <= InstructionsBudget, $"the writes-off instructions are {text.Length} characters; D2's budget is {InstructionsBudget}");
-    }
-
-    [Fact]
-    public void ServedCensus_WritesOnServerAdminOff_NamesTheServerAdminSwitch()
-    {
-        var catalog = Catalog();
-        var served = Served(new DarlingMcpWritePolicy.Effective(Writes: true, ServerAdmin: false));
-        var shared = served.Count(DarlingMcpInstructions.LiteToolNames.Contains);
-        var postgres = served.Count(n => n.StartsWith("get_pg_", StringComparison.Ordinal));
-
-        var text = DarlingMcpInstructions.Build(DarlingPeerDirectory.Snapshot.Empty, catalog, served);
-        Assert.Contains(
-            $"This server exposes {served.Count} of its {catalog.Count} tools: `mcp.allowServerAdmin` is off, so the " +
-            $"{catalog.Count(DarlingMcpWritePolicy.IsServerAdmin)} tools that add, edit and remove monitored servers, switch agent actions, or make, revoke and list personal tokens, are not served; " +
-            $"the {catalog.Count(DarlingMcpWritePolicy.IsInvestigation)} investigation tools stay off while `mcp.allowWrites` is on (one token " +
-            $"cannot tell an agent from a person). {shared} are the same names Lite exposes. The remaining " +
-            $"{served.Count - shared} are unique to Darling: {postgres} are the PostgreSQL reads (`get_pg_*`), plus Custom Views, " +
-            "custom-alert-rule, alert-tuning, server/query-tag and investigation-wait tools, and central-store-only reads",
-            text, StringComparison.Ordinal);
-        Assert.True(text.Length <= InstructionsBudget, $"the writes-on instructions are {text.Length} characters; D2's budget is {InstructionsBudget}");
-    }
-
-    /// <summary>Everything served: <see cref="DarlingMcpInstructions.Text"/> carries a census computed from the registered tools
-    /// (#9474), so its figures must equal the host's own catalog and the Lite overlap, and the text is what the host renders.</summary>
-    [Fact]
-    public void ServedCensus_EverythingOn_IsTheCatalogCensus()
-    {
-        var catalog = Catalog();
-        /* #5632 Phase A: the whole catalog. No start resolves this policy (the investigation pair and the writes exclude
-           each other, ruling R2); the reference census still counts every registered tool. */
-        var served = Served(new DarlingMcpWritePolicy.Effective(Writes: true, ServerAdmin: true, Investigations: true));
-        Assert.Equal(catalog.Count, served.Count);
-
-        var census = DarlingMcpInstructions.ToolCensus(catalog, served);
-        Assert.StartsWith($"This server exposes {catalog.Count} tools. ", census, StringComparison.Ordinal);
-        var shared = catalog.Count(DarlingMcpInstructions.LiteToolNames.Contains);
-        Assert.StartsWith(
-            $"This server exposes {catalog.Count} tools. {shared} are the same names Lite exposes. The remaining {catalog.Count - shared} are unique to Darling: ",
-            DarlingMcpInstructions.Text.Substring(DarlingMcpInstructions.Text.IndexOf("This server exposes", StringComparison.Ordinal)),
-            StringComparison.Ordinal);
-        Assert.Equal(DarlingMcpInstructions.Text, DarlingMcpInstructions.Build(DarlingPeerDirectory.Snapshot.Empty, catalog, served));
-    }
-
-    /// <summary>The whole catalog served, no peers: the census equals <see cref="DarlingMcpInstructions.Text"/>'s whatever
-    /// <c>mcp.allowAgentMuteRules</c> says (every tool is served, so the census has no agent action sentence to vary), so the
-    /// rendering reaches the fixed-text path with the setting on and must leave it with the setting off: the instructions then
-    /// carry no mention of the mute rule tools writing without an <c>agent_action</c>.</summary>
-    [Fact]
-    public void Build_OverTheWholeCatalog_WithAgentMuteRulesOff_SaysNothingOfTheMuteRuleToolsWritingWithoutAnAgentAction()
-    {
-        var catalog = Catalog();
-        var served = Served(new DarlingMcpWritePolicy.Effective(Writes: true, ServerAdmin: true, Investigations: true));
-        Assert.Equal(catalog.Count, served.Count);
-        Assert.Equal(DarlingMcpInstructions.ToolCensus(catalog, served, null, agentMuteRules: true),
-            DarlingMcpInstructions.ToolCensus(catalog, served, null, agentMuteRules: false));
-
-        var on = DarlingMcpInstructions.Build(DarlingPeerDirectory.Snapshot.Empty, catalog, served, agentMuteRules: true);
-        Assert.Equal(DarlingMcpInstructions.Text, on);
-        Assert.Contains(DarlingMcpAgentMuteDirect.SettingName, on, StringComparison.Ordinal);
-
-        var off = DarlingMcpInstructions.Build(DarlingPeerDirectory.Snapshot.Empty, catalog, served, agentMuteRules: false);
-        Assert.NotEqual(DarlingMcpInstructions.Text, off);
-        Assert.DoesNotContain("mute and digest rules", off, StringComparison.Ordinal);
-        Assert.DoesNotContain("without an agent_action", off, StringComparison.Ordinal);
-        Assert.True(off.Length <= InstructionsBudget, $"the instructions are {off.Length} characters; D2's budget is {InstructionsBudget}");
+        Assert.Contains($"This server exposes {served.Count} of its {catalog.Count} tools{ending}",
+            DarlingMcpInstructions.Build(DarlingPeerDirectory.Snapshot.Empty, catalog, served), StringComparison.Ordinal);
     }
 
     /// <summary>#5789 correction: no sentence of the rendered instructions points a client at a tool this server
@@ -219,7 +164,7 @@ public sealed class DarlingMcpInstructionsBudgetTests
     }
 
     /// <summary>#9474: the names the instructions count come from the service's tool attributes, and they are exactly the host's
-    /// registered catalog (less <c>call_tool</c>), so the census never needs a hand edit when a tool is added.</summary>
+    /// registered catalog (less <c>call_tool</c>), so the count never needs a hand edit when a tool is added.</summary>
     [Fact]
     public void RegisteredToolNames_AreTheHostCatalog()
     {

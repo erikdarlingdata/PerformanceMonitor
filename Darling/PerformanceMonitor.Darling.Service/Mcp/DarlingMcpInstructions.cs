@@ -24,10 +24,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 internal static class DarlingMcpInstructions
 {
     /// <summary>The instructions over the whole catalog with no peer disclosure. The host sends <c>Build</c> over the served tools instead (#5789).</summary>
-    public static string Text => TextOnce.Value;
-
-    /* #9474: lazy, so the text is built after the static fields of this class and of the policy class it reads are initialized. */
-    private static readonly Lazy<string> TextOnce = new(() => Build(DarlingPeerDirectory.Snapshot.Empty));
+    public static string Text => Build(DarlingPeerDirectory.Snapshot.Empty);
 
     private static readonly Lazy<List<string>> CatalogOnce = new(RegisteredToolNames);
 

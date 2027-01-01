@@ -341,10 +341,4 @@ public sealed class SkippedCycleSurfaceShapeTests
         Assert.StartsWith("Skipped collection slots in 24 h: 8 slots in 2 late stretches. Last ", line, StringComparison.Ordinal);
         Assert.EndsWith(": cause gate_wait, 90 s.", line, StringComparison.Ordinal);
     }
-
-    [Fact]
-    public void TheInstructions_NameTheBlock()
-    {
-        Assert.Contains("`skipped_cycles`: late cycles (log: `collection_cycle`).", DarlingMcpInstructions.Text, StringComparison.Ordinal);
-    }
 }

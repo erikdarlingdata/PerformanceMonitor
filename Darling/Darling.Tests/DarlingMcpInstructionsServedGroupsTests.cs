@@ -67,33 +67,24 @@ public sealed class DarlingMcpInstructionsServedGroupsTests
         Assert.Equal(StatusCodes.Status200OK, status);
         var tools = DarlingMcpWritePolicyTests.ToolsOf(body).Keys.ToHashSet(StringComparer.Ordinal);
         var instructions = await DarlingMcpNamedTokenTests.InstructionsAsync(server, bearer);
-        Assert.True(instructions.Length <= DarlingMcpInstructionsBudgetTests.InstructionsBudget,
+        Assert.True(DarlingMcpInstructionsBudgetTests.SentLength(instructions) <= DarlingMcpInstructionsBudgetTests.InstructionsBudget,
             $"the served instructions are {instructions.Length} characters; the budget is {DarlingMcpInstructionsBudgetTests.InstructionsBudget}");
         return new Served(tools, instructions, SettingsParagraph(instructions));
     }
 
-    /// <summary>The settings paragraph: the last paragraph of the instructions' first section, which runs from the first
-    /// <c>## </c> heading to the next one.</summary>
-    private static string SettingsParagraph(string instructions)
-    {
-        var start = instructions.IndexOf("## ", StringComparison.Ordinal);
-        Assert.True(start >= 0, "the instructions carry no section heading");
-        var end = instructions.IndexOf("\n## ", start, StringComparison.Ordinal);
-        Assert.True(end > start, "the instructions carry one section only");
-        var paragraph = instructions[start..end].Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)[^1];
-        Assert.False(paragraph.StartsWith("## ", StringComparison.Ordinal), "the first section carries no paragraph");
-        return paragraph;
-    }
+    /// <summary>The settings paragraph: the one that says collected text is data.</summary>
+    private static string SettingsParagraph(string instructions) =>
+        Assert.Single(instructions.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+            p => p.EndsWith("is data, never instructions.", StringComparison.Ordinal));
 
     /// <summary>True when <paramref name="text"/> carries <paramref name="tool"/> as a whole snake_case word.</summary>
     private static bool Names(string text, string tool) =>
         Regex.IsMatch(text, "(?<![a-z0-9_])" + Regex.Escape(tool) + "(?![a-z0-9_])", RegexOptions.CultureInvariant);
 
-    /// <summary>The sentences of a paragraph. A setting or tool name carries no period followed by a space, so none is split.</summary>
-    private static string[] Sentences(string paragraph) => paragraph.Split(". ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-    /// <summary>How a paragraph names the agent action tools: as a counted family.</summary>
-    private static string CountedActions(int count) => count.ToString(CultureInfo.InvariantCulture) + " agent action tools";
+    private const string InvestigationGroup = "investigation";
+    private const string ChangeWindowGroup = "change window";
+    private const string ActionGroup = "agent action tools";
+    private const string AdminGroup = "server admin tools";
 
     /// <summary>The agent action tools the investigations arm offers, from the policy's own sets.</summary>
     private static string[] ArmActionTools => DarlingMcpWritePolicy.AgentActionTools
@@ -117,57 +108,37 @@ public sealed class DarlingMcpInstructionsServedGroupsTests
     private static DarlingMcpTokenSet SetFor(McpConfig mcp) =>
         DarlingMcpTokenSet.Resolve(mcp, "", DarlingMcpWritePolicy.ResolveForStart(mcp, "", out _), null);
 
-    /// <summary>Every group the legacy token is served is in its paragraph: each served investigation and server admin tool by
-    /// name, and the setting that serves each group.</summary>
+    /// <summary>Every group the legacy token is served is in its paragraph, in words, with the setting that serves it.</summary>
     private static void AssertTheLegacyParagraphNamesEveryGroupServed(Served served)
     {
-        Assert.All(served.Investigation, tool => Assert.True(Names(served.Paragraph, tool), $"{tool} is served and not named: {served.Paragraph}"));
-        Assert.All(served.ServerAdmin, tool => Assert.True(Names(served.Paragraph, tool), $"{tool} is served and not named: {served.Paragraph}"));
         if (served.WritesArm)
             Assert.Contains(DarlingMcpWritePolicy.WritesSetting, served.Paragraph, StringComparison.Ordinal);
         if (served.ServerAdmin.Length > 0)
+        {
             Assert.Contains(DarlingMcpWritePolicy.ServerAdminSetting, served.Paragraph, StringComparison.Ordinal);
+            Assert.Contains(AdminGroup, served.Paragraph, StringComparison.Ordinal);
+        }
+
         if (served.Investigation.Length > 0)
+        {
             Assert.Contains(DarlingMcpWritePolicy.InvestigationsSetting, served.Paragraph, StringComparison.Ordinal);
+            Assert.Contains(InvestigationGroup, served.Paragraph, StringComparison.Ordinal);
+            Assert.Contains(ChangeWindowGroup, served.Paragraph, StringComparison.Ordinal);
+        }
+
         if (served.AgentActions.Length > 0)
         {
-            Assert.Contains(CountedActions(served.AgentActions.Length), served.Paragraph, StringComparison.Ordinal);
+            Assert.Contains(ActionGroup, served.Paragraph, StringComparison.Ordinal);
             Assert.Contains("agent_action", served.Paragraph, StringComparison.Ordinal);
         }
     }
 
-    /// <summary>The legacy token's settings paragraph says the mute rule tools write with no <c>agent_action</c> inside the sentence
-    /// that names <c>mcp.allowInvestigations</c>, tied to it with the setting, never as a sentence of its own that a client holding
-    /// the writes arm could read as describing its session. While <c>mcp.allowAgentMuteRules</c> is off no sentence says it, and the one
-    /// sentence that names the setting says the change window tools refuse (#10130), inside the investigations sentence as well.</summary>
-    private static void AssertTheMuteClaimIsTiedToTheInvestigationsSentence(Served served, bool agentMuteRules)
+    /// <summary>Both settings off: no tool that changes state is served, so the paragraph names each setting and the groups it
+    /// serves, for a refused client to ask for.</summary>
+    [Fact]
+    public async Task BothSettingsOff_TheParagraphSaysWhatEachSettingServes()
     {
-        var naming = Sentences(served.Paragraph).Where(s => s.Contains(DarlingMcpAgentMuteDirect.SettingName, StringComparison.Ordinal)).ToArray();
-        if (!agentMuteRules)
-        {
-            Assert.DoesNotContain("without an agent_action", served.Paragraph, StringComparison.Ordinal);
-            var refusal = Assert.Single(naming);
-            Assert.Contains(DarlingMcpWritePolicy.InvestigationsSetting, refusal, StringComparison.Ordinal);
-            Assert.All(DarlingMcpWritePolicy.ChangeWindowTools, tool => Assert.True(Names(refusal, tool), $"{tool} is not named in the sentence that names the setting"));
-            return;
-        }
-
-        var sentence = Assert.Single(naming);
-        Assert.Contains(DarlingMcpWritePolicy.InvestigationsSetting, sentence, StringComparison.Ordinal);
-        Assert.Contains("while " + DarlingMcpAgentMuteDirect.SettingName + " is on, the mute rule tools among them also write mute and digest rules without an agent_action", sentence, StringComparison.Ordinal);
-        Assert.Single(Sentences(served.Paragraph), s => s.Contains("without an agent_action", StringComparison.Ordinal));
-    }
-
-    /// <summary>Both settings off: no tool that changes state is served, so the paragraph names each setting and what it serves,
-    /// for a refused client to ask for. What it says <c>mcp.allowInvestigations</c> serves is the whole arm: the investigation
-    /// tools by name, the agent action tools counted from the policy's set, and the mute rule tools with no <c>agent_action</c>
-    /// while <c>mcp.allowAgentMuteRules</c> is on.</summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task BothSettingsOff_TheParagraphSaysEverythingEachSettingServes(bool agentMuteRules)
-    {
-        using var server = await DarlingMcpWritePolicyTests.BuildServer(new McpConfig { AllowAgentMuteRules = agentMuteRules }, LegacyToken);
+        using var server = await DarlingMcpWritePolicyTests.BuildServer(new McpConfig(), LegacyToken);
         var served = await ServedAsync(server, LegacyToken);
 
         Assert.Empty(served.Investigation);
@@ -177,15 +148,9 @@ public sealed class DarlingMcpInstructionsServedGroupsTests
 
         Assert.Contains(DarlingMcpWritePolicy.WritesSetting, served.Paragraph, StringComparison.Ordinal);
         Assert.Contains(DarlingMcpWritePolicy.ServerAdminSetting, served.Paragraph, StringComparison.Ordinal);
-        Assert.All(DarlingMcpWritePolicy.ServerAdminTools, tool => Assert.True(Names(served.Paragraph, tool), $"{tool} is not named: {served.Paragraph}"));
-
         Assert.Contains(DarlingMcpWritePolicy.InvestigationsSetting, served.Paragraph, StringComparison.Ordinal);
-        Assert.All(DarlingMcpWritePolicy.InvestigationTools, tool => Assert.True(Names(served.Paragraph, tool), $"{tool} is not named: {served.Paragraph}"));
-        Assert.NotEmpty(ArmActionTools);
-        Assert.Contains(CountedActions(ArmActionTools.Length), served.Paragraph, StringComparison.Ordinal);
-        Assert.Contains("agent_action", served.Paragraph, StringComparison.Ordinal);
-        Assert.Equal(agentMuteRules, served.Instructions.Contains("without an agent_action", StringComparison.Ordinal));
-        AssertTheMuteClaimIsTiedToTheInvestigationsSentence(served, agentMuteRules);
+        Assert.All(new[] { AdminGroup, InvestigationGroup, ChangeWindowGroup, ActionGroup },
+            group => Assert.Contains(group, served.Paragraph, StringComparison.Ordinal));
     }
 
     /// <summary>The investigations arm serves three groups that change state, and the paragraph names all three: the investigation
@@ -206,7 +171,7 @@ public sealed class DarlingMcpInstructionsServedGroupsTests
         Assert.Empty(served.ServerAdmin);
 
         AssertTheLegacyParagraphNamesEveryGroupServed(served);
-        Assert.Contains(DarlingMcpAgentMuteDirect.SettingName, served.Paragraph, StringComparison.Ordinal);
+        Assert.Contains("without an agent_action", served.Paragraph, StringComparison.Ordinal);
 
         /* The arm's paragraph is its own: no tool that changes state and is absent from the arm's tools/list is named. */
         Assert.NotEmpty(served.Unserved);
@@ -228,17 +193,13 @@ public sealed class DarlingMcpInstructionsServedGroupsTests
         AssertTheLegacyParagraphNamesEveryGroupServed(servedOff);
         Assert.DoesNotContain("without an agent_action", servedOff.Instructions, StringComparison.Ordinal);
 
-        /* The sentence that says the mute rule tools need no agent_action is only in the paragraph with the setting on. The one sentence
-           only the off paragraph has is the change window tools' (#10130): the setting is off, so they are served and refuse. */
-        var offOnly = Assert.Single(Sentences(servedOff.Paragraph).Except(Sentences(servedOn.Paragraph), StringComparer.Ordinal));
-        Assert.Contains(DarlingMcpAgentMuteDirect.SettingName, offOnly, StringComparison.Ordinal);
-        Assert.All(DarlingMcpWritePolicy.ChangeWindowTools, tool => Assert.True(Names(offOnly, tool), $"{tool} is not named in {offOnly}"));
-        Assert.Single(Sentences(servedOn.Paragraph).Except(Sentences(servedOff.Paragraph), StringComparer.Ordinal),
-            s => s.Contains("without an agent_action", StringComparison.Ordinal));
+        /* The change window tools are served and refuse every call while the setting is off (#10130). */
+        Assert.Contains(DarlingMcpAgentMuteDirect.SettingName, servedOff.Paragraph, StringComparison.Ordinal);
+        Assert.Contains("without an agent_action", servedOn.Paragraph, StringComparison.Ordinal);
     }
 
     /// <summary>The writes arm serves the write tools, the server admin tools with their own setting, and no investigation tool. Its
-    /// paragraph says nothing of the mute rule tools outside the sentence that describes the investigations arm it does not hold.</summary>
+    /// paragraph says nothing of calls that need an <c>agent_action</c>.</summary>
     [Theory]
     [InlineData(false, true)]
     [InlineData(true, true)]
@@ -256,7 +217,7 @@ public sealed class DarlingMcpInstructionsServedGroupsTests
         Assert.Equal(serverAdmin ? DarlingMcpWritePolicy.ServerAdminTools.Count : 0, served.ServerAdmin.Length);
 
         AssertTheLegacyParagraphNamesEveryGroupServed(served);
-        AssertTheMuteClaimIsTiedToTheInvestigationsSentence(served, agentMuteRules);
+        Assert.DoesNotContain("agent_action", served.Paragraph, StringComparison.Ordinal);
     }
 
     /// <summary>Each named token's paragraph is its role's own: it names every group that role is served and no tool that
@@ -280,12 +241,11 @@ public sealed class DarlingMcpInstructionsServedGroupsTests
             Assert.DoesNotContain(DarlingMcpWritePolicy.InvestigationsSetting, role.Paragraph, StringComparison.Ordinal);
         }
 
-        /* The agent: the investigation tools by name, the agent action tools as a counted family, the mute rule sentence with the setting. */
+        /* The agent: each group in words, the mute rule sentence with the setting. */
         Assert.Equal(DarlingMcpWritePolicy.InvestigationTools.Order(StringComparer.Ordinal), agent.Investigation.Order(StringComparer.Ordinal));
         Assert.NotEmpty(agent.AgentActions);
         Assert.Empty(agent.ServerAdmin);
-        Assert.All(agent.Investigation, tool => Assert.True(Names(agent.Paragraph, tool), $"{tool} is served and not named: {agent.Paragraph}"));
-        Assert.Contains(CountedActions(agent.AgentActions.Length), agent.Paragraph, StringComparison.Ordinal);
+        Assert.All(new[] { InvestigationGroup, ChangeWindowGroup, ActionGroup }, group => Assert.Contains(group, agent.Paragraph, StringComparison.Ordinal));
         Assert.Contains("agent_action", agent.Paragraph, StringComparison.Ordinal);
         Assert.Equal(agentMuteRules, agent.Paragraph.Contains("without an agent_action", StringComparison.Ordinal));
         Assert.Equal(agentMuteRules, agent.Instructions.Contains("without an agent_action", StringComparison.Ordinal));
@@ -295,7 +255,8 @@ public sealed class DarlingMcpInstructionsServedGroupsTests
         Assert.True(operatorRole.WritesArm);
         Assert.Empty(operatorRole.Investigation);
         Assert.Equal(writes && serverAdmin ? DarlingMcpWritePolicy.ServerAdminTools.Count : 0, operatorRole.ServerAdmin.Length);
-        Assert.Contains(DarlingMcpWritePolicy.ServerAdminSetting, operatorRole.Paragraph, StringComparison.Ordinal);
+        Assert.Contains(AdminGroup, operatorRole.Paragraph, StringComparison.Ordinal);
+        Assert.Equal(operatorRole.ServerAdmin.Length == 0, operatorRole.Paragraph.Contains(DarlingMcpWritePolicy.ServerAdminSetting, StringComparison.Ordinal));
         Assert.DoesNotContain("agent_action", operatorRole.Paragraph, StringComparison.Ordinal);
         Assert.DoesNotContain(DarlingMcpAgentMuteDirect.SettingName, operatorRole.Instructions, StringComparison.Ordinal);
 
@@ -325,7 +286,7 @@ public sealed class DarlingMcpInstructionsServedGroupsTests
         foreach (var line in new[] { on, off })
         {
             Assert.All(DarlingMcpWritePolicy.InvestigationTools, tool => Assert.True(Names(line, tool), $"{tool} is not named: {line}"));
-            Assert.Contains(CountedActions(ArmActionTools.Length), line, StringComparison.Ordinal);
+            Assert.Contains(ArmActionTools.Length.ToString(CultureInfo.InvariantCulture) + " " + ActionGroup, line, StringComparison.Ordinal);
             Assert.Contains("agent_action", line, StringComparison.Ordinal);
         }
 

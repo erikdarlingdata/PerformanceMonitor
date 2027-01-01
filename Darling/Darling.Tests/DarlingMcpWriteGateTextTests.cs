@@ -7,25 +7,13 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #8610: the texts that say which tools the server admin switch (<c>mcp.allowServerAdmin</c>) governs name every tool in
-/// <see cref="DarlingMcpWritePolicy.ServerAdminTools"/>: the settings paragraph every client reads
-/// (<see cref="DarlingMcpWritePolicy.InstructionsLine"/>) and the start's log lines
-/// (<see cref="DarlingMcpHostService.LogWritesGate"/>). They said three tools while the set holds four, the way the
-/// investigation paragraph once left a tool out (<c>DarlingMcpInstructionsInvestigationToolsTests</c>). Both are built from the set.
+/// #8610: the start's log lines (<see cref="DarlingMcpHostService.LogWritesGate"/>) name every tool in
+/// <see cref="DarlingMcpWritePolicy.ServerAdminTools"/>, the tools <c>mcp.allowServerAdmin</c> governs. The instructions name them as a
+/// group (<c>DarlingMcpInstructionsServedGroupsTests</c>).
 /// </summary>
 public sealed class DarlingMcpWriteGateTextTests
 {
     private const string Token = "0123456789abcdef0123456789abcdef";
-
-    [Fact]
-    public void SettingsParagraph_NamesEveryServerAdminTool()
-    {
-        Assert.NotEmpty(DarlingMcpWritePolicy.ServerAdminTools);
-        Assert.All(DarlingMcpWritePolicy.ServerAdminTools,
-            name => Assert.Contains(name, DarlingMcpWritePolicy.InstructionsLine(), StringComparison.Ordinal));
-        Assert.All(DarlingMcpWritePolicy.ServerAdminTools,
-            name => Assert.Contains(name, DarlingMcpInstructions.Text, StringComparison.Ordinal));
-    }
 
     [Theory]
     [InlineData(true, "update_web_access_group on via mcp.allowServerAdmin")]

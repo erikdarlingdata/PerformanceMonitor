@@ -211,7 +211,7 @@ public sealed class DarlingFrontDoorFanOutBudgetTests
             Assert.Contains("A read that names no store is asked of every store", frontDoor, StringComparison.Ordinal);
             Assert.Contains("budget_note", frontDoor, StringComparison.Ordinal);
             Assert.Contains($"{Budget:#,0}-byte", frontDoor, StringComparison.Ordinal);
-            Assert.True(frontDoor.Length <= DarlingMcpInstructionsBudgetTests.InstructionsBudget,
+            Assert.True(DarlingMcpInstructionsBudgetTests.SentLength(frontDoor) <= DarlingMcpInstructionsBudgetTests.InstructionsBudget,
                 $"the front door instructions are {frontDoor.Length} characters; the budget is {DarlingMcpInstructionsBudgetTests.InstructionsBudget}");
 
             Assert.DoesNotContain("A read that names no store", InstructionsOf(null, writes), StringComparison.Ordinal);

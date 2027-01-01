@@ -431,11 +431,11 @@ public sealed class DarlingPeerDisclosureTests
     public void Instructions_AreUnchangedWithNothingDeclared()
     {
         Assert.Equal("", DarlingPeerDirectory.InstructionsSection(DarlingPeerDirectory.Snapshot.Empty));
-        Assert.Same(DarlingMcpInstructions.Text, DarlingMcpInstructions.Build(DarlingPeerDirectory.Snapshot.Empty));
+        Assert.Equal(DarlingMcpInstructions.Text, DarlingMcpInstructions.Build(DarlingPeerDirectory.Snapshot.Empty));
     }
 
     [Fact]
-    public void Instructions_DiscloseThisStoreAndItsPeers_AboveTheToolCensus()
+    public void Instructions_DiscloseThisStoreAndItsPeers_AfterEverythingElse()
     {
         var text = DarlingMcpInstructions.Build(TwoPeers());
 
@@ -447,27 +447,8 @@ public sealed class DarlingPeerDisclosureTests
            read it, or it will try to route a query at the sibling. */
         Assert.Contains("NO cross-store connectivity", text, StringComparison.Ordinal);
 
-        /* Placement is load-bearing: an agent must learn WHICH store it is talking to before it reads the
-           tool census and starts planning. */
-        var readOnly = text.IndexOf("## What this server can and cannot do", StringComparison.Ordinal);
-        var coverage = text.IndexOf("## Fleet Coverage", StringComparison.Ordinal);
-        var census = text.IndexOf("This server exposes", StringComparison.Ordinal);
-        Assert.True(readOnly >= 0 && coverage > readOnly && census > coverage,
-            $"the coverage section must sit between the read-only preamble and the tool census (read-only {readOnly}, coverage {coverage}, census {census})");
-
-        /* Inserting a section must not drop any of the body — the census sentence a cross-app test parses
-           (Lite.Tests/CrossAppMcpToolInventoryPinTests) lives in it, and the workflow section (#3898 Phase 2
-           trimmed the old tool tables, not the body's tail) still ends the text. */
-        Assert.Contains("are unique to Darling", text, StringComparison.Ordinal);
-        /* The facts the instructions state, not the closing sentence (#5950): the tool count split between the
-           names Lite also exposes and the ones unique to Darling, the write-tool gate, and the engine note on an
-           empty read. Wording around them can change; losing a fact must fail. */
-        Assert.Matches(@"exposes \d+ tools\. \d+ are the same names Lite exposes\. The remaining \d+ are unique to Darling", text);
-        Assert.Contains("mcp.allowWrites", text, StringComparison.Ordinal);
-        Assert.Contains("mcp.allowServerAdmin", text, StringComparison.Ordinal);
-        Assert.Contains("not_collected", text, StringComparison.Ordinal);
-        Assert.Contains("engine", text, StringComparison.OrdinalIgnoreCase);
-        Assert.True(text.LastIndexOf("## Workflow", StringComparison.Ordinal) > census, "the workflow section no longer follows the census");
+        /* The section is operator text of any length, so it goes last and cannot push the rest past what a client shows (#14474). */
+        Assert.StartsWith(DarlingMcpInstructions.Text + "\n\n## Fleet Coverage", text, StringComparison.Ordinal);
     }
 
     [Fact]

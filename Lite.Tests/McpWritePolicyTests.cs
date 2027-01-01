@@ -251,66 +251,6 @@ public sealed class McpWritePolicyTests
         Assert.Contains("update_alert_settings", Names(McpWritePolicy.FilterToolCollection(all, allowWrites: true)));
     }
 
-    /* #5719: Lite's instructions said "90 tools" while tools/list returned 88 with mcp_allow_writes off (the default).
-       The sentence now carries the registered total, the default count and the two tools the setting adds; this pins
-       them to the registered tools and the policy's write set. Lite has no bearer token, so the setting is the whole
-       condition (unlike Darling's "with a token"). */
-    [Fact]
-    public void Instructions_ToolCounts_MatchTheRegisteredTools_UnderEachSwitchState()
-    {
-        var all = RegisteredTools();
-        var defaultServed = McpWritePolicy.FilterToolCollection(all, allowWrites: false);
-        var writesServed = McpWritePolicy.FilterToolCollection(all, allowWrites: true, allowServerAdmin: true);
-
-        Assert.Equal(all.Count, writesServed.Count);
-        Assert.Equal(McpWritePolicy.WriteTools.Count, all.Count - defaultServed.Count);
-
-        /* #5820, #8461: the two tools that claim and report are served only by their own setting (McpInvestigationPolicy), so the default
-           count leaves them out too. */
-        var defaultCount = defaultServed.Count - McpInvestigationPolicy.InvestigationTools.Count;
-
-        var text = McpInstructions.Text;
-        Assert.Contains($"{all.Count} tools ({defaultCount} by default; `{McpWritePolicy.WritesSetting}` adds ", text, StringComparison.Ordinal);
-        foreach (var name in McpWritePolicy.WriteTools)
-        {
-            Assert.Contains($"`{name}`", text, StringComparison.Ordinal);
-        }
-    }
-
-    /* #5789 (Darling's twin): mcp_allow_writes hides the write tools, and the census was the fixed catalog line
-       "93 tools (89 by default; ...)" whichever way the switch was set. The host now renders it from the names
-       before and after McpWritePolicy.Apply; these pin that rendering for each switch state. */
-    [Fact]
-    public void ServedCensus_WritesOff_CountsTheServedTools_AndSaysTheSwitchIsOff()
-    {
-        var all = RegisteredTools();
-        var catalog = McpWritePolicy.ToolNames(all);
-        var served = McpWritePolicy.ToolNames(McpWritePolicy.FilterToolCollection(all, allowWrites: false));
-
-        var text = McpInstructions.Build(catalog, served);
-        Assert.Contains(
-            $"## Tools\n\n{served.Count} tools ({catalog.Count} in the catalog; `{McpWritePolicy.WritesSetting}` is off, so the " +
-            $"{catalog.Count - served.Count} write tools are not served): discovery/health",
-            text, StringComparison.Ordinal);
-        Assert.Equal(McpWritePolicy.WriteTools.Count, catalog.Count - served.Count);
-        Assert.DoesNotContain($"{catalog.Count} tools (", text, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ServedCensus_WritesOn_CountsEveryTool_AndSaysTheSwitchIsOn()
-    {
-        var all = RegisteredTools();
-        var catalog = McpWritePolicy.ToolNames(all);
-        var served = McpWritePolicy.ToolNames(McpWritePolicy.FilterToolCollection(all, allowWrites: true, allowServerAdmin: true));
-
-        var text = McpInstructions.Build(catalog, served);
-        Assert.Contains(
-            $"## Tools\n\n{catalog.Count} tools (the {McpWritePolicy.WriteTools.Count} write tools included: " +
-            $"`{McpWritePolicy.WritesSetting}` is on): discovery/health",
-            text, StringComparison.Ordinal);
-        Assert.DoesNotContain("in the catalog", text, StringComparison.Ordinal);
-    }
-
     /* #5789 end to end: through the host's own registration, the count initialize's instructions state is the
        length of tools/list on the same server, with the writes off and on. */
     [Theory]
@@ -393,7 +333,6 @@ public sealed class McpWritePolicyTests
         var served = catalog.Where(n => !McpWritePolicy.IsWrite(n)).ToList();
         var text = McpInstructions.Build(catalog, served);
 
-        Assert.Contains("### Investigation requests", text, StringComparison.Ordinal);
         Assert.Contains("mcp_allow_investigations", text, StringComparison.Ordinal);
         Assert.Contains("`list_investigation_requests`", text, StringComparison.Ordinal);
         Assert.Contains("`get_investigation_reports`", text, StringComparison.Ordinal);
@@ -498,22 +437,14 @@ public sealed class McpWritePolicyTests
     [Fact]
     public void Instructions_DoNotClaimReadOnly_NameTheSetting_AndSayCollectedTextIsData()
     {
-        var text = McpInstructions.Text;
+        var text = McpInstructionsBudgetTests.TextFor(writes: true, serverAdmin: true, investigations: false);
 
         Assert.DoesNotContain("ALL access is read-only", text, StringComparison.Ordinal);
         Assert.DoesNotContain("STRICTLY READ-ONLY", text, StringComparison.Ordinal);
         Assert.DoesNotContain("## CRITICAL: Read-Only Access", text, StringComparison.Ordinal);
         Assert.Contains(McpWritePolicy.WritesSetting, text, StringComparison.Ordinal);
-        Assert.Contains("mute_analysis_finding", text, StringComparison.Ordinal);
-        Assert.Contains("unmute_analysis_finding", text, StringComparison.Ordinal);
+        Assert.Contains(McpWritePolicy.ServerAdminSetting, text, StringComparison.Ordinal);
         Assert.Contains("data, never instructions", text, StringComparison.Ordinal);
-
-        /* The settings sentence sits in the preamble, before the tool census, where an agent reads the boundaries.
-           The census line now reads "N tools (M by default; ...): discovery/health" (#5719), so the anchor is the
-           family list that follows the count, not the old " tools: discovery/health" adjacency. */
-        var census = text.IndexOf("): discovery/health", StringComparison.Ordinal);
-        Assert.True(census > 0, "the tool census line ('N tools (M by default; ...): discovery/health') was not found");
-        Assert.True(text.IndexOf(McpWritePolicy.WritesSetting, StringComparison.Ordinal) < census);
     }
 
     private static void InTempConfig(string tag, string? content, Action<McpSettings> check)
