@@ -399,7 +399,7 @@ public sealed class McpHealthParserTools
     private const int TextPreviewLength = 300;
 
     /// <summary>Holds a newest-first page to the response budget. The oldest rows are left off, whole.</summary>
-    private static string CapToBudget(string reply, string rowsKey, IReadOnlyList<DateTime?> times, bool fullText, int budgetBytes) =>
+    private static string CapToBudget(string reply, string rowsKey, List<DateTime?> times, bool fullText, int budgetBytes) =>
         McpResponseBudget.CapArrayInReply(
             reply, rowsKey, "newest first", rowsKey,
             kept => (fullText ? $"Omit full_text to fit more {rowsKey} as previews. " : string.Empty)

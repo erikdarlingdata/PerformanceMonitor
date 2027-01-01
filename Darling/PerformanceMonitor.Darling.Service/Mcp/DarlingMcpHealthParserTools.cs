@@ -773,7 +773,7 @@ public sealed class DarlingMcpHealthParserTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_health_parser_significant_waits"), Description("Individual waits from system_health, one row per wait_info event with its SQL text, over an event_time window ending at as_of, newest first. query_text is a preview unless full_text. Floors: real session and non-BACKUP SQL (SOS_WORKER needs neither), at least 500 ms, a non-idle wait type; shorter waits are never listed. An empty answer with status empty is a real result: nothing in this window passed the floors, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets significant individual waits from system_health: one row per wait_info event where a real session's non-BACKUP statement, or a task waiting for a worker thread (SOS_WORKER, session 0, no query_text), waited at least 500 ms on a wait type that is not idle/background, the wait type, total and signal duration, the wait resource, the session id and the waiting statement. get_wait_stats gives the instance-wide totals and can never name the statement that paid them; this is the individual waits, with their SQL text. query_text is a 300-character preview unless full_text is true: query_text_truncated says it was cut and query_text_length is the whole length. The reply is held to the 32,768-byte response budget, with full_text too: when the waits do not fit, the newest whole waits are kept and budget_truncated is true with a budget_note saying how many of how many fit and the as_of that reads the older ones. The newest wait is always returned whole, even one larger than the budget by itself. wait_count still counts every wait in the window and shown is the number in the reply. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
-    public static async Task<string> GetSignificantWaits(
+    public static Task<string> GetSignificantWaits(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of history to retrieve. Default 24.")] int hours_back = 24,
@@ -876,7 +876,7 @@ public sealed class DarlingMcpHealthParserTools
     private const int TextPreviewLength = 300;
 
     /// <summary>Holds a newest-first page to the response budget. The oldest rows are left off, whole.</summary>
-    private static string CapToBudget(string reply, string rowsKey, IReadOnlyList<DateTime?> times, bool fullText, int budgetBytes) =>
+    private static string CapToBudget(string reply, string rowsKey, List<DateTime?> times, bool fullText, int budgetBytes) =>
         McpResponseBudget.CapArrayInReply(
             reply, rowsKey, "newest first", rowsKey,
             kept => (fullText ? $"Omit full_text to fit more {rowsKey} as previews. " : string.Empty)
