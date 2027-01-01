@@ -99,7 +99,7 @@ public static partial class PgTargetAdvice
             "and can hold fewer. If the deadlock-rate finding fired in the same window this anomaly is part of that " +
             "story." + s_anomalyHedge,
         Remediation:
-            "Read the exemplars: get_pg_deadlocks shows the captured graphs for the window, the statements, the " +
+            "If the log held a report, get_pg_deadlocks shows the captured graphs for the window, the statements, the " +
             "relations and the lock modes on each side. A deadlock is a transaction-ordering fault in the " +
             "application; the durable fix is a consistent lock order or shorter transactions, and " +
             "deadlock_timeout only changes how long the engine waits before checking. " + DeadlockLaterWindow);

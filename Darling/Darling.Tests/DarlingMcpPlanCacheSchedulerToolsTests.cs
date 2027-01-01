@@ -476,6 +476,12 @@ VALUES ($1,$2,$3,$4,'Compiled Plan',$5,100,500,80,$6,20,50,1.5,64,$2)",
             Assert.Contains(says, card.Remediation, StringComparison.Ordinal);
             Assert.DoesNotContain(leavesOut, card.Remediation, StringComparison.Ordinal);
 
+            /* #14483: the card states the figures it is graded on. */
+            Assert.Contains("80%", card.Headline, StringComparison.Ordinal);
+            Assert.Contains($"{adHocMb + preparedMb + procedureMb:N0} MB", card.Headline, StringComparison.Ordinal);
+            Assert.Contains("240 of 300", card.Investigation, StringComparison.Ordinal);
+            Assert.Contains($"{1500:N0} MB", card.Investigation, StringComparison.Ordinal);
+
             bodySucceeded = true;
         }
         finally

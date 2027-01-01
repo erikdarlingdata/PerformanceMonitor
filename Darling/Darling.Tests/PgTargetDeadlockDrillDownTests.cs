@@ -210,14 +210,13 @@ public sealed class PgTargetDeadlockDrillDownTests
         var summary = new PgTargetDeadlockExemplarSummary(EngineCounted: 6, LogCaptured: 0, LogCapturedSource: "drill-down read of pg_deadlocks", ReportsCaptured: 0, DistinctShapes: 0, Exemplars: []);
         var sentence = PgTargetAdvice.DeadlockExemplarSentence(summary);
         Assert.StartsWith("Exemplars: the engine counted 6 deadlocks in the window and the log capture holds none of them.", sentence, StringComparison.Ordinal);
-        Assert.Contains("log_lock_waits", sentence, StringComparison.Ordinal);
+        /* The server logs a deadlock whatever log_lock_waits says, so the card must not send anyone to that setting (#14482). */
+        Assert.DoesNotContain("log_lock_waits", sentence, StringComparison.Ordinal);
+        Assert.Contains("EXCEPTION", sentence, StringComparison.Ordinal);
+        Assert.Contains("log_error_verbosity", sentence, StringComparison.Ordinal);
         Assert.Contains("log_min_messages", sentence, StringComparison.Ordinal);
-        Assert.Contains("deadlock_timeout", sentence, StringComparison.Ordinal);
+        Assert.Contains("lc_messages", sentence, StringComparison.Ordinal);
         Assert.Contains("get_pg_server_config", sentence, StringComparison.Ordinal);
-        /* Named, not valued: the pass did not read them. */
-        Assert.DoesNotContain("log_lock_waits = ", sentence, StringComparison.Ordinal);
-        Assert.DoesNotContain(" off", sentence, StringComparison.Ordinal);
-        Assert.DoesNotContain("1s", sentence, StringComparison.Ordinal);
 
         /* One deadlock, singular; no metadata, no fabricated count. */
         var one = PgTargetAdvice.DeadlockExemplarSentence(summary with { EngineCounted = 1 });

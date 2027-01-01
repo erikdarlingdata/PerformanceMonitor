@@ -1238,11 +1238,17 @@ public static class FactAdvice
         var preparedMb = Mb("prepared_single_use_size_mb");
         return PlanCacheBloatBlock(new PlanCacheSingleUseSplit(
             adHocMb, preparedMb, Mb("single_use_size_mb") - adHocMb - preparedMb,
-            FactMeta(facts, "PLAN_CACHE_BLOAT", "optimize_for_ad_hoc_workloads") is { } on ? on != 0 : null));
+            FactMeta(facts, "PLAN_CACHE_BLOAT", "optimize_for_ad_hoc_workloads") is { } on ? on != 0 : null),
+            FactMeta(facts, "PLAN_CACHE_BLOAT", "total_plans") is null ? null : facts["PLAN_CACHE_BLOAT"]);
     }
 
-    private static AdviceBlock PlanCacheBloatBlock(PlanCacheSingleUseSplit split)
+    private static AdviceBlock PlanCacheBloatBlock(PlanCacheSingleUseSplit split, Fact? fact = null)
     {
+        double Figure(string name) => fact!.Metadata.GetValueOrDefault(name);
+        var (share, figures) = fact is null
+            ? ("a large share of cached plans have been used exactly once, wasting the memory that holds them", string.Empty)
+            : ($"{fact.Value:0.#}% of the compiled plans have been used exactly once, and they hold {Figure("single_use_size_mb"):N0} MB",
+               $"In the latest snapshot {Figure("single_use_plans"):N0} of {Figure("total_plans"):N0} compiled plans had been used once. They held {Figure("single_use_size_mb"):N0} MB, in a plan cache of {Figure("total_size_mb"):N0} MB. Ad hoc plans held {split.AdHocMb:N0} MB of that and prepared plans {split.PreparedMb:N0} MB. ");
         const string adHocCause = "unparameterized ad-hoc SQL or dynamic SQL that embeds literal values, so every distinct value produces its own one-shot plan";
         const string preparedCause = "a parameterized statement whose parameter types or lengths change from call to call, or whose text varies";
         const string parameterize = " The durable fix for ad hoc batches is to parameterize the SQL in the application so one plan serves every parameter value.";
@@ -1255,9 +1261,9 @@ public static class FactAdvice
         };
         return new AdviceBlock(
             Headline:
-                "Single-use plans are bloating the plan cache: a large share of cached plans have been used exactly once, wasting the memory that holds them",
+                "Single-use plans are bloating the plan cache: " + share,
             Investigation:
-                "The finding carries the single-use plan count and size against the totals for the latest snapshot; a single-use ratio above 20% is flagged, above 50% is severe. Each single-use plan is a query that compiled, ran once, and will almost certainly never be reused: most often " + cause + ". That memory is stolen from the buffer pool and from plans that WOULD be reused. Open Memory → Plan Cache to see the single-use vs. multi-use composition and the trend; RESOURCE_SEMAPHORE_QUERY_COMPILE or high SQL Compilations/sec co-firing confirms the same churn is also costing CPU on constant recompilation.",
+                figures + $"Once single-use plans hold {PlanCacheBloatRule.SingleUseFloorMb} MB, a share above 20% is flagged and a share above 50% is severe. Each single-use plan is a query that compiled, ran once, and will almost certainly never be reused: most often " + cause + ". That memory is stolen from the buffer pool and from plans that WOULD be reused. Open Memory → Plan Cache to see the single-use vs. multi-use composition and the trend; RESOURCE_SEMAPHORE_QUERY_COMPILE or high SQL Compilations/sec co-firing confirms the same churn is also costing CPU on constant recompilation.",
             Remediation:
                 PlanCacheBloatRule.Advice(split) + "." + (split.Dominant == PlanCacheSingleUseType.Prepared
                     ? " The durable fix is in the application: declare each parameter with one type and length, and keep the statement text the same."

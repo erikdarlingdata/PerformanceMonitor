@@ -131,6 +131,14 @@ VALUES (13736, TIMESTAMP '{collected.AddDays(-3):yyyy-MM-dd HH:mm:ss}', {ServerI
         var card = FactAdvice.Compose("PLAN_CACHE_BLOAT", facts)!;
         Assert.Contains(says, card.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain(leavesOut, card.Remediation, StringComparison.Ordinal);
+
+        /* #14483: the card states the figures it is graded on. */
+        Assert.Contains("80%", card.Headline, StringComparison.Ordinal);
+        Assert.Contains($"{adHocMb + preparedMb + procedureMb:N0} MB", card.Headline, StringComparison.Ordinal);
+        Assert.Contains("240 of 300", card.Investigation, StringComparison.Ordinal);
+        Assert.Contains($"{1500:N0} MB", card.Investigation, StringComparison.Ordinal);
+        Assert.Contains($"Ad hoc plans held {adHocMb} MB", card.Investigation, StringComparison.Ordinal);
+        Assert.Contains($"prepared plans {preparedMb} MB", card.Investigation, StringComparison.Ordinal);
     }
 
     private async Task InsertGroupAsync(

@@ -462,7 +462,7 @@ public static partial class PgTargetAdvice
     }
 
     private static string DeadlockRemediation() =>
-        "Read the captured graphs (get_pg_deadlocks, then get_pg_deadlock_detail for one) for the lock modes and the " +
+        "If the log held a report, read its graph (get_pg_deadlocks, then get_pg_deadlock_detail for one) for the lock modes and the " +
         "statements on each side; the victim_statement and the participants' relations name the access pattern. Fix the " +
         "ordering in the application (every transaction touching the same set of rows or tables in the same order), before " +
         "any setting. deadlock_timeout only decides how long a waiter sits before the detector runs; lowering it finds the " +
@@ -495,8 +495,7 @@ public static partial class PgTargetAdvice
             sb.Append(top.ParticipantCount switch
             {
                 2 => "Two participants is the ordering deadlock: two transactions that take the same two locks in opposite " +
-                     "order, and the fix is to make every code path that touches those resources take them in ONE order (the " +
-                     "measured population's every captured graph has this shape). ",
+                     "order, and the fix is to make every code path that touches those resources take them in ONE order. ",
                 > 2 => $"{top.ParticipantCount.Value.ToString("N0", CultureInfo.InvariantCulture)} participants is a chain, not a pair: several transactions each waiting on the next, " +
                        "typically a hot row or a lock-escalating batch under concurrency, and re-ordering two code paths will not " +
                        "break it; shorten the transactions that hold the contended lock, or serialise the batch. ",
@@ -516,7 +515,7 @@ public static partial class PgTargetAdvice
 
     /// <summary>
     /// The value-stated exemplar sentence, the same words in the drill-down payload's <c>note</c> and the re-frozen
-    /// card. Three arms: no capture (settings NAMED, values not stated because the pass did not read them), one
+    /// card. Three arms: no capture (the causes, with settings NAMED because the pass did not read their values), one
     /// shape, several. Counts are the summary's.
     /// </summary>
     public static string DeadlockExemplarSentence(PgTargetDeadlockExemplarSummary summary)
@@ -528,10 +527,13 @@ public static partial class PgTargetAdvice
         {
             return ExemplarSentenceMarker +
                    $"the engine counted {counted} deadlock{(summary.EngineCounted == 1 ? string.Empty : "s")} in the window and the log capture holds none of them. " +
-                   "That is a logging posture, not a contradiction: PostgreSQL writes a deadlock report only when log_lock_waits is on " +
-                   "and log_min_messages admits it, the report lands deadlock_timeout after the wait began, and the log tail this " +
-                   "store reads drops whole reports when log volume out-runs it. Read log_lock_waits, log_min_messages and " +
-                   "deadlock_timeout with get_pg_server_config; there is no graph to read until a report is captured.";
+                   "Both can be right. PostgreSQL writes a deadlock to its log as an error, so one that a function or a DO block " +
+                   "catches with an exception handler never reaches the log: search the functions in the database with the most " +
+                   "deadlocks for an EXCEPTION block. log_error_verbosity = terse drops the lines that name the sessions and the " +
+                   "statements, a log_min_messages of log, fatal or panic drops errors altogether, and the report is not " +
+                   "recognised when lc_messages is not English. A report can also be lost when the log grows faster than it is " +
+                   "read. Read log_error_verbosity, log_min_messages and lc_messages with get_pg_server_config; there is no " +
+                   "graph to read until a report is captured.";
         }
 
         var top = summary.Exemplars[0];
