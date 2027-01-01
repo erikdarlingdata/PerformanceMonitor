@@ -1574,6 +1574,14 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, bool> _activeStoreSettings = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastStoreSettingsAlert = new();
 
+    /// <summary>True while the standing alert was sent before the start: the condition that caused it is not known, so only a look at
+    /// the managed file ends it.</summary>
+    private volatile bool _storeSettingsFromHistory;
+
+    /// <summary>The conditions the standing alert has named, so that one it did not name is sent at once. Null when the alert's
+    /// history row does not say.</summary>
+    private HashSet<string>? _storeSettingsNamed;
+
     /// <summary>The fixed key for the fleet-level store-settings edge (not a real server); non-numeric so the
     /// deliverer's #1236 int.TryParse override no-ops on it, like <see cref="StaleMuteKey"/>.</summary>
     private const string StoreSettingsKey = "storesettings";
@@ -1609,8 +1617,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         catch (Exception ex)
         {
             /* NOT counted by #3013's swallowed-read counter: the report is a parameter DarlingWorker already
-               built (its one store read, the rejected-verdict list, is isolated at its own call site); this
-               method performs no store read of its own. */
+               built (its one store read, the rejected-verdict list, is isolated at its own call site). The
+               alert-history reads here handle their own failures. */
             _logger?.LogError(ex, "Store settings self-alert failed: {Message}", ex.Message);
         }
     }
@@ -1632,8 +1640,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
         var now = _utcNow();
         var reasons = new List<string>();
+        var conditions = new List<string>();
         if (report.UsedLastGoodConf)
         {
+            conditions.Add("last-good copy");
             reasons.Add(
                 "this start ran PostgreSQL on the last-good copy of darling-managed.conf because the freshly "
                 + "rendered file failed postgres -C validation (or could not be written)");
@@ -1641,6 +1651,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
         if (report.HandEdited)
         {
+            conditions.Add("hand edit");
             reasons.Add("darling-managed.conf is hand-edited, and the edit is being kept in force rather than overwritten");
         }
 
@@ -1658,6 +1669,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             var runningNote = verification.Step == ManagedConfMigrationStep.B
                 ? "; the running server keeps the new values until its next restart"
                 : string.Empty;
+            conditions.Add("failed verification");
             reasons.Add(FormattableString.Invariant(
                 $"verifying darling-managed.conf failed (step {verification.Step}): {mismatchedList} did not match pg_file_settings; {restoredFrom}{runningNote}"));
         }
@@ -1685,6 +1697,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         else if (report.RejectedSettingNames.Count > 0)
         {
             var rejectedList = string.Join(", ", report.RejectedSettingNames);
+            conditions.AddRange(report.RejectedSettingNames.Select(name => "rejected " + name));
             reasons.Add(string.Create(CultureInfo.InvariantCulture,
                 $"PostgreSQL rejected the managed value for {report.RejectedSettingNames.Count} owned {(report.RejectedSettingNames.Count == 1 ? "setting" : "settings")}: {rejectedList}"));
         }
@@ -1697,12 +1710,14 @@ internal sealed partial class DarlingSelfAlertEvaluator
         if (reasons.Count == 0)
         {
             var confProven = report.ConfWriteRan || report.Verification?.Status == ManagedConfVerificationStatus.Verified;
-            if ((confProven || _activeStoreSettings.ContainsKey(StoreSettingsKey))
+            if ((confProven || (_activeStoreSettings.ContainsKey(StoreSettingsKey) && !_storeSettingsFromHistory))
                 && SawStateClear(StoreSettingsMetric, StoreSettingsKey)
                 && await EpisodeEndedAsync(
                     _activeStoreSettings, StoreSettingsKey, StoreSettingsMetric, StoreKey(StoreSettingsKey), cancellationToken))
             {
                 _lastStoreSettingsAlert.TryRemove(StoreSettingsKey, out _);
+                _storeSettingsFromHistory = false;
+                _storeSettingsNamed = null;
                 await RecordResolutionAsync(new AlertResolution(
                     StoreKey(StoreSettingsKey), _storeLabel, StoreSettingsMetric, StoreSettingsResolvedMetric,
                     "darling-managed.conf started clean, carries no kept-in-force hand edit, and PostgreSQL "
@@ -1713,19 +1728,26 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         _activeStoreSettings[StoreSettingsKey] = true;
-        await SeedStandingStateAsync(
-            _lastStoreSettingsAlert, StoreSettingsKey, StoreSettingsKey, StoreKey(StoreSettingsKey), StoreSettingsMetric, cancellationToken);
+        if (await SeedStandingStateAsync(
+            _lastStoreSettingsAlert, StoreSettingsKey, StoreSettingsKey, StoreKey(StoreSettingsKey), StoreSettingsMetric, cancellationToken) is { } seededFrom)
+        {
+            _storeSettingsFromHistory = true;
+            _storeSettingsNamed = AlertContextSerializer.TryReadStandingFor(seededFrom.ContextJson)?.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
 
-        /* Standing condition: fire on entry, re-state only per StoreSettingsRefire while any fact still
-           holds — its OWN interval rather than the shared cooldown, the StaleMuteRefire reasoning: none of
-           these four facts moves faster than a restart. */
-        if (LastFiredStamp.TryGet(_lastStoreSettingsAlert, StoreSettingsKey, now, out var lastFired)
+        /* Standing condition: fire on entry and when a condition joins that the alert did not name, as a restart can add one.
+           Else re-state only per StoreSettingsRefire while any fact still holds — its OWN interval rather than the shared
+           cooldown, the StaleMuteRefire reasoning: none of these four facts moves faster than a restart. */
+        var named = _storeSettingsNamed;
+        if ((named is null || conditions.TrueForAll(named.Contains))
+            && LastFiredStamp.TryGet(_lastStoreSettingsAlert, StoreSettingsKey, now, out var lastFired)
             && now - lastFired < StoreSettingsRefire)
         {
             return;
         }
 
         _lastStoreSettingsAlert[StoreSettingsKey] = now;
+        _storeSettingsNamed = conditions.ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var detail = string.Join(". ", reasons) + ". Run --check-settings for the full picture.";
         var shortMessage = FormattableString.Invariant($"{reasons.Count} managed-store setting {(reasons.Count == 1 ? "condition needs" : "conditions need")} attention");
@@ -1741,7 +1763,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                "Custom Alert Rules Unhealthy" / "Stale Mute Rules" shape. */
             numericCurrentValue: reasons.Count,
             numericThresholdValue: 0,
-            cancellationToken);
+            cancellationToken,
+            context: new AlertContext { StandingFor = conditions });
         AfterSelfFire(StoreSettingsMetric, _lastStoreSettingsAlert, StoreSettingsKey, now, StoreSettingsRefire, delivery);
     }
 
@@ -2358,7 +2381,8 @@ WHERE c.is_enabled";
     /// The other fields mean something only when <paramref name="Configured"/> is true.
     /// <paramref name="RefusedNotYetValid"/> is the load-time verdict (#3517), not re-derived from the date.
     /// <paramref name="LoadRefusal"/> says why the certificate could not load (#5288). Its date fields are then blank.
-    /// <paramref name="HostSettled"/> is false while the host has not started its listener yet, so "not configured" proves nothing.
+    /// <paramref name="HostSettled"/> is false until the host's listener was up or the store disabled it. Until then "not configured"
+    /// proves nothing, and a configured certificate is loaded but not served.
     /// </summary>
     internal sealed record WebTlsCertReport(
         bool Configured,
@@ -2472,12 +2496,13 @@ WHERE c.is_enabled";
 
         if (healthy)
         {
-            if ((report.Configured || report.HostSettled || _activeListenerTlsCert.ContainsKey(tls.Key))
+            if ((report.HostSettled || (_activeListenerTlsCert.ContainsKey(tls.Key) && !_listenerTlsCertFromHistory.ContainsKey(tls.Key)))
                 && SawStateClear(tls.ExpiryMetric, tls.Key)
                 && await EpisodeEndedAsync(_activeListenerTlsCert, tls.Key, tls.ExpiryMetric, StoreKey(tls.Key), cancellationToken))
             {
                 _lastListenerTlsCertAlert.TryRemove(tls.Key, out _);
                 _lastListenerTlsCertAlert.TryRemove(tls.Key + LoadRefusalStampSuffix, out _);
+                _listenerTlsCertFromHistory.TryRemove(tls.Key, out _);
                 /* The configured-and-healthy line names BOTH facts the family alerts on — served, and outside
                    the window — because the active alert it clears may have been either arm (#3517): a
                    dashboard toggled off and on within one supervisor tick re-publishes a now-usable
@@ -2499,6 +2524,11 @@ WHERE c.is_enabled";
         _activeListenerTlsCert[tls.Key] = true;
         var standing = await SeedStandingStateAsync(
             _lastListenerTlsCertAlert, tls.Key, tls.Key, StoreKey(tls.Key), tls.ExpiryMetric, cancellationToken);
+        if (standing is not null)
+        {
+            _listenerTlsCertFromHistory[tls.Key] = true;
+        }
+
         if (standing is not null && (expired || refusedNotYetValid)
             && AlertContextSerializer.TryReadSeverity(standing.ContextJson) != AlertSeverityLevel.Critical)
         {

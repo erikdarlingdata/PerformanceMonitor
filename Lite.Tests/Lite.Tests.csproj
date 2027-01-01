@@ -67,6 +67,8 @@
     <Compile Include="..\Darling\Darling.Tests\McpGateParityMatrix.cs" Link="McpGateParityMatrix.cs" />
     <!-- The rules of the Availability Group alerts and their random event sequences, shared so both apps answer to the same model. -->
     <Compile Include="..\Darling\Darling.Tests\AgAlertSequenceModel.cs" Link="AgAlertSequenceModel.cs" />
+    <!-- The alert history of the sequence tests, checked here against the DuckDB store. -->
+    <Compile Include="..\Darling\Darling.Tests\SequenceAlertHistory.cs" Link="SequenceAlertHistory.cs" />
     <!-- #5820: the investigation tools shared contract (parameters and status words), read by reflection over each product tool class in its own project. -->
     <Compile Include="..\Darling\Darling.Tests\InvestigationToolContract.cs" Link="InvestigationToolContract.cs" />
     <!-- #4348: the statement-filter canary plan and its needles, shared so both SKUs' plan tools are held to the same text. -->

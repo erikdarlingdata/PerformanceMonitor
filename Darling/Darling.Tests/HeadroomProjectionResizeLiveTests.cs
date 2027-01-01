@@ -227,14 +227,14 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
         });
     }
 
-    /* #10531: a flat 10% server on 8 CPUs over 14 days, with a saved projection whose 80% band (40 to 48.5) its next five hours miss by far
+    /* #10531: a flat 10% server on 8 CPUs over 14 days, with a saved projection whose 80% band (40 to 48.5) its next six hours miss by far
        more than the tolerance. As of after the check pass the guardrail is tripped and the CPU answer is low confidence, and so is the resize
        section. As of the save no check is known yet and neither is. */
     [Fact]
     public async Task ATrippedGuardrail_MakesTheResizeSectionLowConfidence_AsItMakesTheCpuAnswer()
     {
         var saveAt = AsOf;
-        var afterPass = saveAt.AddHours(7);
+        var afterPass = saveAt.AddHours(8);
         await WithStoreAsync(async (c, ct) =>
         {
             await DarlingMcpTestData.ExecAsync(c, ct, "INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ($1, $2, 'h1')", BoxId, BoxServer);
@@ -256,11 +256,11 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
             await PerfCastSavedProjectionStore.SaveAsync(
                 postgres, BoxId, saveAt, "mcp:test",
                 new PerfCastProjectionInputs("hour_of_week_median", 28, 28, "keep_both", 1, 8, 65536, Detail: detail),
-                Enumerable.Range(0, 5).Select(i => new PerfCastProjectionHour("cpu_p95", saveAt.AddHours(i), 44.25, 40, 48.5, 30, 58.5)).ToList(),
+                Enumerable.Range(0, 6).Select(i => new PerfCastProjectionHour("cpu_p95", saveAt.AddHours(i), 44.25, 40, 48.5, 30, 58.5)).ToList(),
                 [], [], 30, ct);
             var pass = await PerfCastProjectionCheckStore.RunPassAsync(
                 postgres, afterPass, PerfCastProjectionCheckRules.DefaultToleranceCpuPoints, TimeSpan.FromSeconds(60), TimeProvider.System, NullLogger.Instance, ct);
-            Assert.Equal(5, pass.Missed);
+            Assert.Equal(6, pass.Missed);
 
             async Task<JsonElement> AtAsync(DateTime asOf) => Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(
                 postgres, BoxServer, lookback_days: 14, as_of: asOf.ToString("o", CultureInfo.InvariantCulture), cancellationToken: ct));

@@ -181,8 +181,7 @@ public sealed partial class AlertEngine
     private readonly ConcurrentDictionary<string, bool> _activeRunnableQueueAlert = new();
 
     /* #7086: a Runnable Queue Warning is held, not paged. Its own stamp and collection marker keep a held row to one per
-       cooldown and per new collection, and leave the page cooldown (_lastRunnableQueueAlert) and the escalation tier alone,
-       so a Critical right after a held Warning pages at once. */
+       cooldown and per new collection, and leave the page cooldown (_lastRunnableQueueAlert) alone. */
     private readonly ConcurrentDictionary<string, DateTime> _lastRunnableQueueHeld = new();
 
     private readonly ConcurrentDictionary<string, DateTime> _heldRunnableQueueCollectionTime = new();
@@ -206,6 +205,9 @@ public sealed partial class AlertEngine
     private readonly ConcurrentDictionary<string, IReadOnlyList<WaitPileupShare>> _openWaitPileup = new();
 
     private readonly ConcurrentDictionary<string, DateTime> _lastWaitPileupEvaluation = new();
+
+    /* The first check of this process for an alert the history shows open from before it, until a reading judges it. */
+    private readonly ConcurrentDictionary<string, DateTime> _waitPileupFromBefore = new();
 
     /* #5715: the same Warning-to-Critical escalation for the four older two-tier alerts, one instance each, keyed like the
        alert's own cooldown dictionary (per server; Volume Free Space is one alert per server, for its worst volume, so its escalation

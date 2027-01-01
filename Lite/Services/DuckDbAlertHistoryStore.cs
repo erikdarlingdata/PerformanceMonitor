@@ -364,7 +364,14 @@ AND   metric_name = $2"
         DateTime? untilUtc) =>
         ReadStandingAsync(serverId, metricName, resolutionMetricNames, null, untilUtc, AlertHistoryEscalationSeed.ReachedByChannelOrTrayFilter);
 
-    private async Task<AlertHistoryStanding> ReadStandingAsync(
+    /// <summary>Runs the whole read on the thread pool. The read lock blocks before the first await and DuckDB reads synchronously, so
+    /// a caller on the window's thread would wait for both.</summary>
+    private Task<AlertHistoryStanding> ReadStandingAsync(
+        string serverId, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
+        DateTime? sinceUtc, DateTime? untilUtc, string fireFilter) =>
+        Task.Run(() => ReadStandingCoreAsync(serverId, metricName, resolutionMetricNames, sinceUtc, untilUtc, fireFilter));
+
+    private async Task<AlertHistoryStanding> ReadStandingCoreAsync(
         string serverId, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
         DateTime? sinceUtc, DateTime? untilUtc, string fireFilter)
     {

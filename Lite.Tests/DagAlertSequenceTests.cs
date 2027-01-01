@@ -25,9 +25,10 @@ public sealed class DagAlertSequenceTests
 {
     private sealed class App : IDagAlertApp
     {
+        private readonly AgAlertSequenceModel.History _history = new();
         private DagAlertEvaluator _evaluator;
 
-        public App() => _evaluator = new DagAlertEvaluator(() => Now);
+        public App() => _evaluator = new DagAlertEvaluator(() => Now, _history);
 
         public DateTime Now { get; set; } = new(2026, 11, 1, 12, 0, 0, DateTimeKind.Utc);
         public bool SendsFail { get; set; }
@@ -37,10 +38,11 @@ public sealed class DagAlertSequenceTests
         public int DisconnectRefireMinutes { get; set; }
 
         /* The order of MainWindow's sweep: both grains are judged, then every alert is sent. */
-        public Task<IReadOnlyList<DagSent>> SweepAsync(int serverId, DagLinkReading[] links, DagLagReading[] databases)
+        public async Task<IReadOnlyList<DagSent>> SweepAsync(int serverId, DagLinkReading[] links, DagLagReading[] databases)
         {
             var name = serverId.ToString(CultureInfo.InvariantCulture);
             TimeSpan? refire = DisconnectRefireMinutes > 0 ? TimeSpan.FromMinutes(DisconnectRefireMinutes) : null;
+            await _evaluator.SeedAsync(serverId);
             var alerts = _evaluator.EvaluateLinks(serverId, links, refire, TimeSpan.Zero, Now, name);
             alerts.AddRange(_evaluator.EvaluateLag(serverId, databases, DagAlertSequences.LagSeconds, TimeSpan.Zero, Now, name));
             if (Silenced.Contains(serverId))
@@ -55,14 +57,62 @@ public sealed class DagAlertSequenceTests
                     alert, SendsFail && !Muted ? AlertDelivery.DelivererFailed("refused") : null, TimeSpan.FromMinutes(DagAlertSequences.CooldownMinutes));
             }
 
-            return Task.FromResult<IReadOnlyList<DagSent>>(alerts.Select(a => new DagSent(
+            foreach (var alert in alerts.Where(a => a.IsResolution || Muted || !SendsFail))
+            {
+                _history.Add(alert.MetricName, Now, alert.Context, alert.DetailText, alert.ServerId.ToString(CultureInfo.InvariantCulture));
+            }
+
+            return alerts.Select(a => new DagSent(
                 a.MetricName, DagAlertSequences.MemberIn(a.DetailText),
-                a.IsResolution ? "clear" : Muted ? "muted" : SendsFail ? "failed" : "told", a.ServerId)).ToList());
+                a.IsResolution ? "clear" : Muted ? "muted" : SendsFail ? "failed" : "told", a.ServerId)).ToList();
         }
 
         public void Remove(int serverId) => _evaluator.Forget(serverId);
 
-        public void Restart() => _evaluator = new DagAlertEvaluator(() => Now);
+        public void Restart() => _evaluator = new DagAlertEvaluator(() => Now, _history);
+    }
+
+    [Fact]
+    public async Task AServerRemovedDuringTheHistoryRead_KeepsNothing()
+    {
+        DagAlertEvaluator? evaluator = null;
+        var history = new RemovingHistory(() => evaluator!.Forget(1));
+        evaluator = new DagAlertEvaluator(history: history);
+        DagLinkReading[] links = [new("the-group", "ag-two", "SECONDARY", "DISCONNECTED", "NOT_HEALTHY", false)];
+
+        var generation = evaluator.GenerationOf(1);
+        await evaluator.SeedAsync(1, generation);
+        Assert.Empty(evaluator.EvaluateLinks(1, links, null, null, sweepGeneration: generation));
+        Assert.Empty(evaluator.EvaluateLag(1, [new("the-group", "ag-two", "SalesDb", 900, false)], 300, null, sweepGeneration: generation));
+        Assert.Equal(1, history.Reads);
+
+        /* The other server judges the link at once, so no claim was left behind. */
+        Assert.Equal(2, evaluator.EvaluateLinks(2, links, null, null).Count);
+    }
+
+    /// <summary>An empty history that runs an action while it is read.</summary>
+    private sealed class RemovingHistory(Action onRead) : IAlertHistoryStore
+    {
+        public int Reads { get; private set; }
+
+        public Task RecordAlertAsync(AlertHistoryRecord record) => Task.CompletedTask;
+        public Task<DateTime?> GetLastEmailSentUtcAsync(string serverId, string metricName, string? dedupKey = null) => Task.FromResult<DateTime?>(null);
+        public Task<DateTime?> GetLastWebhookSentUtcAsync(string serverId, string metricName, string? dedupKey = null) => Task.FromResult<DateTime?>(null);
+        public Task<DateTime?> GetLastAlertTimeAsync(string serverId, string metricName, string? dedupKey = null) => Task.FromResult<DateTime?>(null);
+        public Task<DateTime?> GetLastDeliveredPageUtcAsync(string serverId, string metricName) => Task.FromResult<DateTime?>(null);
+
+        public Task<AlertHistoryStanding> GetStandingAsync(
+            string serverId, string metricName, IReadOnlyList<string> resolutionMetricNames, DateTime? sinceUtc, DateTime? untilUtc,
+            bool countMuted = true)
+        {
+            Reads++;
+            onRead();
+            return Task.FromResult(AlertHistoryStanding.Empty);
+        }
+
+        public Task<AlertHistoryStanding> GetStandingAcrossServersAsync(
+            string metricName, IReadOnlyList<string> resolutionMetricNames, DateTime? sinceUtc, DateTime? untilUtc, bool countMuted = true) =>
+            Task.FromResult(AlertHistoryStanding.Empty);
     }
 
     [Theory]

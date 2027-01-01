@@ -26,6 +26,7 @@ public sealed class DagAlertSequenceTests
     private sealed class App : IDagAlertApp, IAlertDeliverer
     {
         private readonly DarlingSelfAlertTests.Harness _h = new();
+        private readonly AgAlertSequenceModel.History _history = new();
         private DarlingSelfAlertEvaluator _evaluator;
 
         public App()
@@ -33,6 +34,7 @@ public sealed class DagAlertSequenceTests
             _h.Settings.CooldownMinutes = DagAlertSequences.CooldownMinutes;
             _h.AgLagAlertSeconds = DagAlertSequences.LagSeconds;
             _h.Deliverer.Inner = this;
+            _h.History.StandingFrom = _history;
             _evaluator = _h.Build();
         }
 
@@ -49,6 +51,16 @@ public sealed class DagAlertSequenceTests
             var name = serverId.ToString(CultureInfo.InvariantCulture);
             await _evaluator.ApplyDagLinkHealthAsync(serverId, name, links, CancellationToken.None);
             await _evaluator.ApplyDagLagAsync(serverId, name, databases, CancellationToken.None);
+            foreach (var outcome in _h.Deliverer.Outcomes.Skip(outcomes).Where(o => o.Muted || !SendsFail))
+            {
+                _history.Add(outcome.MetricName, Now, outcome.Context, outcome.DetailText, outcome.ServerName);
+            }
+
+            foreach (var end in _h.History.Records.Skip(records))
+            {
+                _history.Add(end.MetricName, Now, null, end.DetailText, end.ServerName);
+            }
+
             return _h.Deliverer.Outcomes.Skip(outcomes)
                 .Select(o => new DagSent(o.MetricName, DagAlertSequences.MemberIn(o.DetailText), o.Muted ? "muted" : SendsFail ? "failed" : "told", int.Parse(o.ServerName, CultureInfo.InvariantCulture)))
                 .Concat(_h.History.Records.Skip(records)
@@ -64,6 +76,58 @@ public sealed class DagAlertSequenceTests
 
         public Task<AlertDelivery?> DeliverAndReportAsync(AlertOutcome outcome, CancellationToken cancellationToken = default) =>
             Task.FromResult(SendsFail && !outcome.Muted ? AlertDelivery.DelivererFailed("refused") : null);
+    }
+
+    /// <summary>The global primary takes over one link while the forwarder's history read runs. The forwarder stays silent about that
+    /// link and still judges its other one.</summary>
+    [Theory]
+    [InlineData(DagAlertPolicy.LinkDisconnectedMetric)]
+    [InlineData(DagAlertPolicy.LinkNotHealthyMetric)]
+    [InlineData(DagAlertPolicy.LagMetric)]
+    public async Task ALinkTakenOverDuringTheHistoryRead_IsLeftToTheGlobalPrimary(string metric)
+    {
+        const int forwarder = 1, primary = 2;
+        var h = new DarlingSelfAlertTests.Harness { AgLagAlertSeconds = 300 };
+        var evaluator = h.Build();
+        DagLinkReading[] primaryLinks =
+        [
+            new("moved-group", "ag-one", "PRIMARY", "CONNECTED", "HEALTHY", true),
+            new("moved-group", "ag-two", "SECONDARY", "CONNECTED", "HEALTHY", false),
+        ];
+        Task? takeover = null;
+        h.History.StandingFor = (server, read) =>
+        {
+            if (takeover is null && read == metric && server == forwarder.ToString(CultureInfo.InvariantCulture))
+            {
+                takeover = Task.CompletedTask;
+                takeover = evaluator.ApplyDagLinkHealthAsync(primary, "primary", primaryLinks, CancellationToken.None);
+            }
+
+            return AlertHistoryStanding.Empty;
+        };
+
+        var connected = metric == DagAlertPolicy.LinkDisconnectedMetric ? "DISCONNECTED" : null;
+        var health = metric == DagAlertPolicy.LinkNotHealthyMetric ? "NOT_HEALTHY" : null;
+        DagLinkReading[] links =
+        [
+            new("moved-group", "ag-two", "SECONDARY", connected, health, true),
+            new("kept-group", "ag-two", "SECONDARY", connected, health, true),
+        ];
+        await evaluator.ApplyDagLinkHealthAsync(forwarder, "forwarder", links, CancellationToken.None);
+        if (metric == DagAlertPolicy.LagMetric)
+        {
+            await evaluator.ApplyDagLagAsync(
+                forwarder, "forwarder",
+                [new("moved-group", "ag-two", "SalesDb", 900, false), new("kept-group", "ag-two", "SalesDb", 900, false)],
+                CancellationToken.None);
+        }
+
+        Assert.NotNull(takeover);
+        await takeover;
+        var sent = Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal(metric, sent.MetricName);
+        Assert.Contains("kept-group", AlertContextSerializer.Serialize(sent.Context!), StringComparison.Ordinal);
+        Assert.Empty(h.History.Records);
     }
 
     [Theory]

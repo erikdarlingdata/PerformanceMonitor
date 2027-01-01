@@ -58,19 +58,46 @@ public static class AgAlertContexts
             contextJson, ("Database", database), ("Availability Group", agName), ("Replica", replica));
 
     /// <summary>#7068: true when an "AG Sync Recovered" row's message is this grain's. Both apps word it "database D in AG G on
-    /// replica R has caught up with the primary" (Darling in lower case, Lite with a capital), so the match ignores case. The
-    /// closing words end the replica name, so replica <c>R</c> does not own a clear written for <c>R2</c>.</summary>
+    /// replica R has caught up with the primary" (Darling in lower case, Lite with a capital). The names match exactly, because a
+    /// case-sensitive server can hold both <c>Sales</c> and <c>sales</c>. The closing words end the replica name, so replica <c>R</c> does not own a clear written for <c>R2</c>.</summary>
     public static bool OwnsSyncClear(string? detailText, string agName, string database, string replica) =>
         detailText is { } text
-        && text.Contains($"database {database} in AG {agName} on replica {replica} has caught up with the primary", StringComparison.OrdinalIgnoreCase);
+        && ContainsEitherCase(text, 'd', $"atabase {database} in AG {agName} on replica {replica} has caught up with the primary");
 
     /// <summary>True when an "AG Data Movement Resumed" row's message is this database's. Darling names the group after the database,
-    /// Lite before it.</summary>
+    /// Lite before it. The names match exactly.</summary>
     public static bool OwnsResumedClear(string? detailText, string agName, string database, string replica) =>
         detailText is { } text
-        && (text.Contains($"data movement for {database} in AG {agName} on replica {replica} has resumed", StringComparison.OrdinalIgnoreCase)
-            || text.Contains(
-                $"Availability Group '{agName}': data movement for {database} on replica {replica} has resumed", StringComparison.OrdinalIgnoreCase));
+        && (ContainsEitherCase(text, 'd', $"ata movement for {database} in AG {agName} on replica {replica} has resumed")
+            || ContainsEitherCase(text, 'a', $"vailability Group '{agName}': data movement for {database} on replica {replica} has resumed"));
+
+    /// <summary>True when the text holds the words, whose first letter may be a capital.</summary>
+    private static bool ContainsEitherCase(string text, char first, string rest) =>
+        text.Contains(first + rest, StringComparison.Ordinal)
+        || text.Contains(char.ToUpperInvariant(first) + rest, StringComparison.Ordinal);
+
+    /// <summary>The facts of a distributed AG link alert, lag included, which <see cref="OwnsLinkFire"/> finds again.</summary>
+    public static AlertContext ForLink(string dagName, string memberAgName, params (string Label, string Value)[] extras)
+    {
+        var fields = new List<(string, string)>
+        {
+            ("Distributed Availability Group", dagName),
+            ("Member Availability Group", memberAgName),
+        };
+        fields.AddRange(extras);
+        var context = new AlertContext();
+        context.Details.Add(new AlertDetailItem { Heading = dagName, Fields = fields });
+        return context;
+    }
+
+    /// <summary>True when a distributed AG alert's fire row is about this link: both names are the exact values <see cref="ForLink"/> wrote.</summary>
+    public static bool OwnsLinkFire(string? contextJson, string dagName, string memberAgName) =>
+        AlertContextSerializer.ContextJsonHasDetailFields(
+            contextJson, ("Distributed Availability Group", dagName), ("Member Availability Group", memberAgName));
+
+    /// <summary>True when a distributed AG recovery row's message names this link, as all three closing texts do. The quotes end both names.</summary>
+    public static bool OwnsLinkClear(string? detailText, string dagName, string memberAgName) =>
+        detailText?.Contains($"distributed AG '{dagName}' member AG '{memberAgName}'", StringComparison.Ordinal) == true;
 
     /// <summary>#12592: how far before the start a replica's open disconnect is looked for. 30 days covers a monitor that stayed
     /// stopped through a long maintenance window, without answering an incident too old to still be anybody's.</summary>

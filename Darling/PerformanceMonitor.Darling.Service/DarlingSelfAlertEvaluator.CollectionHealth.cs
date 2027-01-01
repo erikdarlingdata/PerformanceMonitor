@@ -224,11 +224,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
         if (stopped)
         {
-            /* #5489: a state alert, decided by the same shared policy "Server Unreachable" uses. A server never
-               seen stopped counts as running, so the first stopped sweep (also the first one after a restart,
-               which loses this in-memory state) is the entry and sends ONE alert. While the outage stands it
-               repeats only when connection_refire_minutes > 0 and that interval passed, or to send again an
-               alert that reached no channel (#4795). It no longer repeats every cooldown. */
+            /* #5489: a state alert, decided by the same shared policy "Server Unreachable" uses. The first stopped sweep
+               is the entry, unless the seed above found the outage already announced. A standing outage repeats only per
+               connection_refire_minutes, or to send again an alert that reached no channel (#4795). */
             var wasStopped = _activeCollectionStopped.TryGetValue(key, out var standing) && standing;
             _activeCollectionStopped[key] = true;
             var refire = _connectionRefireMinutes();
@@ -318,44 +316,41 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
         if (missing.Count > 0)
         {
-            /* #7068: the first sweep of this process that finds a capture down. The stamp below is in memory, so a restart in the
-               middle of a standing condition read it as a new entry and announced it again (a fresh history row and trigger
-               line every start). An open Capture Down fire row (no Capture Restored or Capture Cleared newer) is that same
-               condition: its time becomes the stamp, and the alert repeats only per connection_refire_minutes as it would
-               have without the restart. A failed read, or a clear this process already saw, seeds nothing. */
-            if (_captureDownSeedDone.TryAdd(key, true) && !_activeCaptureDown.ContainsKey(key))
-            {
-                var seedClock = Stopwatch.StartNew();
-                try
-                {
-                    var standing = await _historyStore.GetOpenFireAsync(
-                        key, CaptureDownMetric, PerformanceMonitor.Darling.Storage.AlertClosingTitles.CaptureDown, null, _serviceStartUtc);
-                    if (standing is not null)
-                    {
-                        _lastCaptureDownAlert[key] = standing.FireAtUtc;
-                    }
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    _captureDownSeedDone.TryRemove(key, out _);
-                    _logger?.LogWarning("Could not read the open Capture Down incident from alert history for server {ServerId} after {ElapsedMs} ms; a standing capture-down may be announced again after this restart: {Message}", serverId, seedClock.ElapsedMilliseconds, ex.Message);
-                    _readFailures?.RecordReadFailure(Key(serverId), "capture-down standing seed self-alert", seedClock.ElapsedMilliseconds);
-                }
-            }
-
             _activeCaptureDown[key] = true;
             var list = string.Join(" and ", missing);
-            _lastCaptureDownList[key] = list;
+            /* #7068: an open Capture Down fire in the history is this same condition, announced before the restart. */
+            var seed = await SeedServerStateAsync(
+                _lastCaptureDownAlert, key, serverId, CaptureDownMetric, sweepGeneration, cancellationToken);
+            if (seed.Forgotten)
+            {
+                return;
+            }
+
+            _standingCaptureDown.TryGetValue(key, out var before);
+            if (seed.Seeded is { } seededFrom)
+            {
+                before = CaptureDownFromBeforeRestart(seededFrom);
+            }
+
+            var standing = CaptureDownAfterLook(before, missing, ensure);
+            /* Until a send names the captures, those tracked before this look stand in for the announced ones. */
+            var stillAnnounced = standing.Names is { } current ? (before?.Announced ?? before?.Names)?.Intersect(current).ToArray() : null;
+            if (stillAnnounced is { Length: 0 })
+            {
+                /* #14374: every capture the alert named is settled, so the captures down now are a new outage with its own alert. */
+                EndStateAlert(_lastCaptureDownAlert, key, CaptureDownMetric, key);
+                standing = CaptureDownAfterLook(null, missing, ensure);
+            }
+
+            _standingCaptureDown[key] = standing;
+
             /* #5493: a state alert, the same policy as "Collection Stopped" (#5489): one alert on entry, a repeat
                only per connection_refire_minutes, a send again only for an alert no channel took (#4795). */
             var decision = DecideStateAlert(_lastCaptureDownAlert, key, CaptureDownMetric, key, now, out var refire);
             if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
             {
                 _lastCaptureDownAlert[key] = now;
+                var announced = standing.Names is null ? null : missing.Union(stillAnnounced ?? Array.Empty<string>()).ToList();
                 var delivery = await FireAsync(
                     key, serverName, CaptureDownMetric, list, "session running",
                     detail: StateRepeatNote(decision, refire) + $"The {list} Extended Events {(missing.Count == 1 ? "session is" : "sessions are")} missing. " +
@@ -364,14 +359,18 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     shortMessage: $"{list} capture is not running. XE {(missing.Count == 1 ? "session" : "sessions")} missing",
                     /* Which capture is missing ("Blocking and Deadlock") against "session running". */
                     numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
-                    cancellationToken);
+                    cancellationToken,
+                    context: announced is null ? null : new AlertContext { StandingFor = announced });
                 /* #4795: the server was forgotten while this was sending; Forget cleared the stamp and the retry. */
                 if (IsStaleSweep(serverId, sweepGeneration))
                 {
                     return;
                 }
 
-                NoteStateSend(CaptureDownMetric, key, delivery);
+                if (!NoteStateSend(CaptureDownMetric, key, delivery))
+                {
+                    _standingCaptureDown[key] = standing with { Announced = announced };
+                }
             }
         }
         else if (awaitingRead.Count > 0)
@@ -385,27 +384,54 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 "[{Server}] The {Captures} capture session{Plural} started by the service, or its check did not complete, after the newest SESSION_MISSING run; Capture Down waits for the collector's next read or the service's next check",
                 serverName, string.Join(" and ", awaitingRead), awaitingRead.Count == 1 ? " was" : "s were");
         }
-        else if (_activeCaptureDown.ContainsKey(key)
-            && _lastCaptureDownList.TryGetValue(key, out var standing)
-            && CapturesNotReadSince(standing, ensure) is { Count: > 0 } notRead)
+        else
         {
-            /* #8528: a capture that was down has left the read on a row that did not read its session: the read failed, yielded,
-               was skipped or was abandoned. Nothing is known about the session, so the alert stands as it is, with no closing row
-               and no repeat, until a row that read the session says whether it is running. */
-            _logger?.LogDebug(
-                "[{Server}] The newest {Captures} capture run did not read its session; Capture Down stays open until a run that does",
-                serverName, string.Join(" and ", notRead));
-        }
-        else if (_captureDownSeedDone.TryAdd(key, true) && !_activeCaptureDown.ContainsKey(key))
-        {
-            /* #7068: this process saw the captures running before it ever saw one down; an open fire row left in the history is not
-               this condition's (nothing wrote its Capture Restored while the service was down). */
-        }
-        else if (_activeCaptureDown.TryRemove(key, out var was) && was)
-        {
+            var offOnEngine = notRunOnEngine is { Count: > 0 };
+            if (!_activeCaptureDown.ContainsKey(key))
+            {
+                if (offOnEngine || AllCaptures.All(capture => IsCaptureProven(capture, ensure)))
+                {
+                    SawStateClear(CaptureDownMetric, key);
+                }
+
+                if (await ReadFireLeftOpenAsync(key, CaptureDownMetric, key, cancellationToken, (serverId, sweepGeneration)) is not { } leftOpen)
+                {
+                    return;
+                }
+
+                /* #14374: an alert from before the restart stands until the captures it named are settled. It counts as sent, unless
+                   this process already saw the condition clear. */
+                _activeCaptureDown[key] = true;
+                _standingCaptureDown[key] = CaptureDownFromBeforeRestart(leftOpen);
+                if (_standingSeedDone.TryAdd(StateRetryKey(CaptureDownMetric, key), true))
+                {
+                    _lastCaptureDownAlert.TryAdd(key, leftOpen.FireAtUtc);
+                }
+            }
+
+            if (!offOnEngine
+                && _standingCaptureDown.TryGetValue(key, out var standing)
+                && UnsettledCaptures(standing, ensure) is { Length: > 0 } unsettled)
+            {
+                /* #8528: nothing is known about the session of a capture the alert is about, so the alert stands as it is, with no
+                   closing row and no repeat, until a run that read the session says whether it is running. */
+                _logger?.LogDebug(
+                    "[{Server}] No run has read the {Captures} capture session since it was down; Capture Down stays open until a run that does",
+                    serverName, string.Join(" and ", unsettled));
+                return;
+            }
+
+            SawStateClear(CaptureDownMetric, key);
+            if (!await EpisodeEndedAsync(_activeCaptureDown, key, CaptureDownMetric, key, cancellationToken, (serverId, sweepGeneration)))
+            {
+                return;
+            }
+
             EndStateAlert(_lastCaptureDownAlert, key, CaptureDownMetric, key);
-            _lastCaptureDownList.TryRemove(key, out var wasDown);
-            if (notRunOnEngine is { Count: > 0 })
+            /* Null for an alert whose history row stores no names. */
+            _standingCaptureDown.TryRemove(key, out var ended);
+            var wasDown = ended?.Names;
+            if (offOnEngine)
             {
                 /* #6912: the session did not come back. What was down does not run on this server's engine, so
                    "restored" would be false: this one is a clear, not a recovery. */
@@ -422,13 +448,72 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     key, serverName, CaptureDownMetric,
                     "Capture Cleared", $"{serverName}: {cleared}"), cancellationToken);
             }
+            else if (wasDown is null && CaptureDownClearedNotRestored(AllCaptures, ensure) is not null)
+            {
+                await RecordResolutionAsync(new AlertResolution(
+                    key, serverName, CaptureDownMetric,
+                    "Capture Cleared",
+                    $"{serverName}: The Capture Down alert from before the service restarted is closed. No collected capture is missing its session, " +
+                    "but at least one capture is turned off or was refused for permission, so the capture that was down may still not be running"), cancellationToken);
+            }
             else
             {
                 await RecordResolutionAsync(new AlertResolution(
                     key, serverName, CaptureDownMetric,
-                    "Capture Restored", $"{serverName}: The {(string.IsNullOrEmpty(wasDown) ? "Blocking, Deadlock and Client timeouts" : wasDown)} capture is running again"), cancellationToken);
+                    "Capture Restored",
+                    wasDown is null
+                        ? $"{serverName}: Every capture is running, so the one that was down before the service restarted is running again"
+                        : $"{serverName}: The {string.Join(" and ", wasDown)} capture is running again"), cancellationToken);
             }
         }
+    }
+
+    /// <summary>The friendly names of the captures this alert judges.</summary>
+    private static readonly string[] AllCaptures = { "Blocking", "Deadlock", "Client timeouts" };
+
+    /// <summary>
+    /// The captures a standing Capture Down is about. <paramref name="Names"/> is null when its history row stores none.
+    /// <paramref name="Unproven"/> holds those known only from that row, which this process has not found down itself.
+    /// <paramref name="Announced"/> holds those a sent alert named. It is null until one did.
+    /// </summary>
+    private sealed record StandingCaptureDown(
+        IReadOnlyList<string>? Names, IReadOnlyList<string> Unproven, IReadOnlyList<string>? Announced);
+
+    /// <summary>#14374: the standing alert that the open history row <paramref name="fire"/> describes.</summary>
+    private static StandingCaptureDown CaptureDownFromBeforeRestart(AlertHistoryFire fire)
+    {
+        var names = AlertContextSerializer.TryReadStandingFor(fire.ContextJson) is { Count: > 0 } stored ? stored : null;
+        return new StandingCaptureDown(names, names ?? AllCaptures, names);
+    }
+
+    /// <summary>
+    /// #14374: the standing alert after a look that found <paramref name="missing"/> down. A capture it was about before stays in it
+    /// while its state is unknown, so another capture coming back does not end the alert.
+    /// </summary>
+    private static StandingCaptureDown CaptureDownAfterLook(
+        StandingCaptureDown? before, IReadOnlyList<string> missing, CaptureSessionEnsureReport ensure)
+    {
+        if (before is null)
+        {
+            return new StandingCaptureDown(missing, Array.Empty<string>(), null);
+        }
+
+        var waiting = (before.Names ?? AllCaptures).Except(missing).Where(capture => !IsCaptureProven(capture, ensure)).ToArray();
+        return new StandingCaptureDown(
+            before.Names is null && waiting.Length > 0 ? null : missing.Concat(waiting).ToArray(),
+            before.Unproven.Intersect(waiting).ToArray(),
+            before.Announced);
+    }
+
+    /// <summary>
+    /// #14374: whether the capture's newest run, in this process, read its running session or was refused for permission. True too
+    /// for a capture whose collector is turned off.
+    /// </summary>
+    private static bool IsCaptureProven(string capture, CaptureSessionEnsureReport ensure)
+    {
+        var collector = CaptureCollectorName(capture);
+        return ensure.IsNotCollecting(collector)
+            || (!ensure.IsHeld(collector) && ensure.LastRowStatusOf(collector) is "SUCCESS" or "PERMISSIONS");
     }
 
     /// <summary>#6912: the collector behind each friendly capture name <see cref="ReadMissingCaptureSessionsAsync"/> returns.</summary>
@@ -472,27 +557,23 @@ internal sealed partial class DarlingSelfAlertEvaluator
             : missing.Where(capture => !ensure.IsNotCollecting(CaptureCollectorName(capture))).ToArray();
 
     /// <summary>
-    /// #8528: the captures of a standing Capture Down whose collector's newest run did not read the session
-    /// (<see cref="CaptureSessionRestarts.StatusSettles"/> is false: ERROR, YIELDED, SKIPPED, ABANDONED). Such a row takes the
-    /// capture out of the store read without saying anything about its session. A collector that is off, or has not run in
-    /// this process, is not among them.
+    /// #8528: the captures of a standing Capture Down whose session state is unknown: the newest run did not read the session
+    /// (<see cref="CaptureSessionRestarts.StatusSettles"/> is false). A capture known only from the history row must be proven
+    /// (<see cref="IsCaptureProven"/>), so one that has not run in this process counts too.
     /// </summary>
-    internal static IReadOnlyList<string> CapturesNotReadSince(string? wasDown, CaptureSessionEnsureReport ensure)
-    {
-        var notRead = new List<string>();
-        foreach (var capture in (wasDown ?? string.Empty).Split(" and ", StringSplitOptions.RemoveEmptyEntries))
+    private static string[] UnsettledCaptures(StandingCaptureDown standing, CaptureSessionEnsureReport ensure) =>
+        (standing.Names ?? AllCaptures).Where(capture =>
         {
-            var collector = CaptureCollectorName(capture);
-            if (!ensure.IsNotCollecting(collector)
-                && ensure.LastRowStatusOf(collector) is { } status
-                && !CaptureSessionRestarts.StatusSettles(status))
+            if (standing.Unproven.Contains(capture))
             {
-                notRead.Add(capture);
+                return !IsCaptureProven(capture, ensure);
             }
-        }
 
-        return notRead;
-    }
+            var collector = CaptureCollectorName(capture);
+            return !ensure.IsNotCollecting(collector)
+                && ensure.LastRowStatusOf(collector) is { } status
+                && !CaptureSessionRestarts.StatusSettles(status);
+        }).ToArray();
 
     /// <summary>
     /// #8528: one report that holds every capture either of two holds: the one taken before the pass's reads and the one taken
@@ -515,18 +596,18 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <summary>
     /// #8528: closing text for a Capture Down whose captures left the read without all running again, or null. A
     /// PERMISSIONS row is not a restored session, so it says why. A capture whose newest row did not read the session
-    /// stays open (<see cref="CapturesNotReadSince"/>).
+    /// stays open (<see cref="UnsettledCaptures"/>).
     /// </summary>
-    internal static string? CaptureDownClearedNotRestored(string? wasDown, CaptureSessionEnsureReport ensure)
+    internal static string? CaptureDownClearedNotRestored(IReadOnlyList<string>? wasDown, CaptureSessionEnsureReport ensure)
     {
-        if (string.IsNullOrEmpty(wasDown))
+        if (wasDown is null)
         {
             return null;
         }
 
         var sentences = new List<string>();
         var running = new List<string>();
-        foreach (var capture in wasDown.Split(" and ", StringSplitOptions.RemoveEmptyEntries))
+        foreach (var capture in wasDown)
         {
             var collector = CaptureCollectorName(capture);
             if (ensure.IsNotCollecting(collector))
@@ -1738,13 +1819,24 @@ internal sealed partial class DarlingSelfAlertEvaluator
             if (database.IsSuspended is bool suspended)
             {
                 bool seen = _agDatabaseSuspended.TryGetValue(key, out var wasSuspended);
+                AlertHistoryFire? open = null;
 
                 /* An open alert in the history makes the first reading after a start a continuation: a database that resumed while the
                    service was down still gets its end. The marker holds no time, so the seeded stamp is not kept. */
-                if (!seen && await SeedStandingStateAsync(
+                if (!seen)
+                {
+                    open = await SeedStandingStateAsync(
                         new ConcurrentDictionary<string, DateTime>(), key, key, Key(serverId), AgDatabaseSuspendedMetric, cancellationToken,
                         ownsRow: context => AgAlertContexts.OwnsDatabaseFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
-                        ownsClear: clear => AgAlertContexts.OwnsResumedClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName)) is not null)
+                        ownsClear: clear => AgAlertContexts.OwnsResumedClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName),
+                        sweep: (serverId, sweepGeneration));
+                    if (IsStaleSweep(serverId, sweepGeneration))
+                    {
+                        return;
+                    }
+                }
+
+                if (open is not null)
                 {
                     (seen, wasSuspended) = (true, true);
                     _openAlertServers.Fired(AgDatabaseSuspendedMetric, key, serverId, serverName);
@@ -1819,13 +1911,20 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
             else if (judgement == AgSyncJudgement.Behind)
             {
-                _activeAgSyncBehind[key] = true;
                 /* #7068: seeded from the newest open row whose context names this AG, database and replica, and closed only by a
                    recovery that names them too: two databases behind on one server each stay quiet from their own row. */
-                if (await SeedStandingStateAsync(
-                        _lastAgSyncBehindAlert, key, key, Key(serverId), AgSyncFellBehindMetric, cancellationToken,
-                        ownsRow: context => AgAlertContexts.OwnsDatabaseFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
-                        ownsClear: clear => AgAlertContexts.OwnsSyncClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName)) is not null)
+                var open = await SeedStandingStateAsync(
+                    _lastAgSyncBehindAlert, key, key, Key(serverId), AgSyncFellBehindMetric, cancellationToken,
+                    ownsRow: context => AgAlertContexts.OwnsDatabaseFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
+                    ownsClear: clear => AgAlertContexts.OwnsSyncClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName),
+                    sweep: (serverId, sweepGeneration));
+                if (IsStaleSweep(serverId, sweepGeneration))
+                {
+                    return;
+                }
+
+                _activeAgSyncBehind[key] = true;
+                if (open is not null)
                 {
                     _openAlertServers.Fired(AgSyncFellBehindMetric, key, serverId, serverName);
                 }
@@ -1875,10 +1974,17 @@ internal sealed partial class DarlingSelfAlertEvaluator
         {
             /* #12638: an open row for a database first seen caught up means it recovered while the service was down, so the
                recovery below is written to close the row. */
-            if (await SeedStandingStateAsync(
-                    _lastAgSyncBehindAlert, key, key, Key(serverId), AgSyncFellBehindMetric, cancellationToken,
-                    ownsRow: context => AgAlertContexts.OwnsDatabaseFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
-                    ownsClear: clear => AgAlertContexts.OwnsSyncClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName)) is not null)
+            var open = await SeedStandingStateAsync(
+                _lastAgSyncBehindAlert, key, key, Key(serverId), AgSyncFellBehindMetric, cancellationToken,
+                ownsRow: context => AgAlertContexts.OwnsDatabaseFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
+                ownsClear: clear => AgAlertContexts.OwnsSyncClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName),
+                sweep: (serverId, sweepGeneration));
+            if (IsStaleSweep(serverId, sweepGeneration))
+            {
+                return;
+            }
+
+            if (open is not null)
             {
                 _activeAgSyncBehind[key] = true;
             }
@@ -1942,6 +2048,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
             /* --- 1. Disconnected. --- */
             if (!string.IsNullOrEmpty(link.ConnectedStateDesc))
             {
+                if (!await TakeOverDagAlertAsync(
+                        _activeDagDisconnected, _lastDagDisconnectAlert, DagLinkDisconnectedMetric, key, serverId, serverName, link.DagName, link.MemberAgName,
+                        sweepGeneration, cancellationToken))
+                {
+                    continue;
+                }
+
                 if (DagAlertPolicy.IsDisconnected(link.ConnectedStateDesc))
                 {
                     _activeDagDisconnected[key] = true;
@@ -1959,7 +2072,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                             shortMessage: DagAlertPolicy.DisconnectShort(link, still),
                             numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
                             cancellationToken,
-                            context: Keyed(DagContext(link.DagName, link.MemberAgName), serverId, DagLinkDisconnectedMetric, subject),
+                            context: Keyed(AgAlertContexts.ForLink(link.DagName, link.MemberAgName), serverId, DagLinkDisconnectedMetric, subject),
                             subject: subject);
                         NoteStateSend(DagLinkDisconnectedMetric, key, delivery);
                         _openAlertServers.Fired(DagLinkDisconnectedMetric, key, serverId, serverName);
@@ -1967,7 +2080,6 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 }
                 else
                 {
-                    SawStateClear(DagLinkDisconnectedMetric, key);
                     EndStateAlert(_lastDagDisconnectAlert, key, DagLinkDisconnectedMetric, key);
                     if (_activeDagDisconnected.TryRemove(key, out _))
                     {
@@ -1980,6 +2092,14 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
             /* --- 2. Synchronization health. --- */
             var health = DagAlertPolicy.JudgeHealth(link.SynchronizationHealthDesc);
+            if (health is DagHealthJudgement.Unhealthy or DagHealthJudgement.Healthy
+                && !await TakeOverDagAlertAsync(
+                    _activeDagNotHealthy, _lastDagNotHealthyAlert, DagLinkNotHealthyMetric, key, serverId, serverName, link.DagName,
+                    link.MemberAgName, sweepGeneration, cancellationToken))
+            {
+                continue;
+            }
+
             if (health == DagHealthJudgement.Unhealthy)
             {
                 _activeDagNotHealthy[key] = true;
@@ -1994,7 +2114,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                         shortMessage: DagAlertPolicy.NotHealthyShort(link),
                         numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
                         cancellationToken,
-                        context: Keyed(DagContext(link.DagName, link.MemberAgName), serverId, DagLinkNotHealthyMetric, subject),
+                        context: Keyed(AgAlertContexts.ForLink(link.DagName, link.MemberAgName), serverId, DagLinkNotHealthyMetric, subject),
                         subject: subject);
                     NoteStateSend(DagLinkNotHealthyMetric, key, delivery);
                     _openAlertServers.Fired(DagLinkNotHealthyMetric, key, serverId, serverName);
@@ -2002,7 +2122,6 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
             else if (health == DagHealthJudgement.Healthy)
             {
-                SawStateClear(DagLinkNotHealthyMetric, key);
                 EndStateAlert(_lastDagNotHealthyAlert, key, DagLinkNotHealthyMetric, key);
                 if (_activeDagNotHealthy.TryRemove(key, out _))
                 {
@@ -2014,7 +2133,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
             if (DagAlertPolicy.IsOwnGlobalPrimary(link))
             {
-                await EndDagLagAsync(key, serverId, serverName, link.DagName, link.MemberAgName, subject, cancellationToken);
+                await EndDagLagAsync(
+                    key, serverId, serverName, link.DagName, link.MemberAgName, subject, sweepGeneration, cancellationToken);
             }
         }
     }
@@ -2058,6 +2178,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
             var judgement = DagAlertPolicy.JudgeLag(group, threshold, out var worst);
             if (judgement == AgSyncJudgement.Behind)
             {
+                if (!await TakeOverDagAlertAsync(
+                        _activeDagLag, _lastDagLagAlert, DagLagMetric, key, serverId, serverName, first.DagName, first.MemberAgName,
+                        sweepGeneration, cancellationToken))
+                {
+                    continue;
+                }
+
                 _activeDagLag[key] = true;
                 var decision = DecideStateAlert(_lastDagLagAlert, key, DagLagMetric, key, now, out var refire);
                 if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
@@ -2072,7 +2199,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                         numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
                         cancellationToken,
                         context: Keyed(
-                            DagContext(first.DagName, first.MemberAgName, ("Database", worst.DatabaseName)), serverId, DagLagMetric, subject),
+                            AgAlertContexts.ForLink(first.DagName, first.MemberAgName, ("Database", worst.DatabaseName)), serverId, DagLagMetric, subject),
                         subject: subject);
                     NoteStateSend(DagLagMetric, key, delivery);
                     _openAlertServers.Fired(DagLagMetric, key, serverId, serverName);
@@ -2080,16 +2207,24 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
             else if (judgement == AgSyncJudgement.CaughtUp)
             {
-                await EndDagLagAsync(key, serverId, serverName, first.DagName, first.MemberAgName, subject, cancellationToken);
+                await EndDagLagAsync(
+                    key, serverId, serverName, first.DagName, first.MemberAgName, subject, sweepGeneration, cancellationToken);
             }
         }
     }
 
     /// <summary>Ends a link's lag alert, with its recovery when one is open.</summary>
     private async Task EndDagLagAsync(
-        string key, int serverId, string serverName, string dagName, string memberAgName, string subject, CancellationToken cancellationToken)
+        string key, int serverId, string serverName, string dagName, string memberAgName, string subject, int? sweepGeneration,
+        CancellationToken cancellationToken)
     {
-        SawStateClear(DagLagMetric, key);
+        if (!await TakeOverDagAlertAsync(
+                _activeDagLag, _lastDagLagAlert, DagLagMetric, key, serverId, serverName, dagName, memberAgName,
+                sweepGeneration, cancellationToken))
+        {
+            return;
+        }
+
         EndStateAlert(_lastDagLagAlert, key, DagLagMetric, key);
         if (_activeDagLag.TryRemove(key, out _))
         {
@@ -2099,12 +2234,92 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
     }
 
+    /// <summary>
+    /// Before a server's first judgement of a link, takes over the alert an earlier process left open under that server: it is active, and
+    /// its last send counts unless this process judged the link before. A failed read is tried again at the next judgement. False when
+    /// the sweep became stale or another server took the link over meanwhile, and then nothing is kept for the link.
+    /// </summary>
+    private async Task<bool> TakeOverDagAlertAsync(
+        ConcurrentDictionary<string, bool> active, ConcurrentDictionary<string, DateTime> stamps, string metric, string key,
+        int serverId, string serverName, string dagName, string memberAgName, int? sweepGeneration, CancellationToken cancellationToken)
+    {
+        AlertHistoryFire? open = null;
+        var readKey = (metric, serverId, AgAlertContexts.LinkSubject(dagName, memberAgName));
+        if (!_dagHistoryRead.ContainsKey(readKey))
+        {
+            var rows = await ReadDagHistoryAsync(metric, serverId, sweepGeneration, cancellationToken);
+            if (IsStaleSweep(serverId, sweepGeneration)
+                || !_dagAuthority.TryGetValue(key, out var judge) || judge.ServerId != serverId)
+            {
+                return false;
+            }
+
+            if (rows is not null)
+            {
+                _dagHistoryRead[readKey] = true;
+                open = rows.OpenFor(
+                    fire => AgAlertContexts.OwnsLinkFire(fire.ContextJson, dagName, memberAgName),
+                    clear => AgAlertContexts.OwnsLinkClear(clear.DetailText, dagName, memberAgName));
+            }
+        }
+
+        var firstJudgement = _standingSeedDone.TryAdd(StateRetryKey(metric, key), true);
+        if (open is not null)
+        {
+            active[key] = true;
+            _openAlertServers.Fired(metric, key, serverId, serverName);
+            if (firstJudgement)
+            {
+                stamps.TryAdd(key, open.FireAtUtc);
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>One server's rows of a distributed AG alert from before this start, read once. Null when the read failed or the sweep
+    /// became stale.</summary>
+    private async Task<AlertHistoryStanding?> ReadDagHistoryAsync(
+        string metric, int serverId, int? sweepGeneration, CancellationToken cancellationToken)
+    {
+        var cacheKey = StateRetryKey(metric, Key(serverId));
+        if (_standingReads.TryGetValue(cacheKey, out var rows))
+        {
+            return rows;
+        }
+
+        var readClock = Stopwatch.StartNew();
+        try
+        {
+            rows = await _historyStore.GetStandingAsync(Key(serverId), metric, StateAlertResolutionTitles[metric], null, _serviceStartUtc);
+            if (IsStaleSweep(serverId, sweepGeneration))
+            {
+                return null;
+            }
+
+            _standingReads[cacheKey] = rows;
+            return rows;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning("Could not read the open {Metric} incidents for {Key} from alert history after {ElapsedMs} ms. A standing one may be announced again after this restart, and the read is tried again at the next check: {Message}", metric, Key(serverId), readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(Key(serverId), "distributed AG standing incident self-alert", readClock.ElapsedMilliseconds);
+            return null;
+        }
+    }
+
     /// <summary>Records the recovery of a group's or link's alert under every server the alert went out under (#14114).</summary>
     private async Task RecordRecoveryAsync(
         string metric, string key, int serverId, string serverName, string title, string text, string subject, CancellationToken cancellationToken)
     {
         foreach (var (firedId, firedName) in _openAlertServers.Take(metric, key, serverId, serverName))
         {
+            /* This recovery also closes the row from before the start, so a read that failed until now must not find it open. */
+            _dagHistoryRead[(metric, firedId, subject)] = true;
             await RecordResolutionAsync(
                 new AlertResolution(Key(firedId), firedName, metric, title, $"{firedName}: {text}", Subject: subject), cancellationToken);
         }
@@ -2114,19 +2329,6 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private static AlertContext Keyed(AlertContext context, int serverId, string metric, string subject)
     {
         AlertContextBuilders.KeyBySubject(context, Key(serverId), metric, subject);
-        return context;
-    }
-
-    private static AlertContext DagContext(string dagName, string memberAgName, params (string, string)[] extras)
-    {
-        var fields = new List<(string, string)>
-        {
-            ("Distributed Availability Group", dagName),
-            ("Member Availability Group", memberAgName),
-        };
-        fields.AddRange(extras);
-        var context = new AlertContext();
-        context.Details.Add(new AlertDetailItem { Heading = dagName, Fields = fields });
         return context;
     }
 

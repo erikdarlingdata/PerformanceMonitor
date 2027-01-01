@@ -77,6 +77,7 @@ lite_linked_shard:
   - 'Darling/Darling.Tests/ClippedTextProbe.cs'
   - 'Darling/Darling.Tests/SavedColumnFilters.cs'
   - 'Darling/Darling.Tests/SelectedRowProbe.cs'
+  - 'Darling/Darling.Tests/SequenceAlertHistory.cs'
   - 'Darling/Darling.Tests/GridColumnLayoutProbe.cs'
   - 'Darling/Darling.Tests/GridPolishProbe.cs'
   - 'Darling/Darling.Tests/GridlineContrast.cs'

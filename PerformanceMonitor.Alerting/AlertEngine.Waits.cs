@@ -46,6 +46,9 @@ public sealed partial class AlertEngine
         var readClock = Stopwatch.StartNew();
         try
         {
+            await SeedOpenRunnableQueueAsync(key, now, ct);
+            readClock.Restart();
+
             var samples = await _readAdapter.GetRunnableQueueSamplesAsync(key, RunnableQueueEvaluator.ReadLookbackMinutes, ct);
             readClock.Restart();
 
@@ -55,24 +58,8 @@ public sealed partial class AlertEngine
             var reading = RunnableQueueEvaluator.Read(samples, now);
             if (reading is null)
             {
-                if (_activeRunnableQueueAlert.TryGetValue(key, out var standing) && standing
-                    && _lastRunnableQueueEvaluation.TryGetValue(key, out var lastEvaluated)
-                    && now - lastEvaluated >= TimeSpan.FromMinutes(RunnableQueueEvaluator.StaleIncidentMinutes))
-                {
-                    /* Round 1 of #5709: the collector was disabled, slowed past the window, or keeps failing while the
-                       alert stood, so no reading can ever clear it. It resolves through the normal resolve path with
-                       the reason in the text; never a silent clear. */
-                    _activeRunnableQueueAlert[key] = false;
-                    _runnableQueueEscalation.Close(key);
-                    _lastRunnableQueueEvaluation.TryRemove(key, out _);
-                    await ClearAsync(new AlertResolution(
-                        key, serverName, RunnableQueueEvaluator.MetricName,
-                        EscalationSeed.RunnableQueueClearedTitle,
-                        string.Create(CultureInfo.InvariantCulture,
-                            $"{serverName}: Runnable Queue alert resolved - no fresh scheduler data for {RunnableQueueEvaluator.StaleIncidentMinutes} minutes, so the queue could not be re-checked (the cpu_scheduler_stats collector may be disabled, slow or failing)"),
-                        NotRechecked: true), suppressed, now, ct);
-                    readClock.Restart();
-                }
+                await EndUncheckedRunnableQueueAsync(key, serverName, suppressed, now, ct);
+                readClock.Restart();
                 return;
             }
 
@@ -103,6 +90,12 @@ public sealed partial class AlertEngine
                    repeating a CPU incident that had already paged, and the 4 real pages were all Critical. A Warning is held:
                    recorded as a digest row with the reason, sent nowhere. */
                 bool holdWarning = finding.Severity != AlertSeverityLevel.Critical;
+                if (holdWarning && !suppressed && _lastRunnableQueueAlert.ContainsKey(key))
+                {
+                    /* An earlier page may still hold the cooldowns, and a Critical that rises from this Warning passes them.
+                       With no earlier page, the Critical is an ordinary first page. */
+                    _runnableQueueEscalation.Record(key, finding.Severity);
+                }
 
                 if (!suppressed && !holdWarning && hasFreshCollection
                     && EscalationOpensGate(RunnableQueueEvaluator.MetricName, key, escalation, _lastRunnableQueueAlert, now, alertCooldown))
@@ -233,7 +226,60 @@ public sealed partial class AlertEngine
         {
             LogCheckFailure(key, "runnable queue", ex, "Failed to check runnable queue for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
             _readFailures?.RecordReadFailure(key, "runnable queue", readClock.ElapsedMilliseconds);
+            await EndUncheckedRunnableQueueAsync(key, serverName, suppressed, now, ct);
         }
+    }
+
+    /// <summary>
+    /// Takes over the alert a restart left open, once per server. A failed history read is tried again on the next sweep. The 30
+    /// minutes without a reading start here, because the time of the last one is not stored.
+    /// </summary>
+    private async Task SeedOpenRunnableQueueAsync(string key, DateTime now, CancellationToken ct)
+    {
+        if (_activeRunnableQueueAlert.ContainsKey(key)
+            || await ReadStandingAsync(key, RunnableQueueEvaluator.MetricName, EscalationSeed.RunnableQueueClearedTitle, ct) is not { } standing)
+        {
+            return;
+        }
+
+        /* An alert that ended while the server was silenced has no clear row from before the start. */
+        var open = standing.NewestOpen() is not null
+            && !_clearedSinceStart.ContainsKey((key, RunnableQueueEvaluator.MetricName, null))
+            && !(_owedClears.TryGetValue(key, out var owed) && owed.Any(o => o.MetricName == RunnableQueueEvaluator.MetricName));
+        _activeRunnableQueueAlert[key] = open;
+        if (open)
+        {
+            _lastRunnableQueueEvaluation[key] = now;
+            if (_runnableQueueEscalation.Highest(key) is null)
+            {
+                /* Only a Critical pages, so a dip to Warning and back is not a rise. */
+                _runnableQueueEscalation.Record(key, AlertSeverityLevel.Critical);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Ends an alert that no usable reading has checked for <see cref="RunnableQueueEvaluator.StaleIncidentMinutes"/>, with the
+    /// reason in the text: the collector is off, slow or failing, or its samples cannot be read.
+    /// </summary>
+    private async Task EndUncheckedRunnableQueueAsync(string key, string serverName, bool suppressed, DateTime now, CancellationToken ct)
+    {
+        if (!_activeRunnableQueueAlert.TryGetValue(key, out var standing) || !standing
+            || !_lastRunnableQueueEvaluation.TryGetValue(key, out var lastEvaluated)
+            || now - lastEvaluated < TimeSpan.FromMinutes(RunnableQueueEvaluator.StaleIncidentMinutes))
+        {
+            return;
+        }
+
+        _activeRunnableQueueAlert[key] = false;
+        _runnableQueueEscalation.Close(key);
+        _lastRunnableQueueEvaluation.TryRemove(key, out _);
+        await ClearAsync(new AlertResolution(
+            key, serverName, RunnableQueueEvaluator.MetricName,
+            EscalationSeed.RunnableQueueClearedTitle,
+            string.Create(CultureInfo.InvariantCulture,
+                $"{serverName}: Runnable Queue alert resolved - no fresh scheduler data for {RunnableQueueEvaluator.StaleIncidentMinutes} minutes, so the queue could not be re-checked (the cpu_scheduler_stats collector may be disabled, slow or failing)"),
+            NotRechecked: true), suppressed, now, ct);
     }
 
     /* ---------------- wait pile-up (#10153) ---------------- */
@@ -259,8 +305,12 @@ public sealed partial class AlertEngine
             _openWaitPileup.TryRemove(key, out _);
             _lastWaitPileupEvaluation.TryRemove(key, out _);
             _lastWaitPileupRunTime.TryRemove(key, out _);
+            _waitPileupFromBefore.TryRemove(key, out _);
+            NoteObservationClear(key, WaitPileupEvaluator.MetricName);
             return;
         }
+
+        await SeedWaitPileupAsync(key, now, ct);
 
         var readClock = Stopwatch.StartNew();
         try
@@ -275,18 +325,20 @@ public sealed partial class AlertEngine
             {
                 /* Not an observation: no fire and no clear, except a standing alert that has gone unevaluated for the stale limit
                    (the collector was disabled, slowed past the window or keeps failing), which resolves with the reason stated. */
-                if (_openWaitPileup.TryGetValue(key, out var standing)
-                    && _lastWaitPileupEvaluation.TryGetValue(key, out var lastEvaluated)
-                    && !WaitPileupEvaluator.StaysOpen(standing, null, 0, now))
+                var stale = _openWaitPileup.TryGetValue(key, out var standing)
+                    ? !WaitPileupEvaluator.StaysOpen(standing, null, 0, now)
+                    : WaitPileupFromBeforeIsStale(key, now);
+                if (stale)
                 {
                     _openWaitPileup.TryRemove(key, out _);
-                    _lastWaitPileupEvaluation.TryRemove(key, out _);
+                    _waitPileupFromBefore.TryRemove(key, out _);
                     /* Runs evaluated inside the limit did not read the database, so the missing snapshots are not the whole reason. */
-                    var noSnapshots = now - lastEvaluated >= TimeSpan.FromMinutes(WaitPileupEvaluator.StaleIncidentMinutes);
+                    var noSnapshots = !_lastWaitPileupEvaluation.TryRemove(key, out var lastEvaluated)
+                        || now - lastEvaluated >= TimeSpan.FromMinutes(WaitPileupEvaluator.StaleIncidentMinutes);
                     await ClearAsync(new AlertResolution(
                         key, serverName, WaitPileupEvaluator.MetricName,
                         WaitPileupEvaluator.ClearedTitle,
-                        !noSnapshots ? UnreadWaitPileupMessage(serverName, standing, now) : string.Create(CultureInfo.InvariantCulture,
+                        !noSnapshots ? UnreadWaitPileupMessage(serverName, standing ?? [], now) : string.Create(CultureInfo.InvariantCulture,
                             $"{serverName}: Wait Pile-up alert resolved - no fresh active query snapshots for {WaitPileupEvaluator.StaleIncidentMinutes} minutes, so the waits could not be re-checked (the query_snapshots collector may be disabled, slow or failing)"),
                         NotRechecked: true), suppressed, now, ct);
                     readClock.Restart();
@@ -307,6 +359,7 @@ public sealed partial class AlertEngine
             if (findings.Count > 0)
             {
                 _openWaitPileup[key] = open;
+                _waitPileupFromBefore.TryRemove(key, out _);
 
                 /* A cooldown-elapsed re-ask against an unrefreshed store hands back the same newest run: a fire waits for a newer one. */
                 bool hasFreshRun = !_lastWaitPileupRunTime.TryGetValue(key, out var lastRunTime) || reading.NewestRunTime > lastRunTime;
@@ -360,15 +413,18 @@ public sealed partial class AlertEngine
                 /* #13775: the pile-up was in a database these runs could not read, so nobody saw it end. */
                 _openWaitPileup[key] = open;
             }
-            else if (wasOpen)
+            else if (wasOpen || (_waitPileupFromBefore.ContainsKey(key) && (reading.UnreadDatabases.Count == 0 || WaitPileupFromBeforeIsStale(key, now))))
             {
+                /* An alert from before this process does not say which databases it was about, so any unread one can still hold it. */
+                var unread = wasOpen ? open.Count > 0 : reading.UnreadDatabases.Count > 0;
                 _openWaitPileup.TryRemove(key, out _);
+                _waitPileupFromBefore.TryRemove(key, out _);
                 await ClearAsync(new AlertResolution(
                     key, serverName, WaitPileupEvaluator.MetricName,
                     WaitPileupEvaluator.ClearedTitle,
-                    open.Count > 0 ? UnreadWaitPileupMessage(serverName, open, now) : string.Create(CultureInfo.InvariantCulture,
+                    unread ? UnreadWaitPileupMessage(serverName, open, now) : string.Create(CultureInfo.InvariantCulture,
                         $"{serverName}: No wait type held the Wait Pile-up bar in every one of the last {reading.RunCount} collections"),
-                    NotRechecked: open.Count > 0), suppressed, now, ct);
+                    NotRechecked: unread), suppressed, now, ct);
                 readClock.Restart();
             }
 
@@ -386,6 +442,29 @@ public sealed partial class AlertEngine
     }
 
     /// <summary>
+    /// Takes over an alert that the history shows open from before this process: its cooldown goes on, and a later window clears it.
+    /// A muted alert does not count, nor does one whose send failed, so that one is tried again at once.
+    /// </summary>
+    private async Task SeedWaitPileupAsync(string key, DateTime now, CancellationToken ct)
+    {
+        var standing = await ReadFirstStandingAsync(key, WaitPileupEvaluator.MetricName, WaitPileupEvaluator.ClearedTitle, ct, countMuted: false);
+        /* A clear that is owed, or was sent at this start, is not in what the history says about the time before it. */
+        if (standing?.NewestOpen() is not { } fire
+            || _clearedSinceStart.ContainsKey((key, WaitPileupEvaluator.MetricName, null))
+            || (_owedClears.TryGetValue(key, out var owed) && owed.Any(o => o.MetricName == WaitPileupEvaluator.MetricName)))
+        {
+            return;
+        }
+
+        _waitPileupFromBefore[key] = now;
+        _lastWaitPileupAlert.TryAdd(key, fire.FireAtUtc);
+        _lastWaitPileupRunTime.TryAdd(key, fire.FireAtUtc);
+    }
+
+    private bool WaitPileupFromBeforeIsStale(string key, DateTime now) =>
+        _waitPileupFromBefore.TryGetValue(key, out var since) && now - since >= TimeSpan.FromMinutes(WaitPileupEvaluator.StaleIncidentMinutes);
+
+    /// <summary>
     /// The resolution text of an alert that unread databases held open up to the stale limit (#13775). It names those unread for all of it,
     /// and none when they took turns.
     /// </summary>
@@ -397,6 +476,12 @@ public sealed partial class AlertEngine
             var more = all.Count - WaitPileupEvaluator.DetailTopCount;
             return string.Join(", ", all.Take(WaitPileupEvaluator.DetailTopCount))
                 + (more > 0 ? string.Create(CultureInfo.InvariantCulture, $" and {more} more") : "");
+        }
+
+        if (shares.Count == 0)
+        {
+            return string.Create(CultureInfo.InvariantCulture,
+                $"{serverName}: Wait Pile-up alert resolved - too few active query snapshots read every database for {WaitPileupEvaluator.StaleIncidentMinutes} minutes, so the waits could not be re-checked");
         }
 
         var largest = shares.OrderByDescending(s => s.Requests).ToList();

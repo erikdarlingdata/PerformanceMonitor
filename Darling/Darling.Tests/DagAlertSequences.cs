@@ -71,6 +71,12 @@ internal static class DagAlertSequences
     private sealed class Link(bool refires)
     {
         private readonly HashSet<int> _told = [], _failed = [];
+
+        /* The time of each server's newest history row, the rows an earlier process left open, and those a server found only after
+           another one had judged the link: their end is owed, but they do not hold a new alert back. */
+        private readonly Dictionary<int, DateTime> _rows = [], _leftOpen = [];
+        private readonly HashSet<int> _owed = [];
+        private bool _judged;
         private (int Server, bool Primary, DateTime At)? _judge;
         private int _failures;
         private DateTime _sentAt, _failedAt, _retryAt;
@@ -92,14 +98,23 @@ internal static class DagAlertSequences
                 return [];
             }
 
+            if (_leftOpen.Remove(server, out var rowAt))
+            {
+                _rows[server] = rowAt;
+                (_judged ? _owed : _told).Add(server);
+                _sentAt = _judged ? _sentAt : rowAt;
+            }
+
+            _judged = true;
             if (reading == Reading.Fine)
             {
                 /* An alert that reached nobody may report its end. */
-                allowed.AddRange(_failed.Except(_told).Select(s => ("clear", s)));
+                allowed.AddRange(_failed.Except(_told).Except(_owed).Select(s => ("clear", s)));
 
                 /* Not documented: each server that sent the alert gets the end of it. */
-                var clears = _told.Select(s => ("clear", s)).ToList();
+                var clears = _told.Union(_owed).Select(s => ("clear", s)).ToList();
                 _told.Clear();
+                _owed.Clear();
                 _failed.Clear();
                 (_failures, _retryAt) = (0, default);
                 return clears;
@@ -123,6 +138,7 @@ internal static class DagAlertSequences
             if (app.Muted)
             {
                 _told.Add(server);
+                _rows[server] = app.Now;
                 (_sentAt, _failures, _retryAt) = (app.Now, 0, default);
                 return [("muted", server)];
             }
@@ -136,8 +152,26 @@ internal static class DagAlertSequences
             }
 
             _told.Add(server);
+            _rows[server] = app.Now;
             (_sentAt, _failures, _retryAt) = (app.Now, 0, default);
             return [("told", server)];
+        }
+
+        /// <summary>The link after a restart: only what the history holds is left.</summary>
+        public Link Restarted()
+        {
+            var next = new Link(refires);
+            foreach (var server in _told.Union(_owed))
+            {
+                next._leftOpen[server] = _rows[server];
+            }
+
+            foreach (var (server, at) in _leftOpen)
+            {
+                next._leftOpen[server] = at;
+            }
+
+            return next;
         }
 
         public void Release(int server) => _judge = _judge?.Server == server ? null : _judge;
@@ -181,8 +215,7 @@ internal static class DagAlertSequences
     /// <summary>Runs both and returns the first difference, or null.</summary>
     private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, string metric, IDagAlertApp app)
     {
-        Dictionary<string, Link> NewLinks() => Members.ToDictionary(m => m, _ => new Link(metric == DagAlertPolicy.LinkDisconnectedMetric));
-        var links = NewLinks();
+        var links = Members.ToDictionary(m => m, _ => new Link(metric == DagAlertPolicy.LinkDisconnectedMetric));
         var (primary, endpoint) = (0, 1);
 
         /* After a start both servers report every link they can see, in both roles, before anything else happens. A server whose first
@@ -208,10 +241,10 @@ internal static class DagAlertSequences
 
                     continue;
                 case "restart":
-                    /* Not documented: neither app reads an open alert back, so a link that is still bad alerts again and one that
-                       ended meanwhile gets no end. */
+                    /* An app reads the rows from before its start, so the start is later than the last sweep. */
+                    app.Now = app.Now.AddSeconds(1);
                     app.Restart();
-                    links = NewLinks();
+                    links = links.ToDictionary(l => l.Key, l => l.Value.Restarted());
                     continue;
                 case "pass": app.Now = app.Now.AddMinutes(minutes); continue;
                 case "remove":
