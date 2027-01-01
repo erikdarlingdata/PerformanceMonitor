@@ -190,7 +190,7 @@ public sealed partial class AlertEngine
        with no evaluation for RunnableQueueEvaluator.StaleIncidentMinutes is resolved, with the reason stated. */
     private readonly ConcurrentDictionary<string, DateTime> _lastRunnableQueueEvaluation = new();
 
-    /* #5641: the highest tier delivered for the open Runnable Queue incident, so a Warning that worsens to Critical
+    /* #5641: the highest tier delivered or held for the open Runnable Queue incident, so a Warning that worsens to Critical
        is delivered at once instead of waiting out the cooldown. Runnable Queue, Client Timeouts (#5640) and the four
        older two-tier alerts (#5715, below) opt in. */
     private readonly TierEscalation _runnableQueueEscalation = new();
@@ -206,7 +206,8 @@ public sealed partial class AlertEngine
 
     private readonly ConcurrentDictionary<string, DateTime> _lastWaitPileupEvaluation = new();
 
-    /* The first check of this process for an alert the history shows open from before it, until a reading judges it. */
+    /* The first check of this process for an alert the history shows open from before it, until one reading covers every database or the
+       stale limit passes. */
     private readonly ConcurrentDictionary<string, DateTime> _waitPileupFromBefore = new();
 
     /* #5715: the same Warning-to-Critical escalation for the four older two-tier alerts, one instance each, keyed like the
@@ -631,7 +632,7 @@ public sealed partial class AlertEngine
          Threshold(AlertThresholdKey.FileGrowthVolumePercent, serverKey, database));
 
     /// <summary>#5715 round 1: when this engine was built. History rows at or after it are this process's own; the seed reads
-    /// only rows before it, and a family's seed ends one cooldown after it (every earlier row is then outside the window).</summary>
+    /// only rows before it, and a family's seed ends one seed window after it (every earlier row is then outside the window).</summary>
     private readonly DateTime _engineStartUtc;
 
     /// <summary>(server key, metric) pairs whose seed read has completed, so each is read once per process. A failed read is not added.</summary>

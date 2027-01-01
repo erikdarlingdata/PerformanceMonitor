@@ -356,12 +356,20 @@ public sealed class AlertEngineTests
            meaning; the staleness tests flip SnapshotIsStale to model a dead collector. */
         public bool SnapshotIsStale { get; set; }
 
+        /// <summary>When true the anomalous-jobs read throws.</summary>
+        public bool AnomalousJobsReadFails { get; set; }
+
         /// <summary>#10165: the limit the engine passed to the last anomalous-jobs read.</summary>
         public int LastAnomalousJobsMaxMinutes { get; private set; }
 
         public Task<AnomalousJobsResult> GetAnomalousJobsAsync(string serverKey, int multiplier, int maxMinutes = 0, CancellationToken cancellationToken = default)
         {
             LastAnomalousJobsMaxMinutes = maxMinutes;
+            if (AnomalousJobsReadFails)
+            {
+                throw new InvalidOperationException("anomalous jobs read failed");
+            }
+
             return Task.FromResult(SnapshotIsStale
                 ? AnomalousJobsResult.Stale
                 : new AnomalousJobsResult(SnapshotIsFresh: true, new List<AnomalousJobInfo>(AnomalousJobs)));
@@ -693,6 +701,8 @@ public sealed class AlertEngineTests
         /// <summary>#10162: when true the fetcher answers like the real query, only the failures that ENDED inside the window it was asked for.
         /// False (the default) returns every entry whatever the window, as every pin above expects.</summary>
         public bool FailedJobsHonourWindow { get; set; }
+        /// <summary>When true the failed-jobs fetcher throws.</summary>
+        public bool FailedJobReadFails { get; set; }
         public bool Muted { get; set; }
 
         /* #3539: an optional mute PROBE for pins that need to see which AlertMuteContext the engine asked
@@ -728,6 +738,11 @@ public sealed class AlertEngineTests
                 {
                     FailedJobFetches++;
                     FailedJobWindows.Add(window);
+                    if (FailedJobReadFails)
+                    {
+                        throw new InvalidOperationException("failed jobs read failed");
+                    }
+
                     return Task.FromResult(FailedJobsHonourWindow
                         ? FailedJobs.Where(j => j.FailedWithin(Now, window)).ToList()
                         : new List<FailedJobInfo>(FailedJobs));

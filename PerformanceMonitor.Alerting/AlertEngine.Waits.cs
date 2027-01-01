@@ -58,7 +58,7 @@ public sealed partial class AlertEngine
             var reading = RunnableQueueEvaluator.Read(samples, now);
             if (reading is null)
             {
-                await EndUncheckedRunnableQueueAsync(key, serverName, suppressed, now, ct);
+                await EndUncheckedRunnableQueueAsync(key, serverName, readFailed: false, suppressed, now, ct);
                 readClock.Restart();
                 return;
             }
@@ -90,10 +90,10 @@ public sealed partial class AlertEngine
                    repeating a CPU incident that had already paged, and the 4 real pages were all Critical. A Warning is held:
                    recorded as a digest row with the reason, sent nowhere. */
                 bool holdWarning = finding.Severity != AlertSeverityLevel.Critical;
-                if (holdWarning && !suppressed && _lastRunnableQueueAlert.ContainsKey(key))
+                if (holdWarning && !suppressed)
                 {
-                    /* An earlier page may still hold the cooldowns, and a Critical that rises from this Warning passes them.
-                       With no earlier page, the Critical is an ordinary first page. */
+                    /* An earlier page, even one from before a restart, may still hold a channel's cooldown, and a Critical that
+                       rises from this Warning passes it. */
                     _runnableQueueEscalation.Record(key, finding.Severity);
                 }
 
@@ -226,7 +226,7 @@ public sealed partial class AlertEngine
         {
             LogCheckFailure(key, "runnable queue", ex, "Failed to check runnable queue for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
             _readFailures?.RecordReadFailure(key, "runnable queue", readClock.ElapsedMilliseconds);
-            await EndUncheckedRunnableQueueAsync(key, serverName, suppressed, now, ct);
+            await EndUncheckedRunnableQueueAsync(key, serverName, readFailed: true, suppressed, now, ct);
         }
     }
 
@@ -261,7 +261,7 @@ public sealed partial class AlertEngine
     /// Ends an alert that no usable reading has checked for <see cref="RunnableQueueEvaluator.StaleIncidentMinutes"/>, with the
     /// reason in the text: the collector is off, slow or failing, or its samples cannot be read.
     /// </summary>
-    private async Task EndUncheckedRunnableQueueAsync(string key, string serverName, bool suppressed, DateTime now, CancellationToken ct)
+    private async Task EndUncheckedRunnableQueueAsync(string key, string serverName, bool readFailed, bool suppressed, DateTime now, CancellationToken ct)
     {
         if (!_activeRunnableQueueAlert.TryGetValue(key, out var standing) || !standing
             || !_lastRunnableQueueEvaluation.TryGetValue(key, out var lastEvaluated)
@@ -276,7 +276,9 @@ public sealed partial class AlertEngine
         await ClearAsync(new AlertResolution(
             key, serverName, RunnableQueueEvaluator.MetricName,
             EscalationSeed.RunnableQueueClearedTitle,
-            string.Create(CultureInfo.InvariantCulture,
+            readFailed ? string.Create(CultureInfo.InvariantCulture,
+                $"{serverName}: Runnable Queue alert resolved - the scheduler data could not be read, so the queue has not been re-checked for {RunnableQueueEvaluator.StaleIncidentMinutes} minutes")
+            : string.Create(CultureInfo.InvariantCulture,
                 $"{serverName}: Runnable Queue alert resolved - no fresh scheduler data for {RunnableQueueEvaluator.StaleIncidentMinutes} minutes, so the queue could not be re-checked (the cpu_scheduler_stats collector may be disabled, slow or failing)"),
             NotRechecked: true), suppressed, now, ct);
     }
@@ -324,10 +326,11 @@ public sealed partial class AlertEngine
             {
                 /* Not an observation: no fire and no clear, except a standing alert that has gone unevaluated for the stale limit
                    (the collector was disabled, slowed past the window or keeps failing), which resolves with the reason stated. */
-                var stale = _openWaitPileup.TryGetValue(key, out var standing)
-                    ? !WaitPileupEvaluator.StaysOpen(standing, null, 0, now)
-                    : WaitPileupFromBeforeIsStale(key, now);
-                if (stale)
+                var isOpen = _openWaitPileup.TryGetValue(key, out var standing);
+                var isFromBefore = _waitPileupFromBefore.ContainsKey(key);
+                if ((isOpen || isFromBefore)
+                    && !(isOpen && WaitPileupEvaluator.StaysOpen(standing!, null, 0, now))
+                    && !(isFromBefore && !WaitPileupFromBeforeIsStale(key, now)))
                 {
                     _openWaitPileup.TryRemove(key, out _);
                     _waitPileupFromBefore.TryRemove(key, out _);
@@ -355,10 +358,18 @@ public sealed partial class AlertEngine
             var wasOpen = _openWaitPileup.TryGetValue(key, out var openBefore);
             var open = WaitPileupEvaluator.OpenShares(openBefore ?? [], reading, findings, warningRequests, now);
 
+            /* An alert from before this process does not say which databases it was about, so any unread one can still hold it,
+               also when a second pile-up fires meanwhile. */
+            if (reading.UnreadDatabases.Count == 0 && findings.Count > 0)
+            {
+                _waitPileupFromBefore.TryRemove(key, out _);
+            }
+
+            var unreadFromBefore = reading.UnreadDatabases.Count > 0 && _waitPileupFromBefore.ContainsKey(key);
+
             if (findings.Count > 0)
             {
                 _openWaitPileup[key] = open;
-                _waitPileupFromBefore.TryRemove(key, out _);
 
                 /* A cooldown-elapsed re-ask against an unrefreshed store hands back the same newest run: a fire waits for a newer one. */
                 bool hasFreshRun = !_lastWaitPileupRunTime.TryGetValue(key, out var lastRunTime) || reading.NewestRunTime > lastRunTime;
@@ -407,15 +418,18 @@ public sealed partial class AlertEngine
                     readClock.Restart();
                 }
             }
-            else if (wasOpen && WaitPileupEvaluator.StaysOpen(open, reading, warningRequests, now))
+            else if ((wasOpen && WaitPileupEvaluator.StaysOpen(open, reading, warningRequests, now))
+                || (unreadFromBefore && !WaitPileupFromBeforeIsStale(key, now)))
             {
                 /* #13775: the pile-up was in a database these runs could not read, so nobody saw it end. */
-                _openWaitPileup[key] = open;
+                if (wasOpen)
+                {
+                    _openWaitPileup[key] = open;
+                }
             }
-            else if (wasOpen || (_waitPileupFromBefore.ContainsKey(key) && (reading.UnreadDatabases.Count == 0 || WaitPileupFromBeforeIsStale(key, now))))
+            else if (wasOpen || _waitPileupFromBefore.ContainsKey(key))
             {
-                /* An alert from before this process does not say which databases it was about, so any unread one can still hold it. */
-                var unread = wasOpen ? open.Count > 0 : reading.UnreadDatabases.Count > 0;
+                var unread = open.Count > 0 || unreadFromBefore;
                 _openWaitPileup.TryRemove(key, out _);
                 _waitPileupFromBefore.TryRemove(key, out _);
                 await ClearAsync(new AlertResolution(
@@ -580,7 +594,7 @@ public sealed partial class AlertEngine
             var reading = AttentionEvaluator.Read(window, now);
             if (reading is null)
             {
-                await EndUncheckedAttentionAsync(key, serverName, suppressed, now, ct);
+                await EndUncheckedAttentionAsync(key, serverName, readFailed: false, suppressed, now, ct);
                 readClock.Restart();
                 return;
             }
@@ -762,7 +776,7 @@ public sealed partial class AlertEngine
         {
             LogCheckFailure(key, "client timeouts", ex, "Failed to check client timeouts for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
             _readFailures?.RecordReadFailure(key, "client timeouts", readClock.ElapsedMilliseconds);
-            await EndUncheckedAttentionAsync(key, serverName, suppressed, now, ct);
+            await EndUncheckedAttentionAsync(key, serverName, readFailed: true, suppressed, now, ct);
         }
     }
 
@@ -792,7 +806,7 @@ public sealed partial class AlertEngine
     /// Ends an alert that no usable reading has checked for <see cref="AttentionEvaluator.StaleIncidentMinutes"/>, with the reason in the
     /// text. A clear that already waits for an unread database keeps its own limit (#13784).
     /// </summary>
-    private async Task EndUncheckedAttentionAsync(string key, string serverName, bool suppressed, DateTime now, CancellationToken ct)
+    private async Task EndUncheckedAttentionAsync(string key, string serverName, bool readFailed, bool suppressed, DateTime now, CancellationToken ct)
     {
         if (!_activeAttentionAlert.TryGetValue(key, out var standing) || !standing
             || !_lastAttentionEvaluation.TryGetValue(key, out var lastEvaluated))
@@ -815,7 +829,10 @@ public sealed partial class AlertEngine
         await ClearAsync(new AlertResolution(
             key, serverName, AttentionEvaluator.MetricName,
             EscalationSeed.ClientTimeoutsClearedTitle,
-            overdue is not null ? $"{serverName}: Client Timeouts alert resolved - {overdue}" : string.Create(CultureInfo.InvariantCulture,
+            overdue is not null ? $"{serverName}: Client Timeouts alert resolved - {overdue}"
+            : readFailed ? string.Create(CultureInfo.InvariantCulture,
+                $"{serverName}: Client Timeouts alert resolved - the attention data could not be read, so the rate has not been re-checked for {AttentionEvaluator.StaleIncidentMinutes} minutes")
+            : string.Create(CultureInfo.InvariantCulture,
                 $"{serverName}: Client Timeouts alert resolved - no fresh attention collector runs for {AttentionEvaluator.StaleIncidentMinutes} minutes, so the rate could not be re-checked (the attention collector may be disabled, slow or failing)"),
             NotRechecked: true), suppressed, now, ct);
     }

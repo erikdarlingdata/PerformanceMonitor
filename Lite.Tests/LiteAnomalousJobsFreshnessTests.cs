@@ -147,6 +147,38 @@ VALUES (1, $1, $2, 'S1', 'Developer Edition', '16.0.4150.1', 'RTM', 3, -240)";
         Assert.Single(result.Jobs);
     }
 
+    /// <summary>A good run that found no job, later than the newest snapshot and recent, is fresh and empty. Any other run changes nothing.</summary>
+    [Theory]
+    [InlineData(5, "SUCCESS", 0, 1, true, 0)]
+    [InlineData(5, "ERROR", 0, 1, true, 1)]
+    [InlineData(5, "SUCCESS", 0, 6, true, 1)]
+    [InlineData(120, "SUCCESS", 0, 1, true, 0)]
+    [InlineData(120, "PERMISSIONS", 0, 1, false, 0)]
+    [InlineData(120, "SUCCESS", 0, 60, false, 0)]
+    public async Task ARunThatFoundNoJob_EndsTheLastSnapshot(
+        int snapshotMinutes, string status, int rows, int runMinutes, bool fresh, int jobs)
+    {
+        var data = await SeedAsync(TimeSpan.FromMinutes(snapshotMinutes));
+        using (var connection = new DuckDBConnection($"Data Source={_dbPath}"))
+        {
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            using var run = connection.CreateCommand();
+            run.CommandText = @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES (1, $1, 'S1', 'running_jobs', $2, 5, $3, $4)";
+            run.Parameters.Add(new DuckDBParameter { Value = ServerId });
+            run.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow.AddMinutes(-runMinutes) });
+            run.Parameters.Add(new DuckDBParameter { Value = status });
+            run.Parameters.Add(new DuckDBParameter { Value = rows });
+            await run.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        }
+
+        var result = await new LiteAlertReadAdapter(data).GetAnomalousJobsAsync(ServerId.ToString(), multiplier: 3);
+
+        Assert.Equal(fresh, result.SnapshotIsFresh);
+        Assert.Equal(jobs, result.Jobs.Count);
+    }
+
     [Fact]
     public async Task EmptyStore_IsNoEvidence()
     {

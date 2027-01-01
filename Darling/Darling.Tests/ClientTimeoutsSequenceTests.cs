@@ -204,9 +204,9 @@ public sealed class ClientTimeoutsSequenceTests
     }
 
     /// <summary>Runs both and returns the first difference, or null.</summary>
-    private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, int cooldownMinutes, bool lite)
+    private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, int cooldownMinutes, bool lite, Harness? h = null)
     {
-        var h = new Harness();
+        h ??= new Harness();
         var w = new World { Now = h.Now };
         h.Settings.CooldownMinutes = cooldownMinutes;
         h.Settings.CpuEnabled = false;
@@ -378,5 +378,18 @@ public sealed class ClientTimeoutsSequenceTests
     {
         Assert.Null(await RunAsync(Parse(steps), cooldownMinutes: 30, lite: false));
         Assert.Null(await RunAsync(Parse(steps), cooldownMinutes: 30, lite: true));
+    }
+
+    [Fact]
+    public async Task TheEndAfterFailedReads_DoesNotClaimThatTheDataIsMissing()
+    {
+        var (noData, failed) = (new Harness(), new Harness());
+        Assert.Null(await RunAsync(Parse(Warned + " pass:15 pass:31"), cooldownMinutes: 30, lite: false, noData));
+        Assert.Null(await RunAsync(Parse(Warned + " readfails pass:15 pass:15"), cooldownMinutes: 30, lite: false, failed));
+
+        var (withoutData, afterFailures) = (Assert.Single(noData.Resolutions), Assert.Single(failed.Resolutions));
+        Assert.True(withoutData.NotRechecked);
+        Assert.True(afterFailures.NotRechecked);
+        Assert.NotEqual(withoutData.Message, afterFailures.Message);
     }
 }

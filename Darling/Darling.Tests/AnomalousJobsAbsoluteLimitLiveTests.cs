@@ -72,6 +72,13 @@ public sealed class AnomalousJobsAbsoluteLimitLiveTests
             var high = await adapter.GetAnomalousJobsAsync(serverKey, multiplier: 3, maxMinutes: 1000, cancellationToken: ct);
             Assert.Equal(new[] { "Nightly ETL" }, high.Jobs.Select(j => j.JobName).ToArray());
 
+            /* Every slow job is read, because the alert states how many there are. */
+            for (var i = 0; i < 7; i++)
+            {
+                await SeedAsync(connection, ct, snapshot, started, $"Slow {i}", $"slow-{i}", 3_600L, 900L, 400.0m, 42L);
+            }
+            Assert.Equal(8, (await adapter.GetAnomalousJobsAsync(serverKey, multiplier: 3, maxMinutes: 0, cancellationToken: ct)).Jobs.Count);
+
             bodySucceeded = true;
         }
         finally
