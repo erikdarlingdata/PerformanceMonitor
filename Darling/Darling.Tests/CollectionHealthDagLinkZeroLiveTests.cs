@@ -39,9 +39,6 @@ public sealed class CollectionHealthDagLinkZeroLiveTests
         "ag_replica_states", "ag_database_replica_states", "dag_link_states", "dag_link_db_states",
     };
 
-    /// <summary>Seven days of one run a minute, the most runs one collector can have inside the health window.</summary>
-    private const int SevenDayMinuteRuns = 7 * 24 * 60;
-
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     [Fact]
