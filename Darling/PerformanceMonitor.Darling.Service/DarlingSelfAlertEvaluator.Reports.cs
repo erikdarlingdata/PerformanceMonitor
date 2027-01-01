@@ -271,6 +271,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
     internal delegate Task<IReadOnlyList<CollectionHistoryAudit.HourBucket>?> HistoryRollupReader(
         CollectionHistoryAudit.Rollup rollup, DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken);
 
+    /// <summary>Reads how many servers were quiet in each hour between the bounds: the collector ran and stored nothing.</summary>
+    internal delegate Task<IReadOnlyDictionary<DateTime, int>> HistoryQuietReader(
+        string collectorName, DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken);
+
     /// <summary>
     /// FLEET-level (#5450): the daily retained-history audit. Once per UTC day, on the first pass at or after 03:00Z, compares each
     /// source's per-hour counts for the previous UTC day with the seven before, and raises at most one "Collection Gaps In History"
@@ -295,6 +299,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
         await ApplyCollectionHistoryAuditAsync(
             (rollup, from, to, token) => CollectionHistoryAudit.ReadAsync(postgres, rollup, from, to, token),
+            (collector, from, to, token) => CollectionHistoryAudit.ReadQuietServersAsync(postgres, collector, from, to, token),
             rollups, cancellationToken);
     }
 
@@ -322,8 +327,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// unit-testable with a controllable clock and fixture buckets.
     /// </summary>
     internal async Task ApplyCollectionHistoryAuditAsync(
-        HistoryRollupReader read, IReadOnlyList<CollectionHistoryAudit.Rollup> rollups, CancellationToken cancellationToken)
+        HistoryRollupReader read, HistoryQuietReader readQuiet, IReadOnlyList<CollectionHistoryAudit.Rollup> rollups,
+        CancellationToken cancellationToken)
     {
+        _ = readQuiet;
         if (!_settings.AlertsEnabled)
         {
             return;

@@ -67,8 +67,10 @@ internal static class CollectionHistoryAudit
 
     /// <summary>One source to audit: its relation, whether it is judged on collection passes (a row per
     /// server per pass) as well as on servers, and how it is read. A <see cref="ReadShape.Probe"/> source never
-    /// judges passes, because a probe only learns whether a server has a row in an hour.</summary>
-    internal sealed record Rollup(string Relation, bool JudgesPasses, ReadShape Shape = ReadShape.Scan);
+    /// judges passes, because a probe only learns whether a server has a row in an hour. <c>CollectorName</c> is the collector
+    /// that feeds a workload source, for <see cref="ReadQuietServersAsync"/>. Null when an hour without rows is never quiet.</summary>
+    internal sealed record Rollup(
+        string Relation, bool JudgesPasses, ReadShape Shape = ReadShape.Scan, string? CollectorName = null);
 
     /// <summary>One hour bucket read from a source: distinct servers, and rows (collection passes) in it. Passes
     /// is 0 for a source that does not judge them.</summary>
@@ -100,13 +102,24 @@ internal static class CollectionHistoryAudit
         TimescaleSupport.QueryStoreStatsCorrectedHourlyView,
     };
 
+    /// <summary>The collector that feeds each audited hourly view, as <c>collection_log</c> names it.</summary>
+    private static readonly Dictionary<string, string> s_collectorByView = new(StringComparer.Ordinal)
+    {
+        [TimescaleSupport.QueryStatsDbIntervalHourlyView] = "query_stats",
+        [TimescaleSupport.QueryStatsIoHourlyView] = "query_stats",
+        [TimescaleSupport.ProcedureStatsIoHourlyView] = "procedure_stats",
+        [TimescaleSupport.QueryStoreStatsHourlyView] = "query_store",
+        [TimescaleSupport.QueryStoreStatsCorrectedHourlyView] = "query_store",
+    };
+
     /// <summary>The audited sources: the live hourly aggregates (servers only) except
     /// <see cref="UnauditedHourlyViews"/>, then the perfmon baseline (servers and collection passes). Derived from
     /// the store's own lists.</summary>
     internal static IReadOnlyList<Rollup> Rollups { get; } = TimescaleSupport.HourlyAggregates
         .Where(a => !UnauditedHourlyViews.Contains(a.View))
         .Select(a => new Rollup(
-            "collect." + a.View, false, ProbedHourlyViews.Contains(a.View) ? ReadShape.Probe : ReadShape.Scan))
+            "collect." + a.View, false, ProbedHourlyViews.Contains(a.View) ? ReadShape.Probe : ReadShape.Scan,
+            s_collectorByView.GetValueOrDefault(a.View)))
         .Append(new Rollup("collect." + TimescaleSupport.PerfmonIntervalBaselineView, true))
         .ToArray();
 
@@ -258,6 +271,43 @@ HAVING COUNT(p.one) > 0";
         }
 
         return buckets;
+    }
+
+    /// <summary>
+    /// The enabled servers that were quiet in each hour of [$2, $3): the collector $1 ran with success and every run found
+    /// nothing to store. A server with no row for an hour proves nothing and is not counted.
+    /// </summary>
+    internal const string QuietServersSql = @"
+SELECT h.hour_start, COUNT(*)::int
+FROM collect.collection_log_hourly AS h
+JOIN config.config_monitored_servers AS c
+  ON c.server_id = h.server_id
+ AND c.is_enabled
+WHERE h.collector_name = $1
+AND   h.hour_start >= $2
+AND   h.hour_start <  $3
+AND   h.success_count > 0
+AND   h.runs_with_rows = 0
+GROUP BY h.hour_start";
+
+    /// <summary>Reads <see cref="QuietServersSql"/>: the quiet servers by hour (UTC). An hour with none is absent.</summary>
+    internal static async Task<IReadOnlyDictionary<DateTime, int>> ReadQuietServersAsync(
+        NpgsqlDataSource postgres, string collectorName, DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken)
+    {
+        await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.CollectionAudit, cancellationToken);
+        await using var command = new NpgsqlCommand(QuietServersSql, connection) { CommandTimeout = CommandTimeoutSeconds };
+        command.Parameters.AddWithValue(collectorName);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(fromUtc, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(toUtc, DateTimeKind.Unspecified) });
+
+        var quiet = new Dictionary<DateTime, int>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            quiet[DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc)] = reader.GetInt32(1);
+        }
+
+        return quiet;
     }
 
     /// <summary>

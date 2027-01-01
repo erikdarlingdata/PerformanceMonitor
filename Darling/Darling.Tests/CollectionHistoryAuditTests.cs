@@ -36,7 +36,7 @@ public sealed class CollectionHistoryAuditTests
     private static readonly DateTime AuditDay = new(2026, 10, 10, 0, 0, 0, DateTimeKind.Utc);
 
     /// <summary>A workload rollup: judged on servers only.</summary>
-    private static readonly Rollup QueryStats = new("collect.query_stats_interval_hourly", false);
+    private static readonly Rollup QueryStats = new("collect.query_stats_interval_hourly", false, CollectorName: "query_stats");
 
     /// <summary>The perfmon baseline: judged on servers and collection passes.</summary>
     private static readonly Rollup Perfmon = new("collect.perfmon_interval_baseline", true);
@@ -384,6 +384,9 @@ public sealed class CollectionHistoryAuditTests
         Assert.Equal(new[] { "collect." + TimescaleSupport.PerfmonIntervalBaselineView },
             CollectionHistoryAudit.Rollups.Where(r => r.JudgesPasses).Select(r => r.Relation));
 
+        /* Each workload source names its collector, or its quiet hours would read as missing. Perfmon names none. */
+        Assert.All(CollectionHistoryAudit.Rollups, r => Assert.Equal(r.JudgesPasses, r.CollectorName is null));
+
         /* Each one the audit reads has the columns the statement names. */
         foreach (var (createSql, view) in TimescaleSupport.HourlyAggregates)
         {
@@ -484,6 +487,20 @@ public sealed class CollectionHistoryAuditTests
         public Task<DateTime?> GetLastDeliveredPageUtcAsync(string serverId, string metricName) => Task.FromResult<DateTime?>(null);
     }
 
+    private static Task<IReadOnlyDictionary<DateTime, int>> NoQuietHours(
+        string collector, DateTime from, DateTime to, CancellationToken token) => QuietHours(0, 0);
+
+    /// <summary>The same number of quiet servers in each hour of the audited day from <paramref name="firstHour"/> on.</summary>
+    private static Task<IReadOnlyDictionary<DateTime, int>> QuietHours(int servers, int firstHour = 0) =>
+        Task.FromResult<IReadOnlyDictionary<DateTime, int>>(
+            Enumerable.Range(firstHour, servers == 0 ? 0 : 24 - firstHour).ToDictionary(h => AuditDay.AddHours(h), _ => servers));
+
+    /// <summary>A week in which <paramref name="usual"/> servers have rows in every hour, and an audited day shaped by the caller.</summary>
+    private static List<HourBucket> SmallFleet(int usual, Func<int, bool> hasRows) =>
+        Enumerable.Range(1, 7).SelectMany(d => Day(AuditDay.AddDays(-d), _ => (usual, 0)))
+            .Concat(Day(AuditDay, h => hasRows(h) ? (usual, 0) : null))
+            .ToList();
+
     /// <summary>One "process": its own evaluator, deliverer and clock over a stamp store the test shares.</summary>
     private sealed class Process
     {
@@ -516,10 +533,11 @@ public sealed class CollectionHistoryAuditTests
                     return Task.FromResult<IReadOnlyList<HourBucket>?>(
                         rollup.Relation == QueryStats.Relation ? queryStats : perfmon);
                 },
-                new[] { QueryStats, Perfmon }, Ct);
+                NoQuietHours, new[] { QueryStats, Perfmon }, Ct);
 
         /// <summary>A run whose reader is the test's own: per-relation behaviour, and a count of reads of each.</summary>
-        public Task RunWithAsync(Func<Rollup, DateTime, IReadOnlyList<HourBucket>?> reader, Dictionary<string, int>? reads = null) =>
+        public Task RunWithAsync(Func<Rollup, DateTime, IReadOnlyList<HourBucket>?> reader, Dictionary<string, int>? reads = null,
+            DarlingSelfAlertEvaluator.HistoryQuietReader? quiet = null) =>
             Evaluator.ApplyCollectionHistoryAuditAsync(
                 (rollup, from, to, token) =>
                 {
@@ -530,7 +548,7 @@ public sealed class CollectionHistoryAuditTests
 
                     return Task.FromResult(reader(rollup, from));
                 },
-                new[] { QueryStats, Perfmon }, Ct);
+                quiet ?? NoQuietHours, new[] { QueryStats, Perfmon }, Ct);
     }
 
     private static readonly DateTime FirstPass = new(2026, 10, 11, 3, 5, 0, DateTimeKind.Utc);
@@ -603,7 +621,7 @@ public sealed class CollectionHistoryAuditTests
                 read = true;
                 return Task.FromResult<IReadOnlyList<HourBucket>?>(buckets);
             },
-            new[] { QueryStats }, Ct);
+            NoQuietHours, new[] { QueryStats }, Ct);
         return read;
     }
 
@@ -717,7 +735,7 @@ public sealed class CollectionHistoryAuditTests
                 return Task.FromResult<IReadOnlyList<HourBucket>?>(
                     all?.Where(b => b.HourUtc >= from && b.HourUtc < to).ToList());
             },
-            rollups.Length == 0 ? new[] { QueryStats, Perfmon } : rollups, Ct);
+            NoQuietHours, rollups.Length == 0 ? new[] { QueryStats, Perfmon } : rollups, Ct);
 
     [Fact]
     public async Task AnOutageFrom2230To0130_IsRaisedOnceCollectionResumes_NotAfterTheGiveUp()
@@ -832,7 +850,7 @@ public sealed class CollectionHistoryAuditTests
                 var all = rollup.Relation == QueryStats.Relation ? stopped : clean;
                 return Task.FromResult<IReadOnlyList<HourBucket>?>(all.Where(b => b.HourUtc >= from && b.HourUtc < to).ToList());
             },
-            new[] { QueryStats, Perfmon }, Ct);
+            NoQuietHours, new[] { QueryStats, Perfmon }, Ct);
 
         await Run();
         now = new DateTime(2026, 10, 12, 3, 0, 0, DateTimeKind.Utc);
@@ -902,7 +920,7 @@ public sealed class CollectionHistoryAuditTests
 
                 return Task.FromResult<IReadOnlyList<HourBucket>?>(dayTwo);
             },
-            new[] { QueryStats, Perfmon }, Ct);
+            NoQuietHours, new[] { QueryStats, Perfmon }, Ct);
 
         await Run();
         now = new DateTime(2026, 10, 12, 2, 59, 0, DateTimeKind.Utc);
@@ -932,6 +950,83 @@ public sealed class CollectionHistoryAuditTests
         Assert.Contains("A change to the perfmon collection schedule", fired.DetailText, StringComparison.Ordinal);
         Assert.Contains("for a few days", fired.DetailText, StringComparison.Ordinal);
         Assert.Equal(3, fired.NumericCurrentValue);
+
+        /* A workload source alone is not judged on passes, so the perfmon schedule cannot be the cause. */
+        var workload = new Process(new MemoryStampStore(), FirstPass.AddHours(1));
+        await workload.RunAsync(holey, WithAuditDay(Week(), h => Usual(h)));
+        Assert.DoesNotContain("perfmon", Assert.Single(workload.Deliverer.Outcomes).DetailText, StringComparison.Ordinal);
+    }
+
+    /// <summary>Servers with rows plus quiet servers are held against half of usual: 2 of 2 and 2 of 4 pass, 1 of 4 does not.</summary>
+    [Theory]
+    [InlineData(2, 2, false)]
+    [InlineData(4, 2, false)]
+    [InlineData(4, 1, true)]
+    public async Task AnHourInWhichEnoughServersWereQuiet_IsNotAMissingHour(int usual, int quiet, bool alerts)
+    {
+        var p = new Process(new MemoryStampStore(), FirstPass);
+        var source = SmallFleet(usual, h => h != 12);
+        var clean = WithAuditDay(Week(), h => Usual(h));
+        var asked = new List<string>();
+
+        await p.RunWithAsync((r, _) => r.Relation == QueryStats.Relation ? source : clean, quiet: (collector, from, to, _) =>
+        {
+            asked.Add(collector);
+            Assert.Equal(AuditDay, from);
+            Assert.Equal(AuditDay.AddDays(1), to);
+            return QuietHours(quiet);
+        });
+
+        Assert.Equal(alerts ? 1 : 0, p.Deliverer.Outcomes.Count);
+        Assert.Equal(new[] { "query_stats" }, asked);
+        if (alerts)
+        {
+            Assert.Contains("12:00-13:00Z (servers as low as 0 vs usual 4)", p.Deliverer.Outcomes[0].DetailText, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task AFailedQuietRead_HoldsTheDay_TheNextTickDecides_AndAGiveUpRaisesTheUnfilteredHours()
+    {
+        var source = SmallFleet(2, h => h != 12);
+        var clean = WithAuditDay(Week(), h => Usual(h));
+        IReadOnlyList<HourBucket>? Source(Rollup r, DateTime from) => r.Relation == QueryStats.Relation ? source : clean;
+        static Task<IReadOnlyDictionary<DateTime, int>> Down(string c, DateTime from, DateTime to, CancellationToken t) =>
+            throw new TimeoutException("statement timeout");
+
+        var stamps = new MemoryStampStore();
+        var p = new Process(stamps, FirstPass);
+        await p.RunWithAsync(Source, quiet: Down);
+        Assert.Empty(p.Deliverer.Outcomes);
+        Assert.Empty(stamps.Stamps);
+        Assert.Single(p.Log.Entries, e => e.Message.Contains(QueryStats.Relation, StringComparison.Ordinal));
+        Assert.Equal(1L, p.ReadFailures.ReadInstance().ReadFailures);
+
+        p.Now = FirstPass.AddHours(1);
+        await p.RunWithAsync(Source, quiet: (_, _, _, _) => QuietHours(2));
+        Assert.Empty(p.Deliverer.Outcomes);
+        Assert.Single(stamps.Stamps);
+
+        var never = new Process(new MemoryStampStore(), FirstPass);
+        await never.RunWithAsync(Source, quiet: Down);
+        never.Now = new DateTime(2026, 10, 12, 3, 0, 0, DateTimeKind.Utc);
+        await never.RunWithAsync((_, _) => null);
+        Assert.Contains("12:00-13:00Z", Assert.Single(never.Deliverer.Outcomes).DetailText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ASourceThatNeverSettles_WithOnlyQuietHoursFlagged_RaisesNothingAtTheGiveUp()
+    {
+        var p = new Process(new MemoryStampStore(), FirstPass);
+        var source = SmallFleet(2, h => h < 20);
+        var clean = WithAuditDay(Week(), h => Usual(h));
+
+        await p.RunWithAsync((r, _) => r.Relation == QueryStats.Relation ? source : clean, quiet: (_, _, _, _) => QuietHours(2, 20));
+        p.Now = new DateTime(2026, 10, 12, 3, 0, 0, DateTimeKind.Utc);
+        await p.RunWithAsync((_, _) => null);
+
+        Assert.Empty(p.Deliverer.Outcomes);
+        Assert.Single(p.Log.Entries, e => e.Message.Contains("gave up on " + QueryStats.Relation, StringComparison.Ordinal));
     }
 
     [Fact]
@@ -965,7 +1060,7 @@ public sealed class CollectionHistoryAuditTests
         var p = new Process(stamps, FirstPass);
         await p.Evaluator.ApplyCollectionHistoryAuditAsync(
             (rollup, from, to, token) => throw new TimeoutException("down"),
-            new[] { QueryStats, Perfmon }, Ct);
+            NoQuietHours, new[] { QueryStats, Perfmon }, Ct);
         Assert.Empty(p.Deliverer.Outcomes);
         Assert.Empty(stamps.Stamps);
 
@@ -1115,7 +1210,7 @@ AND   NOT (b::date = DATE '2026-10-14' AND extract(hour FROM b) BETWEEN 5 AND 7 
                restart, none for the weekend-shaped day. */
             async Task RunAsync(Process process) => await process.Evaluator.ApplyCollectionHistoryAuditAsync(
                 (r, from, to, token) => CollectionHistoryAudit.ReadAsync(source, r, from, to, token),
-                new[] { queries, passes, new Rollup("collect.history_audit_absent_hourly", false) }, Ct);
+                NoQuietHours, new[] { queries, passes, new Rollup("collect.history_audit_absent_hourly", false) }, Ct);
 
             var stamps = new MemoryStampStore();
             var run = new Process(stamps, new DateTime(2026, 10, 15, 3, 0, 0, DateTimeKind.Utc));
@@ -1133,6 +1228,51 @@ AND   NOT (b::date = DATE '2026-10-14' AND extract(hour FROM b) BETWEEN 5 AND 7 
             await RunAsync(weekend);
             Assert.Empty(weekend.Deliverer.Outcomes);
 
+            ok = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunOwnedAsync(ok, async () => await scratch.DisposeAsync());
+        }
+    }
+
+    [Fact]
+    public async Task Live_TheQuietRead_CountsEnabledServersWhoseCollectorRanAndStoredNothing()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(Env()), "Set DARLING_TEST_PG to run the #14486 live test.");
+        var ok = false;
+        var scratch = await ScratchPostgres.CreateAsync(Env()!, Ct);
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(Ct);
+            await PgMigrations.MigrateAsync(connection, Ct);
+            /* Hour 5: 201 quiet, 202 never succeeded, 203 disabled, 204 has no row. Hour 6: 201 stored rows, 202 quiet for
+               another collector. The day after: 201 quiet, outside the range. */
+            await ExecAsync(connection, @"
+INSERT INTO config.config_monitored_servers (server_id, name, host, is_enabled) VALUES
+    (201, 'quiet-201', 'h', true), (202, 'quiet-202', 'h', true), (203, 'quiet-203', 'h', false), (204, 'quiet-204', 'h', true);
+
+INSERT INTO collect.collection_log_hourly
+    (server_id, collector_name, hour_start, total_runs, success_count, error_count, permission_denied_count, yield_count,
+     abandoned_count, extension_missing_count, session_missing_count, note_count, runs_with_rows, rows_stored,
+     duration_sum, duration_count, last_run_time, duration_histogram)
+SELECT v.server_id, v.collector_name, v.hour_start, 4, v.success_count, 4 - v.success_count, 0, 0, 0, 0, 0, 0,
+       v.runs_with_rows, v.runs_with_rows, 0, 0, v.hour_start, '{}'::integer[]
+FROM (VALUES
+    (201, 'query_stats', TIMESTAMP '2026-10-10 05:00', 4, 0),
+    (202, 'query_stats', TIMESTAMP '2026-10-10 05:00', 0, 0),
+    (203, 'query_stats', TIMESTAMP '2026-10-10 05:00', 4, 0),
+    (201, 'query_stats', TIMESTAMP '2026-10-10 06:00', 4, 1),
+    (202, 'query_store', TIMESTAMP '2026-10-10 06:00', 4, 0),
+    (201, 'query_stats', TIMESTAMP '2026-10-11 00:00', 4, 0)
+) AS v(server_id, collector_name, hour_start, success_count, runs_with_rows);");
+
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var quiet = Assert.Single(await CollectionHistoryAudit.ReadQuietServersAsync(
+                source, "query_stats", AuditDay, AuditDay.AddDays(1), Ct));
+            Assert.Equal(AuditDay.AddHours(5), quiet.Key);
+            Assert.Equal(1, quiet.Value);
             ok = true;
         }
         finally
