@@ -357,7 +357,7 @@ public sealed class CollectionHealthRunTimeFieldsLiveTests
     }
 
     [Fact]
-    public async Task ACompactRowCarriesTheRunTimeOnlyWhenTheCollectorHasOne()
+    public async Task AHealthyCollectorIsNamedOnly_AndItsOwnAnswerCarriesTheRunTime()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
@@ -379,19 +379,14 @@ public sealed class CollectionHealthRunTimeFieldsLiveTests
             await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
             var rows = await ReadRowsAsync(postgres, server, ct, fullDetail: false);
 
-            /* Both are healthy with nothing to report, so both compact. A compact row stays small: it carries the run
-               time only for the collector that has one, and never the note, which a healthy row cannot need. */
-            var daily = rows[DailyCollector];
-            Assert.True(daily.GetProperty("compact").GetBoolean());
-            Assert.Equal(CollectorRunTime.Format(runAt), daily.GetProperty("run_at").GetString());
-            Assert.Equal(JsonValueKind.String, daily.GetProperty("next_run_utc").ValueKind);
-            Assert.False(daily.TryGetProperty("run_time_note", out _));
-
-            var minute = rows[MinuteCollector];
-            Assert.True(minute.GetProperty("compact").GetBoolean());
-            Assert.False(minute.TryGetProperty("run_at", out _));
-            Assert.False(minute.TryGetProperty("next_run_utc", out _));
-            Assert.False(minute.TryGetProperty("run_time_note", out _));
+            /* Both are healthy with nothing to report, so the default answer only names them and the one-collector answer has the run time. */
+            Assert.Empty(rows);
+            foreach (var (name, expected) in new[] { (DailyCollector, CollectorRunTime.Format(runAt)), (MinuteCollector, null) })
+            {
+                using var one = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(postgres, server, collector_name: name, cancellationToken: ct));
+                var row = Assert.Single(one.RootElement.GetProperty("collectors").EnumerateArray());
+                Assert.Equal(expected, row.GetProperty("run_at").GetString());
+            }
 
             bodySucceeded = true;
         }
@@ -652,7 +647,7 @@ public sealed class CollectionHealthRunTimeFieldsLiveTests
 
             using var doc = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(postgres, server, cancellationToken: ct));
             var rows = doc.RootElement.GetProperty("collectors").EnumerateArray().ToDictionary(r => r.GetProperty("collector").GetString()!);
-            Assert.Equal(new[] { DailyCollector, neverRan, quarterly, MinuteCollector }.Order(), rows.Keys.Order());
+            Assert.Equal(new[] { DailyCollector, neverRan, quarterly }.Order(), rows.Keys.Order());
 
             var missed = rows[DailyCollector];
             Assert.Equal("NO_RECENT_RUN", missed.GetProperty("status").GetString());
@@ -670,7 +665,7 @@ public sealed class CollectionHealthRunTimeFieldsLiveTests
             Assert.Equal(JsonValueKind.Null, rows[neverRan].GetProperty("run_time_note").ValueKind);
 
             Assert.Equal(before.RootElement.GetProperty("sweep_pressure").GetRawText(), doc.RootElement.GetProperty("sweep_pressure").GetRawText());
-            Assert.Equal(CollectorDetailNote.Build(1, 1, 0, 0, noRunCount: 3), doc.RootElement.GetProperty("collector_detail_note").GetString());
+            Assert.Equal(CollectorDetailNote.BuildDefault(1, 0, 1, 0, 3), doc.RootElement.GetProperty("collector_detail_note").GetString());
 
             bodySucceeded = true;
         }
@@ -747,7 +742,7 @@ public sealed class CollectionHealthRunTimeFieldsLiveTests
         /* The health memo is held per data source. */
         await using var second = NpgsqlDataSource.Create(scratch.ConnectionString);
         using var unread = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(second, name, cancellationToken: ct));
-        Assert.Contains(unread.RootElement.GetProperty("collectors").EnumerateArray(), r => r.GetProperty("collector").GetString() == MinuteCollector);
+        Assert.Contains(unread.RootElement.GetProperty("healthy_collectors").EnumerateArray(), n => n.GetString() == MinuteCollector);
         Assert.True(unread.RootElement.GetProperty("never_ran_read_failed").GetBoolean());
         Assert.True(unread.RootElement.GetProperty("run_times_read_failed").GetBoolean());
 

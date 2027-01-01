@@ -245,7 +245,25 @@ internal static class DarlingGatedCollectorRows
         int serverId,
         string serverName,
         IEnumerable<CollectorHealth> loggedRows,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        await ReadMessagesAsync(postgres, serverId, serverName, cancellationToken) is var (engineKind, messageFor)
+            ? Rows(CollectorCatalog.All, engineKind, loggedRows.Select(r => r.CollectorName).ToHashSet(StringComparer.Ordinal), messageFor)
+            : Array.Empty<object>();
+
+    /// <summary>#14511: why this server does not collect one collector that has no log row, on any engine, or null when it does or the read fails.</summary>
+    internal static async Task<string?> NotCollectedMessageAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, CancellationToken cancellationToken) =>
+        (await ReadMessagesAsync(postgres, serverId, serverName, cancellationToken))?.MessageFor(collectorName);
+
+    /// <summary>#14511: the Always On or readable-secondary sentence for a collector with no log row, or null when neither applies to it.</summary>
+    internal static string? KnownReasonWithoutARow(string collectorName, bool alwaysOnOff, string? queryStoreSecondary) =>
+        alwaysOnOff && IsAlwaysOnCollector(collectorName) ? AlwaysOnOffMessage
+        : string.Equals(collectorName, QueryStoreSecondaryCollector, StringComparison.Ordinal) ? queryStoreSecondary
+        : null;
+
+    /// <summary>The server's engine kind and its not-collected sentence per collector with no log row, or null when the registry read fails.</summary>
+    private static async Task<(string? EngineKind, Func<string, string?> MessageFor)?> ReadMessagesAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken)
     {
         int engineEdition;
         string? engineKind;
@@ -260,13 +278,11 @@ internal static class DarlingGatedCollectorRows
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return Array.Empty<object>();
+            return null;
         }
 
-        return Rows(
-            CollectorCatalog.All,
+        return (
             engineKind,
-            loggedRows.Select(r => r.CollectorName).ToHashSet(StringComparer.Ordinal),
             /* #12296: a collector that runs only on an Aurora or RDS endpoint is shut out of a self-hosted server, which the kind axis cannot see. Rows lists
                only a collector with no log row, so "ranRecently: false" here is the run record: a server that ran it has a row and is left out. */
             name => GooglePostgresCloudGap.Message(serverName, engineKind, name)

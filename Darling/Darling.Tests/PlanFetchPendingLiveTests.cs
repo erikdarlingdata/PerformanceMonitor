@@ -135,7 +135,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_major_version = 15;
             .Single(r => r.GetProperty("collector").GetString() == "query_store").Clone();
 
     private static async Task<JsonElement> HealthRowAsync(NpgsqlDataSource postgres, CancellationToken ct) =>
-        QueryStoreRow(await DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, cancellationToken: ct));
+        QueryStoreRow(await DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, full_detail: true, cancellationToken: ct));
 
     /// <summary>A run with carried ranked debt and a persistent queue writes the counts on its row, and the health read shows them on the Query Store row.</summary>
     [Fact]

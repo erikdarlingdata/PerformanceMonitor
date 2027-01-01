@@ -2360,9 +2360,8 @@ public sealed class AlertReadFailureSurfaceTests
             Assert.Contains("alertReads." + member, block, StringComparison.Ordinal);
         }
 
-        /* Plus the two composed values, which are not on the record. */
+        /* Plus the composed finding, which is not on the record. */
         Assert.Contains("finding = AlertReadFailureCounter.FormatFinding(alertReads)", block, StringComparison.Ordinal);
-        Assert.Contains("note = AlertReadFailureCounter.WindowNote", block, StringComparison.Ordinal);
     }
 
     [Fact]

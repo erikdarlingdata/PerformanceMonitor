@@ -89,7 +89,7 @@ public sealed class ManagedUnofferedExtensionHealthLiveTests
 
         foreach (var name in new[] { "un-aurora", "un-azure", "un-rds" })
         {
-            var one = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(dataSource, name, cancellationToken: ct)).RootElement;
+            var one = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(dataSource, name, full_detail: true, cancellationToken: ct)).RootElement;
             var row = one.GetProperty("collectors").EnumerateArray().Single(c => c.GetProperty("collector").GetString() == Collector);
 
             Assert.Equal("not_collected", row.GetProperty("status").GetString());

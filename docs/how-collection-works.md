@@ -154,9 +154,9 @@ In Darling, every daily collector runs detached from its server's pass. A long d
 
 Lite runs a daily collector only while it is open, one collector at a time per server. With a run time, it does not catch up for a day it was closed. Without one, an overdue daily collector runs once when Lite reopens.
 
-`get_collection_health` shows each collector's run time (`run_at`) and when it is next due (`next_run_utc`). A full row always carries both, empty for a collector with no run time. In both apps, a partial row (a collector that needs a look) carries them only for a collector that has a run time. A compact row (a healthy collector with nothing to report) does the same. The health bands stay on the collector's shipped cadence, and a run time does not change them.
+`get_collection_health` shows each collector's run time (`run_at`) and when it is next due (`next_run_utc`). A full row always carries both, empty for a collector with no run time. By default, both apps only name a healthy collector with nothing to report. A collector that needs a look gets a shorter row, which carries them only if the collector has a run time. To see the full row of one collector, pass `collector_name`. To see every full row, pass `full_detail=true`. The health bands stay on the collector's shipped cadence, and a run time does not change them.
 
-A skipped day crosses the 36-hour stale line before the next slot. In both apps, the row says so in `run_time_note`. A full row always carries it (empty when no day was skipped). A partial row carries it only for a collector that has a run time. A compact row never carries it. Lite's note also says that Lite collects only while it is open.
+A skipped day crosses the 36-hour stale line before the next slot. In both apps, the row says so in `run_time_note`. A full row always carries it (empty when no day was skipped). A shorter row carries it only when a day was skipped. Lite's note also says that Lite collects only while it is open.
 
 A partial row leaves out every key whose value is null, false or 0, so a missing key means one of those. Only `collector`, `status`, `partial_detail`, `total_runs` and `errors` are always there. A partial row writes its times to the whole second. `full_detail=true` returns every field, with full precision.
 

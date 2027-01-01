@@ -84,22 +84,6 @@ public sealed class McpReadToolNoteTextTests
     }
 
     /// <summary>
-    /// The sentence for the rows the reply lists as not collected names its own count: one row "says why", and two or more rows
-    /// "each" say why, so the parenthetical never points a plural count at a single row.
-    /// </summary>
-    [Theory]
-    [InlineData(1, "(the row says why)", "(each row says why)")]
-    [InlineData(2, "(each row says why)", "(the row says why)")]
-    [InlineData(3, "(each row says why)", "(the row says why)")]
-    public void TheNotCollectedRowsSentence_AgreesItsParentheticalWithTheCount(int notCollectedCount, string expected, string notExpected)
-    {
-        var note = CollectorDetailNote.Build(compactCount: 3, shownCount: 4, partialCount: 1, notCollectedCount);
-        Assert.Contains($"{CountText.Plural(notCollectedCount, "more row")} below", note, StringComparison.Ordinal);
-        Assert.Contains(expected, note, StringComparison.Ordinal);
-        Assert.DoesNotContain(notExpected, note, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The alert-read note's list of fleet-scoped reads names the two informational store self-alerts and then says which two they are. Without a
     /// dash, that appositive has to sit in parentheses: a comma would make the two reads look like further list members.
     /// </summary>
@@ -194,7 +178,7 @@ public sealed class CollectionHealthDetailNoteLiveTests
 
             Assert.Contains("1 needs a look", note, StringComparison.Ordinal);
             Assert.DoesNotContain("1 need a look", note, StringComparison.Ordinal);
-            Assert.Contains($"of {CountText.Plural(total, "collector")} below", note, StringComparison.Ordinal);
+            Assert.Contains($"Of {CountText.Plural(total, "collector")},", note, StringComparison.Ordinal);
 
             bodySucceeded = true;
         }

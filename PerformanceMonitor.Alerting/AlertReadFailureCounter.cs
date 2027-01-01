@@ -539,6 +539,9 @@ public sealed class AlertReadFailureCounter
     /// The window these figures cover: unlike the rest of <c>get_collection_health</c> (seven days), this counts since
     /// process start (#3017).
     /// </summary>
+    public const string ShortWindowNote = "Counts since counting_since, not over seven days.";
+
+    /// <summary>The whole explanation of the block, for a reader with no tool guide.</summary>
     public const string WindowNote =
         "alert_read_health is the ONLY block here not measured over the trailing seven days. It is an in-memory count since counting_since, and a restart takes it to zero. So a zero means none since counting_since, not none in seven days: check counting_since before reading a zero as reassurance. It is not persisted. "
         + "It counts alerting-side store reads that failed and were swallowed. They are not collector runs and write no collection_log row. It does NOT count alerts that failed to DELIVER. "

@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 
 namespace PerformanceMonitor.Common;
@@ -189,6 +190,25 @@ internal static class McpHelpers
 
         root[ReadableSecondaryIndexUsage.NoteKey] = note;
         return root.ToJsonString(JsonOptions);
+    }
+
+    /// <summary><paramref name="payload"/> without the named keys that are null, so a key only one answer form has is absent from the other.</summary>
+    public static JsonObject WithoutNullKeys(object payload, params string[] keys)
+    {
+        var node = JsonSerializer.SerializeToNode(payload, JsonOptions)!.AsObject();
+        foreach (var key in keys.Where(k => node[k] is null))
+        {
+            node.Remove(key);
+        }
+
+        return node;
+    }
+
+    /// <summary>The collector and the reason of a <c>not_collected</c> row built as an anonymous object.</summary>
+    public static (string Collector, string Message) NotCollectedFactsOf(object row)
+    {
+        var element = JsonSerializer.SerializeToElement(row, JsonOptions);
+        return (element.GetProperty("collector").GetString()!, element.GetProperty("message").GetString() ?? string.Empty);
     }
 
     /// <summary>Adds each flag that is true to the end of a reply. A false one stays out.</summary>
