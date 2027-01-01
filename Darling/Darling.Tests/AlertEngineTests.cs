@@ -9770,6 +9770,31 @@ public sealed class AlertEngineTests
         Assert.Equal(3, await SweepAfterAsync(TimeSpan.FromSeconds(240)));
     }
 
+    /// <summary>The page failed just before the 24 hours ended, and the next rise comes after them.</summary>
+    [Fact]
+    public async Task ForcePlanFailure_EveryChannelFailed_PagesAtTheNextRise_AlsoWhenTheDayOfTheFirstFailureIsOver()
+    {
+        var h = new Harness();
+        h.Settings.ForcePlanFailureEnabled = true;
+        h.Deliverer.Report = _ => FailedByEmail();
+        h.Adapter.ForcePlanFailures.Add(ForcePlanRow(Collection0402));
+        var engine = h.Build();
+        await HoldTheFirstForcePlanFailureAsync(h, engine, Collection0402);
+
+        var lastOfTheDay = Collection0402.AddHours(24).AddMinutes(-1);
+        foreach (var (rise, delivered) in new[] { (lastOfTheDay, false), (lastOfTheDay.AddMinutes(5), true) })
+        {
+            h.Adapter.ForcePlanFailures.Clear();
+            h.Adapter.ForcePlanFailures.Add(ForcePlanRow(rise));
+            h.Deliverer.Report = _ => delivered ? DeliveredByWebhook() : FailedByEmail();
+            h.Now = rise.AddSeconds(30);
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+        }
+
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.All(h.Deliverer.Outcomes, outcome => Assert.Null(outcome.Hold));
+    }
+
     [Fact]
     public async Task ForcePlanFailure_EveryChannelFailedOnANewerObservation_PutsBackTheObservationTheOperatorWasLastTold()
     {
