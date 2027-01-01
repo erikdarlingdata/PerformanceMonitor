@@ -684,8 +684,8 @@ public sealed class RepeatDeliveryBudgetTests
     /// <summary>
     /// #3456, the banked shape: two same-metric self-alerts on different UNPARSEABLE server keys, delivered
     /// milliseconds apart through the real deliverer against a history store that models
-    /// <c>config_alert_log</c>'s integer <c>server_id</c> column — the write side collapses both keys into
-    /// the 0 bucket, exactly as the real stores do. Measured live twice (two organic pairs 3.7 ms apart on
+    /// <c>config_alert_log</c>'s integer <c>server_id</c> column — the write side stores both keys under
+    /// one id, exactly as the real stores do. Measured live twice (two organic pairs 3.7 ms apart on
     /// one day): the first delivered and wrote its row, the second seeded against that just-written row and
     /// rendered <c>throttled</c> despite its own last delivery being two hours old. Both must post — the
     /// seed's answer for a key with no per-key rows is no answer, which reads as a first notice.
@@ -703,28 +703,27 @@ public sealed class RepeatDeliveryBudgetTests
         var deliverer = BuildDeliverer(endpoint, history);
 
         /* The self-alert shape: a composite key the integer column cannot hold, no incidents (so the
-           metric-level cooldown key), the same metric on two servers — DarlingSelfAlertEvaluator's
-           cost:{serverId}:{collector} keys, with invented ids. */
+           metric-level cooldown key), the same metric for two collectors of one server — DarlingSelfAlertEvaluator's
+           cost:{serverId}:{collector} keys, with an invented id. */
         await deliverer.DeliverAsync(
             SelfAlertOutcome("cost:101:wait_stats", "SRV-B"), TestContext.Current.CancellationToken);
         await deliverer.DeliverAsync(
-            SelfAlertOutcome("cost:102:wait_stats", "SRV-C"), TestContext.Current.CancellationToken);
+            SelfAlertOutcome("cost:101:query_store", "SRV-B"), TestContext.Current.CancellationToken);
 
         /* Both posted. On the pre-#3456 seed the second call reads the first's just-written collapsed row
            and comes back Throttled, so this asserts the mechanism and not a fixture accident. */
         Assert.Equal(2, endpoint.Bodies.Count);
-        Assert.Contains("SRV-B", endpoint.Bodies[0], StringComparison.Ordinal);
-        Assert.Contains("SRV-C", endpoint.Bodies[1], StringComparison.Ordinal);
+        Assert.All(endpoint.Bodies, body => Assert.Contains("SRV-B", body, StringComparison.Ordinal));
 
-        /* Both history rows say webhook-delivered — neither says throttled — and both landed in the
-           collapsed bucket, which is what makes the seed's refusal to read it the load-bearing half. */
+        /* Both history rows say webhook-delivered — neither says throttled — and both landed under the
+           server's one id, which is what makes the seed's refusal to read it the load-bearing half. */
         Assert.Equal(2, history.Records.Count);
         Assert.All(history.Records, record =>
         {
             Assert.True(record.AlertSent);
             Assert.Equal("webhook", record.NotificationType);
         });
-        Assert.All(history.CollapsedServerIds, sid => Assert.Equal(0, sid));
+        Assert.All(history.CollapsedServerIds, sid => Assert.Equal(101, sid));
 
         /* The deferred half, stated as an assertion: first notices do not fold, so no roster engages. */
         Assert.All(endpoint.Bodies, body =>

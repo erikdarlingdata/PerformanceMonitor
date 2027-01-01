@@ -667,6 +667,21 @@ internal static class DarlingTriageEndpoint
         return (anchor, readEnd.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));
     }
 
+    /// <summary>Orders rows by how well they fit an alert link's time. A row's time is stamped before its channels post and a link's just
+    /// before its own post, so the link's row is the newest one at or before the link. Rows after the link come last, oldest first.
+    /// A link's time is cut to the millisecond, and an older link's to the second, so the whole unit counts as "at".</summary>
+    internal static int ByLinkTime(DateTime a, DateTime b, DateTime anchor)
+    {
+        var end = anchor + (anchor.Ticks % TimeSpan.TicksPerSecond == 0 ? TimeSpan.FromSeconds(1) : TimeSpan.FromMilliseconds(1));
+        return (a < end, b < end) switch
+        {
+            (true, true) => b.CompareTo(a),
+            (false, false) => a.CompareTo(b),
+            (true, false) => -1,
+            _ => 1,
+        };
+    }
+
     /// <summary>The reads that answer with the ONE newest snapshot at or before <c>as_of</c>. An end past the firing would
     /// show the state after it, so triage and the notebook send these the firing's own time (<see cref="AlertAsOf"/>).</summary>
     internal static readonly IReadOnlySet<string> SnapshotReads =
@@ -676,7 +691,7 @@ internal static class DarlingTriageEndpoint
             "get_server_summary", "get_ag_health", "get_pg_deadlock_detail",
         };
 
-    /// <summary>PURE: the <c>as_of</c> of a <see cref="SnapshotReads"/> read. The link's time is cut to the second, so one
+    /// <summary>PURE: the <c>as_of</c> of a <see cref="SnapshotReads"/> read. The <c>as_of</c> is cut to the second, so one
     /// second more keeps a snapshot stored in that second. Within a minute of now it is omitted, as in <see cref="ResolveAnchor"/>.</summary>
     internal static string? AlertAsOf(DateTime anchorUtc, DateTime nowUtc)
     {
@@ -824,8 +839,8 @@ internal static class DarlingTriageEndpoint
                 }
             }
 
-            /* The alert-history match: same-metric rows around the anchor, nearest first. The link's `at` is
-               the delivery instant, so the nearest row at the top IS this firing whenever the row survived. */
+            /* The alert-history match: same-metric rows around the anchor, in link order (ByLinkTime). The link's `at` is
+               the delivery instant, so the first row in link order IS this firing whenever the row survived. */
             JsonNode? alert = null;
             var related = new JsonArray();
             var alertHistoryStopwatch = Stopwatch.StartNew();
@@ -863,7 +878,7 @@ internal static class DarlingTriageEndpoint
                 }
 
                 matched.Sort((a, b) =>
-                    Math.Abs((a.AlertTime - anchor).Ticks).CompareTo(Math.Abs((b.AlertTime - anchor).Ticks)));
+                    ByLinkTime(a.AlertTime, b.AlertTime, anchor));
 
                 for (var i = 0; i < matched.Count && i < 6; i++)
                 {

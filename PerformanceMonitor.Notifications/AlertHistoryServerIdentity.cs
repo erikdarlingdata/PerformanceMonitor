@@ -14,21 +14,38 @@ namespace PerformanceMonitor.Notifications;
 /// <summary>
 /// How a string server key maps onto <c>config_alert_log</c>'s integer <c>server_id</c>, write and read halves together,
 /// shared by Darling's <c>PgAlertHistoryStore</c> and Lite's <c>DuckDbAlertHistoryStore</c>.
-/// <para>Hash keys parse back losslessly. Self-alert keys (<c>cost:&lt;id&gt;:&lt;collector&gt;</c>, AG composites, fixed
-/// sentinels) all collapse to 0, so reading that bucket would let one server's delivery throttle every sibling's (#3456).</para>
+/// <para>Hash keys parse back losslessly. A cost key (<c>cost:&lt;id&gt;:&lt;collector&gt;</c>) is written under its server's id. The other
+/// self-alert keys (AG composites, fixed sentinels) collapse to 0, so reading that bucket would let one server's delivery throttle
+/// every sibling's (#3456).</para>
 /// <para>Invariant: the seed never answers one key's question with another key's history. <see cref="SeedScope"/> declines
 /// any key not distinguishable by <c>server_id</c> alone, including 0, and a declined seed reads as a first notice and posts.
 /// The self-alert family loses cooldown continuity across restarts. <see cref="StorageId"/> is the one write-side collapse.</para>
 /// </summary>
 public static class AlertHistoryServerIdentity
 {
+    /// <summary>The start of a collector cost alert's key, <c>cost:&lt;server id&gt;:&lt;collector&gt;</c>.</summary>
+    public const string CostKeyPrefix = "cost:";
+
     /// <summary>
-    /// The <c>server_id</c> a history row is WRITTEN with: the key's own integer when it is one, else 0, the
-    /// collapse bucket. Shared with <see cref="SeedScope"/>'s read half so the rows the bucket absorbs are the
-    /// ones the seed refuses to read.
+    /// The <c>server_id</c> a history row is WRITTEN with: the key's own integer when it is one, the server id inside a cost key,
+    /// else 0, the collapse bucket. <see cref="SeedScope"/> declines a cost key, because one id covers every collector of the server.
     /// </summary>
     public static int StorageId(string serverId) =>
-        int.TryParse(serverId, NumberStyles.Integer, CultureInfo.InvariantCulture, out var sid) ? sid : 0;
+        int.TryParse(serverId, NumberStyles.Integer, CultureInfo.InvariantCulture, out var sid) ? sid : CostKeyServerId(serverId);
+
+    private static int CostKeyServerId(string? key)
+    {
+        if (key is null || !key.StartsWith(CostKeyPrefix, StringComparison.Ordinal))
+        {
+            return 0;
+        }
+
+        var end = key.IndexOf(':', CostKeyPrefix.Length);
+        return end > 0 && int.TryParse(
+            key.AsSpan(CostKeyPrefix.Length, end - CostKeyPrefix.Length), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var sid)
+            ? sid
+            : 0;
+    }
 
     /// <summary>
     /// The <c>server_id</c> a cooldown seed may READ, or <c>null</c> (no seed: a first notice that fails toward posting) for an

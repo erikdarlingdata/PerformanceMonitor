@@ -59,9 +59,8 @@ public sealed class DuckDbAlertHistoryStore : IAlertHistoryStore
         var thresholdValue = AlertValueParser.ResolveStoredValue(
             record.NumericThresholdValue, record.ThresholdValueText);
 
-        /* Unparseable keys collapse to the server_id 0 bucket — write-only, never read back by the seed
-           methods below (#3456). Shared with Darling's PgAlertHistoryStore via AlertHistoryServerIdentity
-           so the write half and the read half cannot drift apart. */
+        /* A key that is not an integer is stored under an id it shares with other keys, so the seed methods below
+           never read its rows back (#3456). */
         var serverId = AlertHistoryServerIdentity.StorageId(record.ServerId);
 
         try
@@ -131,10 +130,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)";
     /// </summary>
     public async Task<DateTime?> GetLastEmailSentUtcAsync(string serverId, string metricName, string? dedupKey = null)
     {
-        /* #3456: an unparseable key's rows all sit in the collapsed server_id 0 bucket, where the old
-           parse-to-0 fallback read back the fleet-wide last send of the metric — another key's history.
-           Declining (null = no seed = first notice) fails toward posting; the invariant lives on
-           AlertHistoryServerIdentity.SeedScope, shared with Darling's PgAlertHistoryStore. */
+        /* #3456: a key that is not an integer shares its server_id with other keys, so a read by server_id would answer
+           with another key's last send. No answer means a first notice, which posts. */
         var sid = AlertHistoryServerIdentity.SeedScope(serverId);
         if (sid is null) return null;
         try

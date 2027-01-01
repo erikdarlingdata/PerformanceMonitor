@@ -442,7 +442,7 @@ LIMIT 1";
     }
 
     /// <summary>A row of the same <c>alert_key</c> as the row named by parameters $n to $n+2 (server_id, metric_name,
-    /// alert_time). The store-wide alerts keyed by job or policy share one metric name, and the key tells them apart. A row
+    /// alert_time). Alerts keyed by job, policy or collector share one metric name and server_id, and the key tells them apart. A row
     /// with no key, on either side, matches.</summary>
     private static string SameAlertKeyClause(int first)
     {

@@ -46,7 +46,7 @@ public sealed class PgAlertHistoryStore : IAlertHistoryStore, IDeliveredFireRead
 INSERT INTO config_alert_log (alert_time, server_id, server_name, metric_name, current_value, threshold_value, alert_sent, notification_type, send_error, muted, detail_text, context_json)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)";
 
-    /// <summary>#7076: <see cref="InsertSql"/> plus the V234 <c>alert_key</c>, for a row of a store-wide alert keyed by job or policy.
+    /// <summary>#7076: <see cref="InsertSql"/> plus the V234 <c>alert_key</c>, for a row of an alert keyed by job, policy or collector.
     /// Every other row keeps the statement it always had, so a store below V234 still records them.</summary>
     private const string InsertKeyedSql = @"
 INSERT INTO config_alert_log (alert_time, server_id, server_name, metric_name, current_value, threshold_value, alert_sent, notification_type, send_error, muted, detail_text, context_json, alert_key)
@@ -80,9 +80,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)";
         var thresholdValue = AlertValueParser.ResolveStoredValue(
             record.NumericThresholdValue, record.ThresholdValueText);
 
-        /* Unparseable keys (the self-alert family) collapse to the server_id 0 bucket — a write-only
-           bucket the cooldown seed below refuses to read (#3456). One shared mapping with that read, so
-           the two halves cannot drift back into answering the identity question differently. */
+        /* A cost key is stored under its server's id, any other key that is not an id under server_id 0. The cooldown seed below
+           reads neither (#3456): many keys share those rows. */
         var serverId = AlertHistoryServerIdentity.StorageId(record.ServerId);
 
         try
@@ -91,7 +90,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)";
             /* #5825: a resolution that was sent, failed or muted also writes its three V187 columns. Every other row keeps
                the twelve-column insert it always had. */
             var resolution = record.ResolutionOutcome is not null;
-            var keyed = record.AlertKey is not null && serverId == 0;
+            var keyed = record.AlertKey is not null;
             using var command = new NpgsqlCommand(
                 resolution ? (keyed ? InsertResolutionKeyedSql : InsertResolutionSql) : (keyed ? InsertKeyedSql : InsertSql), connection)
                 { CommandTimeout = _commandTimeoutSeconds };
@@ -273,8 +272,8 @@ AND   notification_type IN ('webhook', 'email+webhook')", "WebhookAlert");
         await ReadStandingAsync(null, null, metricName, resolutionMetricNames, sinceUtc, untilUtc, StandingFilter(countMuted));
 
     /// <summary>
-    /// #7076: <see cref="IAlertHistoryStore.GetKeyedStandingAsync"/> over the <c>server_id</c> 0 bucket, narrowed to one exact <c>alert_key</c>,
-    /// because the bucket holds every store-wide key. A row written before V234 has a NULL key and never matches. A store below V234 has no
+    /// #7076: <see cref="IAlertHistoryStore.GetKeyedStandingAsync"/> over the <c>server_id</c> the key is stored under, narrowed to one exact
+    /// <c>alert_key</c>, because many keys share that id. A row written before V234 has a NULL key and never matches. A store below V234 has no
     /// column, so the read throws and the caller logs it.
     /// </summary>
     public async Task<AlertHistoryStanding> GetKeyedStandingAsync(
@@ -282,36 +281,36 @@ AND   notification_type IN ('webhook', 'email+webhook')", "WebhookAlert");
         DateTime? sinceUtc, DateTime? untilUtc, bool countMuted = true) =>
         string.IsNullOrEmpty(alertKey)
             ? AlertHistoryStanding.Empty
-            : await ReadStandingAsync(0, alertKey, metricName, resolutionMetricNames, sinceUtc, untilUtc, StandingFilter(countMuted));
+            : await ReadStandingAsync(AlertHistoryServerIdentity.StorageId(alertKey), alertKey, metricName, resolutionMetricNames, sinceUtc, untilUtc, StandingFilter(countMuted));
 
     /// <summary>
-    /// <see cref="IAlertHistoryStore.GetOpenAlertKeysAsync"/> over the <c>server_id</c> 0 bucket (#14333). A key is open when no
-    /// resolution row is as new as its newest fire row.
+    /// <see cref="IAlertHistoryStore.GetOpenAlertKeysAsync"/> (#14333): over every server for the cost prefix, over the <c>server_id</c> 0
+    /// bucket for any other. A key is open when no resolution row of the same server is as new as its newest fire row.
     /// </summary>
     public async Task<System.Collections.Generic.IReadOnlyList<string>> GetOpenAlertKeysAsync(
         string alertKeyPrefix, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
         DateTime untilUtc)
     {
+        var everyServer = alertKeyPrefix.StartsWith(AlertHistoryServerIdentity.CostKeyPrefix, StringComparison.Ordinal);
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
         using var command = new NpgsqlCommand(@"
-SELECT fires.alert_key
+SELECT DISTINCT fires.alert_key
 FROM
 (
-    SELECT alert_key, max(alert_time) AS fired_at
+    SELECT server_id, alert_key, max(alert_time) AS fired_at
     FROM config_alert_log
-    WHERE server_id = 0
-    AND   metric_name = $1
+    WHERE " + (everyServer ? "" : "server_id = 0\n    AND   ") + @"metric_name = $1
     AND   alert_time < $2
     AND   starts_with(alert_key, $3)"
             + AlertHistoryEscalationSeed.KeepUnlessEveryChannelFailedFilter
             + AlertHistoryEscalationSeed.ExcludeDigestFilter + @"
-    GROUP BY alert_key
+    GROUP BY server_id, alert_key
 ) AS fires
 WHERE NOT EXISTS
 (
     SELECT 1
     FROM config_alert_log AS cleared
-    WHERE cleared.server_id = 0
+    WHERE cleared.server_id = " + (everyServer ? "fires.server_id" : "0") + @"
     AND   cleared.metric_name = ANY($4)
     AND   cleared.alert_key = fires.alert_key
     AND   cleared.alert_time >= fires.fired_at
@@ -460,8 +459,8 @@ SELECT server_id FROM servers WHERE server_id IS NOT NULL", connection) { Comman
         string serverKey, string metricName, string resolutionTitle, string? subject = null,
         DateTime? firedBeforeUtc = null, CancellationToken cancellationToken = default)
     {
-        /* A key that is not a server id is stored under server_id 0. A metric with one key is found there by name, any other only by its
-           exact alert_key, so a row stored without a key never matches. The key "0" cannot be told apart and reads nothing (#3456). */
+        /* A key that is not a server id is stored under its StorageId. A metric with one key is found under 0 by name, any other only by
+           its exact alert_key, so a row stored without a key never matches. The key "0" cannot be told apart and reads nothing (#3456). */
         var sid = AlertHistoryServerIdentity.OpenFireScope(serverKey, metricName);
         var byAlertKey = sid is null && !string.IsNullOrEmpty(serverKey)
             && !int.TryParse(serverKey, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out _);
@@ -491,7 +490,7 @@ AND   alert_time > COALESCE(
           '-infinity'::timestamp)
 ORDER BY alert_time DESC
 LIMIT $4", connection) { CommandTimeout = _commandTimeoutSeconds };
-        command.Parameters.AddWithValue(sid ?? 0);
+        command.Parameters.AddWithValue(sid ?? AlertHistoryServerIdentity.StorageId(serverKey));
         command.Parameters.AddWithValue(metricName);
         command.Parameters.AddWithValue(AlertClosingTitles.For(metricName, resolutionTitle));
         command.Parameters.AddWithValue(OpenDeliveredFireRowCap);
@@ -597,12 +596,8 @@ AND   NOT EXISTS (SELECT 1 FROM config_alert_log AS r
     private async Task<DateTime?> ReadMaxAlertTimeAsync(
         string serverId, string metricName, string? dedupKey, string extraFilter, string logScope, bool countRowsWithoutIncident = false)
     {
-        /* #3456: a key that is not an integer has no per-key rows to read — the write side collapses
-           every such key into the server_id 0 bucket, so the old parse-to-0 fallback answered this key's
-           question with MAX(alert_time) over EVERY collapsed key's rows: the fleet-wide last send of the
-           metric, which is how one server's delivery came to throttle its siblings' first notices. No
-           answer (null = no seed = first notice) is the correct one, and it fails toward posting. The
-           invariant and the literal-0 exclusion live on AlertHistoryServerIdentity.SeedScope. */
+        /* #3456: a key that is not an integer shares its server_id with other keys (0, or its server's id for a cost key), so a
+           read by server_id would answer with another key's last send. No answer means a first notice, which posts. */
         var sid = AlertHistoryServerIdentity.SeedScope(serverId);
         if (sid is null)
         {
