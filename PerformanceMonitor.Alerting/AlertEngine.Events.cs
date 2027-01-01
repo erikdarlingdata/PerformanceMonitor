@@ -198,6 +198,7 @@ public sealed partial class AlertEngine
             }
             else if (_activeLongRunningJobAlert.TryGetValue(key, out var wasJob) ? wasJob : await LongRunningJobOpenAtStartAsync(key, ct)) /* :616 */
             {
+                readClock.Restart();
                 _activeLongRunningJobAlert[key] = false;
                 await ClearOccurrencesAsync(key, AnomalousJobWatermarkMetric);                            /* :618 */
                 readClock.Restart();
