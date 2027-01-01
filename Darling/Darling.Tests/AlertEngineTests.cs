@@ -3111,6 +3111,8 @@ public sealed class AlertEngineTests
         var h = new Harness();
         h.Settings.BlockingEnabled = true;
         h.Settings.BlockingWaitSecondsThreshold = 60;
+        /* The run that wrote the newest snapshot is the newest run: the blocking goes on. */
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, h.Adapter.BlockingWait?.SnapshotTime, 1);
         h.Settings.CooldownMinutes = 5;
         var engine = h.Build();
 
