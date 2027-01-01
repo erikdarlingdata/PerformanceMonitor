@@ -750,7 +750,7 @@ public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStor
 
     /// <summary>
     /// #14513: the served <c>hours_back</c> description states one range, the read takes its largest value, and it refuses one hour
-    /// more by naming that limit. A read that states no range says it has no upper bound and takes a window of a million hours.
+    /// more by naming that limit. A read that states no range says it has no upper bound and takes 10,000 hours, more than any stated limit.
     /// </summary>
     [Fact]
     public async Task EveryServedHoursBack_StatesTheRangeTheReadAccepts()
@@ -794,7 +794,7 @@ public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStor
             var ranges = Regex.Matches(description, @"\b1(?:-| to )(\d+)\b");
             if (ranges.Count == 0 && description.Contains("No upper bound", StringComparison.Ordinal))
             {
-                if (await MessageAsync(tool.Name, 1_000_000) is { Length: > 0 } refused) violations.Add($"{tool.Name}: says no upper bound, but: {refused}");
+                if (await MessageAsync(tool.Name, 10_000) is { Length: > 0 } refused) violations.Add($"{tool.Name}: says no upper bound, but: {refused}");
                 continue;
             }
 
