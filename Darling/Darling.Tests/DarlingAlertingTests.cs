@@ -340,8 +340,7 @@ WHERE server_id = $1 AND metric_name = $2", connection))
 
             /* --- a FRESH engine (fresh in-memory state — a service restart) seeds the persisted
                    watermark from Postgres and still does not re-fire the same deadlock (#1145).
-                   The poison wait DOES re-fire: it is cooldown-gated only, and the new engine's
-                   in-memory cooldown starts empty — exactly Lite's post-restart behavior. --- */
+                   The poison wait DOES re-fire: this engine is built without the reader of the alert history, so it finds no open alert. --- */
             var (restartDeliverer, restartEngine) = await BuildStackAsync();
             await restartEngine.EvaluateServerAsync(snapshot, ct);
             Assert.DoesNotContain(restartDeliverer.Outcomes, o => o.MetricName == "Deadlocks Detected");
