@@ -84,10 +84,13 @@ public sealed class DarlingMcpHealthParserToolsSurfaceAndSqlTests
                 .Where(x => x.GetCustomAttribute<DescriptionAttribute>() is not null)
                 .Select(x => (x.Name!, x.HasDefaultValue))
                 .ToArray();
-            /* #5244 PR6: get_health_parser_severe_errors takes database_name, appended last. */
-            var expected = tool == "get_health_parser_severe_errors"
-                ? new[] { "server_name", "hours_back", "limit", "as_of", "database_name" }
-                : new[] { "server_name", "hours_back", "limit", "as_of" };
+            /* The two reads that return long texts take full_text. database_name is always last. */
+            string[] expected = tool switch
+            {
+                "get_health_parser_severe_errors" => ["server_name", "hours_back", "limit", "as_of", "full_text", "database_name"],
+                "get_health_parser_significant_waits" => ["server_name", "hours_back", "limit", "as_of", "full_text"],
+                _ => ["server_name", "hours_back", "limit", "as_of"],
+            };
             Assert.Equal(expected, p.Select(x => x.Item1).ToArray());
             Assert.All(p, x => Assert.True(x.Item2, $"{tool}.{x.Item1} must be optional"));
         }
