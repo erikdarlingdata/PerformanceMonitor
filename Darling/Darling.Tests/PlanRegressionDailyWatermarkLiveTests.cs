@@ -59,11 +59,11 @@ public sealed class PlanRegressionDailyWatermarkLiveTests
         const int queries = 200;
         var now = LiveClock.Now(); // #5608: whole UTC days from here
         var today = now.Date;
-        var window = today.AddDays(-16);
+        var window = today.AddDays(-17);
 
         /* The closed days T-14 through T-3 and two days below the window, so the live half has nothing of its own but the stale
-           days. The window ends at T-2, a day after the last runs. */
-        await SeedAsync(connection, today.AddDays(-18), today.AddDays(-17), queries, ct);
+           days. The analysed window starts at T-3, the day of the last runs. */
+        await SeedAsync(connection, today.AddDays(-19), today.AddDays(-18), queries, ct);
         await SeedAsync(connection, today.AddDays(-14), today.AddDays(-3), queries, ct);
         await CoverageAsync(connection, today.AddDays(-20), ct);
 
@@ -265,7 +265,7 @@ AND   (   (last_execution_time::date = @d2 AND first_execution_time >= @w2)
         await EnrollAsync(connection, ServerA, today.AddDays(-20), ct);
         await EnrollAsync(connection, ServerB, today.AddDays(-20), ct);
 
-        for (var d = window.AddDays(-1); d < today.AddDays(-2); d = d.AddDays(1))
+        for (var d = window.AddDays(-2); d < today.AddDays(-2); d = d.AddDays(1))
         {
             await BuildAsync(connection, DateOnly.FromDateTime(d), d.AddDays(1), ct);
         }
@@ -315,8 +315,8 @@ VALUES (@s, 'wmdb', 1, 1, NULL, 1, @f, @f + interval '35 minutes', 'hashb', 'qhb
         Assert.Equal(0L, await ScalarAsync(connection, "SELECT count(*) FROM collect.plan_regression_daily WHERE day = @d", ct, ("d", todayDay.AddDays(1))));
         Assert.Equal(1L, await ScalarAsync(connection, "SELECT count(*) FROM collect.plan_regression_daily WHERE server_id = @s AND day = @d", ct, ("s", ServerB), ("d", todayDay)));
 
-        /* Yesterday is idle, so the analysed window starts a day earlier: the last runs, on T-2, are inside its one day of grace. */
-        var readWindow = window.AddDays(-1);
+        /* Yesterday is idle, so the analysed window starts on T-2, the day of the last runs. */
+        var readWindow = window.AddDays(-2);
         var built = await BuiltDaysAsync(connection, readWindow, ct);
         Assert.Null(built.Single(b => b.Day == tMinus2).Through);
         Assert.Equal(watermark, PgFactCollector.PlanRegressionLiveFloorWithWatermarks(PgFactCollector.PlanRegressionWindowFloor(readWindow), built));

@@ -937,7 +937,7 @@ FROM compared
 WHERE regression_factor >= 2
 AND   latest_total_cpu_us >= 10000000
 AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LostCpuFloorSql + @"
-AND   latest_last_exec >= $2::TIMESTAMP + INTERVAL '13 days'
+AND   latest_last_exec >= $2::TIMESTAMP + INTERVAL '14 days'
 AND   NOT regexp_matches(lower(COALESCE(query_text, '')), '" + PerformanceMonitor.Common.InternalStatements.LowerTextPattern + @"')
 ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @"
 LIMIT 100";

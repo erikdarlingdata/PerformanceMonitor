@@ -43,11 +43,11 @@ public sealed class PlanIdWithTwoHashesLiveTests
     private const int Runs = 10;
 
     /// <summary>Day-aligned, so the window's exact start and the daily read's edge are the same instant.</summary>
-    private static readonly DateTime TimeRangeStart = new(2026, 9, 11, 0, 0, 0, DateTimeKind.Unspecified);
+    private static readonly DateTime TimeRangeStart = new(2026, 9, 10, 10, 0, 0, DateTimeKind.Unspecified);
 
     private static readonly DateTime WindowStart = TimeRangeStart.AddDays(-14);
 
-    private static readonly DateTime T0 = TimeRangeStart.AddDays(-10);
+    private static readonly DateTime T0 = TimeRangeStart.Date.AddDays(-9);
 
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 

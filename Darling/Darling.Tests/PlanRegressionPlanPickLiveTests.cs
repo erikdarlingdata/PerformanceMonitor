@@ -304,14 +304,15 @@ public sealed class PlanRegressionPlanPickLiveTests
 
     /// <summary>
     /// Plants <see cref="Regressed"/> queries, each with a best hash group (two plan_ids, three older days) and a latest hash group
-    /// (two plan_ids, the last two days, fifty times the CPU), plus <see cref="Filler"/> single-plan queries. Every day is built
+    /// (two plan_ids, the last two days, fifty times the CPU), plus <see cref="Filler"/> single-plan queries. Every day with runs is built
     /// whole and the interval table is empty, so the read is the built days' totals only. Query q has plan_ids q*10+1 to q*10+4. A
     /// third of the queries carry a replica role, the rest are NULL.
     /// </summary>
     private static async Task<(DateTime Floor, List<PlanRegressionDaily.BuiltDay> Built)> SeedAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         var today = DateTime.SpecifyKind(LiveClock.Now().Date, DateTimeKind.Unspecified);
-        var floor = PgFactCollector.PlanRegressionWindowFloor(today.AddDays(-14));
+        /* The analysed window starts yesterday, the day of the newest runs. The comparison's first day holds no runs and is not built. */
+        var floor = PgFactCollector.PlanRegressionWindowFloor(today.AddDays(-15));
 
         await ExecAsync(connection, @"
 INSERT INTO collect.plan_regression_daily
@@ -338,7 +339,7 @@ FROM generate_series(1, @f) AS q CROSS JOIN generate_series(0, 1) AS k",
         await ExecAsync(connection, @"
 INSERT INTO collect.plan_regression_daily_built (server_id, day, late_seq, built_seq, partial_seq, built_at, source_rows, built_through)
 SELECT @s, d.d::date, 0, 0, NULL, d.d, 0, NULL
-FROM generate_series(@f::timestamp, @t::timestamp - interval '1 day', interval '1 day') AS d (d)",
+FROM generate_series(@f::timestamp + interval '1 day', @t::timestamp - interval '1 day', interval '1 day') AS d (d)",
             ("s", ServerA), ("f", floor), ("t", today));
         await ExecAsync(connection,
             "INSERT INTO collect.query_store_interval_latest_coverage (server_id, filled_since, applied_through) VALUES (@s, @f, @f)",

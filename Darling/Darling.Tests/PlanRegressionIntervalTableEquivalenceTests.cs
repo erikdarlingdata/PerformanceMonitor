@@ -40,10 +40,10 @@ public sealed class PlanRegressionIntervalTableEquivalenceTests
 {
     private const int ServerId = -3953002;
 
-    /// <summary>The analysis window's start: the 14-day comparison window reaches back to <c>T0 - 4 days</c>.</summary>
-    private static readonly DateTime TimeRangeStart = new(2026, 9, 11, 0, 0, 0, DateTimeKind.Unspecified);
+    /// <summary>The analysis window's start: the 14-day comparison window reaches back to before <c>T0 - 4 days</c>.</summary>
+    private static readonly DateTime TimeRangeStart = new(2026, 9, 10, 10, 0, 0, DateTimeKind.Unspecified);
 
-    private static readonly DateTime T0 = TimeRangeStart.AddDays(-10);
+    private static readonly DateTime T0 = TimeRangeStart.Date.AddDays(-9);
 
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
