@@ -73,14 +73,14 @@ public sealed class LiteQueryTagBlockingWaitsTests : IDisposable
         await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
     }
 
-    private async Task SnapshotAsync(long id, long waitMs, int blockedSpid, int blockingSpid)
+    private async Task SnapshotAsync(long id, long waitMs, int blockedSpid, int blockingSpid, DateTime? at = null)
     {
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(TestContext.Current.CancellationToken);
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, event_time, server_id, server_name, database_name, monitor_loop, wait_time_ms, blocked_spid, blocking_spid) "
             + "VALUES ($1, $2, $2, $3, 'x', 'db1', 1, $4, $5, $6)";
-        foreach (var v in new object[] { id, DateTime.UtcNow.AddMinutes(-20), _serverId, waitMs, blockedSpid, blockingSpid })
+        foreach (var v in new object[] { id, at ?? DateTime.UtcNow.AddMinutes(-20), _serverId, waitMs, blockedSpid, blockingSpid })
         {
             cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = v });
         }
@@ -123,5 +123,37 @@ public sealed class LiteQueryTagBlockingWaitsTests : IDisposable
         Assert.Equal(3_000, snapshots.GetProperty("caused_ms").GetDouble());
         Assert.Equal(1, snapshots.GetProperty("blocked_snapshots").GetDouble());
         Assert.Equal(1, snapshots.GetProperty("caused_snapshots").GetDouble());
+    }
+
+    /// <summary>A session that waits for three holders has three rows in a DMV snapshot. The blocked side gets its wait once per
+    /// snapshot, the caused side once per holder, and a second snapshot of the same wait counts again.</summary>
+    [Fact]
+    public async Task ASessionBehindThreeHolders_CountsOncePerSnapshotOnTheBlockedSide_AndOncePerHolderOnTheCausedSide()
+    {
+        var first = DateTime.UtcNow.AddMinutes(-20);
+        long id = 1;
+        async Task SampleAsync(DateTime at, long waitMs)
+        {
+            foreach (var holder in new[] { 60, 61, 62 })
+            {
+                await SnapshotAsync(id++, waitMs, 70, holder, at);
+            }
+        }
+
+        async Task AssertTotalAsync(double blockedMs, double blocked, double causedMs, double caused)
+        {
+            var json = await McpQueryTagUsageTools.GetResourceUseByTag(_service, _serverManager, ServerName, 24);
+            using var doc = JsonDocument.Parse(json);
+            var total = doc.RootElement.GetProperty("sections").EnumerateArray().Single(s => s.GetProperty("section").GetString() == "blocking_snapshots").GetProperty("total");
+            Assert.Equal(blockedMs, total.GetProperty("blocked_ms").GetDouble());
+            Assert.Equal(blocked, total.GetProperty("blocked_snapshots").GetDouble());
+            Assert.Equal(causedMs, total.GetProperty("caused_ms").GetDouble());
+            Assert.Equal(caused, total.GetProperty("caused_snapshots").GetDouble());
+        }
+
+        await SampleAsync(first, 7_000);
+        await AssertTotalAsync(7_000, 1, 21_000, 3);
+        await SampleAsync(first.AddMinutes(1), 67_000);
+        await AssertTotalAsync(74_000, 2, 222_000, 6);
     }
 }
