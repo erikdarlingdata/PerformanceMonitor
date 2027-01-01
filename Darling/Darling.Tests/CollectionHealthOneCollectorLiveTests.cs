@@ -115,6 +115,52 @@ SELECT $1 + i, $2 - i * interval '20 minutes', $3, $4, $5, $6, 1200, $7, $8 FROM
     });
 
     [Fact]
+    public Task AnEmptyLog_StillGivesTheAskedCollectorsOwnReason() => RunAsync([], Collectors(), async (postgres, ct) =>
+    {
+        using var gated = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, collector_name: "pg_database_stats", cancellationToken: ct));
+        Assert.Equal(
+            ["server", "server_connection", "service", "collectors", "collection_health_age_seconds"],
+            gated.RootElement.EnumerateObject().Select(p => p.Name));
+        var row = Assert.Single(gated.RootElement.GetProperty("collectors").EnumerateArray());
+        Assert.Equal("not_collected", row.GetProperty("status").GetString());
+        Assert.Contains("PostgreSQL", row.GetProperty("message").GetString(), StringComparison.Ordinal);
+
+        using var never = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, collector_name: "wait_stats", cancellationToken: ct));
+        Assert.Equal("unavailable", never.RootElement.GetProperty("status").GetString());
+        Assert.Contains("wait_stats", never.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.True(never.RootElement.TryGetProperty("service", out _));
+    });
+
+    [Fact]
+    public Task ACollectorWithNoRow_GivesTheReasonTheStoreKnows() => RunAsync([], ["query_store_hints", "ag_replica_states", "tempdb_stats"], async (postgres, ct) =>
+    {
+        await using (var connection = await postgres.OpenConnectionAsync(ct))
+        {
+            var now = DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-5));
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, is_hadr_enabled)
+VALUES ($1, $2, $3, $4, 'Edition', '17.0.1000.7', 'RTM', 3, FALSE)", CollectionIdGenerator.Next(), now, ServerId, ServerName);
+            /* readonly_reason 8 is a readable secondary. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collect.query_store_health (config_id, capture_time, server_id, server_name, database_name, actual_state, desired_state, readonly_reason, interval_length_minutes)
+VALUES ($1, $2, $3, $4, 'db1', 'READ_ONLY', 'READ_WRITE', 8, 60)", CollectionIdGenerator.Next(), now, ServerId, ServerName);
+        }
+
+        foreach (var (collector, reason) in new[] { ("query_store_hints", "readable secondary"), ("ag_replica_states", CollectorHealthClassifier.AlwaysOnOffMessage) })
+        {
+            using var doc = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, collector_name: collector, cancellationToken: ct));
+            Assert.True(doc.RootElement.TryGetProperty("collectors", out var rows), $"{collector}: {doc.RootElement.GetRawText()}");
+            var row = Assert.Single(rows.EnumerateArray());
+            Assert.Equal("not_collected", row.GetProperty("status").GetString());
+            Assert.Contains(reason, row.GetProperty("message").GetString(), StringComparison.Ordinal);
+        }
+
+        /* Neither reason is about this one. */
+        using var other = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, collector_name: "tempdb_stats", cancellationToken: ct));
+        Assert.Equal("unavailable", other.RootElement.GetProperty("status").GetString());
+    });
+
+    [Fact]
     public Task AHealthyServer_AnswersUnder8000Characters_AndNamesEveryCollectorOnce() => RunAsync([], [], async (postgres, ct) =>
     {
         var json = await DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, cancellationToken: ct);

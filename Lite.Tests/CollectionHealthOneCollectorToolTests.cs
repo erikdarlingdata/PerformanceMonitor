@@ -114,6 +114,34 @@ public sealed class CollectionHealthOneCollectorToolTests : IClassFixture<Shared
     }
 
     [Fact]
+    public async Task AnEmptyLog_StillGivesTheAskedCollectorsOwnReason()
+    {
+        var gated = await ReadAsync("pg_database_stats");
+        Assert.Equal(["server", "server_connection", "service", "collectors"], gated.EnumerateObject().Select(p => p.Name));
+        var row = Assert.Single(gated.GetProperty("collectors").EnumerateArray());
+        Assert.Equal("not_collected", row.GetProperty("status").GetString());
+        Assert.Contains("PostgreSQL", row.GetProperty("message").GetString(), StringComparison.Ordinal);
+
+        var never = await ReadAsync("wait_stats");
+        Assert.Equal("unavailable", never.GetProperty("status").GetString());
+        Assert.Contains("wait_stats", never.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.True(never.TryGetProperty("service", out _));
+    }
+
+    [Fact]
+    public async Task AnAlwaysOnCollectorWithNoRow_SaysAlwaysOnIsOff()
+    {
+        await SeedAsync(notLogged: "ag_replica_states");
+        await SeedAlwaysOnOffAsync();
+
+        var root = await ReadAsync("ag_replica_states");
+        Assert.True(root.TryGetProperty("collectors", out var rows), root.GetRawText());
+        var row = Assert.Single(rows.EnumerateArray());
+        Assert.Equal("not_collected", row.GetProperty("status").GetString());
+        Assert.Equal(CollectorHealthClassifier.AlwaysOnOffMessage, row.GetProperty("message").GetString());
+    }
+
+    [Fact]
     public async Task AHealthyServer_AnswersUnder8000Characters_AndNamesEveryCollectorOnce()
     {
         await SeedAsync();
@@ -140,6 +168,23 @@ public sealed class CollectionHealthOneCollectorToolTests : IClassFixture<Shared
         Assert.DoesNotContain("memory_stats", Names(root, "healthy_collectors"));
         Assert.DoesNotContain("memory_stats", Names(root, "healthy_zero_rows_collectors"));
         Assert.Equal("ok", root.GetProperty("skipped_cycles").GetProperty("status").GetString());
+    }
+
+    private async Task SeedAlwaysOnOffAsync()
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        _seedConn ??= await OpenAsync();
+        using var cmd = _seedConn.CreateCommand();
+        cmd.CommandText = @"
+INSERT INTO server_properties
+    (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition,
+     cpu_count, hyperthread_ratio, physical_memory_mb, is_hadr_enabled)
+VALUES ($1, $2, $3, $4, 'Developer Edition', '16.0.4150.1', 'RTM', 3, 8, 1, 16384, FALSE)";
+        cmd.Parameters.Add(new DuckDBParameter { Value = -_nextId++ });
+        cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(DateTime.UtcNow.AddHours(-1), DateTimeKind.Unspecified) });
+        cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
+        await cmd.ExecuteNonQueryAsync();
     }
 
     private async Task SeedRunsAsync(string collector, string status, int rowsCollected, string? errorMessage)
