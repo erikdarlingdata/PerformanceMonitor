@@ -1658,8 +1658,9 @@ public static class AlertContextBuilders
             });
         }
 
-        /* #1140: dedup key per job (job name, scoped to the instance via serverName). */
-        AlertIncidentRenderer.Apply(context, Decorate(AnomalousJobIncidents(serverName, shown).ToList(), decorateIncidents));
+        /* #1140: dedup key per job (job name, scoped to the instance via serverName). Every job has an incident, also those with no detail
+           above, because Per-event mode sends and counts incidents only. */
+        AlertIncidentRenderer.Apply(context, Decorate(AnomalousJobIncidents(serverName, jobs).ToList(), decorateIncidents));
         return context;
     }
 

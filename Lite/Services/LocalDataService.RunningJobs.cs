@@ -328,6 +328,32 @@ ORDER BY current_duration_seconds DESC";
         return result is null or DBNull ? null : Convert.ToDateTime(result);
     }
 
+    /// <summary>Whether a good running_jobs run after <paramref name="sinceUtc"/> found no job. Such a run writes no snapshot, only its
+    /// log line. Darling twin: <c>DarlingAlertReadAdapter.RunningJobsNoneFoundSinceSql</c>.</summary>
+    public Task<bool> FoundNoRunningJobSinceAsync(int serverId, DateTime sinceUtc)
+    {
+        /* #7256: the view opens every Parquet file of the table, and every alert check of a server reads this. */
+        return ReadWindowSkippingEmptyArchiveAsync("collection_log", "collection_time", sinceUtc, ReadAsync, CancellationToken.None);
+
+        async Task<bool> ReadAsync(string relation)
+        {
+            using var connection = await OpenConnectionAsync();
+            using var command = connection.CreateCommand();
+            command.CommandText = $"""
+                SELECT MAX(collection_time)
+                FROM {relation}
+                WHERE server_id = $1
+                AND   collector_name = 'running_jobs'
+                AND   status = 'SUCCESS'
+                AND   rows_collected = 0
+                AND   collection_time > $2
+                """;
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = sinceUtc });
+            return await command.ExecuteScalarAsync() is not (null or DBNull);
+        }
+    }
+
     /// <summary>
     /// Running jobs over multiplier x their average duration. That arm skips jobs averaging under a minute.
     /// <para><c>start_time</c> is the monitored server's clock, so its UTC offset is projected beside it, never
@@ -337,6 +363,7 @@ ORDER BY current_duration_seconds DESC";
     /// <para>#10165: <paramref name="maxMinutes"/> above 0 (0 is off) also returns a job running at least that long with a
     /// successful run in the last 30 days. It tests <c>successful_run_count</c>, not the average, which truncates to 0 for a
     /// sub-second job. Such a job has a NULL <c>percent_of_average</c>, so the ORDER BY says NULLS LAST.</para>
+    /// <para>No LIMIT: the alert states how many jobs are slow and skips the muted ones.</para>
     /// </summary>
     public async Task<List<AnomalousJobInfo>> GetAnomalousJobsAsync(int serverId, int multiplier, int maxMinutes = 0)
     {
@@ -380,8 +407,7 @@ AND (
         (avg_duration_seconds >= 60 AND percent_of_average >= $2)
      OR ($3 > 0 AND successful_run_count > 0 AND current_duration_seconds >= $3 * 60)
 )
-ORDER BY percent_of_average DESC NULLS LAST, current_duration_seconds DESC
-LIMIT 5";
+ORDER BY percent_of_average DESC NULLS LAST, current_duration_seconds DESC";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = thresholdPercent });

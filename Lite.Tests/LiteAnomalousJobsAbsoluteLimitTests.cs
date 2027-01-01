@@ -84,6 +84,17 @@ public sealed class LiteAnomalousJobsAbsoluteLimitTests : IDisposable
 
         var high = await adapter.GetAnomalousJobsAsync(serverKey, multiplier: 3, maxMinutes: 1000);
         Assert.Equal(new[] { "Nightly ETL" }, high.Jobs.Select(j => j.JobName).ToArray());
+
+        /* Every slow job is read, because the alert states how many there are. */
+        using (var connection = new DuckDBConnection($"Data Source={_dbPath}"))
+        {
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            for (var i = 0; i < 7; i++)
+            {
+                await SeedAsync(connection, snapshot, $"Slow {i}", $"slow-{i}", 3_600, 900, "400.0");
+            }
+        }
+        Assert.Equal(8, (await adapter.GetAnomalousJobsAsync(serverKey, multiplier: 3, maxMinutes: 0)).Jobs.Count);
     }
 
     private static async Task SeedAsync(
