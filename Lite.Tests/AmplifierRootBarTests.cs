@@ -109,11 +109,6 @@ public class AmplifierRootBarTests
             "Reader/writer lock waits present",
             () => [Wait("LCK_M_S", 1E-06), Wait("LCK_M_IS", 1E-06)],
             () => [Wait("LCK_M_S", 0.10)]),
-        ["latch_tempdb"] = new(
-            () => Wait("LATCH_EX", 0.30),
-            "TempDB usage elevated: latch contention",
-            () => [TempDb(0.000673, 2.75)],
-            () => [TempDb(0.80, 4000)]),
         ["disk_space_tempdb"] = new(
             () => new Fact { Source = "disk", Key = "DISK_SPACE", Value = 0.07, Metadata = new() },
             "TempDB usage elevated: growing TempDB",

@@ -1726,4 +1726,21 @@ public class FactScorerTests : IClassFixture<SharedDuckDbFixture>
 
         return facts;
     }
+
+    [Theory]
+    [InlineData("LATCH_EX")]
+    [InlineData("LATCH_SH")]
+    public void NonBufferLatch_SeverityIsTheSame_WithAndWithoutElevatedTempDbUsage(string key)
+    {
+        var alone = new Fact { Source = "waits", Key = key, Value = 0.20 };
+        var beside = new Fact { Source = "waits", Key = key, Value = 0.20 };
+        var tempdb = new Fact { Source = "tempdb", Key = "TEMPDB_USAGE", Value = 0.95 };
+
+        new FactScorer().ScoreAll([alone]);
+        new FactScorer().ScoreAll([beside, tempdb]);
+
+        Assert.True(tempdb.BaseSeverity >= InferenceEngine.MinimumSeverityThreshold, $"TEMPDB_USAGE base {tempdb.BaseSeverity}");
+        Assert.True(alone.Severity > 0);
+        Assert.Equal(alone.Severity, beside.Severity, precision: 6);
+    }
 }

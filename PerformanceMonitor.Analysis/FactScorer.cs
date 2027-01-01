@@ -1311,17 +1311,11 @@ public class FactScorer
     ];
 
     /// <summary>
-    /// LATCH_EX/LATCH_SH: in-memory page latch contention (TempDB allocation, hot page updates, parallel insert into
-    /// heaps or narrow indexes).
+    /// LATCH_EX/LATCH_SH: non-buffer latch contention (in-memory structures other than data pages, such as parallel scan
+    /// coordination). Page latches, tempdb allocation included, are the PAGELATCH_* waits.
     /// </summary>
     private static List<AmplifierDefinition> LatchAmplifiers() =>
     [
-        new()
-        {
-            Description = "TempDB usage elevated: latch contention likely on TempDB allocation pages",
-            Boost = 0.3,
-            Predicate = facts => facts.TryGetValue("TEMPDB_USAGE", out var t) && ClearsRootBar(t)
-        },
         new()
         {
             Description = "CXPACKET significant: parallel operations amplifying latch contention",
@@ -1730,7 +1724,7 @@ public class FactScorer
             // (< 1.7e-4 in every window).
             "SCH_M" => (0.01, 0.10),
 
-            // ── Latch contention (page latch, not I/O latch — in-memory hot pages, tempdb allocation) ──
+            // ── Latch contention (non-buffer latches; page latches are PAGELATCH_*) ──
             // Measured: LATCH_EX p99 0.0051, p99.9 0.351, max 0.378 — 2 of 1,075 windows (0.19%) reach the
             // inherited 0.25, a heavy tail on an otherwise silent wait. At the bar already; kept. LATCH_SH
             // did not reach the top-70 cut: unmeasured, inherited.
