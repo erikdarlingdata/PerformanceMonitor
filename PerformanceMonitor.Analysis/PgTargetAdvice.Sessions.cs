@@ -382,18 +382,18 @@ public static partial class PgTargetAdvice
         if (horizonAtBar)
         {
             inv.Append(CultureInfo.InvariantCulture,
-                $" This holder PINS THE XMIN HORIZON: PostgreSQL reports the xid / xmin it holds at an age of {horizonAge:N0} transactions, so no tuple deleted since it began can be removed by autovacuum on ANY table, and freezing cannot advance past it{(escalated ? ": the finding is graded one band higher for it" : string.Empty)}.");
+                $" This holder PINS THE XMIN HORIZON: PostgreSQL reported an xid / xmin held by one of its sessions at an age of {horizonAge:N0} transactions, so no tuple deleted since that one began can be removed by autovacuum on ANY table, and freezing cannot advance past it{(escalated ? ": the finding is graded one band higher for it" : string.Empty)}.");
         }
-        else if (horizonAge > 0)
+        else if (horizonAge >= 0)
         {
             inv.Append(CultureInfo.InvariantCulture,
-                $" PostgreSQL reports the xid / xmin it holds at an age of {horizonAge:N0} transactions, so no row deleted since then can be removed by autovacuum. That age is below the {PostgresOutagePredictorThresholds.XminAgeWarningThreshold:N0} at which this is graded, so it is context, and it grows while the transaction stays open.");
+                $" One of this holder's sessions held an xid / xmin, at an age of up to {horizonAge:N0} transactions, so no row deleted after it can be removed by autovacuum while it stays open. That age is below the {PostgresOutagePredictorThresholds.XminAgeWarningThreshold:N0} at which this is graded, so it is context, and it grows with every transaction on the server.");
         }
         else
         {
-            inv.Append(" This holder pins NOTHING: the collector recorded no xid or xmin on it (a READ COMMITTED transaction that only read, or an UPDATE that matched no rows, holds no horizon), so vacuum is not waiting on it, its locks and its slot are the whole cost.");
+            inv.Append(" This holder pins NOTHING: the collector recorded no xid or xmin on any of its sessions (a READ COMMITTED transaction that only read, or an UPDATE that matched no rows, holds no horizon), so vacuum is not waiting on it, its locks and its slot are the whole cost.");
         }
-        if (pinning > (horizonAge > 0 ? 1 : 0))
+        if (pinning > (horizonAge >= 0 ? 1 : 0))
             inv.Append(CultureInfo.InvariantCulture, $" {pinning:0} of the holders pinned the horizon at some sighting.");
         if (isRecurring)
             inv.Append(CultureInfo.InvariantCulture,
@@ -432,7 +432,7 @@ public static partial class PgTargetAdvice
         if (horizonAtBar)
             rem.Append(" Because this holder pins the horizon, ending it is what lets autovacuum reclaim the dead tuples that have accumulated behind it: expect the next autovacuum pass on the affected tables to have more to do, not less.");
         rem.Append(" get_pg_session_states shows the parked sessions by application, role and database");
-        if (horizonAge > 0 || hold is not null)
+        if (horizonAge >= 0 || hold is not null)
             rem.Append("; get_pg_xmin_horizon shows whether a session is what holds the horizon back");
         if (lockFired)
             rem.Append("; get_pg_blocking shows the chains behind the locks it holds");

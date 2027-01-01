@@ -677,12 +677,12 @@ UNION ALL
            pinned the horizon at some sighting — the chronic path need not be the longest holder. */
         var identities = 1L;
         var recurringCaptures = holderCapturesSeen;
-        var identitiesPinningHorizon = holderHorizonAge > 0 ? 1L : 0L;
+        var identitiesPinningHorizon = holderHorizonAge >= 0 ? 1L : 0L;
         while (await reader.ReadAsync(context.CancellationToken))
         {
             identities++;
             recurringCaptures = Math.Max(recurringCaptures, ToInt64(reader.GetValue(3)));
-            if (!reader.IsDBNull(5) && ToInt64(reader.GetValue(5)) > 0)
+            if (!reader.IsDBNull(5) && ToInt64(reader.GetValue(5)) >= 0)
                 identitiesPinningHorizon++;
         }
 

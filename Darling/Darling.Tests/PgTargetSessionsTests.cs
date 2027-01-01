@@ -1183,7 +1183,7 @@ public sealed class PgTargetSessionsTests
         Assert.Equal("billing-worker as billing idle in transaction for 15 min: the application never committed or rolled back, and it is holding the xmin horizon back", block.Headline);
         Assert.Contains("billing-worker as billing in appdb, had held its transaction open for 15 min, last seen 5 min before the window's end, and was over the 1 min floor in 6 of the 48 captures", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("1 session was parked past the floor at once; 6 of the captures had at least one, from 1 distinct holder", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("PINS THE XMIN HORIZON: PostgreSQL reports the xid / xmin it holds at an age of 60,000,000 transactions", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("PINS THE XMIN HORIZON", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("graded one band higher", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("recurred in 6 captures", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("1 min and 10 min of transaction duration", block.Investigation, StringComparison.Ordinal);
@@ -1216,6 +1216,10 @@ public sealed class PgTargetSessionsTests
         var busy = PgTargetAdvice.Compose(PgTargetFactKeys.IdleInTransaction, Lookup(oneOff, saturation, hold, lockWait))!;
         Assert.Equal("reporting as analyst idle in transaction for 4 min 12 s (3 parked at once at the peak): the application never committed or rolled back", busy.Headline);
         Assert.Contains("This holder pins NOTHING", busy.Investigation, StringComparison.Ordinal);
+        /* Age 0 is a snapshot on a server where no transaction ran since. Only -1 means that no session held one. */
+        var fresh = Parked(252_000, horizonAge: 0);
+        new FactScorer().ScoreAll([fresh]);
+        Assert.DoesNotContain("pins NOTHING", PgTargetAdvice.Compose(PgTargetFactKeys.IdleInTransaction, Lookup(fresh))!.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("graded one band higher", busy.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("recurred in", busy.Investigation, StringComparison.Ordinal);
         Assert.Contains("3 sessions were parked past the floor at once", busy.Investigation, StringComparison.Ordinal);
@@ -1667,7 +1671,7 @@ public sealed class PgTargetSessionsTests
                 Assert.Equal("billing-worker as billing idle in transaction for 15 min: the application never committed or rolled back, and it is holding the xmin horizon back", advice.GetProperty("headline").GetString());
                 var investigation = advice.GetProperty("investigation").GetString()!;
                 Assert.Contains("was over the 1 min floor in 6 of the 48 captures", investigation, StringComparison.Ordinal);
-                Assert.Contains("PINS THE XMIN HORIZON: PostgreSQL reports the xid / xmin it holds at an age of 60,000,000 transactions", investigation, StringComparison.Ordinal);
+                Assert.Contains("PINS THE XMIN HORIZON", investigation, StringComparison.Ordinal);
                 Assert.Contains("graded one band higher", investigation, StringComparison.Ordinal);
                 Assert.Contains("recurred in 6 captures", investigation, StringComparison.Ordinal);
                 /* The pool is context here (30 / 97): no saturation chain is claimed, and no saturation card exists. */
