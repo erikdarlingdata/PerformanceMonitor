@@ -66,6 +66,38 @@ public sealed class DarlingMcpPgDeadlockTools
         + "history (get_collection_health, server_name \"*\") to see the reader ran. "
         + "get_pg_database_stats has it for one server.";
 
+    /// <summary>The empty text when the server's own counter shows that the window had no deadlock (#14503).</summary>
+    private static string NoneCountedText(string serverName, int hoursBack, DarlingPgDeadlockReader.CounterCoverage coverage) =>
+        $"No deadlock was reported on {serverName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}"
+        + ", and the server's own deadlock counter (pg_stat_database.deadlocks) did not rise between "
+        + $"{McpHelpers.FormatUtcInstant(coverage.FirstUtc!.Value)} and {McpHelpers.FormatUtcInstant(coverage.LastUtc!.Value)}. There were none.";
+
+    /// <summary>The unavailable text when the server counted deadlocks and the store holds no report of them (#14503).</summary>
+    private static string CountedWithoutReportText(string serverName, int hoursBack, DarlingPgDeadlockReader.CounterAnswer counter, DateTime lastRise) =>
+        $"The server counted {CountText.Plural(counter.Deadlocks, "deadlock")} on {serverName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} "
+        + $"({counter.Databases}; last rise seen at {McpHelpers.FormatUtcInstant(lastRise)}), but no report of them was read from its log. "
+        + (DateTime.UtcNow - lastRise < DarlingPgDeadlockReader.CounterSlack
+            ? "The last rise is recent, so its report can still be on its way: read again in some minutes. "
+            : string.Empty)
+        + "An error that the application catches in an exception handler never reaches the log. "
+        + "get_pg_plan_capture_readiness says whether the log can be read, whether it is in English (message_locale) and whether its line prefix "
+        + "can be parsed (log_line_prefix_readable). get_pg_server_config shows log_error_verbosity: terse leaves the wait graph out of the log.";
+
+    /// <summary>The counter's answer for an empty window, or null when it could not be read: that costs the verdict, never the answer.</summary>
+    private static async Task<DarlingPgDeadlockReader.CounterAnswer?> CounterAnswerAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime windowStart, DateTime windowEnd, ILogger? logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await DarlingPgDeadlockReader.GetCounterAnswerAsync(postgres, serverId, windowStart, windowEnd, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(ex, "The deadlock counter could not be read; the empty answer goes without its verdict.");
+            return null;
+        }
+    }
+
     /// <summary>The "empty" status text of <c>get_pg_deadlock_detail</c> when no hash was given.</summary>
     internal static string NoDeadlockGraphText(string serverName) =>
         $"No deadlock graph is stored for {serverName}. Either the server had no "
@@ -177,6 +209,20 @@ public sealed class DarlingMcpPgDeadlockTools
                 () => DarlingMcpWindowNotice.Probe(postgres, "pg_deadlocks", resolved.ServerName, windowStart, windowEnd, cancellationToken),
                 null, windowStart, windowEnd, "pg_deadlocks", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
                 watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "pg_deadlocks", resolved.ServerName, windowStart, windowEnd, logger, cancellationToken));
+
+            /* The counter settles the window even when the log was read in part or not at all, so neither answer goes through the
+               watched-range and offline rules below, which speak for the log. */
+            var counter = await CounterAnswerAsync(postgres, resolved.ServerId, windowStart, windowEnd, logger, cancellationToken);
+            if (counter is { Verdict: DarlingPgDeadlockReader.CounterVerdict.None })
+            {
+                return McpHelpers.Status("empty", NoneCountedText(resolved.DisplayName, hoursBack, counter.Coverage), emptyNotice.AsHints());
+            }
+
+            if (counter is { Verdict: DarlingPgDeadlockReader.CounterVerdict.Counted, LastRiseUtc: { } lastRise })
+            {
+                return McpHelpers.Status("unavailable", CountedWithoutReportText(resolved.DisplayName, hoursBack, counter, lastRise), emptyNotice.AsHints());
+            }
+
             unmet = McpHelpers.Status(
                 "empty",
                 emptyNotice.QuietUnlessCutAfter(NoDeadlocksText(resolved.DisplayName, hoursBack), McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))),

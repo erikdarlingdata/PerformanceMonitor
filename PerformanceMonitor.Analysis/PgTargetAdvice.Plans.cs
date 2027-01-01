@@ -307,8 +307,16 @@ public static partial class PgTargetAdvice
             ? "Statement queryid " + anomaly.ObjectName + "'s mean execution time per call"
             : "The server-wide mean execution time per statement call";
         var block = ComposeDeviation(anomaly, fallback, noun, "peak_mean_ms", FormatMs);
-        if (ReferenceEquals(block, fallback) || !keyed)
+        if (ReferenceEquals(block, fallback))
             return block;
+        if (!keyed)
+        {
+            return block with
+            {
+                Investigation = block.Investigation + " This is the server-wide reading: it does not show that any statement's plan changed. "
+                    + "PG_PLAN_REGRESSION names a statement whose plan did.",
+            };
+        }
 
         /* Value-stated, and every count labelled for what bounds it: the candidate set is the window's FLIPPED
            statements (a plan-cache-free instrument — pg_plan_capture only holds what auto_explain logged, so the set

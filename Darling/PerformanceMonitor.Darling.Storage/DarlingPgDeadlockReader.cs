@@ -3,6 +3,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -142,6 +144,115 @@ public static class DarlingPgDeadlockReader
         }
 
         return rises;
+    }
+
+    /// <summary>The first and last sample of the deadlock counter in a window, and whether the counter broke between two of them.</summary>
+    public readonly record struct CounterCoverage(DateTime? FirstUtc, DateTime? LastUtc, bool Broken);
+
+    /// <summary>What the server's own deadlock counter says about a window that holds no report (#14503).</summary>
+    public enum CounterVerdict
+    {
+        /// <summary>The counter does not settle the window.</summary>
+        Unknown,
+
+        /// <summary>The counter covers the window and did not rise.</summary>
+        None,
+
+        /// <summary>The counter rose, so the server had deadlocks.</summary>
+        Counted,
+    }
+
+    /// <summary>The verdict with the samples and the rises it came from.</summary>
+    public sealed record CounterAnswer(CounterVerdict Verdict, CounterCoverage Coverage, IReadOnlyList<CounterRise> Rises)
+    {
+        /// <summary>The deadlocks the server counted in the window.</summary>
+        public long Deadlocks => Rises.Sum(rise => rise.Deadlocks);
+
+        /// <summary>The sample that showed the last rise, or null without one.</summary>
+        public DateTime? LastRiseUtc => Rises.Count == 0 ? null : Rises.Max(rise => rise.LastRiseUtc);
+
+        /// <summary>The databases with the most deadlocks and the count of each.</summary>
+        public string Databases
+        {
+            get
+            {
+                const int Max = 5;
+                var named = string.Join(", ", Rises.Take(Max).Select(rise =>
+                    string.Create(CultureInfo.InvariantCulture, $"{(rise.Database is { } name ? "database " + name : "shared objects")}: {rise.Deadlocks}")));
+                return Rises.Count <= Max ? named : string.Create(CultureInfo.InvariantCulture, $"{named}, and {Rises.Count - Max} more");
+            }
+        }
+    }
+
+    /// <summary>How far the first and the last sample may be from the ends of a window that the counter covers, and how long a report
+    /// can take to reach the store.</summary>
+    public static readonly TimeSpan CounterSlack = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// The samples of the deadlock counter in a window: $1 server_id, $2 start, $3 end. A counter that fell, a missing value or another
+    /// <c>stats_reset</c> than the sample before breaks it, because deadlocks between those two samples can be lost.
+    /// </summary>
+    public const string CounterCoverageSql = """
+        WITH steps AS (
+            SELECT
+                s.collection_time,
+                s.deadlocks IS NULL
+                OR (LAG(s.collection_time) OVER series IS NOT NULL
+                    AND (coalesce(s.deadlocks < LAG(s.deadlocks) OVER series, false)
+                         OR s.stats_reset IS DISTINCT FROM LAG(s.stats_reset) OVER series)) AS broken
+            FROM pg_database_stats AS s
+            WHERE s.server_id = $1
+            AND   s.collection_time >= $2
+            AND   s.collection_time <= $3
+            WINDOW series AS (
+                PARTITION BY s.database_name
+                ORDER BY s.collection_time
+            )
+        )
+        SELECT
+            MIN(collection_time)             AS first_sample,
+            MAX(collection_time)             AS last_sample,
+            coalesce(bool_or(broken), false) AS broken
+        FROM steps
+        """;
+
+    /// <summary>What the samples of the deadlock counter cover in the window.</summary>
+    public static async Task<CounterCoverage> GetCounterCoverageAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        await using var command = postgres.CreateCommand(CounterCoverageSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        return new CounterCoverage(
+            reader.IsDBNull(0) ? null : DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
+            reader.IsDBNull(1) ? null : DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc),
+            reader.GetBoolean(2));
+    }
+
+    /// <summary>
+    /// The verdict on a window. A rise is a fact however much of the window was sampled. No rise proves something only when two or more
+    /// samples reach from start to end (<see cref="CounterSlack"/>) and the counter did not break.
+    /// </summary>
+    public static CounterVerdict Judge(CounterCoverage coverage, IReadOnlyList<CounterRise> rises, DateTime startUtc, DateTime endUtc) =>
+        rises.Count > 0 ? CounterVerdict.Counted
+        : coverage is { FirstUtc: { } first, LastUtc: { } last, Broken: false }
+            && first < last && first - startUtc <= CounterSlack && endUtc - last <= CounterSlack ? CounterVerdict.None
+        : CounterVerdict.Unknown;
+
+    /// <summary>What the deadlock counter says about the window. An end in the future counts as now.</summary>
+    public static async Task<CounterAnswer> GetCounterAnswerAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        var now = DateTime.UtcNow;
+        var end = endUtc < now ? endUtc : now;
+        /* The coverage comes first: a sample stored between the two reads can then add a rise, never hide one. */
+        var coverage = await GetCounterCoverageAsync(postgres, serverId, startUtc, end, cancellationToken);
+        var rises = await GetCounterRisesAsync(postgres, serverId, startUtc, end, cancellationToken);
+        return new CounterAnswer(Judge(coverage, rises, startUtc, end), coverage, rises);
     }
 
     /// <summary>

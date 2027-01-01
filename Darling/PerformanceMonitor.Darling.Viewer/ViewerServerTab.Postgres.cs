@@ -1869,10 +1869,44 @@ public partial class ViewerServerTab
             + "grid is filled by matching English message text. The Vacuum tab's plan-capture readiness "
             + "panel reads the same file and reports both: whether it can be read, and whether "
             + "lc_messages leaves the messages in English.");
-        ShowNote(PgDeadlocksNote, CloudLogNote(_server, rows.Count) ?? PanelNoteParts("pg_deadlocks", rows.Count, deadlockShort, deadlockFull),
+        var cloudNote = CloudLogNote(_server, rows.Count);
+        if (rows.Count == 0 && cloudNote is null && !_pgOffline && PgCollectorGap("pg_deadlocks", 0) is null)
+        {
+            var counter = await Timed(timer, "PostgreSQL deadlock counter read", _dataService.GetPgDeadlockCounterAsync(_server.ServerId, startUtc, endUtc));
+            ViewerReadScope.Current.ThrowIfCancellationRequested();
+            (deadlockShort, deadlockFull) = PgDeadlockCounterNote(counter) ?? (deadlockShort, deadlockFull);
+        }
+
+        ShowNote(PgDeadlocksNote, cloudNote ?? PanelNoteParts("pg_deadlocks", rows.Count, deadlockShort, deadlockFull),
             rows.Count == 0
                 ? string.Empty
                 : "  Sightings counts how often the collector read the same report. Double-click a row to see its wait graph.");
+    }
+
+    /// <summary>#14503: the note of an empty Deadlocks grid when the server's own counter settles the window, else null.</summary>
+    private static (string Short, string Full)? PgDeadlockCounterNote(DarlingPgDeadlockReader.CounterAnswer? counter)
+    {
+        if (counter is { Verdict: DarlingPgDeadlockReader.CounterVerdict.None })
+        {
+            return ("No deadlock in this window.",
+                "No deadlock in this window. The server's own deadlock counter (pg_stat_database.deadlocks) did not rise between "
+                + $"{BannerTime(counter.Coverage.FirstUtc!.Value)} and {BannerTime(counter.Coverage.LastUtc!.Value)}.");
+        }
+
+        if (counter is not { Verdict: DarlingPgDeadlockReader.CounterVerdict.Counted, LastRiseUtc: { } lastRise })
+        {
+            return null;
+        }
+
+        var counted = $"The server counted {CountText.Plural(counter.Deadlocks, "deadlock")} in this window, but no report was read from its log.";
+        return (counted,
+            $"{counted} Counted: {counter.Databases}. The last rise was seen at {BannerTime(lastRise)}. "
+            + (DateTime.UtcNow - lastRise < DarlingPgDeadlockReader.CounterSlack
+                ? "That is recent, so its report can still be on its way: refresh in some minutes. "
+                : string.Empty)
+            + "An error that the application catches in an exception handler never reaches the log. The Vacuum tab's plan-capture "
+            + "readiness panel says whether the log can be read, whether it is in English and whether its line prefix can be parsed. "
+            + "The Configuration tab shows log_error_verbosity: terse leaves the wait graph out of the log.");
     }
 
     /// <summary>
