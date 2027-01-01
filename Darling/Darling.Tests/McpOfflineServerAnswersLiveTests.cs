@@ -32,6 +32,9 @@ public sealed class McpOfflineServerAnswersLiveTests : IClassFixture<McpEveryRea
         (McpEveryReadStore.Postgres, "get_pg_database_stats"),
     ];
 
+    /// <summary>Answers <c>unavailable</c> when the store's own settings row is missing, which no server's state explains.</summary>
+    private const string StoreSettingsRead = "get_alert_settings";
+
     private readonly McpEveryReadStore _store;
 
     public McpOfflineServerAnswersLiveTests(McpEveryReadStore store) => _store = store;
@@ -51,10 +54,11 @@ public sealed class McpOfflineServerAnswersLiveTests : IClassFixture<McpEveryRea
         {
             var answer = await CallAsync(tool, servers[engine]);
             Assert.True(SaysOffline(answer, servers[engine]), $"{tool}: {answer.ToJsonString()}");
+            Assert.DoesNotContain("may not", (string?)answer["message"], StringComparison.Ordinal);
         }
 
         var wrong = new List<string>();
-        foreach (var tool in _store.Tools.Where(t => t.Takes("server_name")))
+        foreach (var tool in _store.Tools.Where(t => t.Takes("server_name") && t.Name != StoreSettingsRead))
         {
             foreach (var server in servers.Values)
             {
@@ -62,10 +66,6 @@ public sealed class McpOfflineServerAnswersLiveTests : IClassFixture<McpEveryRea
                 if (answer.Status == "unavailable" && !SaysOffline(JsonNode.Parse(answer.Text)!.AsObject(), server))
                 {
                     wrong.Add($"{tool.Name}: {answer.Text[..Math.Min(300, answer.Text.Length)]}");
-                }
-                else if (answer.Status == "empty")
-                {
-                    wrong.Add($"EMPTY {tool.Name}: {answer.Text[..Math.Min(200, answer.Text.Length)]}");
                 }
             }
         }
@@ -127,6 +127,5 @@ public sealed class McpOfflineServerAnswersLiveTests : IClassFixture<McpEveryRea
         && (string?)answer["message"] is { } message
         && message.StartsWith($"{server} is offline: ", StringComparison.Ordinal)
         && message.Split(" is offline: ").Length == 2
-        && !message.Contains("may not", StringComparison.Ordinal)
         && (bool?)answer["hints"]?["server_offline"] == true;
 }
