@@ -242,9 +242,9 @@ SELECT
     AVG(wait_time_ms) AS avg_wait_time_ms,
     MAX(wait_time_ms) AS max_wait_time_ms,
     /* A wait keeps one row and may have several blockers, so these two read every row: each blocker, and each wait
-       with a sleeping blocker. */
+       with a sleeping blocker in its longest sample. */
     (SELECT COUNT(DISTINCT (session_scope, blocking_spid)) FROM waits_marked WHERE blocking_spid IS NOT NULL) AS distinct_head_blockers,
-    (SELECT COUNT(DISTINCT (session_scope, blocked_spid, wait_blocker, wait_no)) FROM waits_ranked WHERE blocking_status = 'sleeping') AS sleeping_blocker_count,
+    " + BlockingWaits.SleepingBlockerWaitsSql("waits") + @" AS sleeping_blocker_count,
     /* #7895: the busiest FULL bucket, and the clipped tail bucket with its own span, so each is rated by its covered
        hours (FactCollectorHelpers.PeakBucketRate). With the window-start origin only the last bucket can be short. */
     (SELECT COALESCE(MAX(bucket_event_count), 0) FROM buckets WHERE bucket_start + INTERVAL '4 hours' <= $3) AS peak_full_bucket_count,

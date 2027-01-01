@@ -94,6 +94,22 @@ public static class BlockingWaits
     }
 
     /// <summary>
+    /// The number of waits with a sleeping blocker, over the CTE <c>{name}_ranked</c> of <see cref="WaitsCteSql"/> with
+    /// <c>session_scope</c> and <c>blocking_status</c>. Only each wait's longest sample counts, with all its blockers: a blocker
+    /// that slept in an earlier sample and then ran has abandoned no transaction.
+    /// </summary>
+    public static string SleepingBlockerWaitsSql(string name) => $@"(
+        SELECT COUNT(*) FROM (
+            SELECT DISTINCT k.session_scope, k.blocked_spid, k.wait_blocker, k.wait_no
+            FROM (
+                SELECT r.*, RANK() OVER (PARTITION BY r.session_scope, r.blocked_spid, r.wait_blocker, r.wait_no ORDER BY r.wait_time_ms DESC NULLS LAST, r.event_time DESC NULLS LAST) AS sample_rank
+                FROM {name}_ranked AS r
+            ) AS k
+            WHERE k.sample_rank = 1 AND k.blocking_status = 'sleeping'
+        ) AS sleeping_waits
+    )";
+
+    /// <summary>
     /// Collapses reports to one row per wait, keeping the longest wait time (on a tie the latest, then the highest blocker).
     /// Self-waits (#6645) are dropped. <paramref name="partition"/> keeps rows apart that must never merge. A row with no
     /// event or wait time stays its own wait, as in SQL. Newest first.
