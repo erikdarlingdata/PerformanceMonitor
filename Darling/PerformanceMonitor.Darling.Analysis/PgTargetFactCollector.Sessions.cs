@@ -138,11 +138,14 @@ LEFT JOIN peak AS p ON true";
     /// database. $1 server_id, $2/$3 window (UTC).
     /// <para>Redacted rows are excluded (<c>state</c> is NULL there), and the caller skips this read for a majority-redacted
     /// window. <c>horizon_age</c> keeps the <c>-1</c> sentinel, and the scorer escalates only at the PG_XMIN_HOLD age bar.</para>
+    /// <para>The per-identity maxima can come from different transactions, so the last two columns measure one: the identity's newest
+    /// row with a horizon age, and the earliest such row of the same pid whose transaction started within 5 seconds of it.</para>
     /// </summary>
     public const string PgTargetIdleInTransactionSql = @"
 WITH holders AS (
     SELECT
         collection_time,
+        pid,
         coalesce(application_name, '')     AS application_name,
         coalesce(username, '')             AS username,
         coalesce(database_name, '')        AS database_name,
@@ -190,6 +193,36 @@ identities AS (
         MAX(collection_time)            AS last_seen_at
     FROM holders
     GROUP BY application_name, username, database_name
+),
+newest_hold AS (
+    SELECT DISTINCT ON (application_name, username, database_name)
+        application_name,
+        username,
+        database_name,
+        pid,
+        collection_time                                                AS hold_last_seen_at,
+        collection_time - xact_duration_ms * interval '1 millisecond' AS xact_started_at
+    FROM holders
+    WHERE horizon_age >= 0
+    ORDER BY application_name, username, database_name, collection_time DESC, xact_duration_ms DESC, pid
+),
+holds AS (
+    SELECT
+        n.application_name,
+        n.username,
+        n.database_name,
+        MIN(h.collection_time) AS hold_first_seen_at,
+        n.hold_last_seen_at
+    FROM newest_hold AS n
+    JOIN holders AS h
+      ON  h.application_name = n.application_name
+      AND h.username = n.username
+      AND h.database_name = n.database_name
+      AND h.pid = n.pid
+      AND h.horizon_age >= 0
+      AND h.collection_time - h.xact_duration_ms * interval '1 millisecond'
+          BETWEEN n.xact_started_at - interval '5 seconds' AND n.xact_started_at + interval '5 seconds'
+    GROUP BY n.application_name, n.username, n.database_name, n.hold_last_seen_at
 )
 SELECT
     i.application_name,
@@ -204,10 +237,16 @@ SELECT
     w.holder_rows,
     w.peak_concurrent_holders,
     p.collection_time      AS peak_at,
-    p.holders_in_capture   AS peak_holders
+    p.holders_in_capture   AS peak_holders,
+    d.hold_first_seen_at,
+    d.hold_last_seen_at
 FROM identities AS i
 CROSS JOIN window_shape AS w
 CROSS JOIN peak_capture AS p
+LEFT JOIN holds AS d
+  ON  d.application_name = i.application_name
+  AND d.username = i.username
+  AND d.database_name = i.database_name
 ORDER BY i.max_xact_duration_ms DESC, i.captures_seen DESC, i.application_name, i.username, i.database_name
 LIMIT 25";
 
@@ -669,6 +708,8 @@ UNION ALL
         var holderRows = ToInt64(reader.GetValue(9));
         var peakConcurrentHolders = ToInt64(reader.GetValue(10));
         var peakAt = reader.IsDBNull(11) ? (DateTime?)null : reader.GetDateTime(11);
+        var holdFirstSeenAt = reader.IsDBNull(13) ? (DateTime?)null : reader.GetDateTime(13);
+        var holdLastSeenAt = reader.IsDBNull(14) ? (DateTime?)null : reader.GetDateTime(14);
 
         if (holderMaxMs <= 0)
             return;
@@ -714,6 +755,11 @@ UNION ALL
         };
         if (holderLastSeenAt is { } lastSeen)
             fact.Metadata["holder_last_seen_age_s"] = Math.Max(0, (windowEnd - AsNaive(lastSeen)).TotalSeconds);
+        if (holdFirstSeenAt is { } holdFirst && holdLastSeenAt is { } holdLast)
+        {
+            fact.Metadata[PgTargetScorer.IdleInTransactionHorizonHoldMsKey] = (holdLast - holdFirst).TotalMilliseconds;
+            fact.Metadata[PgTargetScorer.IdleInTransactionHorizonHoldLastSeenAgeKey] = Math.Max(0, (windowEnd - AsNaive(holdLast)).TotalSeconds);
+        }
         if (peakAt is { } at)
             fact.Metadata["peak_age_s"] = Math.Max(0, (windowEnd - AsNaive(at)).TotalSeconds);
 

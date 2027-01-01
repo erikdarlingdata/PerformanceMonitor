@@ -486,6 +486,100 @@ public sealed class PgTargetVacuumTests
             Assert.Contains($"autovacuum_vacuum_insert_scale_factor = {expected});", advice.Remediation, StringComparison.Ordinal);
     }
 
+    /// <summary>A transaction in the same database that held for at least the run and was seen near the window's end is the first
+    /// thing to end, and no tuning is offered (#14508). Each row changes one of those conditions, and the tuning stays.</summary>
+    [Theory]
+    [InlineData("otherdb", 4.0, 300)]
+    [InlineData("appdb", 2.0, 300)]
+    [InlineData("appdb", 4.0, 3_600)]
+    [InlineData("appdb", null, 0)]
+    public void TheBacklogAdvice_EndsTheOpenTransactionFirst_OnlyWhenItCanKeepTheRows(string database, double? heldHours, double lastSeenSeconds)
+    {
+        foreach (var runs in new double[] { 0, 2 })
+        {
+            var held = BacklogBeside(runs, IdleHolder("appdb", 4, 300));
+            Assert.Contains("billing-worker", held.Investigation, StringComparison.Ordinal);
+            Assert.Contains("4 h", held.Investigation, StringComparison.Ordinal);
+            Assert.DoesNotContain("9 h", held.Investigation, StringComparison.Ordinal);
+            /* Confirm that it is the same transaction and that it holds something, then end it. */
+            Assert.Contains("backend_xmin", held.Remediation, StringComparison.Ordinal);
+            Assert.InRange(held.Remediation.IndexOf("xact_start", StringComparison.Ordinal), 0,
+                held.Remediation.IndexOf("pg_terminate_backend", StringComparison.Ordinal));
+            Assert.Contains("Never switch autovacuum off", held.Remediation, StringComparison.Ordinal);
+            Assert.DoesNotContain("ALTER TABLE", held.Remediation, StringComparison.Ordinal);
+            Assert.DoesNotContain("autovacuum_max_workers", held.Remediation, StringComparison.Ordinal);
+            AssertNeverDisablesAutovacuum(held);
+
+            var notHeld = BacklogBeside(runs, IdleHolder(database, heldHours, lastSeenSeconds));
+            Assert.DoesNotContain("pg_terminate_backend", notHeld.Remediation, StringComparison.Ordinal);
+            Assert.Contains("ALTER TABLE", notHeld.Remediation, StringComparison.Ordinal);
+        }
+
+        /* A table whose own autovacuum is off still needs it back on. */
+        var disabled = BacklogBeside(0, IdleHolder("appdb", 4, 300), (PgTargetScorer.BacklogTableAutovacuumDisabledKey, 1)).Remediation;
+        Assert.InRange(disabled.IndexOf("pg_terminate_backend", StringComparison.Ordinal), 0,
+            disabled.IndexOf("autovacuum_enabled = true", StringComparison.Ordinal));
+    }
+
+    /// <summary>Many finished runs over a count that does not rise point at the horizon before the speed (#14508). Few runs, or a
+    /// rising count, keep the tuning alone.</summary>
+    [Theory]
+    [InlineData(2, 0)]
+    [InlineData(119, 500)]
+    public void TheBacklogAdvice_LooksForAHolderFirst_WhenManyRunsDidNotLowerTheCount(double runs, double slope)
+    {
+        var stuck = BacklogBeside(119, null).Remediation;
+        Assert.Contains("119", stuck, StringComparison.Ordinal);
+        Assert.InRange(stuck.IndexOf("get_pg_xmin_horizon", StringComparison.Ordinal), 0,
+            stuck.IndexOf("ALTER TABLE", StringComparison.Ordinal));
+
+        var tuning = BacklogBeside(runs, null, (PgTargetScorer.BacklogSlopePerHourKey, slope)).Remediation;
+        Assert.DoesNotContain("get_pg_xmin_horizon", tuning, StringComparison.Ordinal);
+        Assert.Contains("ALTER TABLE public.hot SET (autovacuum_vacuum_cost_delay = 0)", tuning, StringComparison.Ordinal);
+    }
+
+    /// <summary>A flat backlog of three samples over three hours, scored and composed beside the given session fact.</summary>
+    private static AdviceBlock BacklogBeside(double runs, Fact? session, params (string Key, double Value)[] extra)
+    {
+        var backlog = Backlog(5.0, 3,
+            (PgTargetScorer.BacklogDeadTuplesKey, 5250), (PgTargetScorer.BacklogVacuumThresholdKey, 1050),
+            (PgTargetScorer.BacklogLiveTuplesKey, 10_000), (PgTargetScorer.BacklogHoursKey, 3),
+            (PgTargetScorer.BacklogSlopePerHourKey, 0), (PgTargetScorer.BacklogSlopeComputableKey, 1),
+            (PgTargetScorer.BacklogAutovacuumRunsKey, runs), (PgTargetScorer.BacklogRunsComputableKey, 1));
+        backlog.ObjectName = "public.hot";
+        backlog.DatabaseName = "appdb";
+        foreach (var (key, value) in extra) backlog.Metadata[key] = value;
+        Fact[] facts = session is null ? [backlog] : [backlog, session];
+        new FactScorer().ScoreAll([.. facts]);
+        return FactAdvice.Compose(PgTargetFactKeys.AutovacuumBacklog, Lookup(facts))!;
+    }
+
+    /// <summary>An identity whose longest transaction is 9 hours and whose horizon age is 200, with its newest hold given apart.</summary>
+    private static Fact IdleHolder(string database, double? heldHours, double lastSeenSeconds)
+    {
+        var fact = new Fact
+        {
+            Source = PgTargetSources.SessionsSource,
+            Key = PgTargetFactKeys.IdleInTransaction,
+            Value = 9 * 3_600,
+            ServerId = 1,
+            DatabaseName = database,
+            ObjectName = "billing-worker as billing",
+            Metadata =
+            {
+                [PgTargetScorer.IdleInTransactionDurationMsKey] = 9 * 3_600_000,
+                [PgTargetScorer.IdleInTransactionHolderHorizonAgeKey] = 200,
+            },
+        };
+        if (heldHours is { } held)
+        {
+            fact.Metadata[PgTargetScorer.IdleInTransactionHorizonHoldMsKey] = held * 3_600_000;
+            fact.Metadata[PgTargetScorer.IdleInTransactionHorizonHoldLastSeenAgeKey] = lastSeenSeconds;
+        }
+
+        return fact;
+    }
+
     /// <summary>A fact that carries <c>autovacuum_vacuum_max_threshold</c> comes from PostgreSQL 18, where the stored line is not
     /// base + scale x rows: the insert arm gets a fixed line at half, and a dead row line at the cap gets half the cap (#12636).</summary>
     [Fact]
