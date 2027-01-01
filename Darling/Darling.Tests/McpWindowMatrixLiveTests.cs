@@ -12,6 +12,7 @@ using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -745,6 +746,75 @@ public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStor
 
         Assert.True(calls > 300, $"only {calls} calls were made; reflection likely under-enumerated the tools");
         Assert.True(violations.Count == 0, $"{violations.Count} of {calls} calls were not refused by parameter name:" + Environment.NewLine + string.Join(Environment.NewLine, violations));
+    }
+
+    /// <summary>
+    /// #14513: the served <c>hours_back</c> description states one range, the read takes its largest value, and it refuses one hour
+    /// more by naming that limit. A read that states no range says it has no upper bound and takes a window of a million hours.
+    /// </summary>
+    [Fact]
+    public async Task EveryServedHoursBack_StatesTheRangeTheReadAccepts()
+    {
+        Assert.SkipWhen(_store.DataSource is null, "Set DARLING_TEST_PG to a Postgres connection string to run the live hours_back range check.");
+        var postgres = _store.DataSource!;
+        var analysisService = new DarlingAnalysisService(postgres);
+        var catalog = new McpToolGuideCatalog();
+        var methods = McpReadToolBudgetLiveTests.AllToolMethods().ToDictionary(t => t.Item1, t => t.Item2, StringComparer.Ordinal);
+
+        async Task<string> MessageAsync(string name, int hours)
+        {
+            var overrides = new Dictionary<string, object?>();
+            foreach (var (argName, argValue) in ToolArguments(name, postgres)) overrides[argName] = argValue;
+            if (name.StartsWith("get_pg_", StringComparison.Ordinal)) overrides["server_name"] = McpWindowMatrixStore.PgServerFor(name);
+            foreach (var (argName, argValue) in ArgumentsBeforeTheBound(name, "hours_back")) overrides[argName] = argValue;
+            overrides["hours_back"] = hours;
+            try
+            {
+                var args = McpReadToolBudgetLiveTests.BindArgs(methods[name], postgres, analysisService, catalog, new List<string>(), name, overrides);
+                var answer = await McpReadToolBudgetLiveTests.InvokeAsync(methods[name], args);
+                return McpHelpers.IsRefusalEnvelope(answer) ? McpHelpers.ErrorMessageOf(answer) : string.Empty;
+            }
+            catch (Exception ex)
+            {
+                return "threw " + ((ex as TargetInvocationException)?.InnerException ?? ex).Message;
+            }
+        }
+
+        var violations = new List<string>();
+        var checkedReads = 0;
+        foreach (var tool in McpToolsListBudgetTests.BuildServedTools().Tools.Select(t => t.ProtocolTool))
+        {
+            if (!tool.InputSchema.TryGetProperty("properties", out var properties) || !properties.TryGetProperty("hours_back", out var hoursBack))
+            {
+                continue;
+            }
+
+            checkedReads++;
+            var description = hoursBack.GetProperty("description").GetString()!;
+            var ranges = Regex.Matches(description, @"\b1(?:-| to )(\d+)\b");
+            if (ranges.Count == 0 && description.Contains("No upper bound", StringComparison.Ordinal))
+            {
+                if (await MessageAsync(tool.Name, 1_000_000) is { Length: > 0 } refused) violations.Add($"{tool.Name}: says no upper bound, but: {refused}");
+                continue;
+            }
+
+            if (ranges.Count != 1)
+            {
+                violations.Add($"{tool.Name}: states {ranges.Count} ranges: {description}");
+                continue;
+            }
+
+            var max = int.Parse(ranges[0].Groups[1].Value, CultureInfo.InvariantCulture);
+            if (await MessageAsync(tool.Name, max) is { Length: > 0 } atMax) violations.Add($"{tool.Name}: states {max}, but {max} gives: {atMax}");
+            var past = await MessageAsync(tool.Name, max + 1);
+            if (!past.Contains("hours_back", StringComparison.Ordinal) || !Regex.IsMatch(past, $@"\b{max}\b"))
+            {
+                violations.Add($"{tool.Name}: states {max}, but {max + 1} gives: '{past}'");
+            }
+        }
+
+        Assert.True(checkedReads > 50, $"only {checkedReads} served tools take hours_back");
+        Assert.True(violations.Count == 0, $"{violations.Count} of {checkedReads} reads:" + Environment.NewLine + string.Join(Environment.NewLine, violations));
     }
 
     /* ═══════════════════════════ get_query_store_regressions: 2 x 3 ═══════════════════════════ */
