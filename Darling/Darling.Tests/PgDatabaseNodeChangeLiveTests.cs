@@ -139,7 +139,7 @@ public sealed class PgDatabaseNodeChangeLiveTests
             };
 
             var wrong = read.Where(r => r.Counted != counted).ToArray();
-            Assert.True(wrong.Length == 0, $"expected {counted}: {string.Join(", ", wrong)}");
+            Assert.True(wrong.Length == 0, $"expected {counted}:{Environment.NewLine}{string.Join(Environment.NewLine, wrong)}");
             Assert.Equal(2 - dropped, await Count("max(intervals)", PgTargetFactCollector.PgTargetParallelWorkersSql, ServerId, start, end));
             bodySucceeded = true;
         }
