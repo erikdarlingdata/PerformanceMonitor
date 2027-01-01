@@ -55,13 +55,28 @@ public sealed class McpAnalysisTools
             /* #11246: the tail is timed from the pass's return, so the pass is counted once, in the pass's own phases. */
             tail.Restart();
 
-            if (analysisService.InsufficientDataMessage != null)
+            if (analysisService.InsufficientDataMessage is { } insufficientData)
             {
+                /* #14491: an offline server's history stays too short however long the reader waits, so the answer names the cause. */
+                var probe = analysisService.CollectorWindowProbe();
+                ServerResolver.WireOfflineLookups(probe, serverManager);
+                var (offlineLead, _) = await McpQueryTools.OfflineLeadOrNullAsync(probe, resolved.ServerId, windowEnd);
+                if (offlineLead is not null)
+                {
+                    return JsonSerializer.Serialize(new
+                    {
+                        server = resolved.DisplayName,
+                        status = "unavailable",
+                        message = offlineLead + " It has too little collected history for an analysis.",
+                        hints = new { server_offline = true }
+                    }, McpHelpers.JsonOptions);
+                }
+
                 return JsonSerializer.Serialize(new
                 {
                     server = resolved.DisplayName,
                     status = "insufficient_data",
-                    message = analysisService.InsufficientDataMessage
+                    message = insufficientData
                 }, McpHelpers.JsonOptions);
             }
 

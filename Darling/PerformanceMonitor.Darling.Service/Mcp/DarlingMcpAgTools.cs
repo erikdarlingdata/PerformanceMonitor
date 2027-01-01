@@ -136,7 +136,9 @@ public sealed class DarlingMcpAgTools
                     return none;
                 }
 
-                /* Only a run that succeeded can say the server hosts no Availability Group. */
+                none = await DarlingServerOfflineNote.EmptyAsync(postgres, id, resolvedName, DateTime.UtcNow, none, cancellationToken);
+
+                /* Only a run that succeeded can say the server hosts no Availability Group. Both checks pass an offline answer through. */
                 return await DarlingRuntimePrecondition.NoRunSucceededAsync(postgres, id, resolvedName, "ag_replica_states",
                     await DarlingRuntimePrecondition.NeverRanAsync(postgres, id, resolvedName, "ag_replica_states", none, cancellationToken), cancellationToken);
             }
