@@ -301,7 +301,8 @@ public sealed partial class AlertEngine
                         NumericThresholdValue: lrqThresholdMinutes,
                         Muted: mute.Muted, Hold: mute.Hold, Severity: lrqContext?.SeverityOverride,
                         ShortMessage: $"Session #{worst.SessionId} running {elapsedMinutes}m{previewSuffix}"), ct);
-                    if (!AfterFire("Long-Running Query", _lastLongRunningQueryAlert, key, now, alertCooldown, delivery))
+                    if (!AfterFire("Long-Running Query", _lastLongRunningQueryAlert, key, now, alertCooldown, delivery)
+                        && !FailedSendBackoff.HeldByCooldown(delivery))
                     {
                         _toldLongRunningQueryAlert[key] = true;
                     }

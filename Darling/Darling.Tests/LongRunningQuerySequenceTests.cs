@@ -343,6 +343,12 @@ public sealed class LongRunningQuerySequenceTests
             rows.Where(r => w.PerDatabase || r.NewestSampleUtc >= hour).ToList());
     }
 
+    private static readonly AlertDelivery Held = AlertDelivery.FromFanout(
+        new EmailFanoutResult(
+            EmailOutcome: AlertChannelOutcome.Throttled, SendError: null,
+            WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
+        muted: false, trayChannelPresent: false);
+
     private static readonly AlertDelivery Failed = AlertDelivery.FromFanout(
         new EmailFanoutResult(
             EmailOutcome: AlertChannelOutcome.Failed, SendError: "SMTP: refused",
@@ -424,6 +430,21 @@ public sealed class LongRunningQuerySequenceTests
 
         w.Snaps.Add(NextSnap(w, 50));
         Assert.Equal((3, 1), await CheckAsync(h, w, engine, 1));
+    }
+
+    [Fact]
+    public async Task AnAlertHeldByAChannelsCooldown_IsTriedAgain_WhenALaterRunFoundTheQueryGone()
+    {
+        var (h, w) = Start(cooldownMinutes: 3, perDatabase: false);
+        h.Deliverer.Report = _ => Held;
+        var engine = h.Build();
+        w.Snaps.Add(NextSnap(w, 45));
+        Assert.Equal((1, 0), await CheckAsync(h, w, engine, 1));
+
+        h.Deliverer.Report = _ => null;
+        w.Snaps.Add(NextSnap(w, 0));
+        Assert.Equal((2, 0), await CheckAsync(h, w, engine, 3));
+        Assert.Equal((2, 1), await CheckAsync(h, w, engine, 3));
     }
 
     [Fact]
