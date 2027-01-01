@@ -1065,7 +1065,9 @@ public sealed class DarlingMcpBlockingTools
                    reports, the DMV snapshot for the minutes those have no rows for, or both (#13667, #14516). */
                 ["database_name"] = databases.Describe(),
                 ["source"] = source,
-                ["count_note"] = source == BlockingWaits.MixedSource ? BlockingWaits.MixedCountNote : null,
+                ["count_note"] = source == BlockingWaits.MixedSource
+                    ? BlockingWaits.MixedCountNote(await DarlingBlockingTrendReader.IsPerDatabaseServerAsync(postgres, resolved.ServerId, cancellationToken))
+                    : null,
                 /* The snapshots skip the separate databases, so a trend from them alone includes none of their events (#13839). */
                 ["separately_monitored_note"] = source != BlockingWaits.SnapshotSource && DarlingMcpObjectStatsTools.SeparatelyMonitoredInScope(separate, databases) ? AzureMasterScope.SeparatelyMonitoredListNote : null,
                 ["watched_ranges"] = watched is null ? null : CoveredJson(watched),

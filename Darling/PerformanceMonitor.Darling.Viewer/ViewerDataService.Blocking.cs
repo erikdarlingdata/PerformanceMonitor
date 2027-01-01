@@ -368,17 +368,26 @@ public sealed partial class ViewerDataService
         return answer is { } start && start < endUtc ? start : null;
     }
 
-    /// <summary>The DMV snapshot collector's first logged run in the window, or the window's start when a run precedes it. $1 server, $2/$3 window.</summary>
-    private const string BlockingSnapshotStartSql = """
+    /// <summary>
+    /// The DMV snapshot collector's first good run in the window whose rows are inside the snapshots' retention, or the window's start when
+    /// such a run precedes it. The log outlives the snapshots, so an older run proves nothing. $1 server, $2/$3 window.
+    /// </summary>
+    private static readonly string BlockingSnapshotStartSql = $"""
+        WITH kept AS MATERIALIZED (
+            SELECT (now() AT TIME ZONE 'UTC') - make_interval(days => {DarlingRetentionHorizons.FleetRetentionDaysSql("dmv_blocking_snapshot")}) AS since)
         SELECT
             CASE WHEN EXISTS (SELECT 1
                               FROM collect.collection_log AS p
-                              WHERE p.server_id = $1 AND p.collector_name = 'dmv_blocking_snapshot' AND p.collection_time <= $2)
+                              WHERE p.server_id = $1 AND p.collector_name = 'dmv_blocking_snapshot' AND p.collection_time <= $2
+                              AND   p.collection_time >= (SELECT k.since FROM kept AS k)
+                              AND   {PerformanceMonitor.Collectors.CollectorWatchRules.GoodRunPredicateSql})
                  THEN $2::timestamp
                  ELSE (SELECT c.collection_time
                        FROM collect.collection_log AS c
                        WHERE c.server_id = $1 AND c.collector_name = 'dmv_blocking_snapshot'
                        AND   c.collection_time > $2 AND c.collection_time <= $3
+                       AND   c.collection_time >= (SELECT k.since FROM kept AS k)
+                       AND   {PerformanceMonitor.Collectors.CollectorWatchRules.GoodRunPredicateSql}
                        ORDER BY c.collection_time
                        LIMIT 1)
             END
@@ -386,7 +395,7 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// Where the blocking trend's data starts: the earlier of <see cref="GetBlockingChartDataStartAsync"/> and the DMV snapshots' first
-    /// run, since the trend draws the snapshots in every minute with no report (#14516).
+    /// good run still held, since the trend draws the snapshots in every minute with no report (#14516).
     /// </summary>
     public async Task<DateTime?> GetBlockingTrendDataStartAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)

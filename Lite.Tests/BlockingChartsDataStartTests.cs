@@ -61,6 +61,7 @@ public sealed class BlockingChartsDataStartTests : IDisposable
         QueryWindowRelation.WaitStats => "wait_stats",
         QueryWindowRelation.BlockedProcessReports => "blocked_process_report",
         QueryWindowRelation.Deadlocks => "deadlocks",
+        QueryWindowRelation.DmvBlockingSnapshots => "dmv_blocking_snapshot",
         _ => throw new ArgumentOutOfRangeException(nameof(relation))
     };
 
@@ -236,6 +237,24 @@ FROM generate_series($4::TIMESTAMP, $5::TIMESTAMP, INTERVAL 30 MINUTE) AS g(t)",
         {
             Assert.Equal(SinceText(xeFrom), text);
         }
+    }
+
+    /// <summary>#14516: a DMV snapshot run that failed stored nothing, so the trend's note names the first good run.</summary>
+    [Fact]
+    public async Task TheTrendsNote_DoesNotCountFailedSnapshotRuns()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var xeFrom = FixedEnd.AddDays(-3);
+        var snapshotsFrom = FixedEnd.AddDays(-5);
+        await SeedRunsAsync(QueryWindowRelation.BlockedProcessReports, xeFrom, FixedEnd);
+        await SeedRowAsync(QueryWindowRelation.BlockedProcessReports, xeFrom.AddHours(2));
+        await SeedRunsAsync(QueryWindowRelation.DmvBlockingSnapshots, FixedEnd.AddDays(-9), FixedEnd);
+        await ExecAsync("UPDATE collection_log SET status = 'ERROR' WHERE collector_name = 'dmv_blocking_snapshot' AND collection_time < $1", snapshotsFrom);
+
+        var (visible, text) = await BlockingNoteAsync(DrawnFor("BlockingTrend", xeFrom.AddHours(2)), FixedEnd.AddDays(-7), FixedEnd, isTrend: true);
+
+        Assert.True(visible);
+        Assert.Equal(SinceText(snapshotsFrom), text);
     }
 
     /// <summary>#5098: no XE row in the window, so the read drew the DMV rows and the note is as before (the DMV covers the window: quiet).</summary>

@@ -48,8 +48,11 @@ public static class BlockingWaits
     /// <summary>#13667: the <c>source</c> where both kinds of row were counted: each database of an Azure SQL Database server has its own, and so has each minute of the trend (#14516).</summary>
     public const string MixedSource = ReportSource + " and " + SnapshotSource;
 
-    /// <summary>What the trend's counts mean when its <c>source</c> is <see cref="MixedSource"/>.</summary>
-    public const string MixedCountNote = "A minute with reports counts reports, any other minute counts blocked sessions.";
+    /// <summary>What the trend's counts mean when its <c>source</c> is <see cref="MixedSource"/>. <paramref name="perDatabase"/> is true for Azure
+    /// SQL Database, where each database has its own source and one minute can add reports to blocked sessions.</summary>
+    public static string MixedCountNote(bool perDatabase) => perDatabase
+        ? "Each database counts reports in a minute that has them, else blocked sessions, and a minute's count is the sum over the databases."
+        : "A minute with reports counts reports, any other minute counts blocked sessions.";
 
     /// <summary>The <c>source</c> of a group of rows that each carry <see cref="ReportSource"/> or <see cref="SnapshotSource"/>. Twin of <see cref="Combine"/>.</summary>
     public const string CombinedSourceSql = "CASE WHEN MIN(source) = MAX(source) THEN MIN(source) ELSE '" + MixedSource + "' END";

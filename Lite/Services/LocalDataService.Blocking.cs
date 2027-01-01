@@ -1416,7 +1416,7 @@ SELECT
     public async Task<DateTime?> GetBlockingTrendDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null)
     {
         var reports = await GetBlockingXeDataStartAsync(serverId, startUtc, endUtc, databaseNames);
-        var snapshots = await GetQueryWindowFloorAsync(QueryWindowRelation.DmvBlockingSnapshots, serverId, startUtc, endUtc);
+        var snapshots = await GetQueryWindowFloorAsync(QueryWindowRelation.DmvBlockingSnapshots, serverId, startUtc, endUtc, goodRunsOnly: true);
         return reports is null || snapshots < reports ? snapshots : reports;
     }
 

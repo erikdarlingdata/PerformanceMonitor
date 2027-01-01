@@ -77,6 +77,15 @@ internal static class DarlingBlockingTrendReader
         ORDER BY bucket
         """;
 
+    /// <summary>Whether <see cref="BlockingTrendSql"/> chooses the source for each database of this server (<see cref="SnapshotSessionScope"/>).</summary>
+    public static async Task<bool> IsPerDatabaseServerAsync(NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
+    {
+        await using var command = postgres.CreateCommand("SELECT " + SnapshotSessionScope.IsPerDatabaseServer);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddInt(command, serverId);
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
     /// <summary>
     /// Deadlock count per minute, the viewer's <c>DeadlockTrendSql</c>, from <c>v_deadlocks</c>. It buckets and windows on the
     /// deadlock's own <c>deadlock_time</c> so a count and its bucket agree. $1 server_id, $2 window start, $3 window end (naive

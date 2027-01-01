@@ -672,7 +672,7 @@ public sealed class McpBlockingTools
                    reports, the DMV snapshot for the minutes those have no rows for, or both (#13667, #14516). */
                 database_name = database,
                 source,
-                count_note = source == BlockingWaits.MixedSource ? BlockingWaits.MixedCountNote : null,
+                count_note = source == BlockingWaits.MixedSource ? BlockingWaits.MixedCountNote(await dataService.SessionIdsPerDatabaseAsync(resolved.ServerId)) : null,
                 /* The snapshots skip the separate databases, so a trend from them alone includes none of their events (#13839). */
                 separately_monitored_note = source == BlockingWaits.SnapshotSource ? null : SeparatelyMonitoredScope.ListNote(resolved.ServerId, database),
                 trend = result

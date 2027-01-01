@@ -192,7 +192,7 @@ public sealed class BlockingCountsPerDatabaseLiveTests
         /* The first minute has snapshots only, so the answer's source is not the first point's. */
         using var trendAnswer = JsonDocument.Parse(await DarlingMcpBlockingTools.GetBlockingTrend(postgres, Name(Charts), 1, end.ToString("o"), DatabaseFilter.All, cancellationToken: ct));
         Assert.Equal(Both, trendAnswer.RootElement.GetProperty("source").GetString());
-        Assert.Equal(JsonValueKind.String, trendAnswer.RootElement.GetProperty("count_note").ValueKind);
+        Assert.Equal(PerformanceMonitor.Common.BlockingWaits.MixedCountNote(perDatabase: edition == 5), trendAnswer.RootElement.GetProperty("count_note").GetString());
 
         using var statsAnswer = JsonDocument.Parse(await DarlingMcpDataTools.GetBlockingStats(postgres, Name(Charts), 1, DatabaseFilter.All, end.ToString("o"), cancellationToken: ct));
         Assert.Equal(statsSource, statsAnswer.RootElement.GetProperty("source").GetString());

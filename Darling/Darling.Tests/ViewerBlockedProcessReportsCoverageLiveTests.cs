@@ -57,6 +57,7 @@ public sealed class ViewerBlockedProcessReportsCoverageLiveTests : IDisposable
     private const int ThresholdNoZeroSeenServerId = -499816;
     private const int ThresholdTurnedOffServerId = -499817;
     private const int OpenTranCountServerId = -499818;
+    private const int SnapshotRunsServerId = -499819;
     private const string XeCollector = "blocked_process_report";
     private const string DmvCollector = "dmv_blocking_snapshot";
 
@@ -289,6 +290,34 @@ public sealed class ViewerBlockedProcessReportsCoverageLiveTests : IDisposable
         Assert.Equal(store.Start, await store.Viewer.GetBlockingTrendDataStartAsync(ThresholdMidwayServerId, store.Start, store.End, cancellationToken: ct));
     }
 
+    /* #14516: a failed snapshot run stored nothing, and a good one older than the snapshots' retention has no rows left. In both cases
+       the snapshots start five days back, a day before the reports do. */
+    [Theory]
+    [InlineData("ERROR", null)]
+    [InlineData("SUCCESS", 5)]
+    public async Task TheTrendsProbe_CountsOnlyGoodSnapshotRunsInsideTheirRetention_AgainstDevPostgres(string earlyStatus, int? retentionDays)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(rangeEndsDaysAgo: 0, ct);
+        var snapshotsFrom = store.End.AddDays(-5);
+
+        await store.AddServerAsync(SnapshotRunsServerId, store.End.AddDays(-40), ct);
+        await store.LogRunsAsync(SnapshotRunsServerId, XeCollector, store.End.AddDays(-10), store.End, ct);
+        await store.InsertThresholdSnapshotsAsync(SnapshotRunsServerId, store.End.AddDays(-10), store.End.AddDays(-5), 0, ct);
+        await store.InsertThresholdSnapshotsAsync(SnapshotRunsServerId, store.End.AddDays(-4), store.End, 5, ct);
+        await store.InsertXeReportsAsync(SnapshotRunsServerId, store.End.AddDays(-3), store.End, store.End.AddDays(-3), ct);
+        await store.LogRunsAsync(SnapshotRunsServerId, DmvCollector, store.End.AddDays(-10), snapshotsFrom.AddMinutes(-30), ct, earlyStatus);
+        await store.LogRunsAsync(SnapshotRunsServerId, DmvCollector, snapshotsFrom, store.End, ct);
+        if (retentionDays is int days)
+            await store.SetSnapshotRetentionAsync(days, ct);
+
+        var start = await store.Viewer.GetBlockingTrendDataStartAsync(SnapshotRunsServerId, store.Start, store.End, cancellationToken: ct);
+
+        /* The retention edge follows the clock, so the first run inside it is the next one. */
+        Assert.NotNull(start);
+        Assert.InRange(start.Value, snapshotsFrom, snapshotsFrom.AddMinutes(30));
+    }
+
     /* A report proves its own time was covered: one before the first nonzero snapshot (the snapshots are a day apart) is the answer. */
     [Fact]
     public async Task TheChartsProbe_NamesTheReport_WhereItComesBeforeTheFirstNonzeroThresholdSnapshot_AgainstDevPostgres()
@@ -513,7 +542,7 @@ public sealed class ViewerBlockedProcessReportsCoverageLiveTests : IDisposable
         }
 
         /* The collector's runs from fromUtc to toUtc, every 30 minutes, whether or not anything happened. */
-        public async Task LogRunsAsync(int serverId, string collector, DateTime fromUtc, DateTime toUtc, CancellationToken ct)
+        public async Task LogRunsAsync(int serverId, string collector, DateTime fromUtc, DateTime toUtc, CancellationToken ct, string status = "SUCCESS")
         {
             await using var connection = await OpenAsync(ct);
             await using var insert = new NpgsqlCommand(@"
@@ -526,7 +555,7 @@ SELECT
     $5,
     t,
     12,
-    'SUCCESS',
+    $7,
     0
 FROM generate_series($3::timestamp, $4::timestamp, interval '30 minutes') AS t", connection);
             insert.Parameters.AddWithValue(serverId);
@@ -535,6 +564,7 @@ FROM generate_series($3::timestamp, $4::timestamp, interval '30 minutes') AS t",
             insert.Parameters.AddWithValue(Naive(toUtc));
             insert.Parameters.AddWithValue(collector);
             insert.Parameters.AddWithValue(-(long)serverId * 1000L);
+            insert.Parameters.AddWithValue(status);
             await insert.ExecuteNonQueryAsync(ct);
         }
 
@@ -575,6 +605,16 @@ WHERE server_id = $1 AND event_time = (SELECT min(event_time) FROM collect.block
             update.Parameters.AddWithValue(serverId);
             update.Parameters.AddWithValue(count);
             Assert.Equal(1, await update.ExecuteNonQueryAsync(ct));
+        }
+
+        public async Task SetSnapshotRetentionAsync(int days, CancellationToken ct)
+        {
+            await using var connection = await OpenAsync(ct);
+            await using var insert = new NpgsqlCommand(
+                "INSERT INTO config.config_collector_schedules (collector_name, retention_days) VALUES ($1, $2)", connection);
+            insert.Parameters.AddWithValue(DmvCollector);
+            insert.Parameters.AddWithValue(days);
+            await insert.ExecuteNonQueryAsync(ct);
         }
 
         /* One daily server_config snapshot of the blocked process threshold from firstUtc to lastUtc, all reading the given value. */

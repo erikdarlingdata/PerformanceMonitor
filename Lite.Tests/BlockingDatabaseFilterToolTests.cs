@@ -239,6 +239,7 @@ public sealed class BlockingDatabaseFilterToolTests : IClassFixture<SharedDuckDb
         Assert.Equal(2, trend.GetProperty("trend").GetArrayLength());
         Assert.Equal(points, stats.GetProperty("blocking_duration").GetArrayLength());
         Assert.Equal("blocked-process-report and DMV snapshot", trend.GetProperty("source").GetString());
+        Assert.Equal(PerformanceMonitor.Common.BlockingWaits.MixedCountNote(perDatabase: edition == 5), trend.GetProperty("count_note").GetString());
         Assert.Equal(source, stats.GetProperty("source").GetString());
     }
 
