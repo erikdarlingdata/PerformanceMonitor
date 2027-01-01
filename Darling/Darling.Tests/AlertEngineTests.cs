@@ -6520,9 +6520,9 @@ public sealed class AlertEngineTests
         var saved = new FailedJobWatermark(new DateTime(2026, 11, 1, 1, 50, 0), savedId);
         var job = new FailedJobInfo { RunDateTime = saved.FailureEnd.AddMinutes(minutes), InstanceId = rowId };
 
-        Assert.Equal(expected, saved.IsNew(job));
+        Assert.Equal(expected, saved.IsNew(job, saved.FailureEnd));
         /* Whatever was read is reported or already known, so the next pass finds none of it new. */
-        Assert.False(FailedJobWatermark.After(saved, [job]).IsNew(job));
+        Assert.False(FailedJobWatermark.After(saved, [job], saved.FailureEnd).IsNew(job, saved.FailureEnd));
     }
 
     [Fact]
