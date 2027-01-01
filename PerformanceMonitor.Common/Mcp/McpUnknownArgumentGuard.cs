@@ -525,7 +525,7 @@ public static class McpUnknownArgumentGuard
     /// The tool the request names, from the server's registered collection (the list <c>tools/list</c> is built from), so the schema the
     /// guard checks is the one the caller was shown. Null when the server does not know the name: the SDK owns that error.
     /// </summary>
-    private static McpServerTool? FindTool(RequestContext<CallToolRequestParams> request)
+    public static McpServerTool? FindTool(RequestContext<CallToolRequestParams> request)
     {
         var name = request.Params?.Name;
         if (string.IsNullOrEmpty(name))

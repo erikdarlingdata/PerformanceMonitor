@@ -402,20 +402,20 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// Validates hours_back. Returns null if valid, else the <see cref="Refusal"/> envelope, which is the tool's whole result
+    /// Validates a window in hours, named <paramref name="paramName"/> in the refusal. Returns null if valid, else the <see cref="Refusal"/> envelope, which is the tool's whole result
     /// (#3739). A caller that needs the words reads them through <see cref="ErrorMessageOf"/>.
     /// </summary>
-    public static string? ValidateHoursBack(int hoursBack) => ValidateHoursBack(hoursBack, MaxHoursBack);
+    public static string? ValidateHoursBack(int hoursBack, string paramName = "hours_back") => ValidateHoursBack(hoursBack, MaxHoursBack, paramName);
 
     /// <summary>
-    /// <see cref="ValidateHoursBack(int)"/> against a ceiling the read declares (#5562). Refuses, never clamps.
+    /// <see cref="ValidateHoursBack(int, string)"/> against a ceiling the read declares (#5562). Refuses, never clamps.
     /// </summary>
-    public static string? ValidateHoursBack(int hoursBack, int maxHours)
+    public static string? ValidateHoursBack(int hoursBack, int maxHours, string paramName = "hours_back")
     {
         if (hoursBack <= 0)
-            return Refusal("hours_back", $"Invalid hours_back value '{hoursBack}'. Must be a positive integer (1-{maxHours}).");
+            return Refusal(paramName, $"Invalid {paramName} value '{hoursBack}'. Must be a positive integer (1-{maxHours}).");
         if (hoursBack > maxHours)
-            return Refusal("hours_back", $"hours_back value '{hoursBack}' exceeds maximum of {maxHours} hours{DescribeCeiling(maxHours)}. Use a smaller value.");
+            return Refusal(paramName, $"{paramName} value '{hoursBack}' exceeds maximum of {maxHours} hours{DescribeCeiling(maxHours)}. Use a smaller value.");
         return null;
     }
 

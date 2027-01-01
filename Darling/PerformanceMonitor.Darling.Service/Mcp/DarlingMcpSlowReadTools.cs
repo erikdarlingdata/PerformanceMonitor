@@ -89,7 +89,7 @@ public sealed class DarlingMcpSlowReadTools
         [Description("True returns every stored statement, in run order.")] bool full_detail = false,
         CancellationToken cancellationToken = default)
     {
-        var hoursError = DarlingReadWindow.ValidateHoursBack(hours);
+        var hoursError = DarlingReadWindow.ValidateHoursBack(hours, nameof(hours));
         if (hoursError != null)
         {
             return hoursError;

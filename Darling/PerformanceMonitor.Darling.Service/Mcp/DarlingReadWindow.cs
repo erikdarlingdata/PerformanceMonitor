@@ -31,13 +31,13 @@ internal static class DarlingReadWindow
     internal static string? ValidateUncapped(int hoursBack, string? asOf, out DateTime endUtc) =>
         Noted(McpHelpers.ValidateUncappedWindow(hoursBack, asOf, out endUtc), hoursBack, endUtc);
 
-    /// <summary><see cref="McpHelpers.ValidateHoursBack(int)"/> for a read with no <c>as_of</c>: the window ends now.</summary>
-    internal static string? ValidateHoursBack(int hoursBack) =>
-        Noted(McpHelpers.ValidateHoursBack(hoursBack), hoursBack, DateTime.UtcNow);
+    /// <summary><see cref="McpHelpers.ValidateHoursBack(int, string)"/> for a read with no <c>as_of</c>: the window ends now.</summary>
+    internal static string? ValidateHoursBack(int hoursBack, string paramName = "hours_back") =>
+        Noted(McpHelpers.ValidateHoursBack(hoursBack, paramName), hoursBack, DateTime.UtcNow);
 
-    /// <summary><see cref="McpHelpers.ValidateHoursBack(int, int)"/> for a read with no <c>as_of</c>: the window ends now.</summary>
-    internal static string? ValidateHoursBack(int hoursBack, int maxHours) =>
-        Noted(McpHelpers.ValidateHoursBack(hoursBack, maxHours), hoursBack, DateTime.UtcNow);
+    /// <summary><see cref="McpHelpers.ValidateHoursBack(int, int, string)"/> for a read with no <c>as_of</c>: the window ends now.</summary>
+    internal static string? ValidateHoursBack(int hoursBack, int maxHours, string paramName = "hours_back") =>
+        Noted(McpHelpers.ValidateHoursBack(hoursBack, maxHours, paramName), hoursBack, DateTime.UtcNow);
 
     /// <summary><see cref="McpHelpers.ValidateDaysBack"/> for a read whose days end now.</summary>
     internal static string? ValidateDaysBack(int daysBack, int maxDaysBack) =>

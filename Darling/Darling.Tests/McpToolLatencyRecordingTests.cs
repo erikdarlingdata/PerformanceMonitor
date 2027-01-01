@@ -525,6 +525,72 @@ public sealed class McpToolLatencyRecordingTests
         Assert.DoesNotContain("987654", line, StringComparison.Ordinal);
     }
 
+    /// <summary>#14550: an unknown, a wrongly typed and a missing argument are refused before the tool runs. Each is one refused call
+    /// of that tool and no run, and the log never holds the caller's text.</summary>
+    [Theory]
+    [InlineData("{\"hours_back\":24,\"zz_sent_name\":1}", "parameter not named")]
+    [InlineData("{\"hours_back\":\"zz_sent_value\"}", "parameter hours_back")]
+    [InlineData("{}", "parameter hours_back")]
+    public async Task ACallRefusedBeforeTheToolRuns_IsRecordedOnceAsRefused(string arguments, string logged)
+    {
+        const string tool = "latency_probe_window";
+        var readLatency = new ReadLatencyAccumulator();
+        var lines = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var server = await BuildServer(readLatency, logger: new LineLogger(lines));
+
+        await ToolsCallAsync(server, "/", tool, arguments);
+
+        var sample = Assert.Single(readLatency.Drain());
+        Assert.Equal((tool, ReadOutcome.Refused, 1L), (sample.Route, sample.Outcome, sample.Count));
+        Assert.EndsWith(logged, Assert.Single(lines, l => l.Contains(tool, StringComparison.Ordinal)), StringComparison.Ordinal);
+        Assert.DoesNotContain(lines, l => l.Contains("zz_sent", StringComparison.Ordinal));
+    }
+
+    /// <summary>#14550: the two filters that can record a refusal never both record one, with GCF on or off.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARefusalInsideTheTool_IsRecordedOnce(bool gcf)
+    {
+        var readLatency = new ReadLatencyAccumulator();
+        using var server = await BuildServer(readLatency, gcf: gcf);
+
+        await ToolsCallAsync(server, "/", "latency_probe_window", "{\"hours_back\":987654}");
+
+        var sample = Assert.Single(readLatency.Drain());
+        Assert.Equal((ReadOutcome.Refused, 1L), (sample.Outcome, sample.Count));
+    }
+
+    /// <summary>#14550: a tool name comes from the caller, so a name that is not registered never becomes a route.</summary>
+    [Fact]
+    public async Task AnUnregisteredToolName_RecordsNothing()
+    {
+        var readLatency = new ReadLatencyAccumulator();
+        using var server = await BuildServer(readLatency);
+
+        var (_, body) = await ToolsCallAsync(server, "/", "no_such_tool_14550", "{\"zz\":1}");
+
+        Assert.Contains("Unknown tool", body, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(readLatency.Drain());
+    }
+
+    /// <summary>#14550: a window refusal names the argument the tool takes, in the sentence and in the hint.</summary>
+    [Theory]
+    [InlineData("get_read_latency", "hours", 0)]
+    [InlineData("get_read_latency", "hours", 987_654)]
+    [InlineData("get_slow_reads", "hours", 987_654)]
+    [InlineData("get_store_metrics", "wal_hours_back", 987_654)]
+    public async Task ABadWindow_IsRefusedUnderTheToolsOwnParameterName(string tool, string parameter, int value)
+    {
+        var lines = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var server = await BuildServer(new ReadLatencyAccumulator(), logger: new LineLogger(lines));
+
+        var (_, body) = await ToolsCallAsync(server, "/", tool, "{\"" + parameter + "\":" + value + "}");
+
+        Assert.Contains($"{parameter} value ", body, StringComparison.Ordinal);
+        Assert.EndsWith($"parameter {parameter}", Assert.Single(lines, l => l.Contains(tool, StringComparison.Ordinal)), StringComparison.Ordinal);
+    }
+
     private sealed class LineLogger(System.Collections.Concurrent.ConcurrentQueue<string> lines) : Microsoft.Extensions.Logging.ILogger
     {
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;

@@ -1789,6 +1789,8 @@ public sealed class DarlingMcpHostService : BackgroundService
                    which pass full through and let the front door mask more strictly than a store. */
                 if (frontDoor is null)
                 {
+                    /* #14550: outside the guard, so a call the guard refuses is counted too. */
+                    filters.AddCallToolFilter(toolLatency.RefusedBeforeToolFilter());
                     filters.AddCallToolFilter(McpUnknownArgumentGuard.Instance);
                 }
 
