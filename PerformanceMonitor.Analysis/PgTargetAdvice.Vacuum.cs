@@ -202,7 +202,7 @@ public static partial class PgTargetAdvice
         if (xminHeld)
             inv.Append("PG_XMIN_HOLD co-fired: the xmin horizon is held back, so dead tuples newer than it are not removable by any vacuum, this backlog cannot clear until the holder is released. ");
         if (openTransaction is not null)
-            inv.Append($"A session of {(string.IsNullOrEmpty(openTransaction.ObjectName) ? "an unnamed application" : openTransaction.ObjectName)} in the same database kept its transaction open for {FormatDuration(openTransaction.Metadata.GetValueOrDefault(PgTargetScorer.IdleInTransactionDurationMsKey))}, at least as long as this run, and held an xid or xmin. VACUUM cannot remove a row that died after that hold began, so more or faster runs do not clear those rows. The two are measured apart, so this can be what keeps them, not proof that it is. ");
+            inv.Append($"A session of {(string.IsNullOrEmpty(openTransaction.ObjectName) ? "an unnamed application" : openTransaction.ObjectName)} in the same database held an xid or xmin in one transaction for {FormatDuration(openTransaction.Metadata.GetValueOrDefault(PgTargetScorer.IdleInTransactionHorizonHoldMsKey))}, at least as long as this run, and was last seen holding at most ten minutes before the window's end. VACUUM cannot remove a row that died after that hold began, so more or faster runs do not clear those rows. The two are measured apart, so this can be what keeps them, not proof that it is. ");
         if (autovacuumOff)
             inv.Append("CONFIG_PG_AUTOVACUUM_OFF co-fired: autovacuum is off server-wide, so this backlog is by configuration. ");
         /* The POPULATION, a different number from the named list above: every table that met the gate, which can
@@ -219,7 +219,7 @@ public static partial class PgTargetAdvice
 
         if (openTransaction is not null)
         {
-            rem.Append("End the open transaction first: commit it or roll it back in the application, or run pg_terminate_backend on its pid, which rolls its work back. get_pg_session_states shows the session. The next VACUUM of this table, automatic or by hand, can then clear the rows it kept. ");
+            rem.Append("First confirm in get_pg_session_states that the transaction is still open. Then end it: commit it or roll it back in the application, or run pg_terminate_backend on its pid, which rolls its work back. The next VACUUM of this table, automatic or by hand, can then clear the rows it kept. ");
         }
 
         if (autovacuumOff)
@@ -265,15 +265,20 @@ public static partial class PgTargetAdvice
         return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem.ToString().TrimEnd());
     }
 
-    /// <summary>The idle in transaction fact when its session can be what keeps this table's dead rows: same database, an xid or xmin
-    /// held, and open at least as long as the run. Null otherwise.</summary>
+    /// <summary>A hold last seen longer than this before the window's end counts as over.</summary>
+    private const double HoldStillOpenSeconds = 600;
+
+    /// <summary>The idle in transaction fact when its session can be what keeps this table's dead rows: same database, one transaction
+    /// that held an xid or xmin at least as long as the run, and seen holding near the window's end. Null otherwise.</summary>
     private static Fact? TransactionOpenForTheRun(Fact backlog, double runHours, IReadOnlyDictionary<string, Fact> facts) =>
         facts.TryGetValue(PgTargetFactKeys.IdleInTransaction, out var idle)
         && idle.Severity > 0
         && !string.IsNullOrEmpty(backlog.DatabaseName)
         && string.Equals(idle.DatabaseName, backlog.DatabaseName, StringComparison.Ordinal)
-        && idle.Metadata.GetValueOrDefault(PgTargetScorer.IdleInTransactionHolderHorizonAgeKey, -1) >= 0
-        && idle.Metadata.GetValueOrDefault(PgTargetScorer.IdleInTransactionDurationMsKey) >= runHours * 3_600_000
+        && idle.Metadata.TryGetValue(PgTargetScorer.IdleInTransactionHorizonHoldMsKey, out var holdMs)
+        && holdMs >= runHours * 3_600_000
+        && idle.Metadata.TryGetValue(PgTargetScorer.IdleInTransactionHorizonHoldLastSeenAgeKey, out var lastSeenAge)
+        && lastSeenAge <= HoldStillOpenSeconds
             ? idle
             : null;
 
