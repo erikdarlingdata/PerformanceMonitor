@@ -201,7 +201,7 @@ public sealed record InvestigationRepeatedAction(string Tool, int Runs, DateTime
     IReadOnlyList<string>? QueryHashes = null, string? Module = null, string? PlanGuide = null, string? Login = null, string? Program = null,
     string? Scope = null)
 {
-    /// <summary>How many days back from a request the runs are counted.</summary>
+    /// <summary>How many days before a request or a proposal the count starts. It has no end, so a later run counts too.</summary>
     public const int Days = 30;
 
     /// <summary>The words for a count of every session ended on a server.</summary>
