@@ -334,6 +334,51 @@ public sealed class BlockingWaitAlertSequenceModelTests
     }
 
     /// <summary>
+    /// Azure SQL Database: the count and the blocked databases are saved one after the other. A process that ended between the two leaves the
+    /// databases of the snapshot before. They do not hold the count over a run that read the database blocked last and found no blocking.
+    /// </summary>
+    [Fact]
+    public async Task OnAzure_TheSavedDatabasesOfAnEarlierSnapshot_DoNotHoldTheCountAfterARestart()
+    {
+        var h = new Harness();
+        h.Settings.BlockingEnabled = true;
+        h.Settings.BlockingWaitSecondsThreshold = 60;
+        DateTime? run = null;
+        var newest = new Dictionary<string, DateTime?> { ["shop"] = null, ["ledger"] = null };
+        var earlier = new Dictionary<string, DateTime?>(newest);
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, run, Cadence, newest, earlier);
+        var engine = h.Build();
+
+        async Task RunAsync(string? blocked, params string[] read)
+        {
+            h.Now = h.Now.AddMinutes(Cadence);
+            run = h.Now;
+            foreach (var database in read)
+            {
+                (earlier[database], newest[database]) = (newest[database], h.Now);
+            }
+
+            if (blocked is not null)
+            {
+                h.Adapter.BlockingWait = new CurrentBlockingWaitResult(h.Now, 90_000, 2, true, Cadence) { BlockedDatabases = [blocked] };
+            }
+
+            await engine.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: true));
+        }
+
+        await RunAsync(blocked: "ledger", "shop", "ledger");
+        var savedFirst = Assert.Single(h.StateStore.Occurrences, o => o.Value.ContainsKey("ledger"));
+        await RunAsync(blocked: "shop", "shop", "ledger");
+        h.StateStore.Occurrences[savedFirst.Key] = savedFirst.Value;
+
+        engine = h.Build();
+        (newest["shop"], newest["ledger"], earlier["shop"], earlier["ledger"]) = (null, null, null, null);
+        await RunAsync(blocked: null, "shop");
+        await RunAsync(blocked: "shop", "shop");
+        Assert.Empty(h.Deliverer.Outcomes);
+    }
+
+    /// <summary>
     /// Azure SQL Database: a run that missed the blocked database does not end the alert, before or after a restart. The read of that
     /// database does, once. A new process knows no read from before its start.
     /// </summary>

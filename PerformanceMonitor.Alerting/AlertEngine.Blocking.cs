@@ -161,7 +161,7 @@ public sealed partial class AlertEngine
     /// again, so that a run that missed them does not restart the count after a restart either.
     /// </summary>
     private async Task RememberBlockedDatabasesAsync(
-        string key, CurrentBlockingWaitResult current, CollectorReads? reads, bool incidentOpen, DateTime now)
+        string key, CurrentBlockingWaitResult current, CollectorReads? reads, bool incidentOpen)
     {
         var last = _lastBlockingWaitBreach.GetValueOrDefault(key);
         if (last?.SnapshotTime != current.SnapshotTime)
@@ -170,7 +170,7 @@ public sealed partial class AlertEngine
             if (!incidentOpen)
             {
                 await SaveOccurrencesAsync(key, BlockingWaitDatabasesMetric, current.BlockedDatabases.Distinct(StringComparer.Ordinal)
-                    .ToDictionary(d => d, _ => new IncidentOccurrenceState(1, 1, now, now), StringComparer.Ordinal));
+                    .ToDictionary(d => d, _ => new IncidentOccurrenceState(1, 1, current.SnapshotTime, current.SnapshotTime), StringComparer.Ordinal));
             }
         }
         else if (last.Saved && last.Databases.Any(d => reads?.DatabaseReads?.GetValueOrDefault(d) > last.SnapshotTime))
@@ -634,7 +634,7 @@ public sealed partial class AlertEngine
             singleSnapshot ? 1 : BlockingWaitBreachSamples, BlockingWaitClearSamples);
         if (breaching && isAzureSqlDb)
         {
-            await RememberBlockedDatabasesAsync(key, current, snapshotReads, incidentOpen, now);
+            await RememberBlockedDatabasesAsync(key, current, snapshotReads, incidentOpen);
         }
 
         if (incidentOpen && breaching)
