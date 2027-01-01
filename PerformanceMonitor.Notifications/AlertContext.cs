@@ -164,7 +164,7 @@ public class AlertContext
     public string? PolicyJobStep { get; set; }
 
     /// <summary>
-    /// The databases or rule ids an alert with one state for many of them stands for, all of them, also those its text only counts.
+    /// The databases, volumes or rule ids an alert with one state for many of them stands for, all of them, also those its text only counts.
     /// The restart seed reads it. Null on rows without it.
     /// </summary>
     public List<string>? StandingFor { get; set; }
@@ -635,6 +635,23 @@ public static class AlertContextSerializer
         catch (JsonException)
         {
             return false;
+        }
+    }
+
+    /// <summary>The databases whose files a stored file growth fire names. Empty when the row holds no file list.</summary>
+    public static List<string> ReadFileGrowthDatabases(string? contextJson)
+    {
+        if (string.IsNullOrWhiteSpace(contextJson))
+            return [];
+
+        try
+        {
+            return JsonSerializer.Deserialize<AlertContextDto>(contextJson)?.FileGrowthFiles?
+                .Select(f => f.Database).Distinct(StringComparer.Ordinal).ToList() ?? [];
+        }
+        catch (JsonException)
+        {
+            return [];
         }
     }
 

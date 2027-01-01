@@ -27,8 +27,8 @@ public sealed record EscalationSeedQuery(
     bool TierlessRowIsWarning);
 
 /// <summary>
-/// Asked once per server key per process (#7068) when a worsening-gated alert (Volume Free Space, Version Store (PVS)) first sees
-/// its condition: the newest <see cref="MetricName"/> fire before <see cref="UntilUtc"/> that no
+/// Asked on the first sweep of a server key in a process (#7068), with or without the condition, by a worsening-gated alert
+/// (Volume Free Space, Version Store (PVS)), and again after a failed read: the newest <see cref="MetricName"/> fire before <see cref="UntilUtc"/> that no
 /// <see cref="ResolutionTitles"/> row closed. No lower bound: an incident standing for days is the same one after a restart.
 /// </summary>
 /// <param name="ServerKey">The engine's server key.</param>
@@ -56,6 +56,9 @@ public static class EscalationSeed
     public const string ClientTimeoutsClearedTitle = "Client Timeouts Cleared";
     public const string VolumeFreeSpaceResolvedTitle = "Volume Free Space Resolved";
     public const string PvsResolvedTitle = "Version Store (PVS) Resolved";
+
+    /// <summary>The clear of an alert with no tiers: only the read of an alert from before the restart needs it.</summary>
+    public const string LongRunningQueriesClearedTitle = "Long-Running Queries Cleared";
 
     /// <summary>
     /// #7068: answers an <see cref="OpenFireQuery"/> from <paramref name="store"/>, the standing-incident seed's reader for
