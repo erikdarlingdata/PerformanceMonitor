@@ -449,6 +449,7 @@ public sealed partial class AlertEngine
         /* Inner set is only touched under this server's evaluation gate (see class remarks), so a
            plain HashSet is safe; the outer dictionary is concurrent across servers. */
         var active = _activeDatabaseStateAlerts.GetOrAdd(key, _ => new HashSet<string>(StringComparer.Ordinal));
+        await SeedOpenDatabaseStatesAsync(key, active, ct);
 
         foreach (var (dbName, db) in current)
         {
@@ -608,9 +609,46 @@ public sealed partial class AlertEngine
 
                 await ClearAsync(new AlertResolution(
                     key, serverName, DatabaseStateTokens.MetricName,
-                    "Database State Resolved",
+                    DatabaseStateResolvedTitle,
                     $"{serverName}: {dbName} back to expected state",
                     Subject: dbName), suppressed, now, ct);
+            }
+        }
+    }
+
+    private const string DatabaseStateResolvedTitle = "Database State Resolved";
+
+    private readonly ConcurrentDictionary<string, bool> _databaseStatesSeeded = new();
+
+    /// <summary>
+    /// Takes over the databases whose alert a restart left open, once per server, so that their recovery is announced. A failed
+    /// history read is tried again on the next sweep.
+    /// </summary>
+    private async Task SeedOpenDatabaseStatesAsync(string key, HashSet<string> active, CancellationToken ct)
+    {
+        if (_databaseStatesSeeded.ContainsKey(key)
+            || await ReadStandingAsync(key, DatabaseStateTokens.MetricName, DatabaseStateResolvedTitle, ct, countMuted: false, onlyReached: true) is not { } standing)
+        {
+            return;
+        }
+
+        _databaseStatesSeeded[key] = true;
+        _owedClears.TryGetValue(key, out var owed);
+        foreach (var dbName in standing.Fires.Select(f => AlertResolutionRecords.ReadFiredSubject(f.ContextJson)).Distinct(StringComparer.Ordinal))
+        {
+            /* An alert that ended while the server was silenced has no clear row from before the start. */
+            if (dbName is null
+                || _clearedSinceStart.ContainsKey((key, DatabaseStateTokens.MetricName, dbName))
+                || (owed?.Any(o => o.MetricName == DatabaseStateTokens.MetricName && o.Subject == dbName) ?? false))
+            {
+                continue;
+            }
+
+            if (standing.OpenFor(
+                fire => AlertResolutionRecords.ReadFiredSubject(fire.ContextJson) == dbName,
+                clear => AlertResolutionRecords.ReadResolvesSubject(clear.ContextJson) is not { } subject || subject == dbName) is not null)
+            {
+                active.Add(dbName);
             }
         }
     }
@@ -1132,6 +1170,92 @@ public sealed partial class AlertEngine
     }
 
     /// <summary>
+    /// Puts the plans whose page was open when this process started into <paramref name="active"/>, so that each one's old collection
+    /// is not news and its clear is sent. A history that cannot be read is read again on the next check.
+    /// </summary>
+    private async Task SeedOpenForcePlansAsync(
+        string key, DateTime now, Dictionary<string, ForcePlanActivePlan> active, Dictionary<string, ForcePlanFailureInfo> current, CancellationToken ct)
+    {
+        var guard = ForcePlanTokens.MetricName + "|" + key;
+        if (_observationGuardSeeded.ContainsKey(guard)
+            || await ReadStandingAsync(key, ForcePlanTokens.MetricName, "Forced Plan Failing Resolved", ct) is not { } standing)
+        {
+            return;
+        }
+
+        _observationGuardSeeded[guard] = true;
+        var judged = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var fire in standing.Fires)
+        {
+            if (ReadForcePlan(fire) is not { } named)
+            {
+                continue;
+            }
+
+            /* The fires are newest first, and only a plan's newest one can be open. */
+            var planKey = ForcePlanTokens.PlanKey(named.DatabaseName, named.QueryId, named.PlanId);
+            if (!judged.Add(planKey))
+            {
+                continue;
+            }
+
+            /* The words after the plan id keep plan 22's clear from closing plan 2. */
+            var planName = $": {named.DatabaseName} query {named.QueryId} plan {named.PlanId}";
+            var isOpen = standing.OpenFor(
+                f => ReferenceEquals(f, fire),
+                clear => clear.DetailText is { } text
+                    && (text.Contains(planName + ForcePlanCleared, StringComparison.Ordinal)
+                        || text.Contains(planName + ForcePlanClearedUnread, StringComparison.Ordinal))) is not null;
+
+            /* A clear that a silence held back is newer than every fire in the history. A quiet plan's page from before the
+               repeat window is left alone, so an old row without a clear sends nothing. */
+            var subject = (key, ForcePlanTokens.MetricName, (string?)planKey);
+            if (!isOpen
+                || _clearedSinceStart.ContainsKey(subject)
+                || (_owedClears.TryGetValue(key, out var owed) && owed.Any(o => o.MetricName == ForcePlanTokens.MetricName && o.Subject == planKey))
+                || (!current.ContainsKey(planKey) && now - fire.FireAtUtc > ForcePlanRepeatWindow))
+            {
+                continue;
+            }
+
+            if (!active.TryGetValue(planKey, out var plan))
+            {
+                plan = new ForcePlanActivePlan(named) { LastSeenAt = fire.FireAtUtc };
+                active[planKey] = plan;
+            }
+
+            if (!plan.Paged)
+            {
+                plan.LastAlertedObservedAtUtc = fire.FireAtUtc;
+                plan.Paged = true;
+                _lastForcePlanAlert.TryAdd(key + "|" + planKey, fire.FireAtUtc);
+            }
+        }
+    }
+
+    /// <summary>The plan a stored fire names in its fields, or null. The time of the fire stands for its collection.</summary>
+    private static ForcePlanFailureInfo? ReadForcePlan(AlertHistoryFire fire)
+    {
+        if (!AlertContextSerializer.TryDeserialize(fire.ContextJson, out var context))
+        {
+            return null;
+        }
+
+        foreach (var item in context.Details)
+        {
+            string? Field(string label) => item.Fields.FirstOrDefault(f => f.Item1 == label).Item2;
+            if (Field("Database") is { Length: > 0 } database
+                && long.TryParse(Field("Query ID"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var queryId)
+                && long.TryParse(Field("Plan ID"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var planId))
+            {
+                return new ForcePlanFailureInfo { DatabaseName = database, QueryId = queryId, PlanId = planId, ObservedAtUtc = fire.FireAtUtc };
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// Forced Query Store plans the engine is failing to reproduce (#2157): only plans whose <c>force_failure_count</c> rose since
     /// the previous collection. The query runs on another plan, and nothing else in the product witnesses it.
     /// <para>A plan fires once per observation (#3579): the same two rows outlive the cooldown, so a repeat of the last fired
@@ -1189,17 +1313,7 @@ public sealed partial class AlertEngine
 
         var active = _activeForcePlanAlerts.GetOrAdd(key, _ => new Dictionary<string, ForcePlanActivePlan>(StringComparer.Ordinal));
 
-        /* #7068: the first sweep of this process that finds a failing plan reads the open fire (none when it found nothing:
-           a clear while the service was down left its row open). */
-        AlertHistoryStanding? standing = null;
-        if (current.Count > 0)
-        {
-            standing = await ReadFirstStandingAsync(key, ForcePlanTokens.MetricName, "Forced Plan Failing Resolved", ct);
-        }
-        else
-        {
-            NoteObservationClear(key, ForcePlanTokens.MetricName);
-        }
+        await SeedOpenForcePlansAsync(key, now, active, current, ct);
 
         foreach (var (planKey, failure) in current)
         {
@@ -1211,26 +1325,6 @@ public sealed partial class AlertEngine
             {
                 plan = new ForcePlanActivePlan(failure);
                 active[planKey] = plan;
-
-                /* #7068: a plan the open fire names was announced before the restart: its observation is that fire's time and its
-                   cooldown clock starts there, so only an observation made after it is news. */
-                var planName = $"{failure.DatabaseName} query {failure.QueryId} plan {failure.PlanId}";
-                /* Judged by the newest open row that names THIS plan (database, query and plan id each equal). Its clear names it
-                   too, with or without a reason, and the words after the plan id keep plan 22's clear from closing plan 2. */
-                if (standing?.OpenFor(
-                        fire => AlertContextSerializer.ContextJsonHasDetailFields(
-                            fire.ContextJson,
-                            ("Database", failure.DatabaseName),
-                            ("Query ID", failure.QueryId.ToString(CultureInfo.InvariantCulture)),
-                            ("Plan ID", failure.PlanId.ToString(CultureInfo.InvariantCulture))),
-                        clear => clear.DetailText is { } text
-                            && (text.Contains($": {planName}{ForcePlanCleared}", StringComparison.Ordinal)
-                                || text.Contains($": {planName}{ForcePlanClearedUnread}", StringComparison.Ordinal))) is { } standingFire)
-                {
-                    plan.LastAlertedObservedAtUtc = standingFire.FireAtUtc;
-                    plan.Paged = true;
-                    _lastForcePlanAlert.TryAdd(key + "|" + planKey, standingFire.FireAtUtc);
-                }
             }
 
             plan.LastSeenAt = now;

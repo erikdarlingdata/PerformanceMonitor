@@ -164,8 +164,8 @@ public sealed class ConnectionAlertEvaluator
         _historyReads[serverId] = read;
         try
         {
-            var standing = await Task.Run(() => history.GetStandingAsync(
-                historyServerId.ToString(CultureInfo.InvariantCulture), UnreachableMetric, new[] { RestoredMetric }, null, _startUtc));
+            var standing = await history.GetStandingAsync(
+                historyServerId.ToString(CultureInfo.InvariantCulture), UnreachableMetric, new[] { RestoredMetric }, null, _startUtc);
 
             if (!IsCurrent(serverId, read) || !stillOnline())
             {

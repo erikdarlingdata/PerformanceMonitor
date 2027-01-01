@@ -2173,13 +2173,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// finds collection running), seeds its announced stamp (and band, when
     /// <paramref name="ranked"/>) from the open fire row (<see cref="IAlertHistoryStore.GetOpenFireAsync"/>), so a restart
     /// does not re-announce. Skips a grain <paramref name="ownsRow"/> rejects, one this process saw clear
-    /// (<see cref="SawStateClear"/>), and a failed read.
+    /// (<see cref="SawStateClear"/>), and a failed read. A stale <paramref name="sweep"/> seeds nothing and leaves the grain undecided.
     /// </summary>
     /// <returns>The open fire row the stamp was seeded from, or null when nothing was seeded.</returns>
     private async Task<AlertHistoryFire?> SeedStandingStateAsync(
         ConcurrentDictionary<string, DateTime> stamps, string stampKey, string grainKey, string historyKey, string metric,
         CancellationToken cancellationToken, bool ranked = false, Func<string?, bool>? ownsRow = null,
-        Func<AlertHistoryClear, bool>? ownsClear = null)
+        Func<AlertHistoryClear, bool>? ownsClear = null, (int ServerId, int? Generation)? sweep = null)
     {
         var doneKey = StateRetryKey(metric, stampKey);
         if (!_standingSeedDone.TryAdd(doneKey, true) || !StateAlertResolutionTitles.TryGetValue(metric, out var titles))
@@ -2201,6 +2201,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     ? _historyStore.GetKeyedStandingAsync(historyKey, metric, titles, null, _serviceStartUtc)
                     : _historyStore.GetStandingAsync(historyKey, metric, titles, null, _serviceStartUtc);
                 standingRows = await standingRead;
+                if (IsStaleSweep(sweep))
+                {
+                    _standingSeedDone.TryRemove(doneKey, out _);
+                    return null;
+                }
+
                 _standingReads[readKey] = standingRows;
             }
 
@@ -2225,6 +2231,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
         catch (Exception ex)
         {
+            if (IsStaleSweep(sweep))
+            {
+                _standingSeedDone.TryRemove(doneKey, out _);
+                return null;
+            }
+
             /* Kept as empty so the other grains do not read a store that is down again: they announce, as before this seed. */
             _standingReads.TryAdd(readKey, AlertHistoryStanding.Empty);
             _logger?.LogWarning("Could not read the open {Metric} incident for {Key} from alert history after {ElapsedMs} ms; a standing condition may be announced again after this restart: {Message}", metric, historyKey, seedClock.ElapsedMilliseconds, ex.Message);

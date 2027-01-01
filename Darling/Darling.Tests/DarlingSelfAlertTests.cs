@@ -254,9 +254,17 @@ public sealed class DarlingSelfAlertTests
         /// standing read is the one open fire above.</summary>
         public Func<string, string, AlertHistoryStanding>? StandingFor { get; set; }
 
+        /// <summary>When set, the store that answers the standing read, its time range included.</summary>
+        public IAlertHistoryStore? StandingFrom { get; set; }
+
         public async Task<AlertHistoryStanding> GetStandingAsync(
             string serverId, string metricName, IReadOnlyList<string> resolutionMetricNames, DateTime? sinceUtc, DateTime? untilUtc, bool countMuted = true)
         {
+            if (StandingFrom is not null)
+            {
+                return await StandingFrom.GetStandingAsync(serverId, metricName, resolutionMetricNames, sinceUtc, untilUtc, countMuted);
+            }
+
             if (StandingFor is null)
             {
                 return AlertHistoryStanding.Of(await GetOpenFireAsync(serverId, metricName, resolutionMetricNames, sinceUtc, untilUtc, countMuted));

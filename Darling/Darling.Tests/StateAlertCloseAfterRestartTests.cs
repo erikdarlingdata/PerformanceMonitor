@@ -406,9 +406,10 @@ public sealed class StateAlertCloseAfterRestartTests
             Assert.Empty(h.History.Records);
         }
 
-        /* A rejected setting that comes and goes says nothing about what the earlier alert was sent for. */
+        /* A rejected setting is news, and when it goes it says nothing about what the earlier alert was sent for. */
         var adopted = h.Build();
         await adopted.ApplyStoreSettingsAsync(Report(null, "work_mem"), Ct);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
         await adopted.ApplyStoreSettingsAsync(Report(null), Ct);
         Assert.Empty(h.History.Records);
 
@@ -416,7 +417,7 @@ public sealed class StateAlertCloseAfterRestartTests
         await restarted.ApplyStoreSettingsAsync(Report(ManagedConfVerificationStatus.Verified), Ct);
         await restarted.ApplyStoreSettingsAsync(Report(ManagedConfVerificationStatus.Verified), Ct);
         Assert.Equal(DarlingSelfAlertEvaluator.StoreSettingsResolvedMetric, Assert.Single(h.History.Records).MetricName);
-        Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
     }
 
     [Fact]
@@ -607,6 +608,28 @@ public sealed class StateAlertCloseAfterRestartTests
 
         await restarted.ApplyCustomRuleHealthAsync(Broken(2), Ct);
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Empty(h.History.Records);
+    }
+
+    [Fact]
+    public async Task AStoreSettingsConditionTheOpenAlertDidNotName_IsSentAfterARestart()
+    {
+        static DarlingSelfAlertEvaluator.StoreSettingsReport Look(bool lastGood, params string[] rejected) =>
+            new(true, lastGood, HandEdited: true, rejected);
+
+        var h = NewHarness();
+        await h.Build().ApplyStoreSettingsAsync(Look(lastGood: false, "work_mem"), Ct);
+        h.Now = h.Now.AddHours(1);
+        await h.Build().ApplyStoreSettingsAsync(Look(lastGood: false, "work_mem"), Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        var restarted = h.Build();
+        await restarted.ApplyStoreSettingsAsync(Look(lastGood: true, "work_mem"), Ct);
+        await restarted.ApplyStoreSettingsAsync(Look(lastGood: true, "work_mem"), Ct);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+
+        await h.Build().ApplyStoreSettingsAsync(Look(lastGood: true, "work_mem", "jit"), Ct);
+        Assert.Equal(3, h.Deliverer.Outcomes.Count);
         Assert.Empty(h.History.Records);
     }
 
