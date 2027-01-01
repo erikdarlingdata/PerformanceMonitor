@@ -489,7 +489,7 @@ public static partial class PgTargetAdvice
             inv.Append(" PG_BAD_ACTOR fired for the same queryid: the statement doing this scan also holds a large share of the window's execution time, so the scan has a measured cost this window.");
         if (PgTargetScorer.SeqScanTopStatementRegressed(factsByKey) && factsByKey.TryGetValue(PgTargetFactKeys.PlanRegression, out var regression))
             inv.Append(CultureInfo.InvariantCulture, $" PG_PLAN_REGRESSION fired on the same queryid ({FormatMs(regression.Metadata.GetValueOrDefault(PgTargetScorer.PlanMeanMsBeforeKey))} → {FormatMs(regression.Metadata.GetValueOrDefault(PgTargetScorer.PlanMeanMsAfterKey))} per call): the statement's plan changed and got slower in the window the scan was captured.");
-        inv.Append(" This card grades a shape, not a cost, and does not know the relation's write rate or the storage budget. " + SeqScanBars + "queryid is re-keyed by a major upgrade, so occurrence history restarts there.");
+        inv.Append(" This card grades a shape, not a cost, and does not know the relation's write rate or the storage budget. " + (qualstatsAbsent ? SeqScanBars : string.Empty) + "queryid is re-keyed by a major upgrade, so occurrence history restarts there.");
 
         var rem = new StringBuilder();
         rem.Append(CultureInfo.InvariantCulture, $"get_pg_plans for queryid {queryId} shows the captured plan with the Seq Scan node and its Filter (literals redacted); get_pg_predicate_stats shows the predicate columns, their evaluations and estimate error; get_pg_top_queries has the statement's text, calls and mean time; get_pg_table_bloat has {relation}'s size and dead-tuple share. ");
