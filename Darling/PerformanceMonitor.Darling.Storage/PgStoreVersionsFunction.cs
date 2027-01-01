@@ -12,7 +12,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// V385 (#12180): <c>collect.darling_store_versions()</c>, the applied rung ids. <c>darling_schema_version</c> is owner-only, and from
 /// V376 rungs land in any order, so a maximum does not say which ran. <c>SECURITY DEFINER</c>, pinned search path, no PUBLIC execute,
 /// granted to the managed roles that exist when it runs. The managed role batch and <c>provision-roles.sql</c> grant later roles.
-/// A Viewer without it falls back to the frozen sentinel probe, which knows up to V385.
+/// The Viewer refuses a store without the function, which makes the store older than V385 (#14530).
 /// </summary>
 public static class PgStoreVersionsFunction
 {

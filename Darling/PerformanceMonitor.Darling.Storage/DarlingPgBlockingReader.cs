@@ -384,7 +384,7 @@ public static class DarlingPgBlockingReader
     /// Maps one chain row by ordinal, extracted so a fake reader can test it. SQL text assertions cannot see a projection order
     /// that disagrees with these ordinals: swapping the adjacent <c>string?</c> columns <c>root_username</c> and
     /// <c>root_application_name</c> would pass every text assertion. See also
-    /// <c>StoreSchemaProbe_ColumnCount_MatchesTheMapArity</c> and <c>WritesEveryDeclaredPayloadColumn</c>.
+    /// <c>WritesEveryDeclaredPayloadColumn</c>.
     /// </summary>
     internal static PgBlockingChainRow MapChainRow(DbDataReader reader)
     {

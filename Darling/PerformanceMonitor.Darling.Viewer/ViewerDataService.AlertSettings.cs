@@ -654,15 +654,13 @@ public sealed class AlertSettingsRow
     public int WaitPileupWarningRequests { get; set; } = WaitPileupEvaluator.DefaultWarningRequests;
     public int WaitPileupCriticalRequests { get; set; } = WaitPileupEvaluator.DefaultCriticalRequests;
     public int WaitPileupWindowMinutes { get; set; } = WaitPileupEvaluator.DefaultWindowMinutes;
-    /// <summary>#10165 (V352): the Long-Running Job absolute limit in minutes, 0 = off. Read and written only when the store is at V352 or newer
-    /// (<see cref="ViewerDataService.StoreHasLongRunningJobMaxMinutesAsync"/>), so a row read from an older store holds the default 0.</summary>
+    /// <summary>#10165 (V352): the Long-Running Job absolute limit in minutes, 0 = off.</summary>
     public int LongRunningJobMaxMinutes { get; set; }
-    /// <summary>#1119 (V363): the Report Failure alert switch (off by default) and its lookback in minutes (default 60, 1 to 1440). Read and written only when
-    /// the store is at V363 or newer (<see cref="ViewerDataService.StoreHasReportFailureSettingsAsync"/>); the defaults mirror the V363 DDL defaults.</summary>
+    /// <summary>#1119 (V363): the Report Failure alert switch (off by default) and its lookback in minutes (default 60, 1 to 1440).
+    /// The defaults mirror the V363 DDL defaults.</summary>
     public bool ReportFailureEnabled { get; set; }
     public int ReportFailureLookbackMinutes { get; set; } = ReportFailureLookback.DefaultMinutes;
-    /// <summary>#14043 (V422): the Agent Alert Fired switch, off by default. Read and written only when the store is at V422 or newer
-    /// (<see cref="ViewerDataService.StoreHasAgentAlertFiredSwitchAsync"/>).</summary>
+    /// <summary>#14043 (V422): the Agent Alert Fired switch, off by default.</summary>
     public bool AgentAlertFiredEnabled { get; set; }
     public int CollectionStaleMinutes { get; set; } = 30;
     public int CollectionFailureThreshold { get; set; } = 10;

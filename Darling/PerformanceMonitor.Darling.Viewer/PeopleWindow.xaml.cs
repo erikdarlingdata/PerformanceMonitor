@@ -32,7 +32,7 @@ public partial class PeopleWindow : Window
     private string _readFailure = "";
 
     /// <summary>Reads the people. Tests replace it.</summary>
-    internal Func<Task<System.Collections.Generic.IReadOnlyList<PersonRow>>> ReadPeople { get; set; }
+    internal Func<Task<IReadOnlyList<PersonRow>>> ReadPeople { get; set; }
 
     /// <summary>Reads who has history. Tests replace it to pick a person while it runs.</summary>
     internal Func<Task<IReadOnlySet<long>?>> ReadPeopleWithHistory { get; set; }
