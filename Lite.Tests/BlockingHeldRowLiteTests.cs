@@ -68,9 +68,9 @@ public sealed class BlockingHeldRowLiteTests
                         metric, server, current, threshold, id, context, numCur, numThr, muted, detail,
                         deliveryMode: mode, cancellationToken: token),
                 _ => null,
-                (metric, server, current, threshold, id, context, numCur, numThr, detail, hold, token) =>
+                (metric, server, current, threshold, id, context, numCur, numThr, detail, hold, subject, token) =>
                     emailAlerts.RecordHeldAlertAsync(
-                        metric, server, current, threshold, id, context, numCur, numThr, detail, hold, token));
+                        metric, server, current, threshold, id, context, numCur, numThr, detail, hold, subject, token));
 
             var adapter = DispatchProxy.Create<IAlertReadAdapter, ReadAdapterProxy>();
             ((ReadAdapterProxy)(object)adapter).Blocking = rows;
@@ -149,9 +149,9 @@ public sealed class BlockingHeldRowLiteTests
                         metric, server, current, threshold, id, context, numCur, numThr, muted, detail,
                         deliveryMode: mode, cancellationToken: token),
                 _ => null,
-                (metric, server, current, threshold, id, context, numCur, numThr, detail, hold, token) =>
+                (metric, server, current, threshold, id, context, numCur, numThr, detail, hold, subject, token) =>
                     emailAlerts.RecordHeldAlertAsync(
-                        metric, server, current, threshold, id, context, numCur, numThr, detail, hold, token));
+                        metric, server, current, threshold, id, context, numCur, numThr, detail, hold, subject, token));
 
             var adapter = DispatchProxy.Create<IAlertReadAdapter, ReadAdapterProxy>();
             ((ReadAdapterProxy)(object)adapter).Blocking = new List<BlockedProcessAlertRow> { Row(99, 90000) };

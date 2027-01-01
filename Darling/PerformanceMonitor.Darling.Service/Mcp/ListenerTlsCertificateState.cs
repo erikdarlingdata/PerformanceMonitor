@@ -8,6 +8,8 @@
 
 using System;
 
+using PerformanceMonitor.Darling.Service.Hosting;
+
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
@@ -39,6 +41,16 @@ public abstract class ListenerTlsCertificateState
         string? LoadRefusal = null);
 
     private volatile Snapshot? _current;
+    private volatile bool _hostSettled;
+
+    /// <summary>True once the host's listener was up, or the store's setting said it is disabled, so a null <see cref="Read"/> means
+    /// "nothing to watch" and a published certificate is a served one. Before that the host has not said. Read it before
+    /// <see cref="Read"/>: a certificate is always published before its listener settles.</summary>
+    public bool HostSettled => _hostSettled;
+
+    /// <summary>The owning host has decided: its listener is up, with or without a certificate, or
+    /// <see cref="SettlesWhenDisabled"/> holds.</summary>
+    public void MarkSettled() => _hostSettled = true;
 
     /// <summary>Publishes the loaded certificate's facts (the owning host only, at start; also for a certificate
     /// the host loaded and then refused for lifetime, so an expired-at-start certificate still surfaces and a
@@ -84,6 +96,11 @@ public abstract class ListenerTlsCertificateState
     /// the stop the supervisor runs. Pure.</summary>
     internal static bool ReleasesWhenDisabled(bool running, bool enabled, bool? lastEnabled) =>
         !running && !enabled && lastEnabled != false;
+
+    /// <summary>Whether a supervisor tick that runs nothing is the host's decision: only when the store says "disabled". The file's
+    /// value is provisional until the worker has published the store's. Pure.</summary>
+    internal static bool SettlesWhenDisabled(bool running, DarlingHostBinding.EndpointToggle toggle) =>
+        !running && !toggle.Enabled && toggle.Origin == DarlingHostBinding.EndpointToggleOrigin.ControlPlane;
 
     /// <summary>The latest published snapshot, or null when the host has no TLS certificate to report
     /// (loopback-only, no <c>tls</c> block, a misconfigured one, or after a stop) - read by the worker as

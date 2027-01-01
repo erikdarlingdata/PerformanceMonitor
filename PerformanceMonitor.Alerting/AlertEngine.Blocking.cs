@@ -83,6 +83,20 @@ public sealed partial class AlertEngine
     }
 
     /// <summary>
+    /// Whether one of <paramref name="collectedAt"/> is newer than the events the open alert counted. True when that cannot be told:
+    /// after a restart, or for an event without a collection time.
+    /// </summary>
+    private bool HasNewEvents(string key, string metric, IEnumerable<DateTime?> collectedAt)
+    {
+        var newest = _openEventSources.GetValueOrDefault((key, metric), [])
+            .Where(s => !s.Unknown)
+            .Select(s => s.Newest)
+            .DefaultIfEmpty(DateTime.MinValue)
+            .Max();
+        return newest == DateTime.MinValue || collectedAt.Any(at => at is null || at > newest);
+    }
+
+    /// <summary>
     /// A saved watermark above 0 is a page that no Cleared followed, so a restart opens that alert again. Its events and their databases are
     /// not saved: they count as one unknown source, seen now.
     /// </summary>
@@ -502,6 +516,8 @@ public sealed partial class AlertEngine
             return;
         }
 
+        await DropRestoredCooldownIfUnsentAsync(key, BlockingWaitPersistenceMetric, OpenEngineAlerts.BlockingWaitClearedTitle, _lastBlockingWaitAlert, ct);
+
         long thresholdMs = (long)thresholdSeconds * 1000L;
         bool breaching = current.TotalWaitMs >= thresholdMs;
 
@@ -708,9 +724,10 @@ public sealed partial class AlertEngine
                 effectiveDeadlockCount = deadlockRows.Count;
 
                 /* :198-205 — recount excluding deadlocks whose processes ALL ran in excluded
-                   databases (graph-XML parse via the shared IsDeadlockExcluded). */
+                   databases (graph-XML parse via the shared IsDeadlockExcluded). Below the threshold only an open
+                   alert needs the number, for its Cleared text, so the parse is skipped without one. */
                 if (excludedDatabases.Count > 0
-                    && effectiveDeadlockCount >= deadlockThreshold)
+                    && (effectiveDeadlockCount >= deadlockThreshold || _activeDeadlockAlert.GetValueOrDefault(key)))
                 {
                     effectiveDeadlockCount = deadlockRows
                         .Count(r => !AlertContextBuilders.IsDeadlockExcluded(r, excludedDatabases));
@@ -756,11 +773,17 @@ public sealed partial class AlertEngine
 
         /* Edge-trigger the rolling 1-hour count (#1091) — :213-227. */
         int savedDeadlockWatermark = _lastAlertedDeadlockCount.TryGetValue(key, out var ladc) ? ladc : 0; /* :216 */
-        /* #13784: events that arrive while a clear waits are a new episode. The run that brought them has read past the old ones. */
+        /* #13784: events that arrive while a clear waits are a new episode. The run that brought them has read past the old ones.
+           A lower threshold can put the old ones over the bar again, and they are not new. */
         bool deadlockNewEpisode = _settings.DeadlockEnabled
-            && (_eventClearDueSince.ContainsKey((key, DeadlockWatermarkMetric)) || _unpagedEpisode.ContainsKey((key, DeadlockWatermarkMetric)));
+            && (_unpagedEpisode.ContainsKey((key, DeadlockWatermarkMetric))
+                || (_eventClearDueSince.ContainsKey((key, DeadlockWatermarkMetric))
+                    && HasNewEvents(key, DeadlockWatermarkMetric, deadlockRows!
+                        .Where(r => excludedDatabases.Count == 0 || !AlertContextBuilders.IsDeadlockExcluded(r, excludedDatabases))
+                        .Select(r => r.NewestSampleUtc))));
         int deadlockWatermark = deadlockNewEpisode ? 0 : savedDeadlockWatermark;
-        if (deadlockNewEpisode && effectiveDeadlockCount >= deadlockThreshold)
+        /* Without a page in this episode, a tier in memory or from the history belongs to an earlier one. */
+        if (savedDeadlockWatermark == 0 || (deadlockNewEpisode && effectiveDeadlockCount >= deadlockThreshold))
         {
             _deadlockEscalation.Close(key);
         }

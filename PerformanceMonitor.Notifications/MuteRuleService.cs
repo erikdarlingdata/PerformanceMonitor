@@ -39,6 +39,7 @@ public class MuteRuleService
     private readonly HashSet<string> _editsInProgress = new();
     private Task _lastServerMove = Task.CompletedTask;
     private List<MuteRule> _rules = new();
+    private bool _hasLoaded;
     private readonly Func<DateTime> _utcNow;
 
     /// <param name="utcNow">The clock the match, schedule and in-effect checks read; the system clock when null.</param>
@@ -73,6 +74,18 @@ public class MuteRuleService
         }
     }
 
+    /// <summary>True once a store read has succeeded. Until then an empty list means "not read", not "no rules".</summary>
+    public bool HasLoaded
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _hasLoaded;
+            }
+        }
+    }
+
     public List<MuteRule> GetRules()
     {
         lock (_lock)
@@ -104,6 +117,7 @@ public class MuteRuleService
         lock (_lock)
         {
             _rules = rules.ToList();
+            _hasLoaded = true;
         }
 
         /* Purge expired rules on startup */

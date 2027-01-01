@@ -1174,6 +1174,8 @@ public static class AlertContextBuilders
 
     private const string VolumeHeadingEnd = "% Free";
     private const string SizeUnknownHeadingEnd = " GB Free";
+    private const string FreeSpaceLabel = "Free Space";
+    private const string GigabytesEnd = " GB";
     private const string PvsHeadingEnd = "% of database";
 
     /// <summary>True when the card listed as many volumes or databases as it can, so more may have been breached. The
@@ -1203,22 +1205,31 @@ public static class AlertContextBuilders
         return false;
     }
 
-    /// <summary>The free GB a card's heading shows for a drive without a known size (<c>"C:\: 3.0 GB Free"</c>).</summary>
-    public static bool TryReadHeadingFreeGb(IReadOnlyList<string> headings, string name, out double freeGb)
+    /// <summary>The free GB that a Volume Free Space card shows for <paramref name="mountPoint"/>, rounded to a tenth.</summary>
+    public static bool TryReadFreeGb(
+        IReadOnlyList<(string Heading, IReadOnlyList<FieldDto> Fields)> details, string mountPoint, out double freeGb)
     {
         freeGb = 0;
-        var lead = name + ": ";
-        foreach (var heading in headings)
-        {
-            if (heading.StartsWith(lead, StringComparison.Ordinal) && heading.EndsWith(SizeUnknownHeadingEnd, StringComparison.Ordinal)
-                && heading.Length > lead.Length + SizeUnknownHeadingEnd.Length)
-            {
-                return double.TryParse(heading[lead.Length..^SizeUnknownHeadingEnd.Length], NumberStyles.Float, CultureInfo.InvariantCulture, out freeGb);
-            }
-        }
-
-        return false;
+        var value = details.Where(d => d.Heading.StartsWith(mountPoint + ": ", StringComparison.Ordinal))
+            .SelectMany(d => d.Fields).FirstOrDefault(f => f.Label == FreeSpaceLabel)?.Value;
+        return value is not null && value.EndsWith(GigabytesEnd, StringComparison.Ordinal)
+            && double.TryParse(value[..^GigabytesEnd.Length], NumberStyles.Float, CultureInfo.CurrentCulture, out freeGb);
     }
+
+    /* Written and read in the current culture, like the other GB fields of the card. */
+    private static string FreeSpaceText(VolumeFreeSpaceInfo volume) => $"{volume.FreeGb:F1}{GigabytesEnd}";
+
+    /// <summary>The volumes a Volume Free Space card lists, from its headings.</summary>
+    public static IEnumerable<string> ReadHeadingVolumes(IReadOnlyList<string> headings) =>
+        headings
+            .Where(h => h.EndsWith(VolumeHeadingEnd, StringComparison.Ordinal) || h.EndsWith(SizeUnknownHeadingEnd, StringComparison.Ordinal))
+            .Select(h => h.LastIndexOf(": ", StringComparison.Ordinal) is var end and > 0 ? h[..end] : h);
+
+    /// <summary>The databases that a Version Store (PVS) card lists.</summary>
+    public static IEnumerable<string> ReadHeadingDatabases(IReadOnlyList<string> headings) =>
+        headings
+            .Where(h => h.EndsWith(PvsHeadingEnd, StringComparison.Ordinal) && h.LastIndexOf(": PVS ", StringComparison.Ordinal) > 0)
+            .Select(h => h[..h.LastIndexOf(": PVS ", StringComparison.Ordinal)]);
 
     /* Returns the volumes whose free space is under the configured % or GB threshold (a 0 threshold
        disables that dimension), worst (lowest free %) first, so the alert names the tightest volume.
@@ -1262,9 +1273,9 @@ public static class AlertContextBuilders
                 Heading = v.SizeUnknown
                     ? string.Create(CultureInfo.InvariantCulture, $"{v.MountPoint}: {v.FreeGb:F1}{SizeUnknownHeadingEnd}")
                     : $"{v.MountPoint}: {v.FreePercent:F0}{VolumeHeadingEnd}",
-                Fields = v.SizeUnknown ? new() { ("Free Space", $"{v.FreeGb:F1} GB") } : new()
+                Fields = v.SizeUnknown ? new() { (FreeSpaceLabel, FreeSpaceText(v)) } : new()
                 {
-                    ("Free Space", $"{v.FreeGb:F1} GB"),
+                    (FreeSpaceLabel, FreeSpaceText(v)),
                     ("Total Size", $"{v.TotalMb / 1024.0:F1} GB"),
                     ("Used", $"{(v.TotalMb - v.FreeMb) / 1024.0:F1} GB")
                 }

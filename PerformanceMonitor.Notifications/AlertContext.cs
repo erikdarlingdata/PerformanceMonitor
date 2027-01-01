@@ -158,7 +158,7 @@ public class AlertContext
     public string? PolicyJobStep { get; set; }
 
     /// <summary>
-    /// The databases or rule ids an alert with one state for many of them stands for, all of them, also those its text only counts.
+    /// The databases, volumes or rule ids an alert with one state for many of them stands for, all of them, also those its text only counts.
     /// The restart seed reads it. Null on rows without it.
     /// </summary>
     public List<string>? StandingFor { get; set; }
@@ -554,19 +554,23 @@ public static class AlertContextSerializer
     }
 
     /// <summary>The detail headings of a persisted context, empty on null, blank or unparseable JSON.</summary>
-    public static IReadOnlyList<string> ReadDetailHeadings(string? contextJson)
+    public static IReadOnlyList<string> ReadDetailHeadings(string? contextJson) =>
+        ReadDetails(contextJson).Select(d => d.Heading).ToList();
+
+    /// <summary>The heading and fields of each detail item of a persisted context, empty on null, blank or unparseable JSON.</summary>
+    public static IReadOnlyList<(string Heading, IReadOnlyList<FieldDto> Fields)> ReadDetails(string? contextJson)
     {
         if (string.IsNullOrWhiteSpace(contextJson))
-            return Array.Empty<string>();
+            return [];
 
         try
         {
-            return JsonSerializer.Deserialize<AlertContextDto>(contextJson)?.Details?.Select(d => d.Heading ?? "").ToList()
-                ?? (IReadOnlyList<string>)Array.Empty<string>();
+            return JsonSerializer.Deserialize<AlertContextDto>(contextJson)?.Details?
+                .Select(d => (d.Heading ?? "", (IReadOnlyList<FieldDto>)(d.Fields ?? []))).ToList() ?? [];
         }
         catch (JsonException)
         {
-            return Array.Empty<string>();
+            return [];
         }
     }
 
@@ -623,6 +627,23 @@ public static class AlertContextSerializer
         catch (JsonException)
         {
             return false;
+        }
+    }
+
+    /// <summary>The databases whose files a stored file growth fire names. Empty when the row holds no file list.</summary>
+    public static List<string> ReadFileGrowthDatabases(string? contextJson)
+    {
+        if (string.IsNullOrWhiteSpace(contextJson))
+            return [];
+
+        try
+        {
+            return JsonSerializer.Deserialize<AlertContextDto>(contextJson)?.FileGrowthFiles?
+                .Select(f => f.Database).Distinct(StringComparer.Ordinal).ToList() ?? [];
+        }
+        catch (JsonException)
+        {
+            return [];
         }
     }
 
