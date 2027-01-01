@@ -163,8 +163,8 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
         Query(7, "EXEC sp_flush_commit_table_on_demand 1000", "EXEC sp_flush_commit_table_on_demand 1000", 260_000);
         /* 8: the newest plan sits in the archive too, so its text comes from Parquet alone, and the same query_id exists in a second
            database whose text differs. */
-        Query(8, "SELECT 8 FROM dbo.archiveonly", "SELECT 8 FROM dbo.archiveonly", 270_000, hotDigest: false, latest: Now.AddDays(-2));
-        Query(8, "SELECT 'other database' FROM dbo.archiveonly", "SELECT 'other database' FROM dbo.archiveonly", 130_000, database: "Db2", hotDigest: false, latest: Now.AddDays(-2));
+        Query(8, "SELECT 8 FROM dbo.archiveonly", "SELECT 8 FROM dbo.archiveonly", 270_000, hotDigest: false, latest: Now.AddHours(-26));
+        Query(8, "SELECT 'other database' FROM dbo.archiveonly", "SELECT 'other database' FROM dbo.archiveonly", 130_000, database: "Db2", hotDigest: false, latest: Now.AddHours(-26));
         /* 10: the newest plan's rows carry no text while the cheap plan's rows do: the candidate has none, as before. */
         Query(10, "SELECT 10 FROM dbo.coldonly", null, 280_000, hotDigest: false);
         /* 9: no regression: the newest plan costs what the cheap one does. */

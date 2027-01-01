@@ -119,11 +119,11 @@ VALUES ({_nextId++}, {Ts(collected)}, {_seedServerId}, '{ServerName}', {Constant
         var rows = Plan(database, query, cheap, "0xCHEAP" + cheap, 1, Anchor.AddDays(-5), 20_000, role).ToList();
         rows.AddRange(shape switch
         {
-            Shape.InBoth => Plan(database, query, second, "0xCOSTLY" + second, 11, Anchor.AddHours(-30), costly, role),
+            Shape.InBoth => Plan(database, query, second, "0xCOSTLY" + second, 11, Anchor.AddHours(-27), costly, role),
             Shape.InComparisonOnly => Plan(database, query, second, "0xCOSTLY" + second, 11, Anchor.AddHours(-2), costly, role),
-            Shape.InBaselineOnly => Plan(database, query, second, "0xCOSTLY" + second, 11, Anchor.AddHours(-30), costly, role)
+            Shape.InBaselineOnly => Plan(database, query, second, "0xCOSTLY" + second, 11, Anchor.AddHours(-27), costly, role)
                 .Concat(Plan(database, query, cheap, "0xCHEAP" + cheap, 21, Anchor.AddHours(-2), 20_000, role)),
-            Shape.InNeither => Plan(database, query, second, "0xSAME" + second, 11, Anchor.AddHours(-30), 20_000, role),
+            Shape.InNeither => Plan(database, query, second, "0xSAME" + second, 11, Anchor.AddHours(-27), 20_000, role),
             _ => Plan(database, query, cheap, "0xCHEAP" + cheap, 21, Anchor.AddHours(-2), 20_000, role),
         });
         return rows;
@@ -570,7 +570,7 @@ SELECT {_nextId} + ((a.q * 2 + p.plan) * 2 + iv.i) * 2 + c.c, last_exec + to_min
      '0xQ' || ({firstQuery} + a.q), 30 * (c.c + 1), CASE WHEN p.plan = 0 THEN 20000 ELSE 200000 + a.q END, CASE WHEN p.plan = 0 THEN 40000 ELSE 220000 + a.q END,
      CASE WHEN p.plan = 0 THEN '0xCHEAP' ELSE '0xCOSTLY' END || (({firstQuery} + a.q) * 10 + 1 + p.plan), false, 0, iv.i + 1 + 10 * p.plan, last_exec - to_hours(1), 10, NULL
 FROM range({keys}) AS a(q), range(2) AS p(plan), range(2) AS iv(i), range(2) AS c(c),
-     LATERAL (SELECT (CASE WHEN p.plan = 0 THEN {Ts(Anchor.AddDays(-5))} ELSE {Ts(Anchor.AddHours(-30))} END) + to_minutes((iv.i * 10)::BIGINT) AS last_exec) AS t",
+     LATERAL (SELECT (CASE WHEN p.plan = 0 THEN {Ts(Anchor.AddDays(-5))} ELSE {Ts(Anchor.AddHours(-27))} END) + to_minutes((iv.i * 10)::BIGINT) AS last_exec) AS t",
         ]);
         _nextId += rowsOfTheKeys * 2;
     }
