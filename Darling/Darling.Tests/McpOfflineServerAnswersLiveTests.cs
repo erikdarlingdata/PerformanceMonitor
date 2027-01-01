@@ -115,6 +115,45 @@ public sealed class McpOfflineServerAnswersLiveTests : IClassFixture<McpEveryRea
         }
     }
 
+    [Fact]
+    public async Task AnEndTheCallNames_Decides_WhenTheReadNotesAWindowEndingNow()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var lastRun = DateTime.UtcNow.AddDays(-5);
+        var gone = await _store.AddServerLastCollectedAsync(McpEveryReadStore.SqlServer, "trend", lastRun, TestContext.Current.CancellationToken);
+
+        var inside = await CallAsync("get_pvs_stats", gone, ("trend_hours_back", 24), ("as_of", McpEveryReadStore.AsOfText(lastRun.AddHours(-2))));
+        Assert.True((string?)inside["status"] is "empty" or "unavailable", inside.ToJsonString());
+        Assert.DoesNotContain("offline", inside.ToJsonString(), StringComparison.Ordinal);
+
+        var endsNow = await CallAsync("get_pvs_stats", gone, ("trend_hours_back", 24));
+        Assert.True(SaysOffline(endsNow, gone), endsNow.ToJsonString());
+    }
+
+    [Fact]
+    public async Task AConnectThatFailedAfterTheRangeEnded_DoesNotMakeTheRangeOffline()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var lastRun = DateTime.UtcNow.AddHours(-2);
+        var gone = await _store.AddServerLastCollectedAsync(
+            McpEveryReadStore.SqlServer, "connect", lastRun, TestContext.Current.CancellationToken, connectDownSinceUtc: lastRun.AddMinutes(5));
+
+        foreach (var tool in new[] { "get_wait_stats", "get_blocking", "get_ag_health" })
+        {
+            var before = await CallAsync(tool, gone, ("as_of", McpEveryReadStore.AsOfText(lastRun.AddMinutes(2))));
+            Assert.True((string?)before["status"] is "empty" or "unavailable", $"{tool}: {before.ToJsonString()}");
+            Assert.DoesNotContain("offline", before.ToJsonString(), StringComparison.Ordinal);
+
+            /* Ten minutes after the last collection its age alone is not offline, so the failed connect is what decides. */
+            var after = await CallAsync(tool, gone, ("as_of", McpEveryReadStore.AsOfText(lastRun.AddMinutes(10))));
+            Assert.True(SaysOffline(after, gone), $"{tool}: {after.ToJsonString()}");
+
+            var endsNow = await CallAsync(tool, gone);
+            Assert.True(SaysOffline(endsNow, gone), $"{tool}: {endsNow.ToJsonString()}");
+            Assert.Contains("cannot connect", (string?)endsNow["message"], StringComparison.Ordinal);
+        }
+    }
+
     private async Task<JsonObject> CallAsync(string tool, string server, params (string Name, object Value)[] also)
     {
         var arguments = new Dictionary<string, object?> { ["server_name"] = server };

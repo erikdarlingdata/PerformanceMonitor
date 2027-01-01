@@ -75,8 +75,14 @@ internal static class DarlingServerOfflineNote
             return (null, last);
         }
 
-        /* #7590: a stored failed connect is Offline whatever the collection age, and the note says so instead of the age. */
+        /* #7590: a failed connect stored by the window's end is Offline whatever the collection age, and the note says so instead of the age. */
         var (connectDownSince, lastConnectError) = await ReadConnectDownAsync(postgres, serverId, cancellationToken);
+        /* #14514: a connect that first failed after the window's end says nothing about the window, so the collection age at that end decides. */
+        if (connectDownSince > windowEndUtc)
+        {
+            (connectDownSince, lastConnectError) = (null, null);
+        }
+
         return (LeadFor(displayName, last, registered, nowUtc, connectDownSince, lastConnectError, attempted), last);
     }
 

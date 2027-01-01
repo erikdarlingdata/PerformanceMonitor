@@ -333,9 +333,11 @@ CROSS JOIN generate_series($4::timestamp, now() AT TIME ZONE 'UTC', interval '1 
 
     /// <summary>
     /// Adds one enabled server of <paramref name="engine"/> whose collectors all ran without error each hour for the day ending at
-    /// <paramref name="lastRunUtc"/> and found nothing, and then never ran again. A SQL Server one holds one index with no contention. Not part of the seed.
+    /// <paramref name="lastRunUtc"/> and found nothing, and then never ran again. With
+    /// <paramref name="connectDownSinceUtc"/>, every connect has failed since then. A SQL Server one holds one index with no contention. Not part of the seed.
     /// </summary>
-    public async Task<string> AddServerLastCollectedAsync(string engine, string label, DateTime lastRunUtc, CancellationToken ct)
+    public async Task<string> AddServerLastCollectedAsync(
+        string engine, string label, DateTime lastRunUtc, CancellationToken ct, DateTime? connectDownSinceUtc = null)
     {
         var name = ServerName(engine, label);
         var id = FirstServerId - 80 + _addedServers++;
@@ -345,6 +347,12 @@ CROSS JOIN generate_series($4::timestamp, now() AT TIME ZONE 'UTC', interval '1 
             "INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, engine_kind, sql_major_version, postgres_major_version, created_date, modified_date) "
             + "SELECT $1, $2, $2, TRUE, engine_kind, sql_major_version, postgres_major_version, $3, $3 FROM collect.servers WHERE server_name = $4",
             id, name, Naive(lastRunUtc.AddDays(-2)), ServerName(engine, Full));
+        if (connectDownSinceUtc is { } downSince)
+        {
+            await ExecAsync(connection, ct,
+                "UPDATE collect.servers SET connect_down_since = $2, last_connect_error = 'No route to host' WHERE server_id = $1", id, Naive(downSince));
+        }
+
         await ExecAsync(connection, ct, @"
 INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
 SELECT $1::bigint * 1000000 - row_number() OVER (), $1, $2, c.name, t.at, 100, 'SUCCESS', 0

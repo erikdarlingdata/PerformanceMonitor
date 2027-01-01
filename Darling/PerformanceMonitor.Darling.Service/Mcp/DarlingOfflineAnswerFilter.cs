@@ -111,31 +111,37 @@ internal static partial class DarlingOfflineAnswerFilter
         return false;
     }
 
-    /// <summary>The range the call read: the one the tool noted, else the one its arguments name, ending now when they name no end.</summary>
+    /// <summary>
+    /// The range the call read. An end its arguments name decides, because a tool can note a window ending now for one part of its answer
+    /// (<c>get_pvs_stats</c>'s trend). The noted window is used when they name none. An end still to come is cut to now.
+    /// </summary>
     private static (DateTime? Start, DateTime End) WindowOf(RequestContext<CallToolRequestParams> request, ReadScope scope)
     {
-        if (scope.WindowEndUtc is { } notedEnd)
-        {
-            return (scope.WindowStartUtc, notedEnd);
-        }
-
+        var now = DateTime.UtcNow;
         var arguments = request.Params?.Arguments;
         if (DateTime.TryParseExact(TextOf(arguments, "summary_date"), "yyyy-MM-dd", CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var day))
         {
-            var dayEnd = day.AddDays(1);
-            return (day, dayEnd < DateTime.UtcNow ? dayEnd : DateTime.UtcNow);
+            return (day, Earlier(day.AddDays(1), now));
         }
 
-        var given = TextOf(arguments, "as_of") ?? TextOf(arguments, "window_end") ?? TextOf(arguments, "end_utc");
-        if (given is null || McpHelpers.ResolveAsOf(given, out var end) is not null)
+        DateTime? named = (TextOf(arguments, "as_of") ?? TextOf(arguments, "window_end") ?? TextOf(arguments, "end_utc")) is { } given
+            && McpHelpers.ResolveAsOf(given, out var parsed) is null
+                ? parsed
+                : null;
+
+        /* get_daily_summary_range reads the whole day as_of falls on, so its noted window ends at the end of that day. */
+        if (scope.WindowEndUtc is { } notedEnd && (named is not { } at || notedEnd == at || notedEnd == at.Date.AddDays(1)))
         {
-            end = DateTime.UtcNow;
+            return (scope.WindowStartUtc, Earlier(notedEnd, now));
         }
 
+        var end = named ?? now;
         var types = request.Services?.GetService(typeof(McpToolParameterTypes)) as McpToolParameterTypes;
         return (McpToolLatencyFilter.WindowHoursOf(request.Params?.Name, arguments, types) is { } hours and > 0 ? end.AddHours(-hours) : null, end);
     }
+
+    private static DateTime Earlier(DateTime one, DateTime other) => one < other ? one : other;
 
     private static string? TextOf(IDictionary<string, JsonElement>? arguments, string name) =>
         arguments is not null && arguments.TryGetValue(name, out var value) && value.ValueKind == JsonValueKind.String
