@@ -37,6 +37,13 @@ public sealed class PgDeadlockEmptyAnswerLiveTests
     [InlineData("sampled in part", 0, 0, 30, "SUCCESS", "empty", "unknown")]
     [InlineData("fell", -3, 30, 62, "SUCCESS", "empty", "unknown")]
     [InlineData("statistics reset", 0, 30, 62, "SUCCESS", "empty", "unknown")]
+    [InlineData("fell, then rose", -3, 30, 62, "SUCCESS", "empty", "unknown")]
+    [InlineData("failover", 12, 30, 62, "SUCCESS", "empty", "unknown")]
+    [InlineData("failover, equal counts", 0, 30, 62, "SUCCESS", "empty", "unknown")]
+    [InlineData("renamed database", 0, 0, 62, "SUCCESS", "empty", "unknown")]
+    [InlineData("dropped database", 0, 0, 62, "SUCCESS", "empty", "unknown")]
+    [InlineData("new database with a count", 0, 0, 62, "SUCCESS", "empty", "unknown")]
+    [InlineData("new database", 0, 0, 62, "SUCCESS", "empty", "none")]
     public async Task AnEmptyAnswer_GoesByTheServersCounter(
         string scenario, int step, int stepMinutesAgo, int firstMinutesAgo, string logRuns, string status, string answer)
     {
@@ -59,14 +66,35 @@ public sealed class PgDeadlockEmptyAnswerLiveTests
                 @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
 SELECT m, $1, $2, 'pg_deadlocks', $3::timestamp - make_interval(mins => m), 12, $4, 0 FROM generate_series(0, 70) AS m",
                 ServerId, ServerName, DarlingMcpTestData.Naive(now), logRuns);
+            /* Both nodes of a failover have statistics that were never reset. */
+            var failover = scenario.StartsWith("failover", StringComparison.Ordinal);
             if (firstMinutesAgo > 0)
             {
                 await DarlingMcpTestData.ExecAsync(connection, ct,
                     @"INSERT INTO collect.pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, deadlocks, stats_reset)
-SELECT m, $3::timestamp - make_interval(mins => m), $1, $2, 'appdb', 7 + CASE WHEN m <= $5 THEN $6 ELSE 0 END,
-       CASE WHEN $7 AND m <= $5 THEN $3::timestamp - make_interval(mins => $5) ELSE $3::timestamp - interval '30 days' END
+SELECT m, $3::timestamp - make_interval(mins => m), $1, $2, 'appdb', $8 + CASE WHEN m <= $5 THEN $6 ELSE 0 END,
+       CASE WHEN $8 = 0 THEN NULL WHEN $7 AND m <= $5 THEN $3::timestamp - make_interval(mins => $5) ELSE $3::timestamp - interval '30 days' END
 FROM generate_series(0, $4) AS m",
-                    ServerId, ServerName, DarlingMcpTestData.Naive(now), firstMinutesAgo, stepMinutesAgo, step, scenario == "statistics reset");
+                    ServerId, ServerName, DarlingMcpTestData.Naive(now), firstMinutesAgo, stepMinutesAgo, step, scenario == "statistics reset", failover ? 0 : 7);
+            }
+
+            const string OtherDatabase = @"INSERT INTO collect.pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, deadlocks, stats_reset)
+SELECT 100 + m, $3::timestamp - make_interval(mins => m), $1, $2, 'otherdb', ";
+            var change = scenario switch
+            {
+                "fell, then rose" => "UPDATE collect.pg_database_stats SET deadlocks = deadlocks + 2 WHERE server_id = $1 AND collection_id <= 10",
+                "renamed database" => "UPDATE collect.pg_database_stats SET database_name = 'renamed', deadlocks = 1 WHERE server_id = $1 AND collection_id <= 30",
+                "dropped database" => OtherDatabase + "3, NULL FROM generate_series(31, 62) AS m",
+                "new database with a count" => OtherDatabase + "1, NULL FROM generate_series(0, 30) AS m",
+                "new database" => OtherDatabase + "0, NULL FROM generate_series(0, 30) AS m",
+                _ when failover => @"INSERT INTO collect.pg_write_stats (collection_id, collection_time, server_id, server_name, postmaster_start_time)
+SELECT m, $3::timestamp - make_interval(mins => m), $1, $2, $3::timestamp - CASE WHEN m <= 30 THEN interval '20 days' ELSE interval '10 days' END
+FROM generate_series(0, 62) AS m",
+                _ => null,
+            };
+            if (change is not null)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, change, ServerId, ServerName, DarlingMcpTestData.Naive(now));
             }
 
             await using var store = NpgsqlDataSource.Create(
