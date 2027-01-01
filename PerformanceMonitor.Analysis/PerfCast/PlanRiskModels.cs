@@ -46,6 +46,7 @@ public sealed record PlanRiskCandidate(
 /// <paramref name="SpillsReadSeconds"/> (#11039): no query is judged on spills and no sentence says one has none.
 /// <paramref name="SpillsOutOfReach"/> says the spill floor is at or after the window end (#11082).
 /// <paramref name="SpillsKnownFromUtc"/> is the spill floor when the spills were read and it is later than the lookback start (#13875).
+/// <paramref name="RankedFromUtc"/> is the start of the ranking when it is later than the lookback start (#14461).
 /// <paramref name="GrantCapPercent"/> is the default workload group's request_max_memory_grant_percent (#11042), null when the
 /// store holds none or one the setting does not allow, and the line is then the Resource Governor default of 25%.
 /// <paramref name="GrantCapZeroSnapshotUtc"/> is set when the newest stored cap is exactly 0 (SQL Server 2019 and later): each
@@ -56,7 +57,7 @@ public sealed record PlanRiskRequest(
     IReadOnlyList<PlanRiskCandidate> Candidates, long? StoreLineKb, long? LargestGrantGivenKb = null, string? SpillReachNote = null,
     DateTime? StoreLineSnapshotUtc = null, bool StoreSnapshotRead = false, bool SpillsRead = true, int SpillsReadSeconds = 0,
     double? GrantCapPercent = null, DateTime? GrantCapSnapshotUtc = null, DateTime? GrantCapZeroSnapshotUtc = null,
-    bool SpillsOutOfReach = false, DateTime? SpillsKnownFromUtc = null);
+    bool SpillsOutOfReach = false, DateTime? SpillsKnownFromUtc = null, DateTime? RankedFromUtc = null);
 
 /// <summary>One listed query (#10535). The grant fields are null on a spills_today entry, the spill fields null on a grant entry.
 /// <paramref name="SpillExecutions"/> counts the executions of the intervals that spilled and <paramref name="Spills"/> their 8 KB pages, not spill events (#11084).
