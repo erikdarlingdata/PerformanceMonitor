@@ -137,7 +137,7 @@ LEFT JOIN peak AS p ON true";
     /// Idle-in-transaction holders (#3691) with <c>xact_duration_ms</c> at or over $4, grouped by application, user and
     /// database. $1 server_id, $2/$3 window (UTC).
     /// <para>Redacted rows are excluded (<c>state</c> is NULL there), and the caller skips this read for a majority-redacted
-    /// window. <c>horizon_age</c> keeps the <c>-1</c> sentinel, and the scorer escalates only above 0.</para>
+    /// window. <c>horizon_age</c> keeps the <c>-1</c> sentinel, and the scorer escalates only at the PG_XMIN_HOLD age bar.</para>
     /// </summary>
     public const string PgTargetIdleInTransactionSql = @"
 WITH holders AS (

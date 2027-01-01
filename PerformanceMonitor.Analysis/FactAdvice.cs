@@ -483,7 +483,7 @@ public static class FactAdvice
         " flavor of thread exhaustion. The attached top parallel queries rank the offenders; check whether they genuinely benefit from the degree of parallelism they are getting.";
 
     private static string ThreadpoolBlockingRemediation(bool azureSqlDatabase) =>
-        "Clearing the blocking is what frees the workers, but this is a report on a window that has already passed, so the pile-up is gone and a `KILL` now buys nothing. Aim at the recurrence. If the chain was headed by a sleeping session, that is the abandoned-transaction signature: fix the code path that opens a BEGIN TRAN and never reaches COMMIT/ROLLBACK on the error or client-timeout path, and SET XACT_ABORT ON so an aborted batch rolls back automatically. If the apex was active, there is one slow operation everyone queued behind: fix it, and enable RCSI where the contention is readers blocked by writers. " +
+        "Clearing the blocking is what frees the workers, but this is a report on a window that has already passed, so the pile-up is gone and a `KILL` now buys nothing. Aim at the recurrence. If the chain was headed by a sleeping session, that is the abandoned-transaction signature: fix the code path that opens a BEGIN TRAN and never reaches COMMIT/ROLLBACK on the error or client-timeout path, and SET XACT_ABORT ON so an aborted batch rolls back automatically. If the apex was active, look at what it was running. If that statement works through many rows, index it so it touches fewer. If it waits for something else, such as a WAITFOR or a call to another service, move that wait out of the transaction. Enable RCSI where the contention is readers blocked by writers. " +
         (azureSqlDatabase ? "MAXDOP is not the lever" : "MAXDOP/CTFP are not the levers") +
         " for this. Note on the data: under live thread exhaustion the collector is itself a query waiting for a worker, so expect a gap in collection during the worst of it, a missing interval in Collection Health around this window corroborates the event, it is not a separate problem.";
 
@@ -1312,7 +1312,8 @@ public static class FactAdvice
 
     /// <summary>
     /// BLOCKING_CHAIN composed from the chain metadata. The fix differs by whether the head was sleeping (abandoned
-    /// transaction) or running (one slow operation under a held lock). Static block when the metadata was not collected.
+    /// transaction) or active (a statement over many rows, or a wait inside the transaction: the reports do not show which).
+    /// Static block when the metadata was not collected.
     /// </summary>
     private static AdviceBlock ComposeBlockingChain(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -1339,7 +1340,7 @@ public static class FactAdvice
             inv.Append($", with {Plural(victims.Value, "session")} stacked behind the head");
         inv.Append(sleeping
             ? ". The session at the head was sleeping with an open transaction, the abandoned-transaction signature: a BEGIN TRAN that never reached COMMIT or ROLLBACK, usually an error or client-timeout path that skips cleanup, so the lock stays held while the connection does nothing."
-            : ". The session at the head was actively running, so one slow operation was holding a lock the rest queued behind.");
+            : ". The session at the head was active inside its transaction, so it held locks the rest queued behind. The reports do not show why it took long: a statement that works through many rows, or a wait inside the transaction.");
         if (maxWait is > 0)
             inv.Append($" The longest waiter sat for {Duration(maxWait.Value)}.");
         if (totalChains is > 1)
@@ -1368,7 +1369,7 @@ public static class FactAdvice
             : "This reports a window that has already passed, so the chain cleared long ago: a KILL now buys nothing; aim at the recurrence. ");
         rem.Append(sleeping
             ? "Because the head was sleeping, the fix is the code path that opens a BEGIN TRAN and never reaches COMMIT/ROLLBACK on an error or client-timeout path, and SET XACT_ABORT ON so an aborted batch rolls back automatically."
-            : "Because the head was active, the fix is that one slow operation, find it and cut how long it holds locks: shorten the transaction and index it so it touches fewer rows.");
+            : "Because the head was active, look at what it was running (the attached chain carries its SQL). If that statement works through many rows, index it so it touches fewer and holds its locks for less time. If it waits for something else, such as a WAITFOR or a call to another service, move that wait out of the transaction.");
         var rcsi = RcsiSentence(facts);
         rem.Append(rcsi.Length > 0
             ? " " + rcsi
@@ -1423,7 +1424,7 @@ public static class FactAdvice
         var rem = new StringBuilder("This reports a past window, so aim at the recurrence rather than the individual events. ");
         rem.Append(sleepers is > 0
             ? "The sleeping head blockers point straight at abandoned transactions: fix the code path that leaves a BEGIN TRAN open, and SET XACT_ABORT ON so an aborted batch rolls back. "
-            : "The usual driver is one slow operation holding a lock, find it and cut its duration: shorten the transaction and index it so it touches fewer rows. ");
+            : "Look at what the head blockers were running. If a statement works through many rows, index it so it touches fewer. If it waits for something else, such as a WAITFOR or a call to another service, move that wait out of the transaction. ");
         rem.Append(rcsi.Length > 0
             ? rcsi
             : "Where the contention is readers blocked by writers, enabling RCSI on the database removes that class entirely.");
@@ -3592,7 +3593,7 @@ public static class FactAdvice
             Investigation:
                 "Open Blocking → Blocked Process Reports and zoom to the analysis window, that's the same source the engine just analyzed, with the XML available per row. The top blocking chains are attached, ranked by wait time, each with the database, the blocked and blocking sessions, the lock mode, and truncated SQL for both sides. The blocking-rate trend over the window shows whether it is climbing or a single spike.",
             Remediation:
-                "Look at the locks involved in the attached chains: a shared/exclusive mismatch (readers blocked by writers) is RCSI territory, enable READ_COMMITTED_SNAPSHOT on those databases (`ALTER DATABASE [db] SET READ_COMMITTED_SNAPSHOT ON`) so readers read row versions instead of taking shared locks. Writer/writer contention (X/U/IX modes) is not helped by RCSI; the answer is shorter transactions, indexes that let the writer find rows faster instead of locking a range while scanning, and consistent object access order between procedures. For chronic blocking driven by one slow operation, fix that one query: the lock-hold duration is usually proportional to query duration.");
+                "Look at the locks involved in the attached chains: a shared/exclusive mismatch (readers blocked by writers) is RCSI territory, enable READ_COMMITTED_SNAPSHOT on those databases (`ALTER DATABASE [db] SET READ_COMMITTED_SNAPSHOT ON`) so readers read row versions instead of taking shared locks. Writer/writer contention (X/U/IX modes) is not helped by RCSI; the answer is shorter transactions, indexes that let the writer find rows faster instead of locking a range while scanning, and consistent object access order between procedures. For chronic blocking behind an active head, look at what it runs. If that statement works through many rows, index it: it holds its locks at least as long as it runs. If it waits for something else, such as a WAITFOR or a call to another service, move that wait out of the transaction.");
 
         t["DEADLOCKS"] = new AdviceBlock(
             Headline:
@@ -3608,7 +3609,7 @@ public static class FactAdvice
             Investigation:
                 "The reconstructed chains are attached: up to three, each with its head session, whether the head was sleeping, the depth, the victim count, the longest wait, and a per-level breakdown of the blocked and blocking sessions, lock modes, and the SQL on both sides. A sleeping head is the abandoned-transaction signature: an application started a BEGIN TRAN and never reached COMMIT/ROLLBACK on the error path. THREADPOOL co-elevation means every blocked victim is also holding a worker thread, and the server is at risk of thread exhaustion. Open Blocking → Blocked Process Reports to walk the same chain in the UI.",
             Remediation:
-                "This is a report on a window that has already passed: the pile-up has cleared and a `KILL` now buys nothing, so aim at the recurrence. If the top chain's head was sleeping, that is the abandoned-transaction signature: an application opened a BEGIN TRAN and never reached COMMIT/ROLLBACK on its error or client-timeout path. Fix that code path, and SET XACT_ABORT ON so an aborted batch rolls back automatically: killing the session only clears one occurrence. For an active head, there is one slow operation everyone else is queued behind: a missing index forcing a scan under a held lock, an UPDATE whose WHERE clause has no supporting index, or an unindexed foreign key that makes a parent-side UPDATE/DELETE scan the child table. Fix that one operation and the chain dissolves.");
+                "This is a report on a window that has already passed: the pile-up has cleared and a `KILL` now buys nothing, so aim at the recurrence. If the top chain's head was sleeping, that is the abandoned-transaction signature: an application opened a BEGIN TRAN and never reached COMMIT/ROLLBACK on its error or client-timeout path. Fix that code path, and SET XACT_ABORT ON so an aborted batch rolls back automatically: killing the session only clears one occurrence. For an active head, look at what it was running. If that statement works through many rows, look for a missing index forcing a scan under a held lock, an UPDATE whose WHERE clause has no supporting index, or an unindexed foreign key that makes a parent-side UPDATE/DELETE scan the child table. If it waits for something else, such as a WAITFOR or a call to another service, move that wait out of the transaction.");
 
         t["LCK"] = new AdviceBlock(
             Headline:

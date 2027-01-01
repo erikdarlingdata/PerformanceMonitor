@@ -18,7 +18,8 @@ namespace PerformanceMonitor.Analysis;
 /// The score is 0 below the warning band, since <see cref="FactScorer.ApplyThresholdFormula"/> would grade any positive value
 /// and sibling predicates read <c>BaseSeverity &gt; 0</c> as fired.</para>
 /// <para><c>PG_MONITORING_PERMISSIONS</c> replaces the ratio when most session rows are redacted.</para>
-/// <para><c>PG_IDLE_IN_TRANSACTION</c> (#3691) grades duration only. Pinning the horizon escalates one band.
+/// <para><c>PG_IDLE_IN_TRANSACTION</c> (#3691) grades duration only. A horizon age at or above
+/// <see cref="PostgresOutagePredictorThresholds.XminAgeWarningThreshold"/> escalates one band.
 /// <c>horizon_age = -1</c> means pins nothing and must never escalate (V86). A redacted-majority window emits no idle fact
 /// and stamps <c>idle_in_transaction_unobservable</c>.</para>
 /// </summary>
@@ -31,7 +32,8 @@ public static partial class PgTargetScorer
 
     /// <summary>Metadata key: the longest holder's <c>horizon_age</c> as the V86 collector stored it — the age of
     /// the xid / xmin the session pins, or <c>-1</c> when it pins nothing (a READ COMMITTED reader, an UPDATE that
-    /// matched no rows). The escalation asks <c>&gt; 0</c>, so the sentinel never escalates.</summary>
+    /// matched no rows). The escalation asks for
+    /// <see cref="PostgresOutagePredictorThresholds.XminAgeWarningThreshold"/>, so the sentinel never escalates.</summary>
     public const string IdleInTransactionHolderHorizonAgeKey = "holder_horizon_age";
 
     /// <summary>Metadata key: the most captures in the window any ONE holder identity (<c>application_name</c> +
@@ -39,7 +41,7 @@ public static partial class PgTargetScorer
     /// recurrence amplifier reads.</summary>
     public const string IdleInTransactionRecurringCapturesKey = "recurring_captures";
 
-    /// <summary>Metadata stamp (0 / 1) the scorer writes: whether the horizon claim lifted the grade one band.</summary>
+    /// <summary>Metadata stamp (0 / 1) the scorer writes: whether the horizon age lifted the grade one band.</summary>
     public const string IdleInTransactionHorizonEscalatedKey = "horizon_escalated";
 
     /// <summary>Metadata stamp on <see cref="PgTargetFactKeys.MonitoringPermissions"/>: the idle-in-transaction
@@ -55,8 +57,9 @@ public static partial class PgTargetScorer
     public const double IdleInTransactionCriticalMs = 600_000;
 
     /// <summary>
-    /// Added to the duration grade when the longest holder pins the horizon, clamped at 1.0. engine-defined gate: <c>-1</c> pins
-    /// nothing. A band, not an amplifier, because a parked transaction holding vacuum back is a worse fact.
+    /// Added to the duration grade when the longest holder's horizon age reaches
+    /// <see cref="PostgresOutagePredictorThresholds.XminAgeWarningThreshold"/>, clamped at 1.0. A band, not an amplifier,
+    /// because a parked transaction holding vacuum back is a worse fact.
     /// </summary>
     public const double IdleInTransactionHorizonEscalation = 0.5;
 
@@ -226,11 +229,10 @@ public static partial class PgTargetScorer
 
                 var graded = FactScorer.ApplyThresholdFormula(heldMs, IdleInTransactionWarningMs, IdleInTransactionCriticalMs);
 
-                /* engine-defined gate: horizon_age > 0 is PostgreSQL's own statement that this backend's xmin / xid
-                   is holding the horizon back; -1 (pins nothing, V86) and an absent key never escalate. One band
-                   (IdleInTransactionHorizonEscalation), clamped at CRITICAL. */
+                /* The bar PG_XMIN_HOLD grades on: almost every open transaction that wrote has an age above 0.
+                   -1 (pins nothing, V86) and an absent key never escalate. */
                 var horizonAge = fact.Metadata.GetValueOrDefault(IdleInTransactionHolderHorizonAgeKey, -1);
-                if (horizonAge > 0)
+                if (horizonAge >= PostgresOutagePredictorThresholds.XminAgeWarningThreshold)
                 {
                     fact.Metadata[IdleInTransactionHorizonEscalatedKey] = 1;
                     return Math.Min(1.0, graded + IdleInTransactionHorizonEscalation);
