@@ -13,6 +13,7 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
 using Xunit;
 

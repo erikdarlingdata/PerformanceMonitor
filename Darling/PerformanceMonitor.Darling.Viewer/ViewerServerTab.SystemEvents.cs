@@ -13,6 +13,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -271,7 +272,7 @@ public partial class ViewerServerTab
             throw;
         }
 
-        var data = SystemHealthEntryRow.NewestFirst(dataReadTask.Result);
+        var data = SystemHealthEntryRow.NewestFirst(dataReadTask.Result, SystemEventRowFormat.Local);
         ClientStep(timer, "system_health Entries grid build", () => ShowSystemHealthEntries(data));
         await ShowEventDataStartAsync(SystemEventsTruncationBanner, dataStartTask, "System Events", startUtc, data.Select(r => r.EventTime));
         await ShowEmptyRangeAsync(SystemHealthEntriesNoDataMessage, "system_health_events", data.Count, startUtc, endUtc);

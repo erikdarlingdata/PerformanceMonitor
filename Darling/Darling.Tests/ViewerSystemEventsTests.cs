@@ -173,7 +173,7 @@ public sealed class ViewerSystemEventsTests
     [Fact]
     public void MemoryBrokerRow_ShowsEightKbPagesAsMegabytes()
     {
-        var row = new MemoryBrokerRow(new MemoryBrokerRecord { NewTarget = 245879, CurrentlyAllocated = 2786 });
+        var row = new MemoryBrokerRow(new MemoryBrokerRecord { NewTarget = 245879, CurrentlyAllocated = 2786 }, SystemEventRowFormat.Local);
 
         Assert.Equal(1920.9m, row.NewTarget);
         Assert.Equal(21.8m, row.CurrentlyAllocated);
@@ -346,18 +346,18 @@ public sealed class ViewerSystemEventsTests
         var expected = ViewerTimeHelper.ForDisplay(utc).ToString("yyyy-MM-dd HH:mm:ss");
 
         Assert.Equal(expected, new SchedulerIssueRow(new SchedulerIssueRecord { EventTime = utc }).EventTimeLocal);
-        Assert.Equal(expected, new SignificantWaitRow(new SignificantWaitRecord { EventTime = utc }).EventTimeLocal);
+        Assert.Equal(expected, new SignificantWaitRow(new SignificantWaitRecord { EventTime = utc }, SystemEventRowFormat.Local).EventTimeLocal);
     }
 
     [Fact]
     public void Rows_NullEventTime_RendersEmpty() =>
-        Assert.Equal(string.Empty, new MemoryBrokerRow(new MemoryBrokerRecord { EventTime = null }).EventTimeLocal);
+        Assert.Equal(string.Empty, new MemoryBrokerRow(new MemoryBrokerRecord { EventTime = null }, SystemEventRowFormat.Local).EventTimeLocal);
 
     [Fact]
     public void SevereErrorRow_CarriesResolvedDatabaseName()
     {
         var record = new SevereErrorRecord { ErrorNumber = 823, Severity = 24, DatabaseId = 5 };
-        var row = new SevereErrorRow(record, "AdventureWorks");
+        var row = new SevereErrorRow(record, "AdventureWorks", SystemEventRowFormat.Local);
 
         Assert.Equal("AdventureWorks", row.DatabaseName);
         Assert.Equal(5, row.DatabaseId);
@@ -371,14 +371,14 @@ public sealed class ViewerSystemEventsTests
         var expected = ViewerTimeHelper.ForDisplay(utc).ToString("yyyy-MM-dd HH:mm:ss");
 
         var cpu = new CpuTasksRow(new CpuTasksRecord
-            { EventTime = utc, State = "WARNING", PendingTasks = 15, DidBlockingOccur = true });
+            { EventTime = utc, State = "WARNING", PendingTasks = 15, DidBlockingOccur = true }, SystemEventRowFormat.Local);
         Assert.Equal(expected, cpu.EventTimeLocal);
         Assert.Equal("WARNING", cpu.State);
         Assert.Equal(15L, cpu.PendingTasks);
         Assert.True(cpu.DidBlockingOccur);
 
         var io = new IoIssuesRow(new IoIssuesRecord
-            { EventTime = utc, State = "WARNING", LongestPendingRequestsDurationMs = 1500, LongestPendingRequestsFilePath = @"D:\data\prod.mdf" });
+            { EventTime = utc, State = "WARNING", LongestPendingRequestsDurationMs = 1500, LongestPendingRequestsFilePath = @"D:\data\prod.mdf" }, SystemEventRowFormat.Local);
         Assert.Equal(expected, io.EventTimeLocal);
         Assert.Equal("WARNING", io.State);
         Assert.Equal(1500L, io.LongestPendingRequestsDurationMs);

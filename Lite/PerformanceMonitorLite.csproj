@@ -71,9 +71,6 @@
     <!-- Charting -->
     <PackageReference Include="ScottPlot.WPF" />
 
-    <!-- Windows Credential Manager for secure credential storage -->
-    <PackageReference Include="CredentialManagement" />
-
     <!-- Background service hosting -->
     <PackageReference Include="Microsoft.Extensions.Hosting" />
 
