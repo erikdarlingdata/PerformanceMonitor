@@ -453,7 +453,7 @@ public sealed partial class AlertEngine
 
     /// <summary>
     /// True when no alert of this metric reported this collection or a newer one. A collection without a time is always new.
-    /// The first history read that answers counts an open fire as the report of every collection up to its time.
+    /// The first history read that answers takes the collection of an open fire, or the fire's time when its row holds none.
     /// </summary>
     private async Task<bool> IsNewTempDbCollectionAsync(
         string key, string metric, string resolvedTitle, DateTime? collectedAtUtc, CancellationToken ct)
@@ -461,7 +461,9 @@ public sealed partial class AlertEngine
         var standing = await ReadFirstAnsweredStandingAsync(key, metric, resolvedTitle, ct);
         if (standing?.NewestOpen() is { } openFire)
         {
-            _reportedTempDbCollections.TryAdd((key, metric), openFire.FireAtUtc);
+            /* A collection can be stored after the alert read its rows and still be older than the send. */
+            _reportedTempDbCollections.TryAdd(
+                (key, metric), AlertContextSerializer.TryReadNewestSample(openFire.ContextJson)?.InstantUtc ?? openFire.FireAtUtc);
         }
 
         return collectedAtUtc is not { } collectedAt
