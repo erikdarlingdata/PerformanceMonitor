@@ -408,6 +408,35 @@ public static class CollectorWatchReader
             : null;
     }
 
+    /// <summary>A run that is over: how it ended and when it started.</summary>
+    public sealed record NewestRun(string Status, string? StoredMessage, DateTime StartedUtc);
+
+    /// <summary>$1 server_id, $2 collector, $3 start, $4 end. A log row carries the time its run ended.</summary>
+    private const string NewestRunSql = """
+        SELECT status, error_message, collection_time - COALESCE(duration_ms, 0) * INTERVAL '1 millisecond'
+        FROM collect.collection_log
+        WHERE server_id = $1 AND collector_name = $2 AND collection_time > $3 AND collection_time <= $4
+        ORDER BY collection_time DESC, log_id DESC
+        LIMIT 1
+        """;
+
+    /// <summary>The newest run in the range, whatever its status, or null when there is none.</summary>
+    public static async Task<NewestRun?> NewestRunAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        await using var command = Command(postgres, NewestRunSql);
+        AddServerAndCollector(command, serverId, collectorName);
+        AddTimestamp(command, startUtc);
+        AddTimestamp(command, endUtc);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? new NewestRun(
+                reader.IsDBNull(0) ? string.Empty : reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1),
+                DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc))
+            : null;
+    }
+
     private static async Task<DateTime?> PartReadAtAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
     {

@@ -40,6 +40,9 @@ public sealed class PgDeadlockAlertSequenceTests
     {
         public DateTime Now, RanAt;
         public bool Failing, Muted, StoreFails;
+
+        /* The server log holds no report: every deadlock is a rise of the counter, and no statement pair is known. */
+        public bool LogUnreadable;
         public int CountBar = 1;
         private readonly List<Report> _reports = [];
         public List<Report> Window => [.. _reports.Where(r => r.At > Now.AddMinutes(-WindowMinutes))];
@@ -78,8 +81,8 @@ public sealed class PgDeadlockAlertSequenceTests
             }
 
             /* A report the store has not taken cannot be judged new or known while the store fails, so the alert pages on its count. */
-            var unread = w.StoreFails && reports.Any(r => !_stored.Contains(r.Id));
-            if (!unread)
+            var unread = !w.LogUnreadable && w.StoreFails && reports.Any(r => !_stored.Contains(r.Id));
+            if (!unread && !w.LogUnreadable)
             {
                 _waitingPairs.UnionWith(reports.Select(r => r.Pair).Where(_seenPairs.Add));
                 _stored.UnionWith(reports.Select(r => r.Id));
@@ -104,7 +107,9 @@ public sealed class PgDeadlockAlertSequenceTests
                 return null;
             }
 
-            if (_waitingPairs.Count == 0 && count < 5 && !unread)
+            /* Without the log the first deadlock after a quiet hour pages in the place of a new pair. */
+            var firstRise = w.LogUnreadable && _countAtLastFire == 0;
+            if (_waitingPairs.Count == 0 && count < 5 && !unread && !firstRise)
             {
                 /* A known pair at a low rate is one digest row for each rise. It neither waits for the cooldown nor starts it. */
                 (_countAtLastFire, _handled) = (count, true);
@@ -116,7 +121,9 @@ public sealed class PgDeadlockAlertSequenceTests
                 return null;
             }
 
-            var isHeld = reports.TrueForAll(r => _sentAt.TryGetValue(r.Id, out var at) && w.Now - at < cooldown);
+            /* A rise of the counter is one event: the channel knows it by its time. */
+            var events = w.LogUnreadable ? reports.FindAll(r => r.At == newest) : reports;
+            var isHeld = events.TrueForAll(r => _sentAt.TryGetValue(r.Id, out var at) && w.Now - at < cooldown);
             var result = w.Muted ? "muted" : isHeld ? "throttled" : w.Failing ? "failed" : "told";
             if (result == "failed")
             {
@@ -221,9 +228,9 @@ public sealed class PgDeadlockAlertSequenceTests
     }
 
     /// <summary>Runs both and returns the first difference, or null.</summary>
-    private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, int cooldownMinutes)
+    private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, int cooldownMinutes, bool logUnreadable = false)
     {
-        var w = new World { Now = new DateTime(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc) };
+        var w = new World { Now = new DateTime(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc), LogUnreadable = logUnreadable };
         w.RanAt = w.Now;
         var got = new List<string>();
         Task ResolveAsync(
@@ -261,7 +268,7 @@ public sealed class PgDeadlockAlertSequenceTests
                 got.Add($"{result} {o.NumericCurrentValue}");
                 return Task.FromResult<AlertDelivery?>(answer);
             },
-            ResolveAsync, _ => new MuteJudgment(w.Muted, null), new FailedSendBackoff(), NullLogger.Instance);
+            ResolveAsync, ResolveAsync, _ => new MuteJudgment(w.Muted, null), new FailedSendBackoff(), NullLogger.Instance);
 
         var (alert, model, store) = (Build(), new Model(cooldown), new AlertEngineTests.FakeStateStore());
         var pairs = new PairStore();
@@ -297,7 +304,7 @@ public sealed class PgDeadlockAlertSequenceTests
             {
                 try
                 {
-                    await alert.LoadClearWaitingAsync(store, Key);
+                    await alert.LoadSavedStateAsync(store, Key);
                     alert.Seed(Key, new DarlingWorker.PgDeadlockSeed(
                         await store.LoadEdgeTriggerWatermarkAsync(Key, OpenEngineAlerts.DeadlocksDetectedMetric), PairsRead: true), w.Now);
                 }
@@ -311,7 +318,9 @@ public sealed class PgDeadlockAlertSequenceTests
 
             store.FailEdgeLoads = 0;
             await alert.ApplyAsync(
-                snapshot, 1, [.. w.Window.Select(Row)], pairs.Count(alert, w.Window, w.StoreFails),
+                snapshot, 1, logUnreadable ? [] : [.. w.Window.Select(Row)],
+                logUnreadable ? new DarlingWorker.PgDeadlockPatterns() : pairs.Count(alert, w.Window, w.StoreFails),
+                logUnreadable ? Rises(w.Window) : null,
                 w.CountBar, DeadlockRateThresholds.Default, cooldown, w.Now, store,
                 (_, waiting) => { pairs.Saved.Clear(); pairs.Saved.UnionWith(waiting); return Task.CompletedTask; }, () => { }, CancellationToken.None);
 
@@ -331,6 +340,9 @@ public sealed class PgDeadlockAlertSequenceTests
         return null;
     }
 
+    private static PgDeadlockCounter Rises(List<Report> window) =>
+        new(window.Count == 0 ? [] : [new("appdb", window.Count, window.Max(r => r.At))], LogWasRead: false, "the log is off");
+
     private static string Hash(Report r) => $"report {r.Id}";
 
     private static DarlingPgDeadlockReader.PgDeadlockRow Row(Report r) =>
@@ -348,7 +360,7 @@ public sealed class PgDeadlockAlertSequenceTests
             WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
         muted: false, trayChannelPresent: false);
 
-    private static async Task<string> ShrinkAsync(List<Step> steps, int cooldownMinutes)
+    private static async Task<string> ShrinkAsync(List<Step> steps, int cooldownMinutes, bool logUnreadable)
     {
         for (var size = steps.Count / 2; size > 0;)
         {
@@ -356,7 +368,7 @@ public sealed class PgDeadlockAlertSequenceTests
             for (var at = 0; at + size <= steps.Count; at++)
             {
                 var shorter = steps.Take(at).Concat(steps.Skip(at + size)).ToList();
-                if (await RunAsync(shorter, cooldownMinutes) is not null)
+                if (await RunAsync(shorter, cooldownMinutes, logUnreadable) is not null)
                 {
                     (steps, cut) = (shorter, true);
                     at--;
@@ -366,20 +378,22 @@ public sealed class PgDeadlockAlertSequenceTests
             size = cut ? Math.Min(size, steps.Count) : size / 2;
         }
 
-        return $"cooldown {cooldownMinutes}: {string.Join(' ', steps)} => {await RunAsync(steps, cooldownMinutes)}";
+        return $"cooldown {cooldownMinutes}: {string.Join(' ', steps)} => {await RunAsync(steps, cooldownMinutes, logUnreadable)}";
     }
 
-    [Fact]
-    public async Task TheDeadlockAlertAgreesWithTheRules_OverLongSequences()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheDeadlockAlertAgreesWithTheRules_OverLongSequences(bool logUnreadable)
     {
         var differences = new List<string>();
         for (var seed = FirstSeed; seed < FirstSeed + Sequences && differences.Count < 8; seed++)
         {
             var cooldownMinutes = seed % 2 == 0 ? 5 : 30;
             var steps = Generate(seed);
-            if (await RunAsync(steps, cooldownMinutes) is not null)
+            if (await RunAsync(steps, cooldownMinutes, logUnreadable) is not null)
             {
-                differences.Add($"seed {seed}, {await ShrinkAsync(steps, cooldownMinutes)}");
+                differences.Add($"seed {seed}, {await ShrinkAsync(steps, cooldownMinutes, logUnreadable)}");
             }
         }
 

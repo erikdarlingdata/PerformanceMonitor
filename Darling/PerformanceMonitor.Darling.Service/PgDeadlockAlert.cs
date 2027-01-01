@@ -22,15 +22,32 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
+/// The rises of the deadlock counter in the rolling hour, one for each database, whether the newest run read the server log, and the
+/// message it stored. The alert counts them when the hour holds no report (#14431).
+/// </summary>
+internal sealed record PgDeadlockCounter(IReadOnlyList<DarlingPgDeadlockReader.CounterRise> Databases, bool LogWasRead, string? Reason)
+{
+    public int Count => (int)Math.Min(int.MaxValue, Databases.Sum(d => d.Deadlocks));
+
+    public DateTime? LastRiseUtc => Databases.Count == 0 ? null : Databases.Max(d => d.LastRiseUtc);
+}
+
+/// <summary>
 /// The state and the decisions of the PostgreSQL "Deadlocks Detected" alert. The worker does the reads and handles their failures.
-/// The count watermark, the pairs that wait for a page and whether the alert's clear waits are saved in the alert state store, the rest is in memory.
+/// The count watermark, the pairs that wait for a page, whether the alert's clear waits and the last counter rise it sent are saved in the
+/// alert state store, the rest is in memory.
 /// </summary>
 internal sealed class PgDeadlockAlert
 {
     private const string MetricName = OpenEngineAlerts.DeadlocksDetectedMetric;
 
+    /* The saved value is a whole number of seconds after CounterEpoch, and 0 when the watermark counts reports. */
+    private const string CounterSentMetric = "Deadlocks Counter Sent";
+    private static readonly DateTime CounterEpoch = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
     private readonly Func<AlertOutcome, CancellationToken, Task<AlertDelivery?>> _deliver;
     private readonly PgBlockingAlert.ResolveWhenRechecked _resolveWhenRechecked;
+    private readonly PgBlockingAlert.ResolveWhenRechecked _resolveWhenCounterRechecked;
     private readonly Func<AlertMuteContext, MuteJudgment> _judgeMute;
     private readonly FailedSendBackoff _failedSends;
     private readonly ILogger _logger;
@@ -47,7 +64,11 @@ internal sealed class PgDeadlockAlert
     private readonly ConcurrentDictionary<string, Dictionary<string, DateTime>> _pgDeadlockCounted = new(StringComparer.Ordinal);
     /* #7082: the statement pairs that were new and that no page has announced. The signature store already counts them, so only this set knows. */
     private readonly ConcurrentDictionary<string, HashSet<string>> _pgDeadlockUnannouncedNew = new(StringComparer.Ordinal);
-    /* The reports the last delivered page counted while the signature store could not be read: the store calls their pairs new when it answers. */
+    /* Server key to the time of the last counter rise that a page or a digest row counted. While it is here the watermark counts rises, not reports. */
+    private readonly ConcurrentDictionary<string, DateTime> _counterSent = new(StringComparer.Ordinal);
+
+    /* The reports a delivered page already counted although the signature store calls their pairs new: the page went out while the store
+       could not be read, or it counted them as rises of the deadlock counter. */
     private readonly ConcurrentDictionary<string, HashSet<string>> _pagedWithoutStore = new(StringComparer.Ordinal);
     /* #7295: the pairs a seed put back that the agent gate has not been told about. The next count tells it about those it keeps. */
     private readonly ConcurrentDictionary<string, HashSet<string>> _pgDeadlockRestoredForGate = new(StringComparer.Ordinal);
@@ -58,10 +79,12 @@ internal sealed class PgDeadlockAlert
 
     public PgDeadlockAlert(
         Func<AlertOutcome, CancellationToken, Task<AlertDelivery?>> deliver, PgBlockingAlert.ResolveWhenRechecked resolveWhenRechecked,
+        PgBlockingAlert.ResolveWhenRechecked resolveWhenCounterRechecked,
         Func<AlertMuteContext, MuteJudgment> judgeMute, FailedSendBackoff failedSends, ILogger logger)
     {
         _deliver = deliver;
         _resolveWhenRechecked = resolveWhenRechecked;
+        _resolveWhenCounterRechecked = resolveWhenCounterRechecked;
         _judgeMute = judgeMute;
         _failedSends = failedSends;
         _logger = logger;
@@ -80,8 +103,40 @@ internal sealed class PgDeadlockAlert
     public HashSet<string> RestoredForGate(string key) =>
         _pgDeadlockRestoredForGate.GetOrAdd(key, _ => new HashSet<string>(StringComparer.Ordinal));
 
-    public async Task LoadClearWaitingAsync(IAlertStateStore stateStore, string key) =>
-        _clearWaiting[key] = await stateStore.LoadEdgeTriggerWatermarkAsync(key, AlertEngine.DeadlockClearWaitingMetric) > 0;
+    /// <summary>Whether the last deadlocks this alert sent were counted from the counter.</summary>
+    public bool CountsFromCounter(string key) => _counterSent.ContainsKey(key);
+
+    public bool IsOpen(string key) => _activePgDeadlockAlert.TryGetValue(key, out var active) && active;
+
+    /// <summary>Loads what the alert saves beside its watermark. Nothing is kept in memory when one of the loads fails.</summary>
+    public async Task LoadSavedStateAsync(IAlertStateStore stateStore, string key)
+    {
+        var waiting = await stateStore.LoadEdgeTriggerWatermarkAsync(key, AlertEngine.DeadlockClearWaitingMetric) > 0;
+        var counterSent = await stateStore.LoadEdgeTriggerWatermarkAsync(key, CounterSentMetric) ?? 0;
+        _clearWaiting[key] = waiting;
+        if (counterSent > 0)
+        {
+            _counterSent[key] = CounterEpoch.AddSeconds(counterSent);
+        }
+    }
+
+    private async Task SaveCounterSentAsync(IAlertStateStore stateStore, string key, DateTime? riseUtc, Action restartReadClock)
+    {
+        var seconds = 0;
+        if (riseUtc is { } rise)
+        {
+            /* Rounded up, so a report from the second of the rise is covered after a restart too. */
+            seconds = (int)Math.Ceiling((rise - CounterEpoch).TotalSeconds);
+            _counterSent[key] = CounterEpoch.AddSeconds(seconds);
+        }
+        else
+        {
+            _counterSent.TryRemove(key, out _);
+        }
+
+        await stateStore.SaveEdgeTriggerWatermarkAsync(key, CounterSentMetric, seconds);
+        restartReadClock();
+    }
 
     /// <summary>
     /// Marks the halves of the seed that were read. A saved watermark above 0 or a waiting clear is an alert that no Cleared followed,
@@ -121,7 +176,7 @@ internal sealed class PgDeadlockAlert
         }
     }
 
-    /// <summary>Takes the pairs whose reports were all in a page sent without the signature store out of the unannounced ones, in memory and saved.</summary>
+    /// <summary>Takes the pairs whose reports were all in an earlier page (<see cref="_pagedWithoutStore"/>) out of the unannounced ones, in memory and saved.</summary>
     private async Task<DarlingWorker.PgDeadlockPatterns> DropPagedPairsAsync(
         string key, DarlingWorker.PgDeadlockPatterns patterns, Func<string, IReadOnlyCollection<string>, Task> replaceSavedPairs, Action restartReadClock)
     {
@@ -153,18 +208,69 @@ internal sealed class PgDeadlockAlert
         return new DarlingWorker.PgDeadlockPatterns { ByReport = patterns.ByReport, NewKeys = left, StoreOk = patterns.StoreOk };
     }
 
-    /// <summary>Judges one answered read: the distinct reports of the rolling window and the statement pairs they hold.</summary>
+    /// <summary>Whether a page or a digest row of the alert still waits for its Cleared.</summary>
+    private bool AlertStands(string key) =>
+        _lastAlertedPgDeadlockCount.GetValueOrDefault(key) > 0 || _clearWaiting.GetValueOrDefault(key);
+
+    private async Task SaveWatermarkAsync(IAlertStateStore stateStore, string key, int watermark, Action restartReadClock)
+    {
+        var saved = _lastAlertedPgDeadlockCount.GetValueOrDefault(key);
+        /* Saved before the watermark goes to 0, so a stop between the two, or a run log that cannot be read, keeps the alert open. */
+        if (IsOpen(key) && watermark == 0 && AlertStands(key))
+        {
+            await SaveClearWaitingAsync(stateStore, key, waiting: true, restartReadClock);
+        }
+
+        _lastAlertedPgDeadlockCount[key] = watermark;
+        if (watermark != saved)
+        {
+            await stateStore.SaveEdgeTriggerWatermarkAsync(key, MetricName, watermark);
+            restartReadClock();
+        }
+    }
+
+    /// <summary>
+    /// A rise that waits for the log keeps the alert open. The watermark still follows what has left the hour, or the rise would not be
+    /// above it when its turn comes.
+    /// </summary>
+    public Task KeepOpenAsync(IAlertStateStore stateStore, string key, PgDeadlockCounter counter, Action restartReadClock) =>
+        SaveWatermarkAsync(
+            stateStore, key, Math.Min(_lastAlertedPgDeadlockCount.GetValueOrDefault(key), CountsFromCounter(key) ? counter.Count : 0), restartReadClock);
+
+    /// <summary>
+    /// Judges one answered read: the distinct reports of the rolling window and the statement pairs they hold, or
+    /// <paramref name="counter"/> with no reports.
+    /// </summary>
     public async Task ApplyAsync(
         AlertServerSnapshot snapshot, int serverId, IReadOnlyList<DarlingPgDeadlockReader.PgDeadlockRow> rows,
-        DarlingWorker.PgDeadlockPatterns patterns, int threshold, DeadlockRateThresholds rateTiers, TimeSpan cooldown, DateTime now,
+        DarlingWorker.PgDeadlockPatterns patterns, PgDeadlockCounter? counter, int threshold, DeadlockRateThresholds rateTiers, TimeSpan cooldown, DateTime now,
         IAlertStateStore stateStore, Func<string, IReadOnlyCollection<string>, Task> replaceSavedPairs, Action restartReadClock, CancellationToken cancellationToken)
     {
         var key = snapshot.ServerKey;
+        var count = counter?.Count ?? rows.Count;
+        var savedWatermark = _lastAlertedPgDeadlockCount.TryGetValue(key, out var wm) ? wm : 0;
+        var watermark = savedWatermark;
+        var reportsTakeOver = false;
+        if (counter is not null)
+        {
+            /* A watermark of reports says nothing about the counter's rises: none of them was sent. */
+            watermark = CountsFromCounter(key) ? savedWatermark : 0;
+        }
+        else if (_counterSent.TryGetValue(key, out var sentUntil))
+        {
+            /* The hour holds reports again: those the counter's alert already counted are announced, a later one is not. */
+            reportsTakeOver = true;
+            var covered = rows.Where(r => r.OccurredAtUtc <= sentUntil).Select(r => r.DeadlockHash).ToHashSet(StringComparer.Ordinal);
+            watermark = covered.Count;
+            _pagedWithoutStore[key] = covered;
+        }
+
         patterns = await DropPagedPairsAsync(key, patterns, replaceSavedPairs, restartReadClock);
-        var count = rows.Count;
-        var watermark = _lastAlertedPgDeadlockCount.TryGetValue(key, out var wm) ? wm : 0;
         var cooldownElapsed = !LastFiredStamp.TryGet(_lastPgDeadlockAlert, key, now, out var last) || now - last >= cooldown;
-        var pageWorthy = DarlingWorker.PgDeadlockPagesNow(count, patterns.NewKeys.Count, patterns.StoreOk);
+        /* The counter knows no statement pairs, so the first rise after a quiet hour pages in the place of a new pair. */
+        var pageWorthy = counter is not null
+            ? watermark == 0 || count >= DarlingWorker.PgDeadlockPageReports
+            : DarlingWorker.PgDeadlockPagesNow(count, patterns.NewKeys.Count, patterns.StoreOk);
 
         /* A hold does not use the page cooldown (it never stamps it), so it is decided with the cooldown open: every
            new report of a known pair writes its own held row, even right after a page. */
@@ -172,25 +278,19 @@ internal sealed class PgDeadlockAlert
         var decision = RollingCountAlertGate.Evaluate(
             count, threshold, patterns.NewKeys.Count > 0 ? 0 : watermark, cooldownElapsed || !pageWorthy, suppressed: false);
         var newWatermark = decision.Active && !decision.Fire ? Math.Min(watermark, count) : decision.Watermark;
-        var wasActive = _activePgDeadlockAlert.TryGetValue(key, out var activeBefore) && activeBefore;
-        var alertStands = watermark > 0 || _clearWaiting.GetValueOrDefault(key);
-        /* Saved before the watermark goes to 0, so a stop between the two, or a run log that cannot be read, keeps the alert open. */
-        if (wasActive && alertStands && newWatermark == 0)
-        {
-            await SaveClearWaitingAsync(stateStore, key, waiting: true, restartReadClock);
-        }
+        var wasActive = IsOpen(key);
+        var alertStands = AlertStands(key);
+        await SaveWatermarkAsync(stateStore, key, newWatermark, restartReadClock);
 
-        _lastAlertedPgDeadlockCount[key] = newWatermark;
-        if (newWatermark != watermark)
+        if (reportsTakeOver)
         {
-            await stateStore.SaveEdgeTriggerWatermarkAsync(key, MetricName, newWatermark);
-            restartReadClock();
+            await SaveCounterSentAsync(stateStore, key, riseUtc: null, restartReadClock);
         }
 
         _activePgDeadlockAlert[key] = decision.Active || wasActive;
         if (decision.Active)
         {
-            DarlingWorker.RememberPgReading(_newestPgDeadlockReading, key, rows.Max(r => (DateTime?)r.OccurredAtUtc));
+            DarlingWorker.RememberPgReading(_newestPgDeadlockReading, key, counter is null ? rows.Max(r => (DateTime?)r.OccurredAtUtc) : counter.LastRiseUtc);
         }
 
         if (decision.Fire)
@@ -201,8 +301,12 @@ internal sealed class PgDeadlockAlert
             }
 
             var delivery = await _deliver(
-                FireOutcome(snapshot, rows, patterns, threshold, rateTiers, pageWorthy, now), cancellationToken);
+                FireOutcome(snapshot, rows, patterns, counter, threshold, rateTiers, pageWorthy, now), cancellationToken);
             restartReadClock();
+            if (counter is not null && (!pageWorthy || !FailedSendBackoff.EveryChannelFailed(delivery)))
+            {
+                await SaveCounterSentAsync(stateStore, key, counter.LastRiseUtc, restartReadClock);
+            }
 
             /* A held row is not a page: no cooldown stamp, no failed-send backoff, no unannounced-pair reset. */
             if (pageWorthy)
@@ -217,7 +321,7 @@ internal sealed class PgDeadlockAlert
         }
         else if (!decision.Active && wasActive)
         {
-            await _resolveWhenRechecked(
+            await (counter is null ? _resolveWhenRechecked : _resolveWhenCounterRechecked)(
                 _activePgDeadlockAlert, _newestPgDeadlockReading, snapshot, serverId,
                 AlertEngine.DeadlocksClearedText(snapshot.ServerName, count, threshold), now, cancellationToken);
             restartReadClock();
@@ -233,19 +337,25 @@ internal sealed class PgDeadlockAlert
 
     private AlertOutcome FireOutcome(
         AlertServerSnapshot snapshot, IReadOnlyList<DarlingPgDeadlockReader.PgDeadlockRow> rows, DarlingWorker.PgDeadlockPatterns patterns,
-        int threshold, DeadlockRateThresholds rateTiers, bool pageWorthy, DateTime now)
+        PgDeadlockCounter? counter, int threshold, DeadlockRateThresholds rateTiers, bool pageWorthy, DateTime now)
     {
-        var count = rows.Count;
+        var count = counter?.Count ?? rows.Count;
         var mute = _judgeMute(new AlertMuteContext
         {
             ServerName = snapshot.ServerName,
             ServerId = snapshot.ServerId,
             MetricName = MetricName,
             /* #12626: one event per report, so a rule naming a statement covers all of them or none. */
-            Events = rows.Select(r => new AlertMuteEvent(Queries: new[] { r.VictimStatement })).ToList(),
+            Events = counter is null
+                ? rows.Select(r => new AlertMuteEvent(Queries: new[] { r.VictimStatement })).ToList()
+                : counter.Databases.Select(d => new AlertMuteEvent(d.Database)).ToList(),
         });
         var heldDeadlock = pageWorthy
             ? null
+            : counter is not null
+            ? new AlertHold(
+                $"{count} {(count == 1 ? "deadlock" : "deadlocks")} in the last hour, the alert was already sent "
+                + $"(pages again at {DarlingWorker.PgDeadlockPageReports} deadlocks)")
             : new AlertHold(
                 $"known deadlock pair, {count} {(count == 1 ? "report" : "reports")} in the last hour "
                 + $"(pages at {DarlingWorker.PgDeadlockPageReports} reports or a new pair): "
@@ -260,10 +370,10 @@ internal sealed class PgDeadlockAlert
             Context: AlertSampleAge.Stamp(
                 new AlertContext
                 {
-                    Incidents = rows.Select(DarlingWorker.BuildPgDeadlockIncident).ToList(),
+                    Incidents = counter is null ? rows.Select(DarlingWorker.BuildPgDeadlockIncident).ToList() : [CounterIncident(counter)],
                 },
-                "deadlock", AlertSampleAge.Newest(rows.Select(r => r.OccurredAtUtc)), now),
-            DetailText: DarlingWorker.BuildPgDeadlockDetailText(rows, patterns),
+                "deadlock", counter is null ? AlertSampleAge.Newest(rows.Select(r => r.OccurredAtUtc)) : counter.LastRiseUtc, now),
+            DetailText: counter is null ? DarlingWorker.BuildPgDeadlockDetailText(rows, patterns) : CounterDetailText(counter),
             NumericCurrentValue: count,
             NumericThresholdValue: threshold,
             Muted: mute.Muted,
@@ -273,6 +383,44 @@ internal sealed class PgDeadlockAlert
             /* A mute rule's digest action (#7083) holds the row the same as a known pair does. */
             Hold: mute.Hold ?? heldDeadlock);
     }
+
+    private static List<string> CounterLines(PgDeadlockCounter counter)
+    {
+        var lines = counter.Databases.OrderByDescending(d => d.Deadlocks).ThenBy(d => d.Database, StringComparer.Ordinal).Take(3)
+            .Select(d => string.Create(CultureInfo.InvariantCulture,
+                $"{d.Database ?? "(no database)"}: {d.Deadlocks} {(d.Deadlocks == 1 ? "deadlock" : "deadlocks")}")).ToList();
+        if (counter.Databases.Count > lines.Count)
+        {
+            lines.Add(string.Create(CultureInfo.InvariantCulture, $"and {counter.Databases.Count - lines.Count} more databases"));
+        }
+
+        return lines;
+    }
+
+    private static string LastRiseText(PgDeadlockCounter counter) =>
+        string.Create(CultureInfo.InvariantCulture, $"{counter.LastRiseUtc:yyyy-MM-dd HH:mm:ss} UTC");
+
+    private static string StatementsText(PgDeadlockCounter counter) =>
+        counter.LogWasRead
+            ? "not known. The server log was read and holds no report of them. They were caught inside the database, for example by an "
+                + "exception handler in a function, or the language or the verbosity of the log hides them."
+            : "not known, because Darling cannot read the server log"
+                + (string.IsNullOrWhiteSpace(counter.Reason) ? "." : $": {counter.Reason.Trim()}");
+
+    /// <summary>One incident for all databases. Its key moves with each rise, so the channel's cooldown holds only a rise it already sent.</summary>
+    private static AlertIncident CounterIncident(PgDeadlockCounter counter) =>
+        new(
+            string.Create(CultureInfo.InvariantCulture, $"pg-deadlock-counter-{counter.LastRiseUtc:yyyyMMddHHmmssfff}"),
+            CounterLines(counter),
+            DetailFields:
+            [
+                new AlertIncidentField("Last rise", LastRiseText(counter)),
+                new AlertIncidentField("Statements", StatementsText(counter)),
+            ]);
+
+    private static string CounterDetailText(PgDeadlockCounter counter) =>
+        string.Join("\n", CounterLines(counter).Select(line => "  " + line))
+        + $"\n  Last rise: {LastRiseText(counter)}\n  Statements: {StatementsText(counter)}";
 
     /* #4795: when no channel delivered, the stamp is back-dated and the watermark goes back to its value before the fire, in memory
        and saved, so the retry sweep fires again at the same count. */
