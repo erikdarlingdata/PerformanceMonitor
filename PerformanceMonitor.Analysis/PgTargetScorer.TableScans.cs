@@ -45,6 +45,7 @@ public static partial class PgTargetScorer
     public const string TableScansReadsKey = "full_reads";
     public const string TableScansHeapBytesKey = "heap_bytes";
     public const string TableScansLiveRowsKey = "live_rows";
+    public const string TableScansRowsReadKey = "rows_read";
     public const string TableScansIndexScansKey = "index_scans";
     public const string TableScansObservedHoursKey = "observed_hours";
     public const string TableScansSamplesKey = "samples";
@@ -74,11 +75,12 @@ public static partial class PgTargetScorer
 
     /// <summary>
     /// The plan finding names the statement behind its table's scans, so when it fires on this fact's table the fact moves to the next
-    /// carried table over the bars, and is graded 0 when there is none. Call it after both facts have their base severity.
+    /// carried table over the bars, and is graded 0 when there is none. The plan finding can fire on a lower pair alone, but its subject
+    /// is pair 1, so that pair has to clear. Call it after both facts have their base severity.
     /// </summary>
     internal static void LeaveTheTableToThePlanFinding(Fact tableScans, IEnumerable<Fact> facts)
     {
-        var advisory = facts.FirstOrDefault(f => f.Key == PgTargetFactKeys.SeqScanAdvisory && f.BaseSeverity > 0);
+        var advisory = facts.FirstOrDefault(f => f.Key == PgTargetFactKeys.SeqScanAdvisory && f.BaseSeverity > 0 && SeqScanPairClearsEveryGate(f, 1));
         if (advisory is null || !NamesTheTable(advisory, tableScans.Relation, tableScans.DatabaseName))
             return;
 

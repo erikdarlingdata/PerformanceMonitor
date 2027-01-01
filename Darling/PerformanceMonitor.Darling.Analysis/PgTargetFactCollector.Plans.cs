@@ -1062,7 +1062,8 @@ SELECT
     full_reads,
     reads_per_hour,
     COUNT(*) FILTER (WHERE over_bars) OVER () AS tables_clearing,
-    scan_bytes_per_hour
+    scan_bytes_per_hour,
+    rows_read
 FROM judged
 ORDER BY over_bars DESC, scan_bytes_per_hour DESC, database_name, schema_name, table_name
 LIMIT $7";
@@ -1100,6 +1101,7 @@ LIMIT $7";
                     [PgTargetScorer.TableScansReadsKey] = reader.GetDouble(8),
                     [PgTargetScorer.TableScansHeapBytesKey] = ToInt64(reader.GetValue(5)),
                     [PgTargetScorer.TableScansLiveRowsKey] = ToInt64(reader.GetValue(6)),
+                    [PgTargetScorer.TableScansRowsReadKey] = reader.GetDouble(12),
                     [PgTargetScorer.TableScansObservedHoursKey] = reader.GetDouble(4),
                     [PgTargetScorer.TableScansSamplesKey] = ToInt64(reader.GetValue(3)),
                 };

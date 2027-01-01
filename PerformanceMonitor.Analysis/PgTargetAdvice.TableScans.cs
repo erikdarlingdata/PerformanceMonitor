@@ -56,10 +56,21 @@ public static partial class PgTargetAdvice
         var reads = m.GetValueOrDefault(PgTargetScorer.TableScansReadsKey);
         var hours = m.GetValueOrDefault(PgTargetScorer.TableScansObservedHoursKey);
 
-        var headline = $"{fact.ObjectName}{db} ({FmtBytes(heap)}) was read whole about {FmtReads(reads)} times in {FmtHours(hours)}, {FmtReads(perHour)} times and {FmtBytes(m.GetValueOrDefault(PgTargetScorer.TableScansBytesPerHourKey))} an hour";
+        var bytesPerHour = FmtBytes(m.GetValueOrDefault(PgTargetScorer.TableScansBytesPerHourKey));
+        var liveRows = m.GetValueOrDefault(PgTargetScorer.TableScansLiveRowsKey);
+        var rowsRead = m.GetValueOrDefault(PgTargetScorer.TableScansRowsReadKey);
+        /* The read caps the full reads at the scans that ran. Then the figure is a scan count and an upper limit, not a measured share. */
+        var capped = liveRows > 0 && rowsRead / liveRows > reads;
+
+        var headline = capped
+            ? $"{fact.ObjectName}{db} ({FmtBytes(heap)}) was scanned {FmtReads(reads)} times in {FmtHours(hours)}, {FmtReads(perHour)} times and up to {bytesPerHour} an hour"
+            : $"{fact.ObjectName}{db} ({FmtBytes(heap)}) was read whole about {FmtReads(reads)} times in {FmtHours(hours)}, {FmtReads(perHour)} times and {bytesPerHour} an hour";
 
         var inv = new StringBuilder();
-        inv.Append($"Sequential scans read about {FmtReads(reads)} times the table's {Fmt(m.GetValueOrDefault(PgTargetScorer.TableScansLiveRowsKey))} live rows across {Fmt(m.GetValueOrDefault(PgTargetScorer.TableScansSamplesKey))} samples. ");
+        var samples = Fmt(m.GetValueOrDefault(PgTargetScorer.TableScansSamplesKey));
+        inv.Append(capped
+            ? $"{FmtReads(reads)} sequential scans ran across {samples} samples and read {Fmt(rowsRead)} rows. The planner's estimate of {Fmt(liveRows)} live rows is too low to tell how much of the table each one read. "
+            : $"Sequential scans read about {FmtReads(reads)} times the table's {Fmt(liveRows)} live rows across {samples} samples. ");
         if (m.TryGetValue(PgTargetScorer.TableScansIndexScansKey, out var indexScans) && indexScans > 0)
             inv.Append($"Its indexes were also used {Fmt(indexScans)} times, which does not make these scans cheaper. ");
         inv.Append("The row count is the planner's estimate, and a statistics reset between two samples is counted as no reads. ");

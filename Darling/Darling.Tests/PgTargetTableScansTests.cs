@@ -111,6 +111,7 @@ public sealed class PgTargetTableScansTests
             Assert.Equal(60.0 * GiB, fact.Metadata[PgTargetScorer.TableScansBytesPerHourKey], precision: 0);
             Assert.Equal(7.5, fact.Metadata[PgTargetScorer.TableScansReadsPerHourKey], precision: 6);
             Assert.Equal(15.0, fact.Metadata[PgTargetScorer.TableScansReadsKey], precision: 6);
+            Assert.Equal(15_000_000.0, fact.Metadata[PgTargetScorer.TableScansRowsReadKey], precision: 6);
             Assert.Equal(2.0, fact.Metadata[PgTargetScorer.TableScansObservedHoursKey], precision: 6);
             Assert.Equal(8192 * MiB, fact.Metadata[PgTargetScorer.TableScansHeapBytesKey]);
             Assert.Equal(3, fact.Metadata[PgTargetScorer.TableScansTablesClearingKey]);
@@ -167,6 +168,17 @@ public sealed class PgTargetTableScansTests
         var scans = Scans(60, eventsPerHour: 2);
         new FactScorer().ScoreAll([scans, Advisory(schema, table, database, selectivity)]);
         Assert.Equal(graded, scans.Severity > 0);
+
+        /* Graded by its second pair alone, the plan finding says nothing about the table its first pair names. */
+        var byPairTwo = Advisory("public", "orders", "appdb", 0.10);
+        byPairTwo.Metadata[PgTargetScorer.SeqScanPairsKey] = 2;
+        byPairTwo.Metadata[PgTargetScorer.SeqScanPairKey(PgTargetScorer.SeqScanSelectivityKey, 2)] = 0.95;
+        byPairTwo.Metadata[PgTargetScorer.SeqScanPairKey(PgTargetScorer.SeqScanHeapBytesKey, 2)] = 512 * MiB;
+        byPairTwo.Metadata[PgTargetScorer.SeqScanPairKey(PgTargetScorer.SeqScanCapturesPerHourKey, 2)] = 6;
+        var kept = Scans(60);
+        new FactScorer().ScoreAll([kept, byPairTwo]);
+        Assert.True(byPairTwo.Severity > 0);
+        Assert.Equal(("public.orders", true), (kept.ObjectName, kept.Severity > 0));
     }
 
     [Theory]
@@ -224,6 +236,14 @@ public sealed class PgTargetTableScansTests
         Assert.Contains("Seq Scan", card.Investigation, StringComparison.Ordinal);
         Assert.Contains("auto_explain", card.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("CREATE INDEX", card.Investigation + card.Remediation, StringComparison.OrdinalIgnoreCase);
+
+        /* 60 scans read 900 times the estimated rows: the card gives the scans and the rows, and claims no full reads. */
+        Assert.Contains("read whole", card.Headline, StringComparison.Ordinal);
+        fact.Metadata[PgTargetScorer.TableScansRowsReadKey] = 900_000_000;
+        var capped = PgTargetAdvice.Compose(PgTargetFactKeys.TableScans, new[] { fact }.ToFactLookup())!;
+        Assert.Contains("60", capped.Headline, StringComparison.Ordinal);
+        Assert.DoesNotContain("read whole", capped.Headline, StringComparison.Ordinal);
+        Assert.Contains("900,000,000", capped.Investigation, StringComparison.Ordinal);
     }
 
     /// <summary>orders is the subject, events the second table, quiet is under the bars. The last two have 1 GB and no index counter.</summary>
@@ -258,6 +278,7 @@ public sealed class PgTargetTableScansTests
         [PgTargetScorer.TableScansObservedHoursKey] = 2,
         [PgTargetScorer.TableScansHeapBytesKey] = heapBytes,
         [PgTargetScorer.TableScansLiveRowsKey] = 1_000_000,
+        [PgTargetScorer.TableScansRowsReadKey] = perHour * 2 * 1_000_000,
         [PgTargetScorer.TableScansSamplesKey] = 3,
     };
 
