@@ -156,7 +156,7 @@ public static class ConfigChangeAttribution
     /// <summary>1 when the pass stopped the compare because its time budget ended (#9879), beside
     /// <see cref="MetaCompareUnavailable"/>. Absent on every other fact.</summary>
     public const string MetaCompareLeftOutForTime = "compare_left_out_for_time";
-    /// <summary>Keys the compare banded (present on either side).</summary>
+    /// <summary>Keys the compare banded (present on either side), settings left out (<see cref="IsSettingKey"/>).</summary>
     public const string MetaComparedKeys = "compared_keys";
     public const string MetaWorse = "worse";
     public const string MetaBetter = "better";
@@ -193,6 +193,10 @@ public static class ConfigChangeAttribution
     public static string ValueDeltaKey(string factKey) => $"{factKey}|value_delta";
 
     private const string StatusSuffix = "|status";
+
+    /// <summary>A key that states a setting. A setting's move is the change itself, never a metric that moved after it (#14477).</summary>
+    private static bool IsSettingKey(string factKey) =>
+        factKey.StartsWith("CONFIG_", StringComparison.Ordinal) || factKey == "DB_CONFIG";
 
     /// <summary>
     /// One setting's move between two consecutive captures. <see cref="RequiresRestart"/> means the configured value moved but
@@ -566,8 +570,9 @@ public static class ConfigChangeAttribution
                A real banded move (a sigma or an absolute band) is measured on both sides and stays. */
             var afterTooYoung = windows.AfterHoursObserved < MinComparableAfterHours;
             var moved = new List<ComparisonRow>();
+            var rows = compare.Rows.Where(r => !IsSettingKey(r.Key)).ToList();
             int notYetComparable = 0, deferredWorse = 0, deferredBetter = 0;
-            foreach (var row in compare.Rows)
+            foreach (var row in rows)
             {
                 if (row.Status == ComparisonBanding.StatusStable)
                     continue;
@@ -581,10 +586,10 @@ public static class ConfigChangeAttribution
                 moved.Add(row);
             }
 
-            metadata[MetaComparedKeys] = compare.Rows.Count;
-            metadata[MetaWorse] = compare.Worse - deferredWorse;
-            metadata[MetaBetter] = compare.Better - deferredBetter;
-            metadata[MetaStable] = compare.Stable;
+            metadata[MetaComparedKeys] = rows.Count;
+            metadata[MetaWorse] = rows.Count(r => r.Status == ComparisonBanding.StatusWorse) - deferredWorse;
+            metadata[MetaBetter] = rows.Count(r => r.Status == ComparisonBanding.StatusBetter) - deferredBetter;
+            metadata[MetaStable] = rows.Count(r => r.Status == ComparisonBanding.StatusStable);
             metadata[MetaNotYetComparable] = notYetComparable;
 
             foreach (var row in moved.Take(MaxMovedKeysInMetadata))
