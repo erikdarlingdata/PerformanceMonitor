@@ -107,6 +107,12 @@ public static class PostmasterRestart
     public const string OtherNodeByStatsResetSql =
         "coalesce(stats_reset <> LAG(stats_reset) OVER series AND stats_reset < LAG(collection_time) OVER series, false)";
 
+    /// <summary>
+    /// A step to another node in <c>pg_database_stats</c>. <c>pg_stat_database.stats_reset</c> is NULL until the first reset, so the start time
+    /// decides there. Two rows without a start time (stored before V424) keep the stats_reset rule.
+    /// </summary>
+    public const string OtherNodeDatabaseSql = "(" + OtherNodeByStatsResetSql + " OR " + OtherNodeSql + ")";
+
     /// <summary>A step to another node in the checkpointer counters of <c>pg_write_stats</c>, by their stamp or by the start time.</summary>
     public const string OtherNodeCheckpointerSql =
         "(coalesce(checkpointer_stats_reset <> LAG(checkpointer_stats_reset) OVER series "

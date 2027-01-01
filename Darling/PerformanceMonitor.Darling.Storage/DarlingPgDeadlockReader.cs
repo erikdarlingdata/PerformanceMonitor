@@ -94,7 +94,7 @@ public static class DarlingPgDeadlockReader
     /// <summary>
     /// The rises of <c>pg_stat_database.deadlocks</c> in the window, by database: $1 server_id, $2 start, $3 end. Both samples of a
     /// rise are in the window, so its deadlocks are too. A falling counter is a reset and counts nothing.
-    /// So does a step to another node, where the nodes have different <c>stats_reset</c> times.
+    /// So does a step to another node, where the nodes have different start or <c>stats_reset</c> times.
     /// </summary>
     public const string CounterRisesSql = """
         WITH steps AS (
@@ -102,7 +102,7 @@ public static class DarlingPgDeadlockReader
                 s.database_name,
                 s.collection_time,
                 CASE WHEN NOT 
-        """ + PostmasterRestart.OtherNodeByStatsResetSql + """
+        """ + PostmasterRestart.OtherNodeDatabaseSql + """
          THEN s.deadlocks - LAG(s.deadlocks) OVER series END AS rise
             FROM pg_database_stats AS s
             WHERE s.server_id = $1

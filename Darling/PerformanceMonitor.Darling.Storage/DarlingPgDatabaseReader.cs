@@ -101,7 +101,7 @@ public static class DarlingPgDatabaseReader
                    means something else. Proven both directions against live PostgreSQL 17. */
                 (ROW_NUMBER() OVER series > 1
                  AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series) AS reset_here,
-                {PostmasterRestart.OtherNodeByStampSql("stats_reset")} AS other_node
+                {PostmasterRestart.OtherNodeDatabaseSql} AS other_node
             FROM pg_database_stats
             WHERE server_id = $1
             AND   collection_time >= $2
@@ -234,7 +234,7 @@ public static class DarlingPgDatabaseReader
                 /* #12433: the newest filled sample's checksum count, whose NULL tells checksums off from captures made before the major was known. */
                 (LAST_VALUE(checksum_failures) OVER newest) IS NULL AS newest_checksum_is_null,
                 checksum_failures                                   AS raw_checksum_failures,
-                {PostmasterRestart.OtherNodeByStatsResetSql} AS other_node
+                {PostmasterRestart.OtherNodeDatabaseSql} AS other_node
             FROM pg_database_stats
             WHERE server_id = $1
             AND   collection_time >= $2
