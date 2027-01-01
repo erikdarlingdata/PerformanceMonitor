@@ -75,8 +75,7 @@ public static partial class PgTargetAdvice
 
         return new AdviceBlock(
             Headline: $"Aurora local storage is low{member}: {free} free",
-            Investigation: Where + $"The newest FreeLocalStorage reading{member} is {free}, under {bar}. Both bars are chosen, not measured " +
-                "(threshold_lineage = 0).",
+            Investigation: Where + $"The newest FreeLocalStorage reading{member} is {free}, under {bar}.",
             Remediation: Fix);
     }
 
@@ -118,10 +117,10 @@ public static partial class PgTargetAdvice
             return new AdviceBlock(
                 Headline: $"work_mem is {stated}: a value alone is not a finding",
                 Investigation:
-                    "`work_mem` is evidence-gated (D5): there is no right value without the workload, and raising it on a " +
+                    "`work_mem` is judged only with evidence: there is no right value without the workload, and raising it on a " +
                     "convention is the classic overcommit path, because it is allocated per sort or hash node per backend. " +
-                    "This card exists only as the leaf of a PG_TEMP_SPILL story (temp files written at or above the floor " +
-                    "over the observed window), and roots nothing on its own. " + (knob is null
+                    "This card appears only as part of a PG_TEMP_SPILL finding (temp files written at or above the floor " +
+                    "over the observed window), never on its own. " + (knob is null
                         ? "The setting was not read this pass."
                         : $"On this host it is {stated}" + (knob.Value <= PgTargetScorer.WorkMemBootValMb ? ", the shipped default." : ".")),
                 Remediation:
@@ -189,10 +188,9 @@ public static partial class PgTargetAdvice
 
         sb.Append(". ");
 
-        sb.Append("The floor this fact fired at (")
+        sb.Append("The floor this fact fired at is ")
           .Append(RatePerSec(PgTargetScorer.TempSpillConcerningBytesPerSec))
-          .Append(") is fleet-measured, about the 99.7th percentile of the measured fleet's five-minute spill rates (threshold_lineage = 1); the baseline-relative comparison " +
-                  "against this database's own hour-of-week temp rate is the later slice. ");
+          .Append(". ");
 
         sb.Append(WorkMemStatement(knob, spill));
 

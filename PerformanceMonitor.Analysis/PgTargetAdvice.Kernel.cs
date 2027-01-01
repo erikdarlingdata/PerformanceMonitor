@@ -90,7 +90,7 @@ public static partial class PgTargetAdvice
         var span = days <= 0
             ? $"expired on {when} ({System.Math.Max(0, (int)System.Math.Floor(-days))} day(s) ago)"
             : $"expires on {when}, in {System.Math.Max(0, (int)System.Math.Ceiling(days))} day(s)";
-        var bars = $"The grade is a warning at {PgTargetScorer.TlsCertWarnDays:0} days or fewer and critical at {PgTargetScorer.TlsCertCriticalDays:0} or fewer and once expired, the bars Darling's own listener certificate uses (chosen, not measured, threshold_lineage = 0).";
+        var bars = $"The grade is a warning at {PgTargetScorer.TlsCertWarnDays:0} days or fewer and critical at {PgTargetScorer.TlsCertCriticalDays:0} or fewer and once expired.";
 
         return new AdviceBlock(
             Headline: days <= 0
@@ -135,7 +135,7 @@ public static partial class PgTargetAdvice
 
         return new AdviceBlock(
             Headline: $"Free space on the data directory mount is low: {free} free",
-            Investigation: Where + $"The newest reading is {free} free, under {bar}. Both bars are chosen, not measured (threshold_lineage = 0).",
+            Investigation: Where + $"The newest reading is {free} free, under {bar}.",
             Remediation: Fix);
     }
 
@@ -181,7 +181,7 @@ public static partial class PgTargetAdvice
                 Headline: $"{volume} is forecast to go read-only on {date}",
                 Investigation: "An Azure server goes read-only at 95 percent used or under 5 GiB free, whichever comes first. get_pg_capacity_forecast shows the date and " +
                     $"the fastest growing databases. {volume} grows about {KnobBytes(growth)} a day, which reaches that point on {date}. " +
-                    "The 30 day and 7 day bars are chosen, not measured (threshold_lineage = 0).",
+                    "The bars are 30 days and 7 days.",
                 Remediation: Fix);
         }
 
@@ -191,14 +191,14 @@ public static partial class PgTargetAdvice
                 Headline: $"{volume} is forecast to be full on {date}",
                 Investigation: "Cloud SQL adds disk by itself when automatic storage increase is on, and Darling does not read that setting. When it is off, " +
                     $"an instance that runs out of storage is stopped and goes offline. {volume} grows about {KnobBytes(growth)} a day, which reaches the present size on {date}. " +
-                    "The 30 day and 7 day bars are chosen, not measured (threshold_lineage = 0).",
+                    "The bars are 30 days and 7 days.",
                 Remediation: "Check that automatic storage increase is on for the instance, and that its limit leaves room. " + Fix);
         }
 
         return new AdviceBlock(
             Headline: $"Volume {volume} is forecast to be full on {date}",
             Investigation: Where + $"{volume} grows about {KnobBytes(growth)} a day, which fills it on {date}. " +
-                "The 30 day and 7 day bars are chosen, not measured (threshold_lineage = 0).",
+                "The bars are 30 days and 7 days.",
             Remediation: Fix);
     }
 
@@ -220,7 +220,7 @@ public static partial class PgTargetAdvice
         return new AdviceBlock(
             Headline: $"{volume} {state}",
             Investigation: platform + $"The newest reading is {KnobBytes(left)} left of the {limit} limit. " +
-                "get_pg_capacity_forecast shows the volume and the fastest growing databases. The bar is chosen, not measured (threshold_lineage = 0).",
+                "get_pg_capacity_forecast shows the volume and the fastest growing databases.",
             Remediation: (google ? "Check that automatic storage increase is on for the instance, and that its limit leaves room. " : string.Empty) +
                 "Add storage first. Then find what uses the space: a replication slot that is not consuming WAL, table and index growth or bloat, or temp files.");
     }
@@ -281,7 +281,7 @@ public static partial class PgTargetAdvice
 
         return new AdviceBlock(
             Headline: $"Free space on {subject} is low: {free} free",
-            Investigation: Where + $"The newest reading of {subject} is {free} free, under {bar}. Both bars are chosen, not measured (threshold_lineage = 0)." + others + scope,
+            Investigation: Where + $"The newest reading of {subject} is {free} free, under {bar}." + others + scope,
             Remediation: Fix);
     }
 

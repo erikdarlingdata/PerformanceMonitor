@@ -162,7 +162,7 @@ public static partial class PgTargetAdvice
             Investigation:
                 $"pg_stat_database.parallel_workers_to_launch counts the workers queries were planned to start and parallel_workers_launched the workers that did (PostgreSQL 18 and later). Over the analysis window of {windowHours.ToString("0.#", inv)} hours the planned count rose by {planned.ToString("N0", inv)} and the launched count by {launched.ToString("N0", inv)}, so {unlaunched.ToString("N0", inv)} workers ({percent}%) were refused{where}. " +
                 "A query that gets fewer workers than it was planned for still runs, with less parallelism, which means the pool of workers was empty when it started: max_parallel_workers or max_worker_processes is used up by concurrent parallel queries or by other background processes. " +
-                $"This is graded at {(PgTargetScorer.ParallelWorkerStarvationShare * 100).ToString("0", inv)}% unlaunched and at least {PgTargetScorer.ParallelWorkerStarvationMinimumUnlaunched.ToString("0", inv)} workers unlaunched, two unmeasured bars (chosen, not read from a fleet; threshold_lineage = 0). " + current + resetNote,
+                $"This is graded at {(PgTargetScorer.ParallelWorkerStarvationShare * 100).ToString("0", inv)}% unlaunched and at least {PgTargetScorer.ParallelWorkerStarvationMinimumUnlaunched.ToString("0", inv)} workers unlaunched. " + current + resetNote,
             Remediation: remediation.ToString().TrimEnd());
     }
 
@@ -390,7 +390,7 @@ public static partial class PgTargetAdvice
                 return new AdviceBlock(
                     Headline: $"{LogN(events)} failed password logins in the server log over {hours} hours, up to {LogN(max)} in one minute ({seen})",
                     Investigation:
-                        $"The server rejected {LogN(events)} login{plural} with {code} ({seen}), and at the worst {LogN(max)} fell inside one minute. The burst bar is {LogN(PgTargetScorer.LogAuthBurstPerMinute)} in any one minute, and it is unmeasured (the issue's number, not read off a fleet). {how} A burst of one user from one place is a misconfigured client (a rotated password, a job with the old one); many users or many sources is a guessing attempt. {sources}",
+                        $"The server rejected {LogN(events)} login{plural} with {code} ({seen}), and at the worst {LogN(max)} fell inside one minute. The burst bar is {LogN(PgTargetScorer.LogAuthBurstPerMinute)} in any one minute. {how} A burst of one user from one place is a misconfigured client (a rotated password, a job with the old one); many users or many sources is a guessing attempt. {sources}",
                     Remediation:
                         "If one client: fix its credentials, and stop its retry loop (a client that retries a bad password at full speed is also a burst). If it is a guessing attempt: limit the source in pg_hba.conf (a host line per allowed network, with a reject line after it, then SELECT pg_reload_conf();), keep the server off the public internet, and block repeat offenders at the host with a fail2ban-style filter on the 'password authentication failed' line, which bans the address after N failures. Use scram-sha-256, and check that the failing role is not a login that should not exist.");
             }
@@ -449,7 +449,7 @@ public static partial class PgTargetAdvice
               .Append(CountText.Plural((long)rewinds, "rewind")).Append(" seen), each clamped to zero rather than read as a negative rate");
         }
 
-        sb.Append(". The tiers are the alerting layer's measured deadlock band (")
+        sb.Append(". The tiers are the alerting layer's deadlock band (")
           .Append(PgTargetScorer.DeadlockWarnPerHour.ToString("0.#", CultureInfo.InvariantCulture)).Append(" and ")
           .Append(PgTargetScorer.DeadlockCriticalPerHour.ToString("0.#", CultureInfo.InvariantCulture))
           .Append(" per hour), the same ones the fleet card bands this server on.");

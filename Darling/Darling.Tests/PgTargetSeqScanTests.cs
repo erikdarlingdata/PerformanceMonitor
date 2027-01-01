@@ -396,7 +396,6 @@ public sealed class PgTargetSeqScanTests
         Assert.Contains("All three gates hold: selective (≥ 90% filtered), large (≥ 256 MB), recurring (≥ 3 captures per observed hour)", inv, StringComparison.Ordinal);
         Assert.Contains("PG_BAD_ACTOR fired for the same queryid", inv, StringComparison.Ordinal);
         Assert.Contains("PG_PLAN_REGRESSION fired on the same queryid (20 ms → 200 ms per call)", inv, StringComparison.Ordinal);
-        Assert.Contains("chosen, not measured (threshold_lineage = 0)", inv, StringComparison.Ordinal);
         Assert.Contains("queryid is re-keyed by a major upgrade", inv, StringComparison.Ordinal);
 
         /* The index, with its cost in the same breath, the columns pg_qualstats' own, and the observability caveat. */

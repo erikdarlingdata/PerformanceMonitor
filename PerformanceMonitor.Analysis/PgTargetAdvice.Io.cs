@@ -30,10 +30,9 @@ public static partial class PgTargetAdvice
         Investigation:
             "Milliseconds per data-file read over the window: read_time divided by reads from pg_stat_io " +
             "(pg_io_stats, PostgreSQL 16+), differenced per backend type and context with the engine's own " +
-            "stats_reset honoured and summed over every identity that reads relation files. The bars (10 ms " +
-            "warning, 30 ms critical) were measured on Aurora storage: 14 days × 50 clusters of the dogfood " +
-            "fleet, 2026-09-19, where the fleet's own worst hours sit at the warning line, so on a stock " +
-            "PostgreSQL host on local NVMe a value near them is very slow, and on network block storage it may be " +
+            "stats_reset honoured and summed over every identity that reads relation files. The bars are 10 ms " +
+            "(warning) and 30 ms (critical), set for Aurora storage, so on a stock PostgreSQL host on local NVMe " +
+            "a value near them is very slow, and on network block storage it may be " +
             "the volume's advertised latency.",
         Remediation:
             "Fewer reads first, faster reads second. get_pg_io_stats shows which backend type and context did the " +
@@ -50,9 +49,8 @@ public static partial class PgTargetAdvice
         Investigation:
             "Milliseconds per data-file write over the window: write_time divided by writes from pg_stat_io " +
             "(pg_io_stats, PostgreSQL 16+), the same reset-aware difference the read fact takes. No bar exists for " +
-            "it yet: the measured population is Aurora, where backends do not write data files and the counter is " +
-            "not reported at all, so a bar here would be a number nobody measured. The figure is context for the " +
-            "checkpoint and background-writer findings until a stock-PostgreSQL population is read.",
+            "it yet, and Aurora does not report the counter at all, because backends do not write data files there. " +
+            "The figure is context for the checkpoint and background-writer findings.",
         Remediation:
             "Read it beside get_pg_write_stats: if checkpoint write time and this figure climb together the " +
             "storage is absorbing the checkpointer's flush; if only this climbs, backends are writing their own " +
@@ -157,8 +155,7 @@ public static partial class PgTargetAdvice
                         ? $"pg_stat_io timed {IoCount(timedOps)} data-file reads{timedClause} at {IoMs(ms)} per operation on average.{timingPart} "
                         : $"pg_stat_io counted no data-file reads{windowClause}. ") +
                     $"Under {IoCount(PgTargetScorer.IoMinimumOps)} operations in the window a per-operation average is a quotient over a handful of " +
-                    "reads and the calibration read saw exactly that tail produce noise, so the figure is stated and not graded (the " +
-                    "floor is measured: 14 days × 50 Aurora PostgreSQL clusters of the dogfood fleet, 2026-09-19). A server whose " +
+                    "reads, so the figure is stated and not graded. A server whose " +
                     "working set fits in shared_buffers lands here by design, that is the cache working, not a gap.",
                 Remediation =
                     "Nothing to do for latency. If the cache-pressure finding says otherwise, believe that one: it grades misses, " +
@@ -169,9 +166,7 @@ public static partial class PgTargetAdvice
         var fired = fact.BaseSeverity > 0;
         var routineClause = IoRoutineClause(factsByKey);
         var populationClause =
-            " The 10 ms warning and 30 ms critical bars were measured on Aurora storage (hourly ms per read, 14 days × 50 " +
-            "clusters of the dogfood fleet, 2026-09-19: per-server routine 1–10 ms, fleet p90 of per-server p99 26 ms, fleet " +
-            "max 33.7 ms)." +
+            " The 10 ms warning and 30 ms critical bars are set for Aurora storage." +
             (isAurora
                 ? " This is an Aurora cluster, so the bars are this storage tier's own shape."
                 : " This is stock PostgreSQL: the bars are an Aurora-storage shape, and a host on local NVMe routinely reads under 1 ms, treat the warning line as generous for it, and read the number against what its volume class advertises.");
@@ -183,8 +178,8 @@ public static partial class PgTargetAdvice
             timingPart +
             populationClause +
             (fired
-                ? " At or past the warning bar each read is costing what the measured fleet's worst hours cost."
-                : " Under the warning bar this fact is context: it is stated so the wait and cache findings can read it, and it roots nothing.");
+                ? " At or past the warning bar each read is slow for this kind of storage."
+                : " Under the warning bar this fact is context: it does not make a finding on its own.");
 
         var remediation = isAurora
             ? "On Aurora the data-file read is a storage-tier fetch: there is no disk to swap and no filesystem to tune, so the lever " +
@@ -273,8 +268,7 @@ public static partial class PgTargetAdvice
             Investigation =
                 $"Data-file writes averaged {IoMs(fact.Value)} per operation{timedClause}: {IoCount(ops)} writes at {IoRate(opsPerSec)}/sec of observed time, " +
                 "write_time ÷ writes from pg_stat_io summed over every backend type and context that writes relation files." + timingPart + " No " +
-                "bar grades it yet: the measured population (Aurora) does not report the counter, and a stock write bar has not " +
-                "been read. Context for the checkpoint and background-writer findings.",
+                "bar grades it yet. It is context for the checkpoint and background-writer findings.",
         };
     }
 
@@ -300,7 +294,7 @@ public static partial class PgTargetAdvice
             "judged against this server's hour-of-week baseline of the same quantity over the last 30 days. A latency " +
             "anomaly says the storage answered this server far more slowly than it usually does at this hour, on Aurora " +
             "that is the storage tier, on stock PostgreSQL the volume or a noisy neighbour on it, and the regular " +
-            "read-latency finding says whether the level is also high by the measured fleet's standard." + s_anomalyHedge,
+            "read-latency finding says whether the level is also past its own bars." + s_anomalyHedge,
         Remediation:
             "get_pg_io_trend shows the hour against its usual level; get_pg_io_stats shows whether the slow reads were the " +
             "workload's or autovacuum's. " + s_anomalyRemediation);

@@ -256,9 +256,7 @@ public sealed class PgTargetGrowthTests
         Assert.Contains("and 138 GB at its latest (336 hourly samples, 14 days apart at the ends)", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("a straight-line extrapolation of the slope over 14 days, not a forecast", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("The instance total moved from 200 GB to 240 GB", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("The line is measured against the dogfood fleet", block.Investigation, StringComparison.Ordinal);
-        Assert.DoesNotContain("chosen, not measured", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("threshold_lineage = 1 on this fact", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("at least 1 GB AND at least 10%", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("This database crossed it.", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("Next by growth: reporting (1 GB, 4.2%)", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("Population: 2 databases seen in the lookback, 0 unsized, 2 with at least 3 samples, 1 over the line.", block.Investigation, StringComparison.Ordinal);
@@ -307,7 +305,6 @@ public sealed class PgTargetGrowthTests
         var block = PgTargetAdvice.Compose(PgTargetFactKeys.DatabaseGrowth, Lookup(insufficient))!;
         Assert.Equal("Database growth has sized databases, but none has 3 hourly samples in the lookback yet", block.Headline);
         Assert.Contains("a withheld trend never reads as zero growth", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("threshold_lineage = 1 on this fact", block.Investigation, StringComparison.Ordinal);
         // The card shows only when the minimum DID bind for this target: it must say what the minimum is for, never
         // that it "does not bind" (#4404 review F3).
         Assert.Contains("a floor on store age", block.Investigation, StringComparison.Ordinal);

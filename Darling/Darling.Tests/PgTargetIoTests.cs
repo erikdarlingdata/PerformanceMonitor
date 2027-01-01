@@ -290,7 +290,7 @@ public sealed class PgTargetIoTests
         Assert.Equal("Data-file reads averaged 18.4 ms per operation over the 4 observed hours (Aurora storage tier)", auroraBlock.Headline);
         Assert.Contains("against a 1.3 ms routine for this hour of the week", auroraBlock.Investigation, StringComparison.Ordinal);
         Assert.Contains("26,400 reads at 1.83/sec of observed time", auroraBlock.Investigation, StringComparison.Ordinal);
-        Assert.Contains("14 days × 50 clusters of the dogfood fleet, 2026-09-19", auroraBlock.Investigation, StringComparison.Ordinal);
+        Assert.Contains("10 ms warning and 30 ms critical", auroraBlock.Investigation, StringComparison.Ordinal);
         Assert.Contains("this storage tier's own shape", auroraBlock.Investigation, StringComparison.Ordinal);
         Assert.Contains("no disk to swap", auroraBlock.Remediation, StringComparison.Ordinal);
         Assert.Contains("get_pg_top_queries", auroraBlock.Remediation, StringComparison.Ordinal);

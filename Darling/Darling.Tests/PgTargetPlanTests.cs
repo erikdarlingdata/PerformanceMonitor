@@ -337,7 +337,6 @@ public sealed class PgTargetPlanTests
         Assert.Contains("PG_BAD_ACTOR fired for the same queryid", advice.Investigation, StringComparison.Ordinal);
         Assert.Contains("ANOMALY_PG_PLAN_REGRESSION co-fired: the server-wide per-call mean reached 55 ms", advice.Investigation, StringComparison.Ordinal);
         Assert.Contains("PG_PARAMETER_SENSITIVITY names the likely mechanism: a predicate column of this statement has a top value covering 62% of its table.", advice.Investigation, StringComparison.Ordinal);
-        Assert.Contains("chosen, not measured (threshold_lineage = 0)", advice.Investigation, StringComparison.Ordinal);
         Assert.Contains("'not slow enough to log', never 'no plan change'", advice.Investigation, StringComparison.Ordinal);
         Assert.Contains("re-keyed by a major upgrade", advice.Investigation, StringComparison.Ordinal);
         Assert.Contains($"get_pg_plans for queryid {HotQueryId}", advice.Remediation, StringComparison.Ordinal);
@@ -432,6 +431,19 @@ public sealed class PgTargetPlanTests
         Assert.Contains("No regression fired on this statement in the window", soloAdvice.Investigation, StringComparison.Ordinal);
 
         Assert.Same(PgTargetAdvice.Static(PgTargetFactKeys.ParameterSensitivity), FactAdvice.GetForFactKey(PgTargetFactKeys.ParameterSensitivity));
+    }
+
+    [Theory]
+    [InlineData(144_060.8, 0.04, "2.4 min", "0.04 ms")]
+    [InlineData(4.5, 1.4, "4.5 ms", "1.4 ms")]
+    public void TheAnomalyAdvice_StatesEachMeanAtItsOwnScale(double peak, double normal, string peakText, string normalText)
+    {
+        var anomaly = Anomaly(sigma: 8, peak: peak);
+        anomaly.Metadata["baseline_mean"] = normal;
+        anomaly.Metadata["baseline_median"] = normal;
+        var advice = FactAdvice.Compose(PgTargetFactKeys.AnomalyPlanRegression, new List<Fact> { anomaly }.ToFactLookup())!;
+        Assert.Contains(peakText, advice.Investigation, StringComparison.Ordinal);
+        Assert.Contains(normalText, advice.Investigation, StringComparison.Ordinal);
     }
 
     [Fact]

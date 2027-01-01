@@ -35,15 +35,14 @@ public static partial class PgTargetAdvice
     /* ── PG_BLOAT_TREND ── */
 
     private static readonly AdviceBlock s_bloatTrendStatic = new(
-        Headline: "A table's estimated bloat has grown past the measured line across the fourteen-day lookback",
+        Headline: "A table's estimated bloat has grown past the line across the fourteen-day lookback",
         Investigation:
             "PostgreSQL's per-table bloat figure in pg_table_bloat_stats is an ESTIMATE from column-width statistics, " +
-            "sampled hourly; on the measured population its spot percentage sits at 71–99.8 % for most small heaps " +
-            "while their fourteen-day growth is zero bytes: the percentage is arithmetic noise below a few thousand " +
+            "sampled hourly. The spot percentage is arithmetic noise below a few thousand " +
             "pages. So this finding is a TREND: the estimate at the latest sample minus the estimate at the earliest " +
             "usable sample inside a fourteen-day lookback, graded only for tables of at least 64 MiB, and only when " +
-            "the growth is both at least 256 MiB and at least a quarter of the earlier estimate (the fleet p90 of " +
-            "worst-table growth). Rows whose estimate_unavailable flag is set are excluded outright: the estimator " +
+            "the growth is both at least 256 MiB and at least a quarter of the earlier estimate. " +
+            "Rows whose estimate_unavailable flag is set are excluded outright: the estimator " +
             "reported 88.59 % against a true 0.50 % when the monitoring role could not see pg_stats.",
         Remediation:
             "The trend is the finding; the percentage is not: do not run VACUUM (FULL) because of a percentage. " +
@@ -87,7 +86,7 @@ public static partial class PgTargetAdvice
         var pctText = pctComputable ? $" ({Pct(pct)} of the earlier estimate)" : " (from an earlier estimate of zero, no percentage to state)";
         var headline = graded
             ? $"{table}{db} grew {FmtBytes(growth)} of estimated bloat{pctText} across {samples:0} samples spanning {FmtHours(spanHours)}"
-            : $"{table}{db} is the fastest-growing estimable table at {FmtBytes(growth)}{pctText} across {samples:0} samples, under the measured line";
+            : $"{table}{db} is the fastest-growing estimable table at {FmtBytes(growth)}{pctText} across {samples:0} samples, under the line";
 
         var inv = new StringBuilder();
         inv.Append($"The bloat-bytes estimate for this table moved from {FmtBytes(earlier)} to {FmtBytes(latest)} between its earliest and latest usable samples inside the {lookback:0}-day lookback ending at the analysis window ({samples:0} samples, {FmtHours(spanHours)} apart at the ends). ");
@@ -102,9 +101,9 @@ public static partial class PgTargetAdvice
         inv.Append(". ");
 
         if (m.TryGetValue(PgTargetScorer.BloatSpotPctKey, out var spot))
-            inv.Append($"The spot estimate reads {Pct(spot)} and was NOT graded: on the measured population the spot percentage sits at 71–99.8% for most small heaps while their fourteen-day growth is zero bytes, so the percentage alone is arithmetic noise and the growth in bytes is what this finding rests on. ");
+            inv.Append($"The spot estimate reads {Pct(spot)} and was NOT graded: on a small table the percentage alone is arithmetic noise, and the growth in bytes is what this finding rests on. ");
 
-        inv.Append($"The line is measured: growth of at least {FmtBytes(PgTargetScorer.BloatGrowthConcerningBytes)} AND at least {Pct(100.0 * PgTargetScorer.BloatGrowthConcerningFraction)} of the earlier estimate, the fleet p90 of worst-table fourteen-day growth; {FmtBytes(PgTargetScorer.BloatGrowthCriticalBytes)} is the critical line, which nothing routine on the measured population reached. ");
+        inv.Append($"The line is growth of at least {FmtBytes(PgTargetScorer.BloatGrowthConcerningBytes)} AND at least {Pct(100.0 * PgTargetScorer.BloatGrowthConcerningFraction)} of the earlier estimate; {FmtBytes(PgTargetScorer.BloatGrowthCriticalBytes)} is the critical line. ");
         inv.Append(graded
             ? "This table crossed it. "
             : "This table did not cross it; the fact is context, not a finding. ");
@@ -142,12 +141,12 @@ public static partial class PgTargetAdvice
     /* ── PG_INDEX_BLOAT_TREND ── */
 
     private static readonly AdviceBlock s_indexBloatTrendStatic = new(
-        Headline: "An index's estimated reclaimable space has grown past the measured line across the fourteen-day lookback",
+        Headline: "An index's estimated reclaimable space has grown past the line across the fourteen-day lookback",
         Investigation:
             "PostgreSQL's per-index bloat figure in pg_index_bloat is an ESTIMATE from catalog statistics, sampled " +
             "daily and suppressed (with a stated reason) wherever the statistics cannot support it (a partial " +
-            "index, a never-analysed parent, a name-typed key, a deduplicated btree denser than the model). On the " +
-            "measured population the spot percentage reads 46 % at the median with a MEDIAN index size of 16 kB, so " +
+            "index, a never-analysed parent, a name-typed key, a deduplicated btree denser than the model). The " +
+            "spot percentage is noise on a small index, so " +
             "this finding is a TREND on est_reclaimable_bytes (the figure the reads rank on, bytes, never a " +
             "percentage): latest minus earliest estimate inside a fourteen-day lookback, for indexes of at least " +
             "64 MiB with at least three daily samples, graded only when the growth is at least 256 MiB and at least a " +
@@ -192,14 +191,14 @@ public static partial class PgTargetAdvice
         var pctText = pctComputable ? $" ({Pct(pct)} of the earlier estimate)" : " (from an earlier estimate of zero, no percentage to state)";
         var headline = graded
             ? $"{index}{db} grew {FmtBytes(growth)} of estimated reclaimable space{pctText} across {samples:0} daily samples spanning {FmtHours(spanHours)}"
-            : $"{index}{db} is the fastest-growing estimable index at {FmtBytes(growth)}{pctText} across {samples:0} daily samples, under the measured line";
+            : $"{index}{db} is the fastest-growing estimable index at {FmtBytes(growth)}{pctText} across {samples:0} daily samples, under the line";
 
         var inv = new StringBuilder();
         inv.Append($"The reclaimable-bytes estimate for this index moved from {FmtBytes(earlier)} to {FmtBytes(latest)} between its earliest and latest estimated samples inside the {lookback:0}-day lookback ending at the analysis window ({samples:0} daily samples, {FmtHours(spanHours)} apart at the ends). ");
         inv.Append($"The index measures {FmtBytes(size)} (relpages × block size, measured, not estimated). ");
         if (m.TryGetValue(PgTargetScorer.BloatSpotPctKey, out var spot))
-            inv.Append($"The spot estimate reads {Pct(spot)} and was NOT graded: on the measured population the index spot percentage reads 46% at the median on indexes whose median size is 16 kB, so it is noise without a size floor and a trend. ");
-        inv.Append($"The line is measured: growth of at least {FmtBytes(PgTargetScorer.BloatGrowthConcerningBytes)} AND at least {Pct(100.0 * PgTargetScorer.BloatGrowthConcerningFraction)} of the earlier estimate (the fleet p90 of worst-table fourteen-day growth, the engine-neutral quantity shared with PG_BLOAT_TREND); an index needs {PgTargetScorer.IndexBloatMinimumSamples} daily samples before its trend is graded at all (a chosen minimum, not a measured one). ");
+            inv.Append($"The spot estimate reads {Pct(spot)} and was NOT graded: an index spot percentage is noise without a size floor and a trend. ");
+        inv.Append($"The line is growth of at least {FmtBytes(PgTargetScorer.BloatGrowthConcerningBytes)} AND at least {Pct(100.0 * PgTargetScorer.BloatGrowthConcerningFraction)} of the earlier estimate (the same line as PG_BLOAT_TREND); an index needs {PgTargetScorer.IndexBloatMinimumSamples} daily samples before its trend is graded at all. ");
         inv.Append(graded ? "This index crossed it. " : "This index did not cross it; the fact is context, not a finding. ");
 
         /* The index twin of the table card's clause — same source, same shape, no dead-tuple figure (dead tuples
@@ -257,12 +256,12 @@ public static partial class PgTargetAdvice
                 break;
             case PgTargetScorer.BloatReasonInsufficientSamples:
                 headline = $"Index bloat has estimable indexes over the size floor, but none has {PgTargetScorer.IndexBloatMinimumSamples} daily samples in the lookback yet";
-                inv.Append($"The index collector is daily; a trend needs {PgTargetScorer.IndexBloatMinimumSamples} samples before it is graded (a chosen minimum, not a measured one, threshold_lineage = 0 on this fact). {m.GetValueOrDefault(PgTargetScorer.BloatSamplesInLookbackKey):0} distinct collection times were seen in the lookback. ");
+                inv.Append($"The index collector is daily; a trend needs {PgTargetScorer.IndexBloatMinimumSamples} samples before it is graded. {m.GetValueOrDefault(PgTargetScorer.BloatSamplesInLookbackKey):0} distinct collection times were seen in the lookback. ");
                 rem.Append("Nothing to do but wait for the collector: the fact grades itself once three daily samples exist for an index over the floor. ");
                 break;
             default:
                 headline = $"No {noun} at or over the {FmtBytes(PgTargetScorer.BloatSizeFloorBytes)} size floor has a usable {what} estimate in the lookback";
-                inv.Append($"Estimable {plural} exist, but none is at least {FmtBytes(PgTargetScorer.BloatSizeFloorBytes)} at the latest sample (or has two usable samples to difference). Below the floor the column-width arithmetic the estimate rests on is noise against a few thousand pages, on the measured population the small heaps and 16 kB indexes are exactly where the 71–99.8% spot figures live, so no percentage is spoken for them by design. ");
+                inv.Append($"Estimable {plural} exist, but none is at least {FmtBytes(PgTargetScorer.BloatSizeFloorBytes)} at the latest sample (or has two usable samples to difference). Below the floor the column-width arithmetic the estimate rests on is noise against a few thousand pages, so no percentage is spoken for them by design. ");
                 rem.Append("Nothing to do: small objects are not graded for bloat here, and their spot percentages in get_pg_table_bloat / get_pg_index_bloat should be read with that in mind. ");
                 break;
         }

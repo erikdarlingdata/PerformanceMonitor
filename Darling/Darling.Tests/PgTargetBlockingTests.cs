@@ -453,7 +453,7 @@ public sealed class PgTargetBlockingTests
         Assert.Contains("One head was the root in 240 captures", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("PG_LOCK_WAIT_EVENTS fired with 6 waits logged past deadlock_timeout, the longest 1 min 5 s", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("deadlock_timeout on this server is 1 s (from the config snapshot)", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("threshold_lineage = 0", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("30 s and 5 min of blocked wait", block.Investigation, StringComparison.Ordinal);
         Assert.StartsWith("The lever is the application behind billing-worker as billing", block.Remediation, StringComparison.Ordinal);
         Assert.Contains("ROLLS ITS WORK BACK", block.Remediation, StringComparison.Ordinal);
         Assert.Contains("pg_terminate_backend(9000)", block.Remediation, StringComparison.Ordinal);
@@ -559,7 +559,7 @@ public sealed class PgTargetBlockingTests
         Assert.Contains("PG_BLOCKING_CHAIN fired with THIS pid as its head", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("3 sessions queued", block.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("144", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("10 min and 1 h of statement duration: unmeasured", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("10 min and 1 h of statement duration", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("statement_timeout ends any statement past the interval and ROLLS IT BACK", block.Remediation, StringComparison.Ordinal);
         Assert.Contains("get_pg_blocking shows the chain behind it", block.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain("CREATE INDEX", block.Remediation, StringComparison.Ordinal);

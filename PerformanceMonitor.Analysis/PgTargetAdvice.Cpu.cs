@@ -27,9 +27,8 @@ public static partial class PgTargetAdvice
             "AWS Performance Insights, collected for Aurora and Amazon RDS targets), the window's peak of the collector's " +
             "five-minute averages. This is the figure the fleet card and the High CPU alert band on; the raw " +
             "cpu_percent is percent of the capacity currently allocated and is reported beside it, never graded, " +
-            "because on a serverless instance it reads 100 whenever one core stays busy for a minute. The 80% / 95% " +
-            "bands are the fleet ladder repeated on the same quantity and are fleet-measured: 80% is about the 99.8th " +
-            "and 95% about the 99.9th percentile of the measured fleet's five-minute samples (threshold_lineage = 1).",
+            "because on a serverless instance it reads 100 whenever one core stays busy for a minute. The bars are " +
+            "80% and 95%.",
         Remediation:
             "Find what is consuming the capacity before buying more of it: get_pg_top_queries over this window " +
             "ranks statements by total execution time, and the top few are where the CPU went. Raising the maximum " +
@@ -130,8 +129,8 @@ public static partial class PgTargetAdvice
                 "(acu_utilization_percent from pg_cpu_utilization, AWS Performance Insights, Aurora only; the window's peak of the " +
                 "collector's five-minute averages). This is the figure the fleet card and the High CPU alert band on." + rawClause +
                 (fired
-                    ? " At or past the 80% warning bar the instance has little headroom for a burst; the 80% / 95% bands are the fleet ladder repeated and are fleet-measured, about the 99.8th and 99.9th percentile of the measured fleet's five-minute samples (threshold_lineage = 1)."
-                    : " Under the 80% warning bar this fact is context: it is stated so a sibling finding can read it, and it roots nothing."),
+                    ? " At or past the 80% warning bar the instance has little headroom for a burst. The critical bar is 95%."
+                    : " Under the 80% warning bar this fact is context: it does not make a finding on its own."),
         };
     }
 
@@ -153,8 +152,8 @@ public static partial class PgTargetAdvice
                 $"Instance CPU peaked at {Pct(peak)} and averaged {Pct(avg)}{samplesClause} (cpu_percent from pg_cpu_utilization, " +
                 source + "). " +
                 "On this instance that is a share of its fixed vCPU count, which is the figure the fleet card and the High CPU alert band on. " +
-                "The 80% and 95% bars are the fleet ladder measured on Aurora and applied here without a measurement of their own." +
-                (fired ? string.Empty : " Under the warning bar this fact is context and roots nothing."),
+                "The bars are 80% and 95%." +
+                (fired ? string.Empty : " Under the warning bar this fact is context and does not make a finding on its own."),
             Remediation:
                 "Find what is consuming the processors before buying more: get_pg_top_queries over this window ranks statements by total " +
                 "execution time, and the top few are where the CPU went. Moving to a larger instance class is the fast lever, costs money " +
@@ -182,8 +181,7 @@ public static partial class PgTargetAdvice
                 "(cpu_busy_percent from pg_host_stats, read through the system_stats extension). Each reading is a short two-sample " +
                 "read taken at the collection, so the peak is the highest of those and not a five minute average. The host runs everything " +
                 "on it, not only PostgreSQL: get_pg_host_stats shows iowait and load per capture, and a high iowait share points at storage " +
-                "and not at the statements. The 80% and 95% bars are the fleet ladder measured on Aurora and applied to a host without " +
-                "a measurement of their own." + (fired ? string.Empty : " Under the warning bar this fact is context and roots nothing."),
+                "and not at the statements. The bars are 80% and 95%." + (fired ? string.Empty : " Under the warning bar this fact is context and does not make a finding on its own."),
             Remediation:
                 "Find what is consuming the processors before buying more: get_pg_top_queries over this window ranks statements by total " +
                 "execution time. If iowait is the large share, the storage is the limit and more processors will not help. Adding processors " +

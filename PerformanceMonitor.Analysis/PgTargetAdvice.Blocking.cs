@@ -35,7 +35,7 @@ public static partial class PgTargetAdvice
             "with both sides' state and duration. The analysis reconstructs each capture into chains: a HEAD is a " +
             "blocker that is not itself blocked, the sessions behind it are every waiter reachable through the " +
             "edges, depth is the longest such path. The chain is graded on how long the blocked side had waited, by its own clock " +
-            "(30 s WARNING, 5 min CRITICAL, unmeasured bars, chosen not read from the fleet; threshold_lineage = 0) " +
+            "(30 s WARNING, 5 min CRITICAL) " +
             "and never on how many captures saw it: the collector SAMPLES, so a wait shorter than the cadence is " +
             "invisible and one seen three times was blocked for at least what its own clock says, not three " +
             "minutes. The same head across three or more captures amplifies; the engine's own log_lock_waits lines " +
@@ -60,7 +60,7 @@ public static partial class PgTargetAdvice
             "lines as the lock_wait family, at EVENT grain: complete where the one-minute pg_blocking sample is not, " +
             "and one line deep where the sample has the blocker's statement. The fact counts the waits, rates them " +
             "per observed hour, and grades the longest wait the engine wrote on the same bars as the sampled chain " +
-            "(30 s / 5 min, unmeasured; threshold_lineage = 0). With log_lock_waits off, or no config snapshot to " +
+            "(30 s / 5 min). With log_lock_waits off, or no config snapshot to " +
             "say, or the log collector not running in the window, the fact is unavailable and says which: silence " +
             "is never read as zero waits.",
         Remediation:
@@ -78,8 +78,8 @@ public static partial class PgTargetAdvice
             "pg_session_states stored an active client-backend row whose query_duration_ms crossed the floor. " +
             "Autovacuum workers and every other engine process are excluded (a walsender is 'active' for the life of " +
             "the standby); a session waiting on a Lock is excluded too: it is a waiter, and the blocking-chain fact " +
-            "names the head it is behind. The bars are 10 min (WARNING) and 1 h (CRITICAL) of statement duration " +
-            ": unmeasured, chosen not read from the fleet; threshold_lineage = 0. The same backend still running the " +
+            "names the head it is behind. The bars are 10 min (WARNING) and 1 h (CRITICAL) of statement duration. " +
+            "The same backend still running the " +
             "same statement in three or more captures amplifies: one statement, not a series.",
         Remediation:
             "get_pg_session_states shows the active sessions with their duration, wait event and query_id; " +
@@ -219,7 +219,7 @@ public static partial class PgTargetAdvice
         if (lockWaitFired)
             inv.Append(" Lock waits crossed their own bar in the wait profile for the same window: the measured time waited and the sampled chain are two readings of one contention.");
         inv.Append(CultureInfo.InvariantCulture,
-            $" The bars are {FormatDuration(PgTargetScorer.BlockingWaitWarningMs)} and {FormatDuration(PgTargetScorer.BlockingWaitCriticalMs)} of blocked wait: unmeasured, chosen and not read from the fleet (threshold_lineage = 0); deadlock_timeout on this server is {FormatDuration(deadlockTimeoutMs)}{(deadlockTimeoutFromSnapshot ? " (from the config snapshot)" : " (the engine default, no snapshot named it)")}, so every wait this finding describes outlived it many times over.");
+            $" The bars are {FormatDuration(PgTargetScorer.BlockingWaitWarningMs)} and {FormatDuration(PgTargetScorer.BlockingWaitCriticalMs)} of blocked wait; deadlock_timeout on this server is {FormatDuration(deadlockTimeoutMs)}{(deadlockTimeoutFromSnapshot ? " (from the config snapshot)" : " (the engine default, no snapshot named it)")}, so every wait this finding describes outlived it many times over.");
 
         var rem = new StringBuilder();
         if (headPrepared)
@@ -333,7 +333,7 @@ public static partial class PgTargetAdvice
             inv.Append(CultureInfo.InvariantCulture,
                 $" PG_BLOCKING_CHAIN fired in the same window and names the head: {(string.IsNullOrEmpty(chain.ObjectName) ? "an unnamed application" : chain.ObjectName)}, {(chain.Metadata.GetValueOrDefault(PgTargetScorer.BlockingHeadIsIdleInTransactionKey) > 0 ? "idle in transaction" : "running a statement")}, the log says how long, the sample says who.");
         inv.Append(CultureInfo.InvariantCulture,
-            $" Graded on the longest wait against the chain's bars: {FormatDuration(PgTargetScorer.BlockingWaitWarningMs)} and {FormatDuration(PgTargetScorer.BlockingWaitCriticalMs)}, unmeasured (threshold_lineage = 0), one vocabulary for the two readings of one contention.");
+            $" Graded on the longest wait against the chain's bars: {FormatDuration(PgTargetScorer.BlockingWaitWarningMs)} and {FormatDuration(PgTargetScorer.BlockingWaitCriticalMs)}, one vocabulary for the two readings of one contention.");
 
         var rem = new StringBuilder();
         rem.Append("get_pg_log_events (family lock_wait) shows each line: the DETAIL names the holder's pid and the queue behind it, the CONTEXT the tuple and relation, and the statement fingerprint joins to pg_statement_stats. Pair with get_pg_blocking for the holder's statement text.");
@@ -379,7 +379,7 @@ public static partial class PgTargetAdvice
             inv.Append(CultureInfo.InvariantCulture,
                 $" PG_BLOCKING_CHAIN fired with THIS pid as its head: {(HeadPeakBlockedSessions(chain) == 1 ? "1 session queued" : $"up to {HeadPeakBlockedSessions(chain):0} sessions queued at once")} behind the locks this statement holds while it runs.");
         inv.Append(CultureInfo.InvariantCulture,
-            $" The bars are {FormatDuration(PgTargetScorer.LongRunningQueryWarningMs)} and {FormatDuration(PgTargetScorer.LongRunningQueryCriticalMs)} of statement duration: unmeasured, chosen and not read from the fleet (threshold_lineage = 0).");
+            $" The bars are {FormatDuration(PgTargetScorer.LongRunningQueryWarningMs)} and {FormatDuration(PgTargetScorer.LongRunningQueryCriticalMs)} of statement duration.");
 
         var rem = new StringBuilder();
         rem.Append(CultureInfo.InvariantCulture,

@@ -33,10 +33,8 @@ public static partial class PgTargetAdvice
             "PostgreSQL's pg_stat_statements attributes elapsed execution time to statement shapes, and one shape " +
             "holds enough of the window's total that the window's story is largely that statement. The share is " +
             "taken over EVERY shape that ran in the window, not over the handful returned. A large share alone is " +
-            "routine: on the measured fleet (50 Aurora PostgreSQL clusters, 2026-09-20) the top statement of a busy " +
-            "hour holds at least a quarter of it 85 % of the time and at least six tenths 44 % of the time, so this " +
-            "card is CONTEXT, the fleet-measured busy floor admitted it, and the share bars are named lines, not " +
-            "the grade. The grade is the statement's deviation from its OWN hour-of-week share baseline " +
+            "routine, so this card is CONTEXT: the statement ran enough to be listed, and its share is " +
+            "not the grade. The grade is the statement's deviation from its OWN hour-of-week share baseline " +
             "(ANOMALY_PG_BAD_ACTOR_SHARE): a statement at its usual share is the workload; a statement far above its " +
             "usual share is the story, and that anomaly walks into this card when it fires. A statement first seen, " +
             "or on a store too young to hold its normal, has no own-normal yet and stays a context card, never " +
@@ -133,8 +131,7 @@ public static partial class PgTargetAdvice
             "share it usually takes at this hour on this day of the week, and both the window's peak per-collection " +
             "share and its mean cleared the cutoff, so one busy minute does not fire it. This is the bad actor's " +
             "grade: a statement at its usual share, however large, is the workload; a statement far above its usual " +
-            "share is the story, and the absolute share is context, on the measured fleet the top statement of a " +
-            "busy hour routinely holds a quarter to six tenths of it. queryid " +
+            "share is the story, and the absolute share is context. queryid " +
             "is re-keyed by a major upgrade, so the statement's own baseline restarts with it." + s_anomalyHedge,
         Remediation:
             "get_pg_query_duration_trend for the statement says whether its mean STEPPED (a plan change) or its calls " +
@@ -291,8 +288,8 @@ public static partial class PgTargetAdvice
                 ? string.Format(CultureInfo.InvariantCulture, "between {0:0}% and {1:0}%", PgTargetScorer.BadActorShareConcerning * 100, PgTargetScorer.BadActorShareCritical * 100)
                 : string.Format(CultureInfo.InvariantCulture, "under {0:0}%", PgTargetScorer.BadActorShareConcerning * 100);
         return string.Format(CultureInfo.InvariantCulture,
-            " The absolute share ({0}) is context: on the measured fleet a top statement's share of a busy hour is at or above {1:0}% 85% of the time and at or above {2:0}% 44% of the time, routine, which is why the share does not grade this card and the fleet-measured busy floor only admits it.",
-            band, PgTargetScorer.BadActorShareConcerning * 100, PgTargetScorer.BadActorShareCritical * 100);
+            " The absolute share ({0}) is context: a large share of a busy hour is routine, which is why the share does not grade this card and the busy floor only admits it.",
+            band);
     }
 
     private static string LeversSentence() =>
@@ -309,10 +306,11 @@ public static partial class PgTargetAdvice
         _ => string.Empty,
     };
 
-    /// <summary>Milliseconds rendered at the scale a reader thinks in: ms under a second, seconds under a
+    /// <summary>Milliseconds rendered at the scale a reader thinks in: two digits under 10 ms, ms under a second, seconds under a
     /// minute, minutes above — the figure is a window total, and "2,160,000 ms" says less than "36.0 min".</summary>
     private static string FormatMs(double ms) => ms switch
     {
+        > 0 and < 10 => string.Format(CultureInfo.InvariantCulture, "{0:G2} ms", ms),
         < 1_000 => string.Format(CultureInfo.InvariantCulture, "{0:0} ms", ms),
         < 60_000 => string.Format(CultureInfo.InvariantCulture, "{0:#,##0.#} s", ms / 1_000),
         _ => string.Format(CultureInfo.InvariantCulture, "{0:#,##0.#} min", ms / 60_000),
@@ -365,16 +363,16 @@ public static partial class PgTargetAdvice
                 /* #12150: with no fact there is no ratio, fingerprint, time, call count or bar to state. */
                 ? "A statement with the same text averages much longer per call in one database than the median across the servers and databases that ran it. " +
                   "The statement text is the same everywhere, so the difference is in what that database holds or how it plans the statement: " +
-                  "stale statistics, a missing index or bloat. The figures were not stored with this finding: the fleet read `get_query_fleet_summary` shows every entry for the statement."
+                  "stale statistics, a missing index or bloat. The figures were not stored with this finding: `get_query_fleet_summary` shows every entry for the statement."
                 : $"Statement fingerprint {fingerprint} averaged {Figure(SlowerDatabaseFinding.MeanExecMsKey).ToString("#,0.###", CultureInfo.InvariantCulture)} ms " +
                 $"a call over {Figure(SlowerDatabaseFinding.CallsKey).ToString("#,0", CultureInfo.InvariantCulture)} calls in {database}, against a median of " +
                 $"{Figure(SlowerDatabaseFinding.MedianMeanExecMsKey).ToString("#,0.###", CultureInfo.InvariantCulture)} ms across " +
                 $"{Figure(SlowerDatabaseFinding.ComparedEntriesKey).ToString("#,0", CultureInfo.InvariantCulture)} server and database entries that ran it{extra}.{others}{leftOutNote} " +
                 "The statement text is the same everywhere, so the difference is in what that database holds or how it plans the statement: " +
                 "stale statistics, a missing index or bloat. " +
-                (hasTimeFigures ? "The time bar is " + FormatMs(PgTargetScorer.SlowerDatabaseFloorSecondsPerHour * 1_000) + " of extra statement time an hour, measured. " : string.Empty) +
+                (hasTimeFigures ? "The time bar is " + FormatMs(PgTargetScorer.SlowerDatabaseFloorSecondsPerHour * 1_000) + " of extra statement time an hour. " : string.Empty) +
                 "The ratio bar is " + minRatio + " times the median mean and the call bar is " + minCalls.ToString("#,0", CultureInfo.InvariantCulture) +
-                " calls on each side, both chosen, not measured. The fleet read `get_query_fleet_summary` with this fingerprint shows every entry beside it.",
+                " calls on each side. `get_query_fleet_summary` with this fingerprint shows every entry beside it.",
             Remediation:
                 $"Compare {(fact is null ? "the slow database" : database)} with a database that runs the statement at the median. Plans: `get_pg_plans` for this statement in both, to see whether " +
                 "the slow one chose another plan shape or another join order. Bloat: `get_pg_table_bloat` for the tables the statement reads, in the slow " +

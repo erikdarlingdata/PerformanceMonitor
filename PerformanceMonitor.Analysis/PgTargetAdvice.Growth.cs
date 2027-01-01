@@ -43,8 +43,7 @@ public static partial class PgTargetAdvice
             "pg_database_size_stats samples every database's size hourly (the engine's own per-database size figure), and the instance total beside it. " +
             "This finding is a TREND, never a spot size: the latest size against the earliest sample inside a fourteen-day " +
             "lookback ending at the analysis window, graded only when the growth is both at least 1 GB and at least 10 % of " +
-            "where the database started (25 % and 10 GB is the critical line). Both lines are measured against the dogfood fleet " +
-            "(393 databases on 50 Aurora clusters, 14 days, 2026-10-06): growth had median 0 and 95th percentile 1.10 GB, so the lines stand as written (threshold_lineage = 1). A " +
+            "where the database started (25 % and 10 GB is the critical line). A " +
             "database the monitoring role may not size is excluded and counted, never read as zero growth; the instance " +
             "total is NULL whenever one such database exists, because a sum over the databases this role can see is not " +
             "the instance total.",
@@ -126,7 +125,7 @@ public static partial class PgTargetAdvice
             inv.Append($"The instance total could not be trended: {unsized:0} database{(unsized == 1 ? string.Empty : "s")} could not be sized by the monitoring role (no CONNECT privilege and not a member of pg_read_all_stats, on a managed service, typically the vendor's own database), the collector writes the total as NULL on every row in that case, and a sum over the databases this role can see is not the instance total. Their growth is unknown, not zero. ");
         }
 
-        inv.Append($"The line is measured against the dogfood fleet (393 databases on 50 Aurora clusters, 14 days, 2026-10-06): growth of at least {FmtBytes(PgTargetScorer.GrowthConcerningBytes)} AND at least {Pct(100.0 * PgTargetScorer.GrowthConcerningFraction)} of the earliest size; {FmtBytes(PgTargetScorer.GrowthCriticalBytes)} AND {Pct(100.0 * PgTargetScorer.GrowthCriticalFraction)} is the critical line, and the grade is the weaker arm's, the fleet read confirmed these lines rather than moved them (threshold_lineage = 1 on this fact). ");
+        inv.Append($"The line is growth of at least {FmtBytes(PgTargetScorer.GrowthConcerningBytes)} AND at least {Pct(100.0 * PgTargetScorer.GrowthConcerningFraction)} of the earliest size; {FmtBytes(PgTargetScorer.GrowthCriticalBytes)} AND {Pct(100.0 * PgTargetScorer.GrowthCriticalFraction)} is the critical line, and the grade is the weaker arm's. ");
         inv.Append(graded
             ? subject == PgTargetScorer.GrowthSubjectInstance
                 ? "The instance total crossed it. "
@@ -190,7 +189,7 @@ public static partial class PgTargetAdvice
                 break;
             default:
                 headline = $"Database growth has sized databases, but none has {PgTargetScorer.GrowthMinimumSamples} hourly samples in the lookback yet";
-                inv.Append($"A trend needs {PgTargetScorer.GrowthMinimumSamples} samples before it is graded (three hourly samples is a floor on store age, not a tuned bar: in the fleet read of 2026-10-06, 391 of 393 databases had the full 14 days of samples, threshold_lineage = 1 on this fact). The size collector is hourly, so this is a store younger than three hours of PostgreSQL collection, or a target the collector has only just reached. ");
+                inv.Append($"A trend needs {PgTargetScorer.GrowthMinimumSamples} samples before it is graded (three hourly samples is a floor on store age). The size collector is hourly, so this is a store younger than three hours of PostgreSQL collection, or a target the collector has only just reached. ");
                 rem.Append("Nothing to do but wait for the collector: the fact grades itself once three hourly samples exist for a sized database. ");
                 break;
         }
@@ -209,7 +208,7 @@ public static partial class PgTargetAdvice
             "and mean rate are compared with this server's own 30-day hour-of-week baseline of the same series. The " +
             "collector is hourly, so the baseline holds about four samples per hour-of-week bucket and thirty per hour: " +
             "it will sit at the hour-only (or flat) tier for months, and the magnitude floor (256 MB a day) carries most of " +
-            "the grade until then. Both bars are chosen, not measured; the fact carries threshold_lineage = 0.",
+            "the grade until then.",
         Remediation:
             "A growth-rate deviation on its own is context: read PG_DATABASE_GROWTH for which database is growing and by how " +
             "much over its lookback, and get_pg_table_bloat for whether the new bytes are live rows or dead ones. A rate " +

@@ -38,8 +38,8 @@ public static partial class PgTargetAdvice
             "figure is stated beside it; with no sampled backend count the configured permission is what is graded, and " +
             "the card says so. work_mem is a per-operation budget, not a per-connection allocation, so " +
             "the sum is a CEILING the workload may never approach: at or past 1.0× the configuration CAN exceed physical " +
-            "memory if every backend spills once. That is arithmetic (engine-defined), which is why the card is advisory " +
-            "alone and reaches the incident line only when a workload co-fire says it is being felt: the host's " +
+            "memory if every backend spills once. That is arithmetic, which is why the card is only an advisory " +
+            "until the workload shows that it is being felt: the host's " +
             "reclaimable memory measurably short (PG_HOST_MEMORY_PRESSURE) or sorts already spilling (PG_TEMP_SPILL). " +
             "get_analysis_facts source=pg_memory carries every term in bytes.",
         Remediation:
@@ -58,8 +58,8 @@ public static partial class PgTargetAdvice
             "The OS's reclaimable share, (memory_free_bytes + memory_cached_bytes) / memory_total_bytes from " +
             "pg_cpu_utilization's row (AWS Performance Insights os.memory.*, collected for Aurora and Amazon RDS targets), read " +
             "minute by minute over the window and graded at its worst SUSTAINED point: the lowest share the host held for " +
-            "three consecutive one-minute samples, so a single dip while a maintenance job ran never pages. The 10 % / 3 % " +
-            "bars are measured against the dogfood fleet (50 Aurora clusters, 7 days, 2026-09-29): no cluster came near the line, so the bar sits in the measured empty interval (threshold_lineage = 1). On Aurora the storage tier makes the OS page cache matter less than on stock PostgreSQL, but this fact is " +
+            "three consecutive one-minute samples, so a single dip while a maintenance job ran never pages. The bars are " +
+            "10 % and 3 %. On Aurora the storage tier makes the OS page cache matter less than on stock PostgreSQL, but this fact is " +
             "about the INSTANCE's memory, which is what shared_buffers and every work_mem allocation come out of.",
         Remediation:
             "Read CONFIG_PG_MEMORY_OVERCOMMIT beside this: if the worst case it states exceeds the host, the shortage was " +
@@ -118,10 +118,10 @@ public static partial class PgTargetAdvice
         var coFire = exceeds
             ? (pressureFired, spillFired) switch
             {
-                (true, true) => " Both workload co-fires are present (the host's reclaimable memory is measurably short AND sorts are spilling past work_mem), so the arithmetic is being felt and the card is past the incident line (D5).",
-                (true, false) => " PG_HOST_MEMORY_PRESSURE co-fires (the host's reclaimable memory is measurably short), so the arithmetic is being felt and the card is past the incident line (D5).",
-                (false, true) => " PG_TEMP_SPILL co-fires (sorts and hashes are already spilling past work_mem, so the per-backend term is real), and the card is past the incident line (D5).",
-                _ => " No workload co-fire in the window: the host's reclaimable memory was not measurably short and sorts were not spilling, so this stands as an advisory (0.4), the sum is a ceiling the workload has not approached (D5).",
+                (true, true) => " The host's reclaimable memory is measurably short AND sorts are spilling past work_mem, so the arithmetic is being felt and the card is more than an advisory.",
+                (true, false) => " PG_HOST_MEMORY_PRESSURE co-fires (the host's reclaimable memory is measurably short), so the arithmetic is being felt and the card is more than an advisory.",
+                (false, true) => " PG_TEMP_SPILL co-fires (sorts and hashes are already spilling past work_mem, so the per-backend term is real), and the card is more than an advisory.",
+                _ => " The host's reclaimable memory was not measurably short in the window and sorts were not spilling, so this is only an advisory: the sum is a ceiling the workload has not approached.",
             }
             : string.Empty;
 
@@ -132,9 +132,9 @@ public static partial class PgTargetAdvice
                 $"{TermsSentence(sum)} " + (observed ? ObservedSentence(sum, ratio, graded, hostClause) : ConfiguredOnlySentence(worst, ratio, hostClause, sum.Metadata.ContainsKey(PgTargetScorer.MemoryOvercommitBasisKey))) +
                 (exceeds
                     ? (observed ? " At or past 1.0× the backends this window actually ran CAN exceed physical memory if each spills once" : " At or past 1.0× the configuration CAN exceed physical memory if every backend spills once")
-                      + ": PostgreSQL's own per-backend allocation model, arithmetic rather than a judgment (engine-defined)."
+                      + ": PostgreSQL's own per-backend allocation model, arithmetic rather than a judgment."
                     : " Under 1.0× the model fits the box and this fact is context.")
-                + (critical ? " The 2× band is measured against the dogfood fleet (50 Aurora clusters, 7 days, 2026-09-29): no cluster came near the line, so the bar sits in the measured empty interval (threshold_lineage = 1)." : string.Empty)
+                + (critical ? " At 2× or more, a memory shortage or spilling sorts in the same window raise this card further." : string.Empty)
                 + " work_mem is a per-sort / per-hash budget, not a per-connection allocation, so the product is a CEILING the workload may never approach."
                 + coFire
                 + EffectiveCacheSentence(sum, totalMin)
@@ -203,7 +203,7 @@ public static partial class PgTargetAdvice
     {
         if (!sum.Metadata.TryGetValue(PgTargetScorer.MemoryEffectiveCacheSizeBytesKey, out var ecs)) return string.Empty;
         return sum.Metadata.GetValueOrDefault(PgTargetScorer.MemoryEffectiveCacheExceedsTotalKey) > 0
-            ? $" effective_cache_size is {KnobBytes(ecs)} on a host reporting {KnobBytes(totalMin)}: a planner assumption larger than the machine is a lie to the planner (engine-defined; stated here, not graded)."
+            ? $" effective_cache_size is {KnobBytes(ecs)} on a host reporting {KnobBytes(totalMin)}: the planner assumes more cache than the machine has memory. This is stated here, not graded."
             : $" effective_cache_size is {KnobBytes(ecs)}, within the host's {KnobBytes(totalMin)}: plausible.";
     }
 
@@ -353,7 +353,7 @@ public static partial class PgTargetAdvice
                           (pressure.Metadata.GetValueOrDefault(PgTargetScorer.MemoryTotalMaxBytesKey, size) is var largest && largest > size
                               ? $" at its smallest in this window and {KnobBytes(largest)} at its largest. " : ". ")
                         : $" No memory size in bytes is stored from {source} for this window, so no memory total is stated and the configured-memory composition check is not made for this server. ") +
-                    "The bars were measured on Aurora and are applied here without a measurement of their own. Memory in use on PostgreSQL includes shared_buffers and the OS cache the engine keeps warm, so a high percent alone is not a fault.",
+                    "Memory in use on PostgreSQL includes shared_buffers and the OS cache the engine keeps warm, so a high percent alone is not a fault.",
             };
         }
 
@@ -392,10 +392,10 @@ public static partial class PgTargetAdvice
                 $"(memory_free_bytes + memory_{(hostSourced ? "cache" : "cached")}_bytes) / memory_total_bytes from {(hostSourced ? "pg_host_stats" : "pg_cpu_utilization")}{rangeClause}: minimum {Share(min)}, mean {Share(mean)} across {Num(withMemory)} of {Num(samples)} samples." +
                 sustainedClause + activeClause +
                 (fired
-                    ? $" The {Share(PgTargetScorer.HostMemoryReclaimableWarningShare)} / {Share(PgTargetScorer.HostMemoryReclaimableCriticalShare)} bars and the {Num(sustain)}-sample sustain are measured against the dogfood fleet (50 Aurora clusters, 7 days, 2026-09-29): no cluster came near the line, so the bars sit in the measured empty interval (threshold_lineage = 1)."
-                    : " Under the warning line this fact is context: stated so the composition card can read it, and it roots nothing.")
+                    ? $" The bars are {Share(PgTargetScorer.HostMemoryReclaimableWarningShare)} and {Share(PgTargetScorer.HostMemoryReclaimableCriticalShare)}, held for {Num(sustain)} consecutive samples."
+                    : " Under the warning line this fact is context: it does not make a finding on its own.")
                 + (hostSourced
-                    ? " The host's memory comes from the system_stats extension (a self-hosted target); the bars above were measured on Aurora and are applied here without a measurement of their own (#12100)."
+                    ? " The host's memory comes from the system_stats extension (a self-hosted target)."
                     : " On Aurora the storage tier makes the OS page cache matter less than on stock, but this is the INSTANCE's memory, what shared_buffers and every work_mem allocation come out of.")
                 + overcommitClause,
         };
