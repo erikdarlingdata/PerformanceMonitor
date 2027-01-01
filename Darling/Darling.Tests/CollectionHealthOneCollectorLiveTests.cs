@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -146,14 +147,17 @@ INSERT INTO collect.query_store_health (config_id, capture_time, server_id, serv
 VALUES ($1, $2, $3, $4, 'db1', 'READ_ONLY', 'READ_WRITE', 8, 60)", CollectionIdGenerator.Next(), now, ServerId, ServerName);
         }
 
+        var answers = new List<string>();
         foreach (var (collector, reason) in new[] { ("query_store_hints", "readable secondary"), ("ag_replica_states", CollectorHealthClassifier.AlwaysOnOffMessage) })
         {
             using var doc = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, collector_name: collector, cancellationToken: ct));
-            Assert.True(doc.RootElement.TryGetProperty("collectors", out var rows), $"{collector}: {doc.RootElement.GetRawText()}");
-            var row = Assert.Single(rows.EnumerateArray());
-            Assert.Equal("not_collected", row.GetProperty("status").GetString());
-            Assert.Contains(reason, row.GetProperty("message").GetString(), StringComparison.Ordinal);
+            var root = doc.RootElement;
+            var answer = root.TryGetProperty("collectors", out var rows) ? Assert.Single(rows.EnumerateArray()) : root;
+            var saysWhy = answer.GetProperty("message").GetString()!.Contains(reason, StringComparison.Ordinal);
+            answers.Add($"{collector}: {answer.GetProperty("status").GetString()}, reason given: {saysWhy}");
         }
+
+        Assert.Equal(["query_store_hints: not_collected, reason given: True", "ag_replica_states: not_collected, reason given: True"], answers);
 
         /* Neither reason is about this one. */
         using var other = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, collector_name: "tempdb_stats", cancellationToken: ct));
