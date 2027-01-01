@@ -1039,12 +1039,12 @@ public static class FactAdvice
                     var worse = fact.Metadata.GetValueOrDefault(ConfigChangeAttribution.StatusKey(key)) > 0;
                     var sigma = fact.Metadata.TryGetValue(ConfigChangeAttribution.DeltaSigmaKey(key), out var ds) ? ds : (double?)null;
                     var rel = fact.Metadata.TryGetValue(ConfigChangeAttribution.RelativeMoveKey(key), out var rm) ? rm : (double?)null;
-                    /* Only a key with a value on both sides has a value delta. Its relative move can round to 1 as well. */
-                    var onBothSides = fact.Metadata.ContainsKey(ConfigChangeAttribution.ValueDeltaKey(key));
+                    /* Only a key with a value on both sides has a delta. It gives the sign: free disk space that falls is worse. */
+                    var delta = fact.Metadata.TryGetValue(ConfigChangeAttribution.ValueDeltaKey(key), out var vd) ? vd : (double?)null;
                     var magnitude = sigma is not null
                         ? DeviationFromNormalText(sigma.Value)
-                        : rel is not null && onBothSides
-                            ? $"{(worse ? "+" : "−")}{rel.Value * 100:0}%"
+                        : rel is not null && delta is not null
+                            ? $"{(delta.Value < 0 ? "−" : "+")}{rel.Value * 100:0}%"
                             : worse ? "appeared" : "resolved";
                     parts.Add($"{key} {magnitude} ({(worse ? "worse" : "better")})");
                 }

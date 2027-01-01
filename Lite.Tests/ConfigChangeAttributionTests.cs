@@ -244,28 +244,30 @@ public sealed class ConfigChangeAttributionTests
         Assert.Empty(ConfigChangeAttribution.MovedKeys(nothingMoved));
     }
 
-    /// <summary>#14477: the changed setting is the change, not a metric that moved after it, and only a one-sided key appeared.</summary>
+    /// <summary>#14477: the changed setting is the change, not a metric that moved after it, only a one-sided key appeared, and the sign is the value's.</summary>
     [Fact]
-    public void TheChangedSetting_IsNotAMovedMetric_AndOnlyAOneSidedKeyAppeared()
+    public void TheChangedSetting_IsNotAMovedMetric_AndTheMovesReadRight()
     {
         static Fact MaxMemory(double mb) => new() { Source = "config", Key = "CONFIG_MAX_MEMORY_MB", Value = mb };
+        static Fact FreeSpace(double fraction) => new() { Source = "disk", Key = "DISK_SPACE", Value = fraction };
         static Fact Ram() => new() { Source = "memory", Key = "MEMORY_TOTAL_PHYSICAL_MB", Value = 51_199 };
         var (before, after) = Scored(
-            [Ram(), MaxMemory(57_344), Wait("PAGEIOLATCH_SH", 0.00001)],
-            [Ram(), MaxMemory(2_147_483_647), Wait("PAGEIOLATCH_SH", 0.60), Wait("WRITELOG", 0.60)]);
+            [Ram(), MaxMemory(57_344), FreeSpace(0.20), Wait("PAGEIOLATCH_SH", 0.00001)],
+            [Ram(), MaxMemory(2_147_483_647), FreeSpace(0.08), Wait("PAGEIOLATCH_SH", 0.60), Wait("WRITELOG", 0.60)]);
         var compare = ComparisonBanding.Compare(before, after, NoDispersion, coverageCaveat: false);
         Assert.Equal(ComparisonBanding.StatusWorse, Assert.Single(compare.Rows, r => r.Key == "CONFIG_MAX_MEMORY_MB").Status);
 
         var fact = ConfigChangeAttribution.BuildFact(1, MaxdopEvent(T0, T0.AddHours(-1)), 0,
             ConfigChangeAttribution.WindowsFor(T0, T0.AddHours(4)), compare, FullCoverage(), FullCoverage());
 
-        Assert.Equal(new[] { "PAGEIOLATCH_SH", "WRITELOG" }, ConfigChangeAttribution.MovedKeys(fact));
-        Assert.Equal(2, fact.Metadata[ConfigChangeAttribution.MetaWorse]);
-        Assert.Equal(3, fact.Metadata[ConfigChangeAttribution.MetaComparedKeys]);
+        Assert.Equal(new[] { "PAGEIOLATCH_SH", "WRITELOG", "DISK_SPACE" }, ConfigChangeAttribution.MovedKeys(fact));
+        Assert.Equal(3, fact.Metadata[ConfigChangeAttribution.MetaWorse]);
+        Assert.Equal(4, fact.Metadata[ConfigChangeAttribution.MetaComparedKeys]);
 
         var advice = FactAdvice.Compose(ConfigChangeAttribution.FactKey, new[] { fact }.ToFactLookup())!;
         Assert.Contains("PAGEIOLATCH_SH +100%", advice.Investigation, StringComparison.Ordinal);
         Assert.Contains("WRITELOG appeared", advice.Investigation, StringComparison.Ordinal);
+        Assert.Contains("DISK_SPACE −60% (worse)", advice.Investigation, StringComparison.Ordinal);
     }
 
     /// <summary>The per-key cap: the banding's worst-first order decides what survives, and the count of the rest is stated.</summary>
