@@ -39,8 +39,8 @@ public sealed class CollectionHealthOneCollectorLiveTests(ITestOutputHelper outp
         await PgMigrations.MigrateAsync(connection, ct);
         var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         await using (var server = new NpgsqlCommand(@"
-INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date)
-VALUES ($1, $2, $2, TRUE, 17, $3, $3)", connection))
+INSERT INTO servers (server_id, server_name, display_name, is_enabled, engine_kind, sql_major_version, created_date, modified_date)
+VALUES ($1, $2, $2, TRUE, 'sqlserver', 17, $3, $3)", connection))
         {
             server.Parameters.AddWithValue(ServerId);
             server.Parameters.AddWithValue(ServerName);

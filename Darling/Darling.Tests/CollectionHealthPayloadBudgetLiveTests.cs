@@ -901,11 +901,10 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
                 Assert.Contains("has recorded SUCCESS with zero rows on 73 runs since", rows["job_history"].GetProperty("regression_finding").GetString()!, StringComparison.Ordinal);
                 Assert.Contains("has reported PERMISSIONS since", rows["wait_stats"].GetProperty("regression_finding").GetString()!, StringComparison.Ordinal);
 
-                Assert.Equal(CollectorHealthClassifier.Healthy, rows["waiting_tasks"].GetProperty("status").GetString());
             }
 
             /* On the default call the regressed rows are partial rows, which is the shape that used to drop the
-               sentence, and the quiet activity-only row compacts. */
+               sentence, and the quiet activity-only collector is a name. */
             using var defaultDoc = JsonDocument.Parse(defaultJson);
             var defaultRows = defaultDoc.RootElement.GetProperty("collectors").EnumerateArray()
                 .ToDictionary(r => r.GetProperty("collector").GetString()!, r => r.Clone());

@@ -665,7 +665,7 @@ public sealed class CollectionHealthRunTimeFieldsLiveTests
             Assert.Equal(JsonValueKind.Null, rows[neverRan].GetProperty("run_time_note").ValueKind);
 
             Assert.Equal(before.RootElement.GetProperty("sweep_pressure").GetRawText(), doc.RootElement.GetProperty("sweep_pressure").GetRawText());
-            Assert.Equal(CollectorDetailNote.Build(1, 1, 0, 0, noRunCount: 3), doc.RootElement.GetProperty("collector_detail_note").GetString());
+            Assert.Equal(CollectorDetailNote.BuildDefault(1, 0, 1, 0, 3), doc.RootElement.GetProperty("collector_detail_note").GetString());
 
             bodySucceeded = true;
         }

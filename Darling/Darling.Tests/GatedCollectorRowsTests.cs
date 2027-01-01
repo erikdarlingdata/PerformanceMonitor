@@ -438,21 +438,9 @@ public sealed class GatedCollectorRowsLiveTests
 
                     // sweep_pressure, alert_read_health, stored_caveats and every other key.
                     Assert.Equal(Rollups(without), Rollups(withGated));
-                    // The counts note follows the array: with the gated rows appended it says how many sit below as not
-                    // collected, so its count and collectors_total describe the same list; without them it says nothing of the kind.
-                    var gatedNote = withGated.RootElement.GetProperty("collector_detail_note").GetString()!;
-                    var plainNote = without.RootElement.GetProperty("collector_detail_note").GetString()!;
-                    if (full)
-                    {
-                        Assert.Equal(plainNote, gatedNote);
-                    }
-                    else
-                    {
-                        Assert.Contains($"{CountText.Plural(gatedNames.Length - plainNames.Length, "more row")} below", gatedNote, StringComparison.Ordinal);
-                        Assert.Contains("not collected on this server", gatedNote, StringComparison.Ordinal);
-                        Assert.DoesNotContain("not collected on this server", plainNote, StringComparison.Ordinal);
-                        Assert.StartsWith(plainNote[..plainNote.IndexOf(" Pass full_detail=true", StringComparison.Ordinal)], gatedNote, StringComparison.Ordinal);
-                    }
+                    Assert.Equal(
+                        without.RootElement.GetProperty("collector_detail_note").GetString(),
+                        withGated.RootElement.GetProperty("collector_detail_note").GetString());
                     foreach (var answer in new[] { withGated, without })
                     {
                         var served = answer.RootElement.GetProperty("collectors").GetArrayLength();
