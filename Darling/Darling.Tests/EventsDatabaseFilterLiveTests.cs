@@ -124,22 +124,22 @@ public sealed class EventsDatabaseFilterLiveTests
         {
             await SeedAsync(cs!, ct);
 
-            var all = JsonDocument.Parse(await DarlingMcpHealthParserTools.GetSevereErrors(postgres, ServerName, 24, 50, DatabaseFilter.All, null, null, ct)).RootElement;
+            var all = JsonDocument.Parse(await DarlingMcpHealthParserTools.GetSevereErrors(postgres, ServerName, 24, 50, DatabaseFilter.All, null, cancellationToken: ct)).RootElement;
             Assert.Equal(4, all.GetProperty("error_count").GetInt32());
 
-            var ab = JsonDocument.Parse(await DarlingMcpHealthParserTools.GetSevereErrors(postgres, ServerName, 24, 50, DatabaseFilter.Of([DbA, DbB]), null, null, ct)).RootElement;
+            var ab = JsonDocument.Parse(await DarlingMcpHealthParserTools.GetSevereErrors(postgres, ServerName, 24, 50, DatabaseFilter.Of([DbA, DbB]), null, cancellationToken: ct)).RootElement;
             Assert.Equal(2, ab.GetProperty("error_count").GetInt32());
             Assert.Equal(new[] { DbA, DbB }, ab.GetProperty("errors").EnumerateArray().Select(e => e.GetProperty("database_name").GetString()).Order().ToArray());
 
             /* The count is the set's, and the page cap applies after the filter: one shown of the two held. */
-            var cut = JsonDocument.Parse(await DarlingMcpHealthParserTools.GetSevereErrors(postgres, ServerName, 24, 1, DatabaseFilter.Of([DbA, DbB]), null, null, ct)).RootElement;
+            var cut = JsonDocument.Parse(await DarlingMcpHealthParserTools.GetSevereErrors(postgres, ServerName, 24, 1, DatabaseFilter.Of([DbA, DbB]), null, cancellationToken: ct)).RootElement;
             Assert.Equal(2, cut.GetProperty("error_count").GetInt32());
             Assert.Equal(1, cut.GetProperty("shown").GetInt32());
 
             /* One name, ordinal: a differently cased name matches nothing, and the no-context error (id 0) is in no chosen database. */
-            var oneC = JsonDocument.Parse(await DarlingMcpHealthParserTools.GetSevereErrors(postgres, ServerName, 24, 50, DatabaseFilter.One(DbC), null, null, ct)).RootElement;
+            var oneC = JsonDocument.Parse(await DarlingMcpHealthParserTools.GetSevereErrors(postgres, ServerName, 24, 50, DatabaseFilter.One(DbC), null, cancellationToken: ct)).RootElement;
             Assert.Equal(1, oneC.GetProperty("error_count").GetInt32());
-            var lower = JsonDocument.Parse(await DarlingMcpHealthParserTools.GetSevereErrors(postgres, ServerName, 24, 50, DatabaseFilter.One(DbC.ToLowerInvariant()), null, null, ct)).RootElement;
+            var lower = JsonDocument.Parse(await DarlingMcpHealthParserTools.GetSevereErrors(postgres, ServerName, 24, 50, DatabaseFilter.One(DbC.ToLowerInvariant()), null, cancellationToken: ct)).RootElement;
             Assert.Equal("empty", lower.GetProperty("status").GetString());
 
             /* #5244 PR6: the web route hands the repeated keys to the read, and the answer echoes the choice. */
@@ -150,7 +150,7 @@ public sealed class EventsDatabaseFilterLiveTests
             Assert.Equal(4, webAll.GetProperty("error_count").GetInt32());
 
             /* [M4] Nothing in the chosen databases while errors WERE captured: the empty answer says so, and no database is named as a verdict. */
-            var none = JsonDocument.Parse(await DarlingMcpHealthParserTools.GetSevereErrors(postgres, ServerName, 24, 50, DatabaseFilter.Of(["NoSuchDb", "NorThisOne"]), null, null, ct)).RootElement;
+            var none = JsonDocument.Parse(await DarlingMcpHealthParserTools.GetSevereErrors(postgres, ServerName, 24, 50, DatabaseFilter.Of(["NoSuchDb", "NorThisOne"]), null, cancellationToken: ct)).RootElement;
             Assert.Equal("empty", none.GetProperty("status").GetString());
             var message = none.GetProperty("message").GetString()!;
             Assert.Contains("none was a significant severe error", message, StringComparison.Ordinal);
@@ -159,7 +159,7 @@ public sealed class EventsDatabaseFilterLiveTests
             Assert.Equal(4, none.GetProperty("events_in_window").GetInt32());
             Assert.Equal("the chosen databases", none.GetProperty("database_name").GetString());
             Assert.Equal(JsonValueKind.Null, all.GetProperty("database_name").ValueKind);
-            Assert.Equal(DbA, JsonDocument.Parse(await DarlingMcpHealthParserTools.GetSevereErrors(postgres, ServerName, 24, 50, DatabaseFilter.One(DbA), null, null, ct)).RootElement.GetProperty("database_name").GetString());
+            Assert.Equal(DbA, JsonDocument.Parse(await DarlingMcpHealthParserTools.GetSevereErrors(postgres, ServerName, 24, 50, DatabaseFilter.One(DbA), null, cancellationToken: ct)).RootElement.GetProperty("database_name").GetString());
 
             bodySucceeded = true;
         }

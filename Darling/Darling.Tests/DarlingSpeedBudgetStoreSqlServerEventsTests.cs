@@ -81,8 +81,8 @@ public sealed class DarlingSpeedBudgetStoreSqlServerEventsTests : IClassFixture<
             ("memory_conditions", (pg, s) => DarlingMcpHealthParserTools.GetMemoryConditions(pg, s, 24, 50, null, null, Ct)),
             ("memory_node_oom", (pg, s) => DarlingMcpHealthParserTools.GetMemoryNodeOOM(pg, s, 24, 50, null, null, Ct)),
             ("scheduler_issues", (pg, s) => DarlingMcpHealthParserTools.GetSchedulerIssues(pg, s, 24, 50, null, null, Ct)),
-            ("severe_errors", (pg, s) => DarlingMcpHealthParserTools.GetSevereErrors(pg, s, 24, 50, null, null, null, Ct)),
-            ("significant_waits", (pg, s) => DarlingMcpHealthParserTools.GetSignificantWaits(pg, s, 24, 50, null, null, Ct)),
+            ("severe_errors", (pg, s) => DarlingMcpHealthParserTools.GetSevereErrors(pg, s, 24, 50, cancellationToken: Ct)),
+            ("significant_waits", (pg, s) => DarlingMcpHealthParserTools.GetSignificantWaits(pg, s, 24, 50, cancellationToken: Ct)),
         };
 
         await AssertDataAsync("SeedBusy01", reads, seeded);

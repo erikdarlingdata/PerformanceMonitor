@@ -290,7 +290,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)",
 
             await Check("20 get_long_query_completions", await DarlingMcpLongQueryTools.GetLongQueryCompletions(postgres, ServerName, cancellationToken: ct), readerJudges: ("long_query_completions", "statement_text"));
             await Check("21 get_default_trace_events", await DarlingMcpDefaultTraceTools.GetDefaultTraceEvents(postgres, ServerName, cancellationToken: ct), readerJudges: ("default_trace_events", "text_data"));
-            await Check("22 get_health_parser_significant_waits", await DarlingMcpHealthParserTools.GetSignificantWaits(postgres, ServerName, cancellationToken: ct));
+            await Check("22 get_health_parser_significant_waits", await DarlingMcpHealthParserTools.GetSignificantWaits(postgres, ServerName, full_text: true, cancellationToken: ct));
             await Check("23 get_health_parser_severe_errors", await DarlingMcpHealthParserTools.GetSevereErrors(postgres, ServerName, cancellationToken: ct));
             Assert.True(failures.Count == 0, string.Join(" | ", failures));
             StatementFilterCensus.AssertPlanted(found, StatementFilterCensus.LoginCanary, StatementFilterCensus.HostCanary,
