@@ -197,6 +197,16 @@ public sealed partial class PlanForceToolLiveTests
         return Convert.ToString(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
     }
 
+    /// <summary>The journal keeps one row per refusal and UTC hour, so two calls across a full hour leave two rows: at least one row matches
+    /// <paramref name="where"/>, and no two of them are in the same hour.</summary>
+    private static async Task AssertOneRefusalAnHourAsync(NpgsqlConnection connection, string where, CancellationToken ct)
+    {
+        var mostInAnHour = await PgScalarAsync(connection,
+            "SELECT coalesce(max(n), 0) FROM (SELECT count(*) AS n FROM config.investigation_journal WHERE " + where
+            + " GROUP BY date_trunc('hour', event_time AT TIME ZONE 'UTC')) AS per_hour", ct);
+        Assert.True(mostInAnHour == "1", $"Expected one journal row in each UTC hour, found {mostInAnHour} in one hour for: {where}");
+    }
+
     /// <summary>Which of the four conditions to leave out of the setup.</summary>
     private enum Without { Nothing, Switch, Level, ActionsEnabled, CredentialSlot, EvictSwitch, KillSwitch }
 
@@ -423,7 +433,7 @@ public sealed partial class PlanForceToolLiveTests
 
             Assert.Null(await c.Sql.ForcedPlanAsync(query, c.Ct));
             Assert.Equal("0", await PgScalarAsync(c.Connection, "SELECT count(*) FROM config.investigation_journal WHERE event LIKE 'action_%'", c.Ct));
-            Assert.Equal("1", await PgScalarAsync(c.Connection, $"SELECT count(*) FROM config.investigation_journal WHERE event = 'refused' AND reason = '{reason}'", c.Ct));
+            await AssertOneRefusalAnHourAsync(c.Connection, $"event = 'refused' AND reason = '{reason}'", c.Ct);
             AssertNoSecret(c, await JournalTextAsync(c));
         });
     }
