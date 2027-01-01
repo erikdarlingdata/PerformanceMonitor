@@ -25,9 +25,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// Applied at startup after migrations and the TimescaleDB block and before collectors. The hourly tick never builds an index (a build's
 /// ShareLock queues every writer). A start-path CREATE runs only when the catalog shows the index absent (<c>IF NOT EXISTS</c> locks before
 /// it looks), under a bounded <c>lock_timeout</c> (<see cref="GuardedCreate"/>).
-/// <para>Composer indexes are covering for an Index Only Scan, the <c>_server_..._time</c> indexes back the analyze_*_plan lookups, the low
-/// insert scale factor keeps the visibility map current, and the #3573 index serves
-/// <c>DarlingAlertReadAdapter.ForcePlanFailuresSql</c>.</para>
+/// <para>Composer indexes are covering for an Index Only Scan, the <c>_server_..._time</c> indexes back the analyze_*_plan lookups, and the low
+/// insert scale factor keeps the visibility map current.</para>
 /// <para>#4247: drop an index only if its slowest reader, without it, stays under half that reader's deadline.</para>
 /// <para>A drop goes through <see cref="GuardedDrop"/> (own transaction, <see cref="DropLockTimeoutSeconds"/>) so it never holds ACCESS
 /// EXCLUSIVE behind a live reader. A blocked drop (<c>55P03</c>) leaves the implicit transaction aborted, so <see cref="ApplyAsync"/>
@@ -399,12 +398,6 @@ public static class PgTableTuning
     }
 
     /// <summary>
-    /// The #3573 covering index's name, and its columns in key-then-INCLUDE order. The first two are the key. The pin (<c>ForcePlanFailuresAccessPathTests</c>) holds the read's
-    /// column references against this list, because a column the read uses that is missing here silently degrades the Index Only Scan to the heap plan.
-    /// </summary>
-    public const string ForcePlanFailuresIndexName = "idx_query_store_stats_server_time_forcing";
-
-    /// <summary>
     /// The partial index that answers <see cref="QueryStoreIntervalWide.HasLegacyRowSql"/> without reading the heap: <c>(server_id, collection_time)</c> over only the
     /// rows whose <c>interval_start_time_utc</c> is NULL. The live pin finds it by name.
     /// </summary>
@@ -506,15 +499,9 @@ public static class PgTableTuning
         WaitStatsDailyCoverIndexName,
     };
 
-    public static IReadOnlyList<string> ForcePlanFailuresIndexColumns { get; } = new[]
-    {
-        "server_id", "collection_time",
-        "database_name", "query_id", "plan_id", "force_failure_count", "is_forced_plan", "plan_forcing_type", "last_force_failure_reason",
-    };
-
     /// <summary>
     /// The idempotent tuning statements, applied in order, each on its own command (failure-isolated). Every identifier is a compile-time constant, never user input.
-    /// Under CREATE: the lookup index read constantly (<c>server_id, query_hash, collection_time DESC</c>), the QS db+query+plan lookup, the #3573 alerting covering index,
+    /// Under CREATE: the lookup index read constantly (<c>server_id, query_hash, collection_time DESC</c>), the QS db+query+plan lookup,
     /// the #3934 store-metrics skip-scan index, then the per-table autovacuum-insert override on the four growing tables. The drops are #4247.
     /// </summary>
     public static IReadOnlyList<string> Statements { get; } = new[]
@@ -568,78 +555,9 @@ public static class PgTableTuning
            the 7.5 s half-deadline. */
         GuardedDrop("idx_query_store_stats_query_hash"),
         "CREATE INDEX IF NOT EXISTS idx_query_store_stats_server_db_query_plan_time ON collect.query_store_stats (server_id, database_name, query_id, plan_id, collection_time DESC)",
-        /* #3573: the alerting pass's forced-plan-failures read (DarlingAlertReadAdapter.ForcePlanFailuresSql,
-           WHERE server_id = $1 AND collection_time > $2, a two-hour window, per server, every 30 s pass) outgrew
-           its 10 s deadline on the largest production store: 1,744.9 ms cold when the deadline was derived over
-           ~6 GB of query_store_stats, 10.3 s excursions at 23 GB. The live plan named the mechanism —
-
-               Index Scan Backward using _hyper_.._chunk_query_store_stats_collection_time_idx
-                 Index Cond: (collection_time > now() - '02:00:00')
-                 Filter: (server_id = ...)   Rows Removed by Filter: 691,058   actual rows: 37,878
-                 Buffers: shared hit=54,664 read=2,643
-
-           — the read walks the ENTIRE fleet's two-hour slice through the TimescaleDB default time index and
-           discards 95% of it to keep one server. Forty-three servers deep, that is the whole slice re-read
-           forty-three times per pass cycle; warm it is 422 ms, and the excursions are the cold tail whenever
-           cache pressure evicts a slice ~4x the size it had on measurement day.
-
-           THE INDEX THAT READ WANTED ALREADY EXISTED. V1's generated idx_query_store_stats_time is exactly
-           (server_id, collection_time), it is on the hypertable and on the very chunk in that plan, and the
-           planner declined it. Read from the production catalog: server_id's physical correlation is 0.022
-           (43 servers interleaved by collection pass) while collection_time's is 0.99999, so the cost model
-           prices the composite's heap fetches as one random page per tuple — ~50K pages at random_page_cost
-           4 — and the perfectly-correlated time index's 54,664-page stream wins on paper at 58,677. It loses
-           in fact by 11x: forced under random_page_cost = 1.1 the SAME statement took the existing composite
-           (Bitmap Index Scan, Index Cond on both columns) and touched 5,063 buffers (Heap Blocks: exact=5001)
-           instead of 57,307, because a server's rows land in one contiguous run per collection pass (~13
-           rows a page) that the planner's single correlation statistic cannot see. A second plain composite,
-           however ordered, would be priced identically and ignored identically — which is why this is not
-           the (server_id, collection_time DESC) rung the issue first proposed.
-
-           COVERING, so the choice stops depending on the cost model. With every column the read touches in
-           the key or INCLUDE, the plan is an Index Only Scan whose cost is the index pages for ONE server's
-           two hours and nothing else — no heap component to misprice, at any random_page_cost and at any
-           share of the fleet the busiest server grows into. Both uncompressed production chunks read
-           relallvisible = 100% of relpages (the insert-autovacuum override below is what keeps them there),
-           so heap fetches for visibility are the newest pass's pages at most. Measured on a PG18 /
-           TimescaleDB 2.28.1 rig seeded in the production's write pattern: the shipped statement went from
-           the identical time-index-plus-Filter plan at 1,514 buffers to Index Only Scan, Heap Fetches: 0,
-           50 buffers. The INCLUDE list IS the read's column list, deliberately and exactly — a column added
-           to the read and not to this list silently degrades it back to the heap plan, so
-           ForcePlanFailuresAccessPathTests pins the two against each other.
-
-           THE COST, stated rather than implied: INCLUDE disables btree deduplication, so this index is
-           ~86 bytes/row on the rig (V1's deduplicated composite is ~7) — roughly 0.7-0.9 GB per day-chunk on
-           the largest store's 8-16 M rows/day, against a 4.7-9.4 GB heap per chunk. It is self-limiting:
-           on 2.28.1 a compressed chunk's uncompressed relation is an empty shell, and CREATE INDEX on the
-           hypertable builds an 8 KB page for each one (measured: 4 compressed chunks at 8192 bytes each,
-           the 2 live chunks at 46 MB and 27 MB), so the footprint is the one or two uncompressed chunks and
-           the compression policy erases the rest a day later. That is also why the owner's "index only the
-           uncompressed/new chunks" needs no mechanism: it is what the engine does. New chunks inherit the
-           index at creation; a decompressed chunk fills it and recompression empties it (both measured).
-
-           PLAIN CREATE INDEX, ONE TRANSACTION, deliberately. The build takes a ShareLock on the hypertable
-           root for its duration — reads proceed, every INSERT into any chunk queues behind it — which is
-           why this list runs BEFORE collectors start and why this statement belongs here rather than in the
-           ladder (whose applier wraps each rung in a transaction block, the one place the per-chunk form
-           below is refused outright). A cancel at SetupTimeoutSeconds rolls the whole build back and the next
-           start retries with nothing left behind. The per-chunk form, WITH (timescaledb.transaction_per_chunk),
-           was measured and rejected: it takes the same root ShareLock first, buying no write concurrency here,
-           and a cancel MID-build — exactly what the command timeout is — commits the chunks built so far,
-           leaves the parent index indisvalid = false and the live chunk unindexed, after which this very
-           idempotent statement reports "already exists, skipping" on every start forever. CREATE INDEX
-           CONCURRENTLY is refused on hypertables ("hypertables do not support concurrent index creation").
-           A collision with the compression job on yesterday's chunk makes one of them wait for the other;
-           if that is this build past its budget, the cancel-and-retry above is the outcome.
-
-           NOT random_page_cost, though it flipped the plan: at 1.1 the composite won by 53,095 to 58,677 for
-           a server holding ~8% of the fleet's rows, and the ratio scales with that share, so the next-busiest
-           store or the same one a month on flips back. A store-wide planner setting is also an owner's
-           ruling for every read at once, not a lane's fix for one. NOT a partial index WHERE is_forced_plan,
-           which would be a few MB: the read aggregates unforced rows on purpose (a plan's previous sighting
-           may be its unforced one), so that index needs the statement reshaped and its first-sighting
-           semantics changed — the cheaper long-run shape, deferred rather than smuggled in. */
-        "CREATE INDEX IF NOT EXISTS " + ForcePlanFailuresIndexName + " ON collect.query_store_stats (server_id, collection_time DESC) INCLUDE (database_name, query_id, plan_id, force_failure_count, is_forced_plan, plan_forcing_type, last_force_failure_reason)",
+        /* #14436 DROP (was CREATE, #3573): its one reader, the alert's forced-plan-failures read, now reads
+           query_store_forced_plans. No other read of query_store_stats needs its columns. */
+        GuardedDrop("idx_query_store_stats_server_time_forcing"),
         /* The legacy-row check (QueryStoreIntervalWide.HasLegacyRowSql, clause 6 of ReadsTableAsync, which only
            the Viewer's duration trend asks for since #6267's follow-up) asks whether the server's window holds a row with no interval start.
            On a field store it holds none, and with only the (server_id, collection_time) index that "no" costs

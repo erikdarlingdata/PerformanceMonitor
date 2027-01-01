@@ -77,8 +77,6 @@ public sealed partial class DarlingWorker
                 readFailures: AlertReadFailureCounter.Shared,
                 /* #4606: the database-state maintenance sequence's own deadlock-retry log. */
                 logger: _logger,
-                /* #4659: the same fence the collector runner brackets every Query Store write with. */
-                queryStoreWriteFence: _queryStoreWriteFence,
                 collectorCadenceMinutes: (serverId, collector) => StoreConfigProvider.ResolveSchedule(collector, serverId, _scheduleOverrides).FrequencyMinutes);
 
         return new AlertEngine(

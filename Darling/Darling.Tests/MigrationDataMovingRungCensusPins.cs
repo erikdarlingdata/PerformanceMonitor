@@ -166,7 +166,7 @@ public sealed class MigrationDataMovingRungCensusPins
             + "pg_deadlocks' event-driven-but-unbounded series - and CompressAfterDays leaves only about one "
             + "day's chunk uncompressed at migration time, with every older chunk's decompressed relation an "
             + "empty shell (a compressed chunk's CREATE INDEX cost is one 8 KB page, not the rows inside it - "
-            + "PgTableTuning's ForcePlanFailuresIndexName finding measured the same property). A store many "
+            + "#3573 measured the same property on query_store_stats). A store many "
             + "times today's size would still build in low seconds, nowhere near a MigrationCommandTimeoutSeconds "
             + "window, so this rung does not move the multiple"),
         new(
