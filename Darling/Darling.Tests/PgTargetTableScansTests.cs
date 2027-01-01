@@ -36,7 +36,103 @@ public sealed class PgTargetTableScansTests
     private const long GiB = 1024 * MiB;
 
     [Fact]
-    public async Task HourlyScanCounters_NameTheLargeTablesReadWhole_AndLeaveOutTheRest()
+    public Task HourlyScanCounters_NameTheLargeTablesReadWhole_AndLeaveOutTheRest() => RunLiveAsync(async (connection, postgres, windowEnd, ct) =>
+    {
+        var first = windowEnd.AddMinutes(-150);
+        var second = windowEnd.AddMinutes(-90);
+        var third = windowEnd.AddMinutes(-30);
+        await PlantRunAsync(connection, second, ct);
+        await PlantRunAsync(connection, third, ct);
+
+        /* hot: 60 full reads across two hours, 30 an hour and 30 GB an hour, and far more index scans. */
+        await PlantAsync(connection, first, "hot", 1024 * MiB, 1_000_000, 1_000_000_000, 5_000, 1_000_000, ct);
+        await PlantAsync(connection, second, "hot", 1024 * MiB, 1_000_000, 1_030_000_000, 5_030, 2_000_000, ct);
+        await PlantAsync(connection, third, "hot", 1024 * MiB, 1_000_000, 1_060_000_000, 5_060, 3_000_000, ct);
+        /* late: samples cover only one hour of the window, so 20 reads are 20 an hour (40 GB) and not 5. */
+        await PlantAsync(connection, second, "late", 2048 * MiB, 1_000_000, 0, 0, null, ct);
+        await PlantAsync(connection, third, "late", 2048 * MiB, 1_000_000, 20_000_000, 20, null, ct);
+        /* restarted: the counters fell between two samples, which leaves 15 reads in two hours. Read least often of the three, and the most bytes: 60 GB an hour. */
+        await PlantAsync(connection, first, "restarted", 8192 * MiB, 1_000_000, 50_000_000, 50, 0, ct);
+        await PlantAsync(connection, second, "restarted", 8192 * MiB, 1_000_000, 5_000_000, 5, 0, ct);
+        await PlantAsync(connection, third, "restarted", 8192 * MiB, 1_000_000, 20_000_000, 20, 0, ct);
+        /* report: the most bytes of all, 100 GB an hour, but one read an hour is not again and again. */
+        await PlantAsync(connection, first, "report", 102_400 * MiB, 1_000_000, 0, 0, 0, ct);
+        await PlantAsync(connection, third, "report", 102_400 * MiB, 1_000_000, 2_000_000, 2, 0, ct);
+        /* stale: the row estimate is far too low, and five scans cannot be more than five reads. */
+        await PlantAsync(connection, first, "stale", 300 * MiB, 10, 0, 0, 0, ct);
+        await PlantAsync(connection, third, "stale", 300 * MiB, 10, 5_000_000, 5, 0, ct);
+        /* None of these can be judged: too small, one sample, no counters, never analyzed, or gone at the newest run. */
+        await PlantAsync(connection, second, "small", 100 * MiB, 1_000, 0, 0, 0, ct);
+        await PlantAsync(connection, third, "small", 100 * MiB, 1_000, 1_000_000, 1_000, 0, ct);
+        await PlantAsync(connection, third, "once", 512 * MiB, 1_000_000, 900_000_000, 900, 0, ct);
+        await PlantAsync(connection, second, "uncounted", 512 * MiB, 1_000_000, null, null, null, ct);
+        await PlantAsync(connection, third, "uncounted", 512 * MiB, 1_000_000, null, null, null, ct);
+        await PlantAsync(connection, second, "unanalyzed", 512 * MiB, -1, 0, 0, 0, ct);
+        await PlantAsync(connection, third, "unanalyzed", 512 * MiB, -1, 900_000_000, 900, 0, ct);
+        await PlantAsync(connection, first, "dropped", 512 * MiB, 1_000_000, 0, 0, 0, ct);
+        await PlantAsync(connection, second, "dropped", 512 * MiB, 1_000_000, 900_000_000, 900, 0, ct);
+
+        var facts = await CollectAsync(postgres, windowEnd);
+        var fact = Assert.Single(facts, f => f.Key == PgTargetFactKeys.TableScans);
+        Assert.Equal("public.restarted", fact.ObjectName);
+        Assert.Equal("appdb", fact.DatabaseName);
+        Assert.Equal(60.0 * GiB, fact.Value, precision: 0);
+        Assert.Equal(60.0 * GiB, fact.Metadata[PgTargetScorer.TableScansBytesPerHourKey], precision: 0);
+        Assert.Equal(7.5, fact.Metadata[PgTargetScorer.TableScansReadsPerHourKey], precision: 6);
+        Assert.Equal(15.0, fact.Metadata[PgTargetScorer.TableScansReadsKey], precision: 6);
+        Assert.Equal(15_000_000.0, fact.Metadata[PgTargetScorer.TableScansRowsReadKey], precision: 6);
+        Assert.Equal(2.0, fact.Metadata[PgTargetScorer.TableScansObservedHoursKey], precision: 6);
+        Assert.Equal(8192 * MiB, fact.Metadata[PgTargetScorer.TableScansHeapBytesKey]);
+        Assert.Equal(3, fact.Metadata[PgTargetScorer.TableScansTablesClearingKey]);
+
+        Assert.Equal(["public.restarted", "public.late", "public.hot"], fact.Ranked.Select(r => r.ObjectName));
+        Assert.Equal(["restarted", "late", "hot"], fact.Ranked.Select(r => r.Relation?.Name));
+        Assert.Equal(40.0 * GiB, fact.Ranked[1].Value, precision: 0);
+        Assert.DoesNotContain(PgTargetScorer.TableScansIndexScansKey, fact.Ranked[1].Figures!.Keys);
+        Assert.Equal(30.0, fact.Ranked[2].Figures![PgTargetScorer.TableScansReadsPerHourKey], precision: 6);
+        Assert.Equal(2_000_000, fact.Ranked[2].Figures![PgTargetScorer.TableScansIndexScansKey]);
+
+        var service = new DarlingAnalysisService(postgres).WithNoStageBudgets();
+        using (var doc = JsonDocument.Parse(await DarlingMcpTools.AnalyzeServer(service, postgres, ServerName, 4)))
+        {
+            var finding = Assert.Single(doc.RootElement.GetProperty("findings").EnumerateArray(),
+                f => f.GetProperty("root_fact").GetProperty("key").GetString() == PgTargetFactKeys.TableScans);
+            Assert.Contains("public.restarted", finding.GetProperty("advice").GetProperty("headline").GetString(), StringComparison.Ordinal);
+            Assert.Contains("get_pg_top_queries", finding.GetProperty("next_tools").EnumerateArray().Select(t => t.GetProperty("tool").GetString()));
+        }
+    });
+
+    /// <summary>The newest sample is from a postmaster that already ran at the sample before it (another node), or from one that started after it (a restart).</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task AStepToAnotherNode_CountsNeitherItsReadsNorItsHours(bool otherNode) => RunLiveAsync(async (connection, postgres, windowEnd, ct) =>
+    {
+        var first = windowEnd.AddMinutes(-150);
+        var second = windowEnd.AddMinutes(-90);
+        var third = windowEnd.AddMinutes(-30);
+        await PlantRunAsync(connection, second, ct);
+        await PlantRunAsync(connection, third, ct);
+        await PlantStartAsync(connection, first, windowEnd.AddDays(-10), ct);
+        await PlantStartAsync(connection, second, windowEnd.AddDays(-10), ct);
+        await PlantStartAsync(connection, third, otherNode ? windowEnd.AddDays(-5) : windowEnd.AddMinutes(-60), ct);
+
+        await PlantAsync(connection, first, "quiet", 8192 * MiB, 1_000_000, 1_000_000, 1, 0, ct);
+        await PlantAsync(connection, second, "quiet", 8192 * MiB, 1_000_000, 1_000_000, 1, 0, ct);
+        await PlantAsync(connection, third, "quiet", 8192 * MiB, 1_000_000, 39_001_000_000, 39_001, 0, ct);
+        await PlantAsync(connection, first, "busy", 1024 * MiB, 1_000_000, 0, 0, 0, ct);
+        await PlantAsync(connection, second, "busy", 1024 * MiB, 1_000_000, 30_000_000, 30, 10, ct);
+        await PlantAsync(connection, third, "busy", 1024 * MiB, 1_000_000, 50_000_000, 50, 5_000, ct);
+
+        var fact = Assert.Single(await CollectAsync(postgres, windowEnd), f => f.Key == PgTargetFactKeys.TableScans);
+        Assert.Equal(otherNode ? ["public.busy"] : ["public.quiet", "public.busy"], fact.Ranked.Select(r => r.ObjectName));
+        var busy = fact.Ranked[^1].Figures!;
+        Assert.Equal(otherNode ? 1.0 : 2.0, busy[PgTargetScorer.TableScansObservedHoursKey], precision: 6);
+        Assert.Equal(otherNode ? 30.0 : 25.0, busy[PgTargetScorer.TableScansReadsPerHourKey], precision: 6);
+        Assert.Equal(otherNode ? 10.0 : 5_000.0, busy[PgTargetScorer.TableScansIndexScansKey], precision: 6);
+    });
+
+    private static async Task RunLiveAsync(Func<NpgsqlConnection, NpgsqlDataSource, DateTime, CancellationToken, Task> body)
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the table-scan e2e.");
@@ -60,78 +156,7 @@ public sealed class PgTargetTableScansTests
             for (var minute = 0; minute <= 4 * 60 + 1; minute++)
                 await PgTargetFactCollectorTests.PlantDatabaseStatsAsync(connection, ServerId, ServerName, windowStart.AddMinutes(minute - 1), ct);
 
-            var first = windowEnd.AddMinutes(-150);
-            var second = windowEnd.AddMinutes(-90);
-            var third = windowEnd.AddMinutes(-30);
-            await PlantRunAsync(connection, second, ct);
-            await PlantRunAsync(connection, third, ct);
-
-            /* hot: 60 full reads across two hours, 30 an hour and 30 GB an hour, and far more index scans. */
-            await PlantAsync(connection, first, "hot", 1024 * MiB, 1_000_000, 1_000_000_000, 5_000, 1_000_000, ct);
-            await PlantAsync(connection, second, "hot", 1024 * MiB, 1_000_000, 1_030_000_000, 5_030, 2_000_000, ct);
-            await PlantAsync(connection, third, "hot", 1024 * MiB, 1_000_000, 1_060_000_000, 5_060, 3_000_000, ct);
-            /* late: samples cover only one hour of the window, so 20 reads are 20 an hour (40 GB) and not 5. */
-            await PlantAsync(connection, second, "late", 2048 * MiB, 1_000_000, 0, 0, null, ct);
-            await PlantAsync(connection, third, "late", 2048 * MiB, 1_000_000, 20_000_000, 20, null, ct);
-            /* restarted: the counters fell between two samples, which leaves 15 reads in two hours. Read least often of the three, and the most bytes: 60 GB an hour. */
-            await PlantAsync(connection, first, "restarted", 8192 * MiB, 1_000_000, 50_000_000, 50, 0, ct);
-            await PlantAsync(connection, second, "restarted", 8192 * MiB, 1_000_000, 5_000_000, 5, 0, ct);
-            await PlantAsync(connection, third, "restarted", 8192 * MiB, 1_000_000, 20_000_000, 20, 0, ct);
-            /* report: the most bytes of all, 100 GB an hour, but one read an hour is not again and again. */
-            await PlantAsync(connection, first, "report", 102_400 * MiB, 1_000_000, 0, 0, 0, ct);
-            await PlantAsync(connection, third, "report", 102_400 * MiB, 1_000_000, 2_000_000, 2, 0, ct);
-            /* stale: the row estimate is far too low, and five scans cannot be more than five reads. */
-            await PlantAsync(connection, first, "stale", 300 * MiB, 10, 0, 0, 0, ct);
-            await PlantAsync(connection, third, "stale", 300 * MiB, 10, 5_000_000, 5, 0, ct);
-            /* None of these can be judged: too small, one sample, no counters, never analyzed, or gone at the newest run. */
-            await PlantAsync(connection, second, "small", 100 * MiB, 1_000, 0, 0, 0, ct);
-            await PlantAsync(connection, third, "small", 100 * MiB, 1_000, 1_000_000, 1_000, 0, ct);
-            await PlantAsync(connection, third, "once", 512 * MiB, 1_000_000, 900_000_000, 900, 0, ct);
-            await PlantAsync(connection, second, "uncounted", 512 * MiB, 1_000_000, null, null, null, ct);
-            await PlantAsync(connection, third, "uncounted", 512 * MiB, 1_000_000, null, null, null, ct);
-            await PlantAsync(connection, second, "unanalyzed", 512 * MiB, -1, 0, 0, 0, ct);
-            await PlantAsync(connection, third, "unanalyzed", 512 * MiB, -1, 900_000_000, 900, 0, ct);
-            await PlantAsync(connection, first, "dropped", 512 * MiB, 1_000_000, 0, 0, 0, ct);
-            await PlantAsync(connection, second, "dropped", 512 * MiB, 1_000_000, 900_000_000, 900, 0, ct);
-
-            var context = new AnalysisContext
-            {
-                ServerId = ServerId,
-                ServerName = ServerName,
-                TimeRangeStart = windowStart,
-                TimeRangeEnd = windowEnd,
-                ServerUtcOffset = TimeSpan.Zero,
-            };
-            var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(context);
-
-            var fact = Assert.Single(facts, f => f.Key == PgTargetFactKeys.TableScans);
-            Assert.Equal("public.restarted", fact.ObjectName);
-            Assert.Equal("appdb", fact.DatabaseName);
-            Assert.Equal(60.0 * GiB, fact.Value, precision: 0);
-            Assert.Equal(60.0 * GiB, fact.Metadata[PgTargetScorer.TableScansBytesPerHourKey], precision: 0);
-            Assert.Equal(7.5, fact.Metadata[PgTargetScorer.TableScansReadsPerHourKey], precision: 6);
-            Assert.Equal(15.0, fact.Metadata[PgTargetScorer.TableScansReadsKey], precision: 6);
-            Assert.Equal(15_000_000.0, fact.Metadata[PgTargetScorer.TableScansRowsReadKey], precision: 6);
-            Assert.Equal(2.0, fact.Metadata[PgTargetScorer.TableScansObservedHoursKey], precision: 6);
-            Assert.Equal(8192 * MiB, fact.Metadata[PgTargetScorer.TableScansHeapBytesKey]);
-            Assert.Equal(3, fact.Metadata[PgTargetScorer.TableScansTablesClearingKey]);
-
-            Assert.Equal(["public.restarted", "public.late", "public.hot"], fact.Ranked.Select(r => r.ObjectName));
-            Assert.Equal(["restarted", "late", "hot"], fact.Ranked.Select(r => r.Relation?.Name));
-            Assert.Equal(40.0 * GiB, fact.Ranked[1].Value, precision: 0);
-            Assert.DoesNotContain(PgTargetScorer.TableScansIndexScansKey, fact.Ranked[1].Figures!.Keys);
-            Assert.Equal(30.0, fact.Ranked[2].Figures![PgTargetScorer.TableScansReadsPerHourKey], precision: 6);
-            Assert.Equal(2_000_000, fact.Ranked[2].Figures![PgTargetScorer.TableScansIndexScansKey]);
-
-            var service = new DarlingAnalysisService(postgres).WithNoStageBudgets();
-            using (var doc = JsonDocument.Parse(await DarlingMcpTools.AnalyzeServer(service, postgres, ServerName, 4)))
-            {
-                var finding = Assert.Single(doc.RootElement.GetProperty("findings").EnumerateArray(),
-                    f => f.GetProperty("root_fact").GetProperty("key").GetString() == PgTargetFactKeys.TableScans);
-                Assert.Contains("public.restarted", finding.GetProperty("advice").GetProperty("headline").GetString(), StringComparison.Ordinal);
-                Assert.Contains("get_pg_top_queries", finding.GetProperty("next_tools").EnumerateArray().Select(t => t.GetProperty("tool").GetString()));
-            }
-
+            await body(connection, postgres, windowEnd, ct);
             bodySucceeded = true;
         }
         finally
@@ -139,6 +164,16 @@ public sealed class PgTargetTableScansTests
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
         }
     }
+
+    private static Task<List<Fact>> CollectAsync(NpgsqlDataSource postgres, DateTime windowEnd) =>
+        new PgTargetFactCollector(postgres).CollectFactsAsync(new AnalysisContext
+        {
+            ServerId = ServerId,
+            ServerName = ServerName,
+            TimeRangeStart = windowEnd.AddHours(-4),
+            TimeRangeEnd = windowEnd,
+            ServerUtcOffset = TimeSpan.Zero,
+        });
 
     [Theory]
     [InlineData(1, 19.9, 0.0)]
@@ -317,11 +352,24 @@ VALUES ($1, $2, $3, 'pg_table_bloat_stats', $4, 12, 'SUCCESS', NULL, 10)", conne
         await command.ExecuteNonQueryAsync(ct);
     }
 
+    private static async Task PlantStartAsync(NpgsqlConnection connection, DateTime at, DateTime postmasterStart, CancellationToken ct)
+    {
+        using var command = new NpgsqlCommand(
+            "INSERT INTO pg_write_stats (collection_id, collection_time, server_id, server_name, postmaster_start_time) VALUES ($1, $2, $3, $4, $5)", connection);
+        command.Parameters.AddWithValue(CollectionIdGenerator.Next());
+        command.Parameters.AddWithValue(at);
+        command.Parameters.AddWithValue(ServerId);
+        command.Parameters.AddWithValue(ServerName);
+        command.Parameters.AddWithValue(postmasterStart);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         using var cleanup = new NpgsqlCommand(
             $"DELETE FROM pg_database_stats WHERE server_id = {ServerId}; " +
             $"DELETE FROM pg_table_bloat_stats WHERE server_id = {ServerId}; " +
+            $"DELETE FROM pg_write_stats WHERE server_id = {ServerId}; " +
             $"DELETE FROM collection_log WHERE server_id = {ServerId}; " +
             $"DELETE FROM analysis_findings WHERE server_id = {ServerId}; " +
             $"DELETE FROM analysis_muted WHERE server_id = {ServerId}; " +
