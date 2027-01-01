@@ -57,10 +57,11 @@ public sealed class McpAnalysisTools
 
             if (analysisService.InsufficientDataMessage is { } insufficientData)
             {
-                /* #14491: an offline server's history stays too short however long the reader waits, so the answer names the cause. */
+                /* #14491: an offline server's history stays too short however long the reader waits, so the answer names the cause.
+                   Only without as_of: the connection state is the present one and says nothing about a past window. */
                 var probe = analysisService.CollectorWindowProbe();
                 ServerResolver.WireOfflineLookups(probe, serverManager);
-                var (offlineLead, _) = await McpQueryTools.OfflineLeadOrNullAsync(probe, resolved.ServerId, windowEnd);
+                var offlineLead = anchor is null ? (await McpQueryTools.OfflineLeadOrNullAsync(probe, resolved.ServerId, windowEnd)).Lead : null;
                 if (offlineLead is not null)
                 {
                     return JsonSerializer.Serialize(new

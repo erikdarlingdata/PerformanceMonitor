@@ -629,6 +629,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)";
         Assert.Contains(
             lastCollection.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture),
             root.GetProperty("message").GetString()!, StringComparison.Ordinal);
+
+        /* The server is offline now, which is no answer about a past window. */
+        using var past = JsonDocument.Parse(await McpAnalysisTools.AnalyzeServer(
+            new AnalysisService(_duckDb), _serverManager, as_of: DateTime.UtcNow.AddDays(-5).ToString("o", System.Globalization.CultureInfo.InvariantCulture),
+            cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal("insufficient_data", past.RootElement.GetProperty("status").GetString());
     }
 
     /// <summary>#14491: a server that is being collected and is only young keeps <c>insufficient_data</c>.</summary>

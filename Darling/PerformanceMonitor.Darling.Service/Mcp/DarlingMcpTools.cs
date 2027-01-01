@@ -109,9 +109,11 @@ public sealed class DarlingMcpTools
 
             if (analysisService.InsufficientDataMessage is { } insufficientData)
             {
-                /* #14491: an offline server's history stays too short however long the reader waits, so the answer names the cause. */
-                var offlineLead = await DarlingServerOfflineNote.LeadAsync(
-                    postgres, resolved.ServerId, resolved.DisplayName, windowEnd, cancellationToken, windowEnd);
+                /* #14491: an offline server's history stays too short however long the reader waits, so the answer names the cause.
+                   Only without as_of: the connection state is the present one and says nothing about a past window. */
+                var offlineLead = anchor is null
+                    ? await DarlingServerOfflineNote.LeadAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, cancellationToken, windowEnd)
+                    : null;
                 if (offlineLead is not null)
                 {
                     return JsonSerializer.Serialize(new

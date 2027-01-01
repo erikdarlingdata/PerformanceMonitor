@@ -230,6 +230,12 @@ public sealed class DarlingMcpPgOfflineEmptyLiveTests
             if (tool == "analyze_server")
             {
                 Assert.Equal(Name, root.GetProperty("server").GetString());
+
+                /* The server is offline now, which is no answer about a past window. */
+                var past = WindowFloorLiveHarness.Parse(await DarlingMcpTools.AnalyzeServer(
+                    new DarlingAnalysisService(ds), ds, Name, as_of: now.AddDays(-5).ToString("o", CultureInfo.InvariantCulture),
+                    cancellationToken: TestContext.Current.CancellationToken));
+                Assert.Equal("insufficient_data", past.GetProperty("status").GetString());
             }
         });
     }
