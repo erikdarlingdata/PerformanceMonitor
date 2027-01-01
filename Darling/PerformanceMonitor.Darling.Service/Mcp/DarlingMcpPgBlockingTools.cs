@@ -11,7 +11,9 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -93,16 +95,26 @@ public sealed class DarlingMcpPgBlockingTools
         + "engine-side blocked-process recorder to fall back on.";
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_blocking"), Description("PostgreSQL blocking chains, one entry per chain with its ROOT blocker and a remedy keyed to the root's state (idle in transaction: an application defect; active: a query to tune). This is a periodic SAMPLE, not an event log. PostgreSQL records nothing on its own, so blocking shorter than the interval is never seen; empty means none was SAMPLED, not none happened. Capture counts say how many samples the window held. Cycles (deadlocks) are reported separately, never folded into a chain. root_backend_id is a STRING; compare as text, never as a number. <<GUIDE>> Gets PostgreSQL blocking chains that were captured for a server, assembled from the stored edge list into one entry per chain with its ROOT blocker identified and attributed. Use this when sessions are timing out, waiting, or piling up on a PostgreSQL target, or to check whether a past slowdown involved lock contention. Reports for each captured chain: the root blocker's pid, state, application, username and query text, how many sessions were behind it in total and directly, how deep the chain went, the longest-waiting victim, and how many separate captures that same backend has been the root of - which distinguishes one stuck session from a recurring pattern. worst_victim_wait_ms is how long that victim had waited for its lock (PostgreSQL 14 and later); before 14, on a wait that had only just begun and on older rows it is the duration of the victim's query, which can be longer than its wait. Also returns a specific remedy per root state, because an 'idle in transaction' root is an application defect while an 'active' root is a query-tuning problem and the two need opposite responses. root_pid 0 with root_state 'prepared transaction' is a transaction left by PREPARE TRANSACTION, which only COMMIT PREPARED or ROLLBACK PREPARED ends. This is a periodic SAMPLE, not an event log. Unlike SQL Server's blocked-process report, PostgreSQL records nothing on its own, so blocking shorter than the collection interval is never seen and an empty result means 'none was sampled', not 'none happened' - the capture counts in the response say how many samples the window actually contains. root_backend_id is returned as a STRING, not a number, and it is the value to compare a root blocker across captures with: it is a 64-bit composite of the backend's start time and its pid, always well past what a JSON number survives, so a numeric wire form would round DIFFERENT backends onto the same id rather than merely lose one. Works on any PostgreSQL target including standbys.")]
-    public static async Task<string> GetPgBlocking(
+    [McpServerTool(Name = "get_pg_blocking"), Description("PostgreSQL blocking chains, one entry per chain with its ROOT blocker and a remedy keyed to the root's state (idle in transaction: an application defect; active: a query to tune), in recommended_actions. Query texts are previews unless full_text. This is a periodic SAMPLE, not an event log. Blocking shorter than the interval is never seen; empty means none was SAMPLED, not none happened. Capture counts say how many samples the window held. Cycles (deadlocks) are reported separately, never folded into a chain. root_backend_id is a STRING; compare as text, never as a number. <<GUIDE>> Gets PostgreSQL blocking chains that were captured for a server, assembled from the stored edge list into one entry per chain with its ROOT blocker identified and attributed. Use this when sessions are timing out, waiting, or piling up on a PostgreSQL target, or to check whether a past slowdown involved lock contention. Reports for each captured chain: the root blocker's pid, state, application, username and query text, how many sessions were behind it in total and directly, how deep the chain went, the longest-waiting victim, and how many separate captures that same backend has been the root of - which distinguishes one stuck session from a recurring pattern. worst_victim_wait_ms is how long that victim had waited for its lock (PostgreSQL 14 and later); before 14, on a wait that had only just begun and on older rows it is the duration of the victim's query, which can be longer than its wait. Also returns a specific remedy per root state, because an 'idle in transaction' root is an application defect while an 'active' root is a query-tuning problem and the two need opposite responses. root_pid 0 with root_state 'prepared transaction' is a transaction left by PREPARE TRANSACTION, which only COMMIT PREPARED or ROLLBACK PREPARED ends. This is a periodic SAMPLE, not an event log. Unlike SQL Server's blocked-process report, PostgreSQL records nothing on its own, so blocking shorter than the collection interval is never seen and an empty result means 'none was sampled', not 'none happened' - the capture counts in the response say how many samples the window actually contains. root_backend_id is returned as a STRING, not a number, and it is the value to compare a root blocker across captures with: it is a 64-bit composite of the backend's start time and its pid, always well past what a JSON number survives, so a numeric wire form would round DIFFERENT backends onto the same id rather than merely lose one. root_query and worst_victim_query are 150-character previews unless full_text is true: root_query_truncated and worst_victim_query_truncated say one was cut here, while query_text_may_be_truncated says PostgreSQL may have cut it before it was stored. recommended_actions holds the remedy for each root_state once, instead of on every chain (root_state_not_captured is for a null root_state), and cycles_finding explains a cycle once. The reply is held to the 32,768-byte response budget, with full_text too: when the chains do not fit, the worst whole chains are kept and budget_truncated is true with a budget_note saying how many of how many fit. Cycles are cut the same way, newest kept, under cycles_budget_truncated and cycles_budget_note, and cycles_sampled still counts the cycles read. The worst chain is always returned whole. Works on any PostgreSQL target including standbys.")]
+    public static Task<string> GetPgBlocking(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of history to analyze. Default 24.")] int hours_back = 24,
         [Description("Maximum chains to return, worst-first by victim count. Default 50. Also caps cycles. Read truncated and cycles_truncated to know whether the window held more than were returned.")] int limit = 50,
         [Description("True: one chain per root blocker, its worst sample. Default false: every sample.")] bool one_per_root = false,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
+        [Description("Return each chain's whole root_query and worst_victim_query instead of 150-character previews. Default false.")] bool full_text = false,
         ILogger? logger = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        GetPgBlocking(postgres, server_name, hours_back, limit, one_per_root, as_of, full_text, McpResponseBudget.DefaultBytes, logger, cancellationToken);
+
+    /// <summary>
+    /// get_pg_blocking under an explicit <paramref name="responseByteBudget"/>. A null budget keeps every chain with its own
+    /// recommended_action, as the web page's <c>/api/read</c> mirror reads it, with <paramref name="full_text"/> for the whole statements.
+    /// </summary>
+    internal static async Task<string> GetPgBlocking(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, int limit, bool one_per_root, string? as_of,
+        bool full_text, int? responseByteBudget, ILogger? logger, CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -155,7 +167,7 @@ public sealed class DarlingMcpPgBlockingTools
             if (chains.Count == 0 && cycleEntries.Count > 0)
             {
                 /* Cycles but no chains. Reporting "no blocking sampled" here would be a flat lie. */
-                return DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new
+                var cyclesOnly = DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new
                 {
                     server = resolved.DisplayName,
                     hours_back,
@@ -173,6 +185,9 @@ public sealed class DarlingMcpPgBlockingTools
                         + "(deadlock) rather than a chain with a root. There is no root blocker to name.",
                     cycles = cycleEntries,
                 }, McpHelpers.JsonOptions), notice);
+                return responseByteBudget is int cyclesBudget
+                    ? FitToBudget(cyclesOnly, [], full_text, one_per_root, cyclesBudget)
+                    : cyclesOnly;
             }
 
             if (chains.Count == 0)
@@ -276,7 +291,7 @@ public sealed class DarlingMcpPgBlockingTools
 
             return BuildBlockingChainsJson(
                 resolved.DisplayName, hours_back, chains, cycleEntries, kept, notice,
-                chainsTruncated, cyclesTruncated, one_per_root);
+                chainsTruncated, cyclesTruncated, one_per_root, full_text, responseByteBudget);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -329,7 +344,9 @@ public sealed class DarlingMcpPgBlockingTools
         McpWindowNotice? windowNotice = null,
         bool truncated = false,
         bool cyclesTruncated = false,
-        bool onePerRoot = false)
+        bool onePerRoot = false,
+        bool fullText = true,
+        int? responseByteBudget = null)
     {
         var notice = windowNotice ?? McpWindowNotice.Unavailable;
         var entries = chains.Select(c => new
@@ -352,14 +369,16 @@ public sealed class DarlingMcpPgBlockingTools
             root_application = c.RootApplicationName,
             root_state = c.RootState,
             root_is_idle_in_transaction = c.RootIsIdleInTransaction,
-            root_query = c.RootQuery,
+            root_query = fullText ? c.RootQuery : McpHelpers.StatementPreview(c.RootQuery, QueryPreviewLength),
+            root_query_truncated = !fullText && c.RootQuery?.Length > QueryPreviewLength,
             root_xact_duration_ms = c.RootXactDurationMs,
             root_query_duration_ms = c.RootQueryDurationMs,
             total_victims = c.TotalVictims,
             direct_victims = c.DirectVictims,
             max_chain_depth = c.MaxDepth,
             worst_victim_wait_ms = c.WorstVictimWaitMs,
-            worst_victim_query = c.WorstVictimQuery,
+            worst_victim_query = fullText ? c.WorstVictimQuery : McpHelpers.StatementPreview(c.WorstVictimQuery, QueryPreviewLength),
+            worst_victim_query_truncated = !fullText && c.WorstVictimQuery?.Length > QueryPreviewLength,
             /* The one-off vs. pattern discriminator, keyed on the stable backend id. NULL when the
                root's own identity did not resolve — reported as unknown rather than as 1, because a
                fabricated "seen once" reads as a real finding. */
@@ -420,6 +439,70 @@ public sealed class DarlingMcpPgBlockingTools
             reply.Remove("one_per_root");
         }
 
-        return DarlingMcpWindowNotice.Finish(reply.ToJsonString(McpHelpers.JsonOptions), notice);
+        var finished = DarlingMcpWindowNotice.Finish(reply.ToJsonString(McpHelpers.JsonOptions), notice);
+        return responseByteBudget is int byteBudget
+            ? FitToBudget(finished, chains, fullText, onePerRoot, byteBudget)
+            : finished;
+    }
+
+    /// <summary>The longest <c>root_query</c> or <c>worst_victim_query</c> without <c>full_text</c>.</summary>
+    private const int QueryPreviewLength = 150;
+
+    private const string CycleRemedy = "To read those, read the window in shorter parts with hours_back and as_of.";
+
+    /// <summary>
+    /// The agent's reply: the remedy of each root state and the cycle explanation stated once instead of on every row, then the cycles
+    /// and the chains cut to <paramref name="budgetBytes"/>. Cycles take what the chains leave, and up to half when both are long.
+    /// </summary>
+    private static string FitToBudget(
+        string reply, IReadOnlyList<DarlingPgBlockingReader.PgBlockingChainRow> chains, bool fullText, bool onePerRoot, int budgetBytes)
+    {
+        var payload = JsonNode.Parse(reply)!.AsObject();
+        var cycles = payload["cycles"]!.AsArray();
+        if (cycles.Count > 0)
+        {
+            payload["cycles_finding"] = cycles[0]!["finding"]!.DeepClone();
+            foreach (var cycle in cycles)
+            {
+                cycle!.AsObject().Remove("finding");
+            }
+        }
+
+        if (chains.Count == 0)
+        {
+            return McpResponseBudget.CapArray(
+                payload, "cycles", "newest first", "cycles", _ => CycleRemedy, budgetBytes, "cycles_budget_truncated", "cycles_budget_note", null);
+        }
+
+        var remedies = new JsonObject();
+        foreach (var state in chains.GroupBy(c => c.RootState ?? "root_state_not_captured"))
+        {
+            /* No open-transaction figure: each chain carries its own root_xact_duration_ms. */
+            remedies[state.Key] = RemedyFor(state.First().RootState, state.First().RootIsIdleInTransaction, 0);
+        }
+
+        foreach (var chain in payload["chains"]!.AsArray())
+        {
+            chain!.AsObject().Remove("recommended_action");
+        }
+
+        payload["recommended_actions"] = remedies;
+
+        payload["cycles"] = new JsonArray();
+        var bytesWithoutCycles = Encoding.UTF8.GetByteCount(payload.ToJsonString(McpHelpers.JsonOptions));
+        var cyclePart = new JsonObject { ["cycles"] = cycles };
+        McpResponseBudget.CapArray(
+            cyclePart, "cycles", "newest first", "cycles", _ => CycleRemedy, Math.Max(budgetBytes / 2, budgetBytes - bytesWithoutCycles),
+            "cycles_budget_truncated", "cycles_budget_note", null);
+        foreach (var (key, value) in cyclePart)
+        {
+            payload[key] = value?.DeepClone();
+        }
+
+        var otherRead = (onePerRoot ? string.Empty : "set one_per_root to true for one chain per root, or ") + McpResponseBudget.ShorterWindows;
+        return McpResponseBudget.CapArray(
+            payload, "chains", "most victims first", "chains",
+            kept => (fullText ? "Omit full_text to fit more chains as previews. " : string.Empty) + McpResponseBudget.RestRemedy(kept, chains.Count, otherRead),
+            budgetBytes, "budget_truncated", "budget_note", null);
     }
 }

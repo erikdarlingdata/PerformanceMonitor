@@ -277,7 +277,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7)",
             async Task<int[]> McpNumbers(params string[] chosen)
             {
                 var doc = JsonDocument.Parse(await DarlingMcpHealthParserTools.GetSevereErrors(
-                    postgres, ServerName, 48, 50, DatabaseFilter.Of(chosen), null, null, ct)).RootElement;
+                    postgres, ServerName, 48, 50, DatabaseFilter.Of(chosen), null, cancellationToken: ct)).RootElement;
                 return doc.TryGetProperty("errors", out var errors)
                     ? errors.EnumerateArray().Select(e => e.GetProperty("error_number").GetInt32()).OrderBy(n => n).ToArray()
                     : [];
