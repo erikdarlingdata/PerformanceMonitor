@@ -471,23 +471,8 @@ public sealed partial class AlertEngine
     /* #13544: the state each deviating database was last announced in. A host that persists it reports it as LastAlertedState. */
     private readonly ConcurrentDictionary<(string Server, string Database), string> _announcedDatabaseState = new();
 
-    /* #2157: per-PLAN active set and cooldowns. The alerting unit is one forced plan, not one server —
-       two plans failing on the same database are independent conditions that resolve independently.
-       Keyed by the internal plan key but VALUED with the plan's identity, because the resolution has to
-       name the plan in an operator-readable way: a bare key set left the recovery message reading
-       'forceplan:Sales:11:22 no longer failing to force' in every email and webhook (review catch).
-
-       #3579: the value also remembers the OBSERVATION each plan was last alerted on (the newer sighting's
-       collection_time), beside the identity rather than in a third dictionary, so the condition keeps one
-       per-plan state and one cooldown clock. The two are different memories: LastSeen is overwritten on
-       every pass the plan appears (it exists for the recovery message), LastAlertedObservedAtUtc only when
-       the plan actually fires (it exists so the same observation cannot fire twice). Folding them into one
-       stamp was the tempting shortcut and would have been wrong in the direction of silence: a new
-       collection landing INSIDE the cooldown would have been recorded as seen and then never fired.
-
-       In-memory only, like the rest of this family: a restart empties it, so the first pass after one may
-       re-fire once for an observation still in the window — which is exactly what the cooldown clock,
-       also emptied, already did before #3579, so the guard never makes a restart noisier than it was. */
+    /* #2157: the active forced plans per server. Each plan is a condition of its own, and the value holds its identity because
+       the recovery names the plan to a person. In memory: a restart reads the open pages back from the alert history. */
     private readonly ConcurrentDictionary<string, Dictionary<string, ForcePlanActivePlan>> _activeForcePlanAlerts = new();
 
     /// <summary>#8884: per server, the newest restart and memory dump the Instance Restarted and Memory Dumps checks fired for, seeded once from

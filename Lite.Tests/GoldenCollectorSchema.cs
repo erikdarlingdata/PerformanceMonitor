@@ -1041,6 +1041,25 @@ internal static class GoldenCollectorSchema
     pvs_off_row_page_skipped_oldest_snapshot BIGINT,
     pvs_off_row_page_skipped_oldest_aborted_xdesid BIGINT
 )",
+        ["query_store_forced_plans"] = @"CREATE TABLE IF NOT EXISTS query_store_forced_plans (
+    collection_id BIGINT PRIMARY KEY,
+    collection_time TIMESTAMP NOT NULL,
+    server_id INTEGER NOT NULL,
+    server_name VARCHAR NOT NULL,
+    database_name VARCHAR NOT NULL,
+    plan_id BIGINT,
+    query_id BIGINT,
+    query_plan_hash VARCHAR,
+    plan_forcing_type VARCHAR,
+    force_failure_count BIGINT,
+    last_force_failure_reason VARCHAR,
+    last_execution_time TIMESTAMP,
+    last_compile_start_time TIMESTAMP,
+    variant_plan_ids VARCHAR,
+    plan_guide_name VARCHAR,
+    plan_guide_enabled BOOLEAN,
+    plan_guide_scope VARCHAR
+)",
         ["database_states"] = @"CREATE TABLE IF NOT EXISTS database_states (
     collection_id BIGINT PRIMARY KEY,
     collection_time TIMESTAMP NOT NULL,
@@ -1157,6 +1176,7 @@ internal static class GoldenCollectorSchema
         ["ag_database_replica_states"] = @"CREATE INDEX IF NOT EXISTS idx_ag_database_replica_states_time ON ag_database_replica_states(server_id, collection_time)",
         ["plan_correction"] = @"CREATE INDEX IF NOT EXISTS idx_plan_correction_time ON plan_correction(server_id, collection_time)",
         ["pvs_stats"] = @"CREATE INDEX IF NOT EXISTS idx_pvs_stats_time ON pvs_stats(server_id, collection_time)",
+        ["query_store_forced_plans"] = @"CREATE INDEX IF NOT EXISTS idx_query_store_forced_plans_time ON query_store_forced_plans(server_id, collection_time)",
         ["database_states"] = @"CREATE INDEX IF NOT EXISTS idx_database_states_time ON database_states(server_id, collection_time)",
         ["attention_events"] = @"CREATE INDEX IF NOT EXISTS idx_attention_events_time ON attention_events(server_id, collection_time)",
         ["dag_link_states"] = @"CREATE INDEX IF NOT EXISTS idx_dag_link_states_time ON dag_link_states(server_id, collection_time)",

@@ -40,12 +40,13 @@ public sealed class ForcePlanSequenceTests
 
     private sealed class Model(Plan plan, TimeSpan cooldown)
     {
-        /* The open alert: its newest page that the history keeps, and whether a page of it reached somebody. */
-        private DateTime? _page;
+        /* The open alert: its newest page that the history keeps, and whether a page of it reached somebody. A muted page opens
+           nothing: one row stands for all of them until the mute ends. */
+        private DateTime? _page, _mutedRise;
         private bool _told;
 
         private bool _open, _repeat, _loaded = true, _clearOwed;
-        private DateTime? _first, _judged, _covered, _held, _absentSince, _lastFailed;
+        private DateTime? _first, _judged, _held, _absentSince, _lastFailed;
         private DateTime _nextPage, _lastFailure;
         private int _failures;
 
@@ -88,11 +89,14 @@ public sealed class ForcePlanSequenceTests
             if (_judged is null || seen > _judged)
             {
                 _judged = seen;
-                _repeat = _first is { } first && seen - first <= TimeSpan.FromHours(24);
-                _first = _repeat ? _first : seen;
+                /* A page that is due stays due while the plan fails, also after the 24 hours. */
+                var again = _first is { } first && seen > first && seen - first <= TimeSpan.FromHours(24);
+                _repeat |= again;
+                _first = again ? _first : seen;
             }
 
-            if (w.Suppressed || seen <= _covered)
+            /* One page per episode: an open alert sends nothing for a further rise. */
+            if (w.Suppressed || _open)
             {
                 return null;
             }
@@ -108,9 +112,17 @@ public sealed class ForcePlanSequenceTests
                 return "held";
             }
 
-            if (w.Now < _nextPage)
+            if (seen <= _mutedRise || w.Now < _nextPage)
             {
                 return null;
+            }
+
+            if (w.Muted)
+            {
+                var first = _mutedRise is null;
+                _mutedRise = seen;
+                _failures = first ? 0 : _failures;
+                return first ? "muted" : null;
             }
 
             if (w.SendResult == "failed")
@@ -123,15 +135,15 @@ public sealed class ForcePlanSequenceTests
                 return "failed";
             }
 
-            (_failures, _nextPage, _covered, _open) = (0, w.Now + cooldown, seen, true);
+            (_failures, _nextPage, _open, _told) = (0, default, true, true);
             _page = w.Now.AddMilliseconds(1);
-            _told |= w.SendResult == "told";
-            return w.SendResult;
+            return "told";
         }
 
         private string? Absent(World w)
         {
-            if (_open)
+            var hasRow = _open || _mutedRise is not null;
+            if (hasRow)
             {
                 _absentSince ??= w.Now;
                 var read = plan.LastRead > _lastFailed;
@@ -141,22 +153,22 @@ public sealed class ForcePlanSequenceTests
                 }
             }
 
-            /* The docs do not say it: the cooldown ends with the alert. The first failure is remembered. */
-            var clear = _open && _told;
-            if (_open && (clear || !w.Suppressed))
+            /* The docs do not say it: the wait after a failed page ends with the alert. The first failure is remembered. */
+            var clear = hasRow && _told;
+            if (hasRow && (clear || !w.Suppressed))
             {
                 (_page, _told) = (null, false);
             }
 
-            (_open, _covered, _held, _nextPage, _absentSince) = (false, null, null, default, null);
+            (_open, _mutedRise, _repeat, _judged, _held, _nextPage, _absentSince) = (false, null, false, null, null, default, null);
             return clear ? "clear" : null;
         }
 
         /// <summary>The first-failure memory and the waits are in memory. The open alert is in the history.</summary>
         public void Restart()
         {
-            (_open, _repeat, _loaded) = (false, false, false);
-            (_first, _judged, _covered, _held, _absentSince, _lastFailed) = (null, null, null, null, null, null);
+            (_open, _mutedRise, _repeat, _loaded) = (false, null, false, false);
+            (_first, _judged, _held, _absentSince, _lastFailed) = (null, null, null, null, null);
             (_nextPage, _lastFailure, _failures) = (default, default, 0);
         }
 
@@ -175,7 +187,7 @@ public sealed class ForcePlanSequenceTests
                 return;
             }
 
-            (_open, _covered, _nextPage) = (true, page, page + cooldown);
+            _open = true;
             _lastFailed ??= page;
         }
     }
@@ -400,6 +412,8 @@ public sealed class ForcePlanSequenceTests
     [InlineData("collect:1 collect:1 restart:1 pass:1 collect:0")]
     /* The clear is owed from a silence that ends after the restart. */
     [InlineData("collect:1 collect:1 suppress collect:0 restart suppress pass:1 pass:1")]
+    /* The mute of the page ends after the restart. */
+    [InlineData("collect:1 mute collect:1 collect:1 restart mute collect:1 collect:1 collect:1")]
     public async Task AShortSequence_AgreesWithTheRules(string steps) =>
         Assert.Null(await RunAsync(Parse(steps), cooldownMinutes: 30));
 }

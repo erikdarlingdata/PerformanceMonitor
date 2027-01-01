@@ -28,7 +28,7 @@ public sealed class BelowFloorCollectorGateTests
         {
             "query_snapshots", "procedure_stats", "file_io_stats", "database_size_stats", "ag_replica_states", "ag_database_replica_states",
             "database_config", "database_scoped_config", "server_properties", "query_stats", "query_store", "query_store_health",
-            "plan_correction", "pvs_stats",
+            "plan_correction", "pvs_stats", "query_store_forced_plans",
         }.Select(name => new object[] { name });
 
     private static CollectorTargetInfo Target(int major, bool azureManagedInstance = false) =>

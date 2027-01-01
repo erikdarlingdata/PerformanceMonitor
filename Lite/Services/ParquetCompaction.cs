@@ -316,7 +316,7 @@ public static class ParquetCompaction
             "dmv_blocking_snapshots", "file_io_stats", "index_object_stats", "job_history", "latch_stats",
             "long_query_completions", "memory_clerks", "memory_grant_stats", "memory_pressure_events",
             "memory_stats", "perfmon_stats", "plan_cache_stats", "plan_correction", "procedure_stats",
-            "pvs_stats", "running_jobs", "server_properties", "session_stats", "session_summary_stats",
+            "pvs_stats", "query_store_forced_plans", "running_jobs", "server_properties", "session_stats", "session_summary_stats",
             "spinlock_stats", "system_health_events", "tempdb_stats", "wait_stats", "waiting_tasks"
         })
         {

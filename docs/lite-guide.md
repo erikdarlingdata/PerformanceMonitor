@@ -643,6 +643,7 @@ More than 40 collectors run on independent, configurable schedules (the long-run
 | memory_clerks | 5 min | `sys.dm_os_memory_clerks` |
 | memory_pressure_events | 5 min | `sys.dm_os_ring_buffers` RING_BUFFER_RESOURCE_MONITOR |
 | query_store | 5 min | Query Store DMVs (per database) |
+| query_store_forced_plans | 5 min | `sys.query_store_plan` per database: each forced plan with its count of force failures and the last failure reason, whether or not the plan ran. The Forced Plan Failing alert reads it |
 | plan_correction | 5 min | `sys.dm_db_tuning_recommendations` + `sys.database_automatic_tuning_options` (automatic plan correction: FORCE_LAST_GOOD_PLAN enablement plus the engine's live regression recommendations, with the regressed query's text resolved through Query Store; SQL Server 2017+, Azure SQL DB and Azure SQL Managed Instance) |
 | plan_cache_stats | 5 min | `sys.dm_exec_cached_plans` (single-use vs reused plan-cache bloat) |
 | system_health_events | 5 min | `system_health` XE ring buffer (not Azure SQL DB) |
@@ -662,7 +663,6 @@ More than 40 collectors run on independent, configurable schedules (the long-run
 
 Darling runs these same collectors across a fleet of servers. It also has collectors that Lite does not have:
 
-- `query_store_forced_plans` reads each database's forced plans.
 - `query_store_hints` reads each database's Query Store hints (SQL Server 2022 and later).
 - `identity_capacity` reads how full each database's identity columns are.
 - `database_protection` reads the last good CHECKDB and the last full and log backup of each database.
