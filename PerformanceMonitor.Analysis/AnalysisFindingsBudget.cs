@@ -16,8 +16,9 @@ using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Analysis;
 
-/// <summary>One finding the reply left out, by what a reader needs to recognize it: its category and headline, and (#8628) the story path and its hash, the same two keys the returned findings carry. Two findings can share a category and a headline (two expensive queries read the same), and the story path, which names the root fact's object, is what tells them apart.</summary>
-public sealed record FindingLabel(string Category, string Headline, string? StoryPath = null, string? StoryPathHash = null);
+/// <summary>One finding the reply left out, by what a reader needs to recognize it: its category and headline, and (#8628) the story path and its hash, the same two keys the returned findings carry. Two findings can share a category and a headline (two expensive queries read the same), and the story path, which names the root fact's object, is what tells them apart. <c>RootFact</c> is a key <c>get_analysis_findings</c> filters on. <c>LastSeen</c> tells apart two incidents that share one hash.</summary>
+public sealed record FindingLabel(
+    string Category, string Headline, string? StoryPath = null, string? StoryPathHash = null, string? RootFact = null, string? LastSeen = null);
 
 /// <summary>
 /// What a packed reply carries: the findings it holds (severity order, trimmed ones flagged on the finding), the ones left
@@ -27,10 +28,12 @@ public sealed record FindingLabel(string Category, string Headline, string? Stor
 public sealed class PackedFindings
 {
     private readonly IReadOnlyList<JsonNode> _kept;
+    private readonly int _leftOutNameBytes;
 
-    internal PackedFindings(IReadOnlyList<JsonNode> kept, IReadOnlyList<FindingLabel> leftOut, int trimmedCount)
+    internal PackedFindings(IReadOnlyList<JsonNode> kept, IReadOnlyList<FindingLabel> leftOut, int trimmedCount, int leftOutNameBytes)
     {
         _kept = kept;
+        _leftOutNameBytes = leftOutNameBytes;
         LeftOut = leftOut;
         TrimmedCount = trimmedCount;
     }
@@ -40,6 +43,15 @@ public sealed class PackedFindings
     public IReadOnlyList<FindingLabel> LeftOut { get; }
 
     public int TrimmedCount { get; }
+
+    /// <summary>The <c>story_path_hash</c> of each finding that is not here whole: the trimmed ones, then the ones left out.</summary>
+    public List<string> CutHashes() =>
+        _kept.OfType<JsonObject>().Where(finding => finding["trimmed"] is not null).Select(finding => (string?)finding["story_path_hash"])
+            .Concat(LeftOut.Select(label => label.StoryPathHash))
+            .OfType<string>().Where(hash => hash.Length > 0).Distinct(StringComparer.Ordinal).ToList();
+
+    /// <summary>The left-out findings <c>findings_left_out</c> has no room to name.</summary>
+    public int UnnamedCount => LeftOut.Count - LeftOutNames().Count;
 
     public JsonArray FindingsArray()
     {
@@ -52,38 +64,67 @@ public sealed class PackedFindings
         return array;
     }
 
-    /// <summary>Adds <c>findings_left_out</c> as the LAST property when anything was left out, so a reply with nothing left out keeps the bytes it always had.</summary>
+    /// <summary>Adds <c>findings_left_out</c> as the LAST property when anything was left out, so a reply with nothing left out keeps the bytes it always had.
+    /// Names past the packer's <c>leftOutNameBytes</c> are counted in <c>findings_left_out_unnamed</c>.</summary>
     public JsonObject Annotate(JsonObject reply)
     {
         ArgumentNullException.ThrowIfNull(reply);
         if (LeftOut.Count > 0)
         {
-            var entries = new JsonArray();
-            foreach (var label in LeftOut)
-            {
-                var entry = new JsonObject { ["category"] = label.Category, ["headline"] = label.Headline };
-                if (!string.IsNullOrEmpty(label.StoryPath))
-                {
-                    entry["story_path"] = label.StoryPath;
-                }
-
-                if (!string.IsNullOrEmpty(label.StoryPathHash))
-                {
-                    entry["story_path_hash"] = label.StoryPathHash;
-                }
-
-                entries.Add(entry);
-            }
-
+            var entries = LeftOutNames();
+            var unnamed = LeftOut.Count - entries.Count;
             reply["findings_left_out"] = entries;
+            if (unnamed > 0)
+            {
+                reply["findings_left_out_unnamed"] = unnamed;
+            }
         }
 
         return reply;
     }
+
+    private JsonArray LeftOutNames()
+    {
+        var entries = new JsonArray();
+        var nameBytes = 0;
+        foreach (var label in LeftOut)
+        {
+            var entry = new JsonObject { ["category"] = label.Category, ["headline"] = label.Headline };
+            if (!string.IsNullOrEmpty(label.RootFact))
+            {
+                entry["root_fact"] = label.RootFact;
+            }
+
+            if (!string.IsNullOrEmpty(label.StoryPath))
+            {
+                entry["story_path"] = label.StoryPath;
+            }
+
+            if (!string.IsNullOrEmpty(label.StoryPathHash))
+            {
+                entry["story_path_hash"] = label.StoryPathHash;
+            }
+
+            if (!string.IsNullOrEmpty(label.LastSeen))
+            {
+                entry["last_seen"] = label.LastSeen;
+            }
+
+            nameBytes += Encoding.UTF8.GetByteCount(entry.ToJsonString());
+            if (nameBytes > _leftOutNameBytes)
+            {
+                break;
+            }
+
+            entries.Add(entry);
+        }
+
+        return entries;
+    }
 }
 
 /// <summary>
-/// #8081, #8569: the one packer and sentence both products' <c>analyze_server</c> use when findings exceed
+/// #8081, #8569: the one packer both products' <c>analyze_server</c> and <c>get_analysis_findings</c> use when findings exceed
 /// <see cref="McpResponseBudget.DefaultBytes"/>. Severity-first, and it keeps going past one that does not fit. A finding is trimmed
 /// before it is dropped, because an as_of run persists nothing: its own drill-down rows, side cards and next-tool hints first, then those
 /// of the findings already kept (never their remediation), then its remediation commands with their risk text. <c>trimmed</c> names the
@@ -116,12 +157,14 @@ public static class AnalysisFindingsBudget
     /// Packs <paramref name="findings"/> (serialized, severity-first, one label each) into the largest reply that fits
     /// <paramref name="budgetBytes"/>. <paramref name="build"/> writes the whole reply for a candidate set and the packer
     /// measures it. Every finding not in the candidate counts as left out, so the final reply is never larger than the last measured.
+    /// <paramref name="leftOutNameBytes"/> bounds the names of the left-out ones, for a caller whose findings can be many.
     /// </summary>
     public static (PackedFindings Packed, string Json) Pack(
         IReadOnlyList<JsonNode> findings,
         IReadOnlyList<FindingLabel> labels,
         Func<PackedFindings, string> build,
-        int budgetBytes = McpResponseBudget.DefaultBytes)
+        int budgetBytes = McpResponseBudget.DefaultBytes,
+        int leftOutNameBytes = int.MaxValue)
     {
         ArgumentNullException.ThrowIfNull(findings);
         ArgumentNullException.ThrowIfNull(labels);
@@ -140,10 +183,10 @@ public static class AnalysisFindingsBudget
                 }
             }
 
-            return new PackedFindings(nodes, left, nodes.Count(n => n is JsonObject finding && finding["trimmed"] is not null));
+            return new PackedFindings(nodes, left, nodes.Count(n => n is JsonObject finding && finding["trimmed"] is not null), leftOutNameBytes);
         }
 
-        var whole = new PackedFindings(findings, [], 0);
+        var whole = new PackedFindings(findings, [], 0, leftOutNameBytes);
         var wholeJson = build(whole);
         if (Encoding.UTF8.GetByteCount(wholeJson) <= budgetBytes)
         {
@@ -212,6 +255,46 @@ public static class AnalysisFindingsBudget
         }
 
         var packed = Candidate(kept, keptIndexes);
+        return (packed, build(packed));
+    }
+
+    /// <summary>
+    /// Packs <paramref name="findings"/> without trimming any: the first <paramref name="required"/> are kept whatever their size, and each
+    /// later one is kept whole or left out. For a caller that asked for these findings by name, so nothing may be cut from a returned one.
+    /// </summary>
+    public static (PackedFindings Packed, string Json) PackWhole(
+        IReadOnlyList<JsonNode> findings,
+        IReadOnlyList<FindingLabel> labels,
+        int required,
+        Func<PackedFindings, string> build,
+        int budgetBytes = McpResponseBudget.DefaultBytes,
+        int leftOutNameBytes = int.MaxValue)
+    {
+        ArgumentNullException.ThrowIfNull(findings);
+        ArgumentNullException.ThrowIfNull(labels);
+        ArgumentNullException.ThrowIfNull(build);
+
+        PackedFindings Candidate(HashSet<int> indexes) => new(
+            findings.Where((_, i) => indexes.Contains(i)).ToList(), labels.Where((_, i) => !indexes.Contains(i)).ToList(), 0, leftOutNameBytes);
+
+        var all = Candidate(Enumerable.Range(0, findings.Count).ToHashSet());
+        var allJson = build(all);
+        if (required >= findings.Count || Encoding.UTF8.GetByteCount(allJson) <= budgetBytes)
+        {
+            return (all, allJson);
+        }
+
+        var kept = Enumerable.Range(0, required).ToHashSet();
+        for (var i = required; i < findings.Count; i++)
+        {
+            var with = new HashSet<int>(kept) { i };
+            if (Encoding.UTF8.GetByteCount(build(Candidate(with))) <= budgetBytes)
+            {
+                kept = with;
+            }
+        }
+
+        var packed = Candidate(kept);
         return (packed, build(packed));
     }
 
@@ -303,14 +386,14 @@ public static class AnalysisFindingsBudget
         {
             /* Trimmed only: every finding is here, but its cut parts are not. Say where to read them. */
             return persisted
-                ? note + " This run persisted them all: get_analysis_findings returns each finding's drill-down rows (include_drilldown true), or narrow hours_back so fewer findings share the budget."
+                ? note + " This run persisted them all: get_analysis_findings with summary=true lists them, then root_fact or story_path_hash reads one in full (include_drilldown true adds its drill-down rows), or narrow hours_back so fewer findings share the budget."
                 : notPersisted is not null
                 ? note + notPersisted + ", so its findings were not persisted and the cut parts are not in the store: narrow hours_back so fewer findings share the budget."
                 : note + " This run was anchored with as_of, so its findings were not persisted and the cut parts are not in the store: narrow hours_back (as_of still ends the window) so fewer findings share the budget, or run without as_of to analyze and persist the present.";
         }
 
         return persisted
-            ? note + " This run persisted them all: read the rest with get_analysis_findings (limit pages the persisted findings, still-firing first then by severity; start at 5), or narrow hours_back."
+            ? note + " This run persisted them all: get_analysis_findings with summary=true lists them, then root_fact or story_path_hash reads one in full, or narrow hours_back."
             : notPersisted is not null
             ? note + notPersisted + ", so its findings were not persisted and the ones left off are not in the store: narrow hours_back to see them."
             : note + " This run was anchored with as_of, so its findings were not persisted and the ones left off are not in the store: narrow hours_back (as_of still ends the window) to see them, or run without as_of to analyze and persist the present.";
