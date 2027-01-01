@@ -39,7 +39,7 @@ public sealed class FailedSendBackoff
     /// True when the send was attempted and NOTHING reached an operator (#4752): <see cref="AlertDelivery.Sent"/> is false and
     /// <see cref="AlertDelivery.SendError"/> is set (a failed email, or a webhook fan-out whose every post failed). A PARTIAL
     /// failure has <c>Sent</c> true and is not retried, or the channel that worked would get it twice. <c>null</c>, muted,
-    /// folded and no-channel fires count as delivered. A throttled one does so only for the failure streak.
+    /// folded and no-channel fires count as delivered. For a throttled one see <see cref="HeldByCooldown"/>.
     /// </summary>
     public static bool EveryChannelFailed(AlertDelivery? delivery) =>
         delivery is { Sent: false, SendError: not null };

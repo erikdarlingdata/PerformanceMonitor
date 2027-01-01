@@ -521,7 +521,7 @@ public sealed class AlertReadFailureCounter
     /// (#3443). Only the mute-rule reload is also produced by Lite. Other members: #3580, #3712, #5450, #5654, #5916.
     /// </summary>
     public const string FleetScopedReads =
-        "the collector-cost regression self-alert and its two companions (the collector-cost census "
+        "the collector-cost regression self-alert and its three companions (its open-alert read at a start, the collector-cost census "
         + "read that decides paging-versus-digest routing, and the collector-cost digest read behind the "
         + "daily report), the mute-rule reload, the fleet-sweep rollup read behind the daily sweep report, "
         + "the analysis singles digest read behind the daily copy of the findings the corroboration "
