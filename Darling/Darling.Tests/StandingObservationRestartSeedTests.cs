@@ -223,9 +223,9 @@ public sealed class StandingObservationRestartSeedTests
         Set(alert, h, h.Now);
         await SweepAsync(h, engine, history);
 
-        /* News after the restart: a file pages, a plan is held as the first failure the new process has seen (#7086). */
-        Assert.Equal(before + 1, Fires(h, MetricOf(alert)));
-        Assert.Equal(alert == Alert.ForcePlan, h.Deliverer.Outcomes.Last(o => o.MetricName == MetricOf(alert)).Hold is not null);
+        /* News after the restart: a file pages. A plan whose page is still open writes no row for a further rise (#14436). */
+        Assert.Equal(alert == Alert.ForcePlan ? before : before + 1, Fires(h, MetricOf(alert)));
+        Assert.Null(h.Deliverer.Outcomes.Last(o => o.MetricName == MetricOf(alert)).Hold);
     }
 
     [Theory]
