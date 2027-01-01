@@ -125,7 +125,7 @@ public static class AnomalyIncidentReconciler
                 continue;
 
             var db = anomaly.DatabaseName ?? string.Empty;
-            var families = ResolveFamilies(anomaly);
+            var families = ResolveFamilies(anomaly.RootFactKey, anomaly.RootFactMetadata);
             var isMaintenance = families.Any(MaintenanceFamilies.Contains);
 
             // #3704: a maintenance-family anomaly tries its own family first (a fired regular symptom is the closer parent) and the
@@ -192,8 +192,6 @@ public static class AnomalyIncidentReconciler
     /// regular counterpart. <c>ANOMALY_WAIT_PROFILE</c> resolves to the family of its dominant <c>contrib_&lt;TYPE&gt;</c>
     /// driver and <c>ANOMALY_CPU_SPIKE</c> to both CPU families (sustained then burst).
     /// </summary>
-    private static string[] ResolveFamilies(AnalysisStory anomaly) => ResolveFamilies(anomaly.RootFactKey, anomaly.RootFactMetadata);
-
     internal static string[] ResolveFamilies(string anomalyKey, Dictionary<string, double>? metadata)
     {
         if (string.Equals(anomalyKey, "ANOMALY_WAIT_PROFILE", StringComparison.Ordinal))
