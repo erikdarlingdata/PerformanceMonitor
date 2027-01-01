@@ -13,6 +13,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using NpgsqlTypes;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Analysis;
@@ -109,9 +110,49 @@ public sealed class PlanRegressionLostCpuRankingLiveTests
         Assert.Equal(5.0, targets[1].RegressionFactor, 6);
     }
 
+    /// <summary>One row of a forced-plan capture. A null plan is the capture's marker row.</summary>
+    private sealed record Forced(int MinutesBeforeEnd, long? PlanId = null, string? Hash = null, long? Failures = null, string? Reason = null);
+
+    private static readonly Plan[] s_regressedQuery =
+        [new(1, 11, "A1", 30, 74_000, 74_000, false), new(1, 12, "B1", 30, 1_200_000, 1_200_000, true)];
+
+    [Fact]
+    public async Task AForcedPlanThatFails_WhileAnotherPlanRuns_IsReported_AgainstDevPostgres()
+    {
+        var (fact, _) = await RunAsync(s_regressedQuery,
+            [new(10), new(10, 11, "A1", 900, "GENERAL_FAILURE"), new(5), new(5, 11, "A1", 334, "NO_INDEX"), new(5, 13, "C1", 2, "NO_DB")]);
+
+        Assert.NotNull(fact);
+        Assert.Equal(1.0, fact!.Metadata.GetValueOrDefault("lead_force_failing"));
+        Assert.Equal(334.0, fact.Metadata["force_failure_count"]);
+        Assert.Equal("NO_INDEX", fact.ForceFailureReason);
+    }
+
+    [Fact]
+    public async Task AForcedPlanThatRuns_WithOldFailures_IsNotReportedAsFailing_AgainstDevPostgres()
+    {
+        var (fact, _) = await RunAsync(s_regressedQuery, [new(5), new(5, 12, "b1", 334, "NO_INDEX")]);
+
+        Assert.NotNull(fact);
+        Assert.Equal(0.0, fact!.Metadata["lead_force_failing"]);
+        Assert.Equal(0.0, fact.Metadata["force_failure_count"]);
+        Assert.Null(fact.ForceFailureReason);
+    }
+
+    [Fact]
+    public async Task AForceTheNewestCaptureDoesNotList_IsNotReportedAsFailing_AgainstDevPostgres()
+    {
+        var (fact, _) = await RunAsync(s_regressedQuery, [new(10), new(10, 11, "A1", 334, "NO_INDEX"), new(5)]);
+
+        Assert.NotNull(fact);
+        Assert.Equal(0.0, fact!.Metadata["lead_force_failing"]);
+        Assert.Equal(0.0, fact.Metadata["force_failure_count"]);
+    }
+
     /// <summary>Seeds the plans, runs the fact and then the drill-down on one context, and returns the fact and the force
     /// targets built from the drill-down's rows. A null fact means the test was skipped for want of a store.</summary>
-    private static async Task<(Fact? Fact, IReadOnlyList<ForcePlanTarget> Targets)> RunAsync(IReadOnlyList<Plan> plans)
+    private static async Task<(Fact? Fact, IReadOnlyList<ForcePlanTarget> Targets)> RunAsync(
+        IReadOnlyList<Plan> plans, IReadOnlyList<Forced>? forced = null)
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
@@ -141,6 +182,11 @@ public sealed class PlanRegressionLostCpuRankingLiveTests
                 foreach (var plan in plans)
                 {
                     await SeedPlanAsync(connection, plan, periodEnd, ct);
+                }
+
+                foreach (var row in forced ?? [])
+                {
+                    await SeedForcedAsync(connection, row, periodEnd, ct);
                 }
             }
 
@@ -211,6 +257,28 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $10, $11, $12, $13,
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
+    private static async Task SeedForcedAsync(NpgsqlConnection connection, Forced row, DateTime periodEnd, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand(@"
+INSERT INTO query_store_forced_plans
+    (collection_id, collection_time, server_id, server_name, database_name,
+     plan_id, query_id, query_plan_hash, force_failure_count, last_force_failure_reason)
+VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6 IS NOT NULL THEN 1 END, $7, $8, $9)", connection)
+        {
+            CommandTimeout = LiveTimeoutSeconds
+        };
+        cmd.Parameters.AddWithValue(CollectionIdGenerator.Next());
+        cmd.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(periodEnd.AddMinutes(-row.MinutesBeforeEnd), DateTimeKind.Unspecified));
+        cmd.Parameters.AddWithValue(TestServerId);
+        cmd.Parameters.AddWithValue(TestServerName);
+        cmd.Parameters.AddWithValue(Db);
+        cmd.Parameters.AddWithValue(NpgsqlDbType.Bigint, (object?)row.PlanId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)row.Hash ?? DBNull.Value);
+        cmd.Parameters.AddWithValue(NpgsqlDbType.Bigint, (object?)row.Failures ?? DBNull.Value);
+        cmd.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)row.Reason ?? DBNull.Value);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
     private static async Task<NpgsqlConnection> OpenWithSearchPathAsync(string connectionString, CancellationToken ct)
     {
         var connection = new NpgsqlConnection(connectionString);
@@ -222,11 +290,14 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $10, $11, $12, $13,
 
     private static async Task DeleteTestRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        await using var cmd = new NpgsqlCommand("DELETE FROM query_store_stats WHERE server_id = $1", connection)
+        foreach (var table in new[] { "query_store_stats", "query_store_forced_plans" })
         {
-            CommandTimeout = LiveTimeoutSeconds
-        };
-        cmd.Parameters.AddWithValue(TestServerId);
-        await cmd.ExecuteNonQueryAsync(ct);
+            await using var cmd = new NpgsqlCommand($"DELETE FROM {table} WHERE server_id = $1", connection)
+            {
+                CommandTimeout = LiveTimeoutSeconds
+            };
+            cmd.Parameters.AddWithValue(TestServerId);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
     }
 }

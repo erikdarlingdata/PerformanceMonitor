@@ -183,7 +183,7 @@ public sealed class PlanRegressionInputsAdviceTests
         {
             Facts(PlanRegressionWithBasis(basis)),
             Facts(PlanRegressionWithBasis(basis), ParameterSensitivity()),
-            Facts(PlanRegressionWithBasis(basis, new Dictionary<string, double> { ["latest_is_forced"] = 1, ["force_failure_count"] = 3 })),
+            Facts(PlanRegressionWithBasis(basis, new Dictionary<string, double> { ["lead_force_failing"] = 1, ["force_failure_count"] = 3 })),
             Facts(PlanRegressionWithBasis(basis, new Dictionary<string, double> { ["cross_input_excluded_count"] = 2, ["inputs_unverified_count"] = 1 })),
         })
         {
@@ -265,22 +265,42 @@ public sealed class PlanRegressionInputsAdviceTests
     public void AFailingForceStillGetsItsGuidance_WhenParameterSensitivityFiredToo()
     {
         var advice = Compose("PLAN_REGRESSION",
-            PlanRegressionWithBasis(1, new Dictionary<string, double> { ["latest_is_forced"] = 1, ["force_failure_count"] = 3 }),
+            PlanRegressionWithBasis(1, new Dictionary<string, double> { ["lead_force_failing"] = 1, ["force_failure_count"] = 3 }),
             ParameterSensitivity());
 
         Assert.Contains("be cautious about forcing a query that also shows that signature", advice.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain("do not force", advice.Remediation, StringComparison.Ordinal);
         Assert.Contains("clear the broken force", advice.Remediation, StringComparison.Ordinal);
-        Assert.Contains("failing to apply", advice.Investigation, StringComparison.Ordinal);
+        Assert.Contains("the force fails", advice.Investigation, StringComparison.Ordinal);
     }
 
     [Fact]
     public void AFailingForceWithoutParameterSensitivity_KeepsItsOwnGuidance()
     {
         var advice = Compose("PLAN_REGRESSION",
-            PlanRegressionWithBasis(1, new Dictionary<string, double> { ["latest_is_forced"] = 1, ["force_failure_count"] = 3 }));
+            PlanRegressionWithBasis(1, new Dictionary<string, double> { ["lead_force_failing"] = 1, ["force_failure_count"] = 3 }));
 
         Assert.Contains("failing force", advice.Remediation, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void AForceThatFailsForAMissingIndex_IsTheCause_WhateverTheBasis(int basis)
+    {
+        var fact = PlanRegressionWithBasis(basis, new Dictionary<string, double> { ["lead_force_failing"] = 1, ["force_failure_count"] = 334 });
+        fact.ForceFailureReason = "NO_INDEX";
+
+        var advice = Compose("PLAN_REGRESSION", fact);
+
+        Assert.Contains("334 failures", advice.Investigation, StringComparison.Ordinal);
+        Assert.Contains("NO_INDEX", advice.Investigation, StringComparison.Ordinal);
+        Assert.DoesNotContain("cause is not established", advice.Investigation, StringComparison.Ordinal);
+        Assert.DoesNotContain("plan choice", advice.Headline + advice.Investigation, StringComparison.Ordinal);
+        Assert.Contains("NO_INDEX", advice.Remediation, StringComparison.Ordinal);
+        Assert.Contains("remove the force", advice.Remediation, StringComparison.Ordinal);
+        Assert.DoesNotContain("re-force", advice.Remediation, StringComparison.Ordinal);
     }
 
     // ---- the CPU texts ----

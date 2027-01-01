@@ -89,6 +89,10 @@ public class Fact
     /// its database. Not persisted and in no payload, the advice text carries it.</summary>
     public string? LargestFactorDatabase { get; set; }
 
+    /// <summary>Why the forced plan of PLAN_REGRESSION's lead query last failed to apply (#14460), as Query Store names it (NO_INDEX). Null when the
+    /// force does not fail. Not persisted and in no payload, the advice text carries it.</summary>
+    public string? ForceFailureReason { get; set; }
+
     /// <summary>
     /// Raw metric values for analysis and audit trail.
     /// Keys are metric-specific (e.g., "wait_time_ms", "waiting_tasks_count").
