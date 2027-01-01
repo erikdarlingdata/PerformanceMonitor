@@ -52,9 +52,11 @@ public sealed class DarlingMcpPgTableBloatTools
 
         if (r.EstimateUnavailable)
         {
-            return "SUPPRESSED: the estimate has no basis for this table. Either the table has never been "
-                 + "analyzed, or - much more likely in production - the monitoring login cannot SELECT from "
-                 + "it, so pg_stats returned no column widths to compute from. pg_monitor does NOT confer "
+            return "SUPPRESSED: the estimate has no basis for this table. "
+                 + (r.LastAnalyzed is null
+                     ? "Either the table has never been analyzed, or - much more likely in production - the "
+                     : "The ")
+                 + "monitoring login cannot SELECT from it, so pg_stats returned no column widths to compute from. pg_monitor does NOT confer "
                  + "SELECT on user tables, and in that state the estimator does not fail: it silently "
                  + "returns a large number. Measured against a pg_monitor-only role on a real target it "
                  + "reported 88.59% for a table whose true bloat was 0.50%. Grant pg_read_all_data "
