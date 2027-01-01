@@ -258,23 +258,25 @@ public sealed class DarlingMcpHealthParserTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_health_parser_severe_errors"), Description("Gets severe errors from system_health over an event_time window ending at as_of, newest first. Gated: severity 19 or higher only, benign connection-reset error numbers excluded, so a lower-severity error is never listed. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets severe errors from system_health (severity >= 19, benign connection-reset numbers excluded): error number, severity, state, database, and message. These are critical SQL Server events (stack dumps, fatal errors). " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
+    [McpServerTool(Name = "get_health_parser_severe_errors"), Description("Gets severe errors from system_health over an event_time window ending at as_of, newest first. Gated: severity 19 or higher only, benign connection-reset error numbers excluded, so a lower-severity error is never listed. message is a preview unless full_text. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets severe errors from system_health (severity >= 19, benign connection-reset numbers excluded): error number, severity, state, database, and message. These are critical SQL Server events (stack dumps, fatal errors). message is a 300-character preview unless full_text is true: message_truncated says it was cut and message_length is the whole length. The reply is held to the 32,768-byte response budget, with full_text too: when the errors do not fit, the newest whole errors are kept and budget_truncated is true with a budget_note saying how many of how many fit and the as_of that reads the older ones. The newest error is always returned whole, even one larger than the budget by itself. error_count still counts every error in the window and shown is the number in the reply. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
     public static Task<string> GetSevereErrors(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of history to retrieve. Default 24.")] int hours_back = 24,
         [Description("Maximum number of entries. Default 50.")] int limit = 50,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
+        [Description("Return each error's whole message instead of a 300-character preview. Default false.")] bool full_text = false,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
-        GetSevereErrors(postgres, server_name, hours_back, limit, DatabaseFilter.One(database_name), as_of, logger, cancellationToken);
+        GetSevereErrors(postgres, server_name, hours_back, limit, DatabaseFilter.One(database_name), as_of, full_text, McpResponseBudget.DefaultBytes, logger, cancellationToken);
 
     /// <summary>
     /// The same read over a SET of databases (#5245, #5244). The store keeps no database name for these events, so the filter runs in C#, on
     /// the name each error's <c>database_id</c> carried AT THE ERROR'S TIME (<c>names.Resolve(id, eventTime)</c>, #5373), compared ordinally,
     /// AFTER the severity gate and BEFORE the counts and the page limit. An error whose id resolves to no name is in no chosen database while a
     /// filter is active, and a database id reused by a second database matches each error by the name it had then.
+    /// A null <paramref name="responseByteBudget"/> keeps every error, as the web page's <c>/api/read</c> mirror reads it.
     /// </summary>
     internal static async Task<string> GetSevereErrors(
         NpgsqlDataSource postgres,
@@ -283,6 +285,8 @@ public sealed class DarlingMcpHealthParserTools
         int limit,
         DatabaseFilter databases,
         string? as_of,
+        bool full_text = true,
+        int? responseByteBudget = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default)
     {
@@ -326,7 +330,7 @@ public sealed class DarlingMcpHealthParserTools
             var collected = new Collected<SevereErrorRecord>(null, resolved.ServerId, resolved.ServerName, resolved.DisplayName, rows, xmls.Count, lastCapturedAt, now);
             var notice = await NoticeAsync(postgres, collected, hours_back, EarliestOf(rows.Select(r => r.EventTime)), emptyAnswer: false, logger, cancellationToken);
 
-            return Finish(notice, JsonSerializer.Serialize(new
+            var reply = Finish(notice, JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -346,9 +350,14 @@ public sealed class DarlingMcpHealthParserTools
                     state = r.State,
                     database_id = r.DatabaseId,
                     database_name = names.Resolve(r.DatabaseId, r.EventTime),
-                    message = r.Message
+                    message = McpResponseBudget.Preview(r.Message, TextPreviewLength, full_text).Text,
+                    message_truncated = !full_text && r.Message?.Length > TextPreviewLength,
+                    message_length = r.Message?.Length
                 })
             }, McpHelpers.JsonOptions));
+            return responseByteBudget is int byteBudget
+                ? CapToBudget(reply, "errors", rows.Select(r => r.EventTime).ToList(), full_text, byteBudget)
+                : reply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { return McpHelpers.FormatError("get_health_parser_severe_errors", ex); }
     }
@@ -763,15 +772,25 @@ public sealed class DarlingMcpHealthParserTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_health_parser_significant_waits"), Description("Gets individual waits from system_health, one row per wait_info event with the waiting statement's SQL text, over an event_time window ending at as_of, newest first. Floors: real session and non-BACKUP SQL (SOS_WORKER needs neither), at least 500 ms, a non-idle wait type; shorter waits are never listed. get_wait_stats has the instance-wide totals. An empty answer with status empty is a real result: nothing in this window passed the floors, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets significant individual waits from system_health: one row per wait_info event where a real session's non-BACKUP statement, or a task waiting for a worker thread (SOS_WORKER, session 0, no query_text), waited at least 500 ms on a wait type that is not idle/background, the wait type, total and signal duration, the wait resource, the session id and the waiting statement. get_wait_stats gives the instance-wide totals and can never name the statement that paid them; this is the individual waits, with their SQL text. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
-    public static async Task<string> GetSignificantWaits(
+    [McpServerTool(Name = "get_health_parser_significant_waits"), Description("Individual waits from system_health, one row per wait_info event with its SQL text, over an event_time window ending at as_of, newest first. query_text is a preview unless full_text. Floors: real session and non-BACKUP SQL (SOS_WORKER needs neither), at least 500 ms, a non-idle wait type; shorter waits are never listed. An empty answer with status empty is a real result: nothing in this window passed the floors, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets significant individual waits from system_health: one row per wait_info event where a real session's non-BACKUP statement, or a task waiting for a worker thread (SOS_WORKER, session 0, no query_text), waited at least 500 ms on a wait type that is not idle/background, the wait type, total and signal duration, the wait resource, the session id and the waiting statement. get_wait_stats gives the instance-wide totals and can never name the statement that paid them; this is the individual waits, with their SQL text. query_text is a 300-character preview unless full_text is true: query_text_truncated says it was cut and query_text_length is the whole length. The reply is held to the 32,768-byte response budget, with full_text too: when the waits do not fit, the newest whole waits are kept and budget_truncated is true with a budget_note saying how many of how many fit and the as_of that reads the older ones. The newest wait is always returned whole, even one larger than the budget by itself. wait_count still counts every wait in the window and shown is the number in the reply. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
+    public static Task<string> GetSignificantWaits(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of history to retrieve. Default 24.")] int hours_back = 24,
         [Description("Maximum number of entries. Default 50.")] int limit = 50,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
+        [Description("Return each wait's whole query_text instead of a 300-character preview. Default false.")] bool full_text = false,
         ILogger? logger = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        GetSignificantWaits(postgres, server_name, hours_back, limit, as_of, full_text, McpResponseBudget.DefaultBytes, logger, cancellationToken);
+
+    /// <summary>
+    /// get_health_parser_significant_waits under an explicit <paramref name="responseByteBudget"/>. A null budget keeps every wait, as the
+    /// web page's <c>/api/read</c> mirror reads it, with <paramref name="full_text"/> for the whole statements.
+    /// </summary>
+    internal static async Task<string> GetSignificantWaits(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, int limit, string? as_of,
+        bool full_text, int? responseByteBudget, ILogger? logger, CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -818,7 +837,7 @@ public sealed class DarlingMcpHealthParserTools
             var collected = new Collected<SignificantWaitRecord>(null, resolved.ServerId, resolved.ServerName, resolved.DisplayName, rows, xmls.Count, lastCapturedAt, now);
             var notice = await NoticeAsync(postgres, collected, hours_back, EarliestOf(rows.Select(r => r.EventTime)), emptyAnswer: false, logger, cancellationToken);
 
-            return Finish(notice, JsonSerializer.Serialize(new
+            var reply = Finish(notice, JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -839,14 +858,31 @@ public sealed class DarlingMcpHealthParserTools
                     signal_duration_ms = r.SignalDurationMs,
                     wait_resource = r.WaitResource,
                     session_id = r.SessionId,
-                    query_text = r.QueryText
+                    query_text = full_text ? r.QueryText : McpHelpers.StatementPreview(r.QueryText, TextPreviewLength),
+                    query_text_truncated = !full_text && r.QueryText?.Length > TextPreviewLength,
+                    query_text_length = r.QueryText?.Length
                 })
             }, McpHelpers.JsonOptions));
+            return responseByteBudget is int byteBudget
+                ? CapToBudget(reply, "waits", rows.Select(r => r.EventTime).ToList(), full_text, byteBudget)
+                : reply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { return McpHelpers.FormatError("get_health_parser_significant_waits", ex); }
     }
 
     /* ─────────────────────────── shared read + parse + filter ─────────────────────────── */
+
+    /// <summary>The longest <c>query_text</c> of a significant wait, or <c>message</c> of a severe error, without <c>full_text</c>. At this length a default page of 50 rows fits the response budget.</summary>
+    private const int TextPreviewLength = 300;
+
+    /// <summary>Holds a newest-first page to the response budget. The oldest rows are left off, whole.</summary>
+    private static string CapToBudget(string reply, string rowsKey, List<DateTime?> times, bool fullText, int budgetBytes) =>
+        McpResponseBudget.CapArrayInReply(
+            reply, rowsKey, "newest first", rowsKey,
+            kept => (fullText ? $"Omit full_text to fit more {rowsKey} as previews. " : string.Empty)
+                + McpEventListBudget.CutRemedy(kept, "oldest", times[kept - 1], times[0]),
+            "budget_truncated", "budget_note", budgetBytes,
+            onKept: (payload, kept) => payload["shown"] = kept);
 
     /// <summary>The outcome of resolve, validate, read, shred and significance filter: either an <see cref="EarlyReturn"/> string (a resolution
     /// error or #1224 validation) the tool returns verbatim, or the resolved <see cref="ServerId"/>/<see cref="ServerName"/> and the significant

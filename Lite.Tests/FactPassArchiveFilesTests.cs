@@ -68,11 +68,11 @@ public sealed class FactPassArchiveFilesTests : IDisposable
 
     private static string Ts(DateTime t) => $"TIMESTAMP '{t:yyyy-MM-dd HH:mm:ss}'";
 
-    private static AnalysisContext Window(DateTime end) => new()
+    private static AnalysisContext Window(DateTime end, int hours = 1) => new()
     {
         ServerId = ServerId,
         ServerName = ServerName,
-        TimeRangeStart = end.AddHours(-1),
+        TimeRangeStart = end.AddHours(-hours),
         TimeRangeEnd = end,
     };
 
@@ -116,8 +116,8 @@ VALUES ({id}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', {queryI
         if (twoPlans)
         {
             /* #11638: Regular queries with two plans. The cheap plan ran only in the archived days, so the plan regression cost reads find
-               it in the archive file alone. The costly plan is hot: query 101's ran in the last two hours (the second window only), and
-               query 102's five hours back (both windows, the first ending three hours back). */
+               it in the archive file alone. The costly plan is hot: query 101's ran two hours back (the second cost window only), and
+               query 102's five hours back (both cost windows, the first ending three hours back). */
             foreach (var (queryId, costlyAt) in new[] { (101L, Now.AddHours(-2)), (102L, Now.AddHours(-5)) })
             {
                 await SeedPlanAsync("Regular", "Db1", queryId, queryId * 10 + 1, "0xCHEAP" + queryId, 1_000, 50, Now.AddDays(-10), Now.AddDays(-10));
@@ -173,11 +173,14 @@ VALUES ({id}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', {queryI
         return new Reads(one, firstRows, secondRows, databases);
     }
 
+    /// <summary>The cost reads keep a query only when its costly plan ran in the window, so their windows reach the seeded runs.</summary>
+    private const int CostWindowHours = 6;
+
     /// <summary>The one-window cost statement over <see cref="Window"/> of now, through a plan that listed the archive for the window's scan.</summary>
     private async Task<List<DuckDbFactCollector.RankedPlanRegression>> ReadRankedCostAsync(bool prune)
     {
         var token = TestContext.Current.CancellationToken;
-        var context = Window(Now);
+        var context = Window(Now, CostWindowHours);
         var scan = DuckDbFactCollector.PlanRegressionCostWindow.Exact(context);
         var plan = await PlanAsync(scan.ScanStart, prune);
 
@@ -188,12 +191,12 @@ VALUES ({id}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', {queryI
             connection, context, plan, DuckDbFactCollector.PlanRegressionCostSql, databases: null);
     }
 
-    /// <summary>The two-window cost statement over the windows of <see cref="ReadAsync"/>, through a plan that listed the archive for both.</summary>
+    /// <summary>The two-window cost statement over a window ending three hours back and one ending now, through a plan that listed the archive for both.</summary>
     private async Task<List<DuckDbFactCollector.WindowedPlanRegression>> ReadCostPairAsync(bool prune)
     {
         var token = TestContext.Current.CancellationToken;
-        var first = Window(Now.AddHours(-3));
-        var second = Window(Now);
+        var first = Window(Now.AddHours(-3), CostWindowHours);
+        var second = Window(Now, CostWindowHours);
         var firstScan = DuckDbFactCollector.PlanRegressionCostWindow.Exact(first);
         var secondScan = DuckDbFactCollector.PlanRegressionCostWindow.Exact(second);
         var both = new DuckDbFactCollector.PlanRegressionCostWindow(firstScan.ScanStart, secondScan.ScanEnd);
