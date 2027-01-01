@@ -314,7 +314,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     key, serverName, CostRegressionMetric,
                     CostRegressionClearedTitle,
                     hasRuns
-                        ? $"{serverName}: {collector} costs no more per run than its usual limit again"
+                        ? $"{serverName}: {collector} is back under its cost limit per run"
                         : $"{serverName}: {collector} has no recent runs to judge"),
                     cancellationToken);
             }
