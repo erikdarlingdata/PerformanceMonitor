@@ -224,6 +224,37 @@ FROM collect.servers CROSS JOIN generate_series(0, 1) AS n WHERE server_name = $
 
         Assert.Contains($"The server counted 3 deadlocks on {pg}", (string?)deadlocks["message"], StringComparison.Ordinal);
         Assert.Contains("database appdb: 3; last rise seen at ", (string?)deadlocks["message"], StringComparison.Ordinal);
+
+        /* The newest trace_flags run found none: a dated zero, which is a finding and not missing data. */
+        var flags = await CallAsync("get_trace_flags", sql);
+        Assert.True(SaysOffline(flags, sql), flags.ToJsonString());
+        var own = ((string?)flags["message"])!.Split(McpHelpers.ReadAnsweredOpening);
+        Assert.True(own.Length == 2 && own[1].Contains(lastRun.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), StringComparison.Ordinal), flags.ToJsonString());
+        Assert.DoesNotContain("missing data", flags.ToJsonString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ARangeBeforeTheServerWasAdded_IsNotCalledOffline_WhenItsFirstCollectionFailed()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        var server = await _store.AddServerLastCollectedAsync(McpEveryReadStore.SqlServer, "new", now, ct);
+        await _store.ExecuteAsync("DELETE FROM collect.collection_log WHERE server_name = $1 AND collection_time < $2", ct,
+            server, DateTime.SpecifyKind(now.AddMinutes(-30), DateTimeKind.Unspecified));
+        await _store.ExecuteAsync("UPDATE collect.collection_log SET status = 'ERROR', error_message = 'login failed' WHERE server_name = $1", ct, server);
+        await _store.ExecuteAsync("UPDATE collect.servers SET created_date = $2 WHERE server_name = $1", ct,
+            server, DateTime.SpecifyKind(now.AddMinutes(-30), DateTimeKind.Unspecified));
+
+        foreach (var tool in new[] { "get_wait_stats", "get_memory_trend", "get_cpu_scheduler_pressure" })
+        {
+            var yesterday = await CallAsync(tool, server, ("hours_back", 4), ("as_of", McpEveryReadStore.AsOfText(now.AddDays(-1))));
+            Assert.StartsWith("This server was added on ", (string?)yesterday["message"], StringComparison.Ordinal);
+            Assert.DoesNotContain("offline", yesterday.ToJsonString(), StringComparison.Ordinal);
+
+            var today = await CallAsync(tool, server, ("hours_back", 4));
+            Assert.True(SaysOffline(today, server), $"{tool}: {today.ToJsonString()}");
+        }
     }
 
     private async Task<JsonObject> CallAsync(string tool, string server, params (string Name, object Value)[] also)
