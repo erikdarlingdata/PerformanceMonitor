@@ -92,6 +92,23 @@ VALUES ($1, $2, $3, $4, 2, 4243, 'appdb', 'active', 1000, 1000, 1000, 1000, -1, 
             return (int)(long)(await command.ExecuteScalarAsync(Ct))!;
         }
 
+        public async Task<string> DetailAsync(string metric)
+        {
+            await using var command = Source.CreateCommand("SELECT coalesce(detail_text, '') FROM config_alert_log WHERE server_id = $1 AND metric_name = $2");
+            command.Parameters.AddWithValue(ServerId);
+            command.Parameters.AddWithValue(metric);
+            return (string)(await command.ExecuteScalarAsync(Ct))!;
+        }
+
+        /// <summary>One stored sample of an inactive replication slot whose WAL is gone.</summary>
+        public async Task LostSlotAsync(DateTime at, string slotName) =>
+            await DarlingMcpTestData.ExecAsync(Connection, Ct, @"
+INSERT INTO pg_replication_slot_stats
+    (collection_id, collection_time, server_id, server_name, slot_name, slot_type, plugin, database_name, is_active, active_pid,
+     is_temporary, two_phase, wal_status, safe_wal_size_bytes, retained_wal_bytes, xmin_age, catalog_xmin_age, inactive_since, invalidation_reason, conflicting)
+VALUES ($1, $2, $3, $4, $5, 'logical', 'pgoutput', 'appdb', FALSE, NULL, FALSE, FALSE, 'lost', -1, 1000, NULL, NULL, NULL, NULL, FALSE)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, slotName);
+
         public void MarkStanding(string metric, string subject)
         {
             var standing = Worker.PgStandingAlertsForTests.StandingForTests;
@@ -263,6 +280,21 @@ VALUES ($1, $2, $3, $4, 2, 4243, 'appdb', 'active', 1000, 1000, 1000, 1000, -1, 
     }
 
     [Fact]
+    public async Task ALostSlot_StoresItsExplanationAndItsSampleAge()
+    {
+        await RunAsync(async h =>
+        {
+            await h.LostSlotAsync(DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-2), "orders_cdc");
+            await h.Sweep();
+
+            Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.SlotRetentionMetric));
+            var detail = await h.DetailAsync(PostgresAlertEvaluator.SlotRetentionMetric);
+            Assert.Contains("Newest collection sample", detail, StringComparison.Ordinal);
+            Assert.Contains("orders_cdc", detail, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
     public async Task IdleInTransaction_PagesOnlyForAHolder_AndClearsWhenTheCaptureShowsNone()
     {
         await RunAsync(async h =>
@@ -279,6 +311,9 @@ VALUES ($1, $2, $3, $4, 2, 4243, 'appdb', 'active', 1000, 1000, 1000, 1000, -1, 
             await h.SessionAsync(now.AddMinutes(-2), idleMinutes: 20, horizonAge: 5);
             await h.Sweep();
             Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.IdleInTransactionMetric));
+            var detail = await h.DetailAsync(PostgresAlertEvaluator.IdleInTransactionMetric);
+            Assert.Contains("Newest collection sample", detail, StringComparison.Ordinal);
+            Assert.Contains("4242", detail, StringComparison.Ordinal);
 
             /* The cooldown holds a second page back while the holder stands. */
             await h.Sweep();

@@ -117,6 +117,16 @@ public static partial class PgTargetAdvice
         }
     }
 
+    /// <summary>The most sessions behind the chain's head at one time. A stored fact without the key gets the smaller of the
+    /// head's sum and the instance peak, because the head's own peak is never above either.</summary>
+    private static double HeadPeakBlockedSessions(Fact chain)
+    {
+        if (chain.Metadata.TryGetValue(PgTargetScorer.BlockingHeadPeakBlockedSessionsKey, out var peak))
+            return peak;
+        var summed = chain.Metadata.GetValueOrDefault(PgTargetScorer.BlockingHeadBlockedSessionsKey);
+        return Math.Min(summed, chain.Metadata.GetValueOrDefault(PgTargetScorer.BlockingPeakBlockedSessionsKey, summed));
+    }
+
     private static AdviceBlock ComposeBlockingChain(Fact fact, IReadOnlyDictionary<string, Fact> factsByKey)
     {
         var blockedMs = fact.Metadata.GetValueOrDefault(PgTargetScorer.BlockingMaxBlockedQueryMsKey);
@@ -124,6 +134,7 @@ public static partial class PgTargetAdvice
         var headIdle = fact.Metadata.GetValueOrDefault(PgTargetScorer.BlockingHeadIsIdleInTransactionKey) > 0;
         var headPid = fact.Metadata.GetValueOrDefault(PgTargetScorer.BlockingHeadPidKey);
         var headBlocked = fact.Metadata.GetValueOrDefault(PgTargetScorer.BlockingHeadBlockedSessionsKey);
+        var headPeak = HeadPeakBlockedSessions(fact);
         var headCaptures = fact.Metadata.GetValueOrDefault(PgTargetScorer.BlockingHeadCapturesKey);
         var recurring = fact.Metadata.GetValueOrDefault(PgTargetScorer.BlockingRecurringHeadCapturesKey);
         var headDepth = fact.Metadata.GetValueOrDefault("head_depth");
@@ -149,7 +160,7 @@ public static partial class PgTargetAdvice
 
         var inv = new StringBuilder();
         inv.Append(CultureInfo.InvariantCulture,
-            $"The head blocker with the most sessions behind it: {head}{database}, pid {headPid:0}, {state}, had {headBlocked:0} blocked {(headBlocked == 1 ? "session" : "sessions")} behind it summed over the {headCaptures:0} {(headCaptures == 1 ? "capture" : "captures")} it headed{(hasLastSeen ? $", last seen {FormatAge(lastSeenSeconds)} before the window's end" : string.Empty)}; its chain reached {headDepth:0} deep.");
+            $"The head blocker with the most sessions behind it: {head}{database}, pid {headPid:0}, {state}, had {(headPeak == 1 ? "1 blocked session behind it" : $"up to {headPeak:0} blocked sessions behind it at once")}, {headBlocked:0} summed over the {headCaptures:0} {(headCaptures == 1 ? "capture" : "captures")} it headed{(hasLastSeen ? $", last seen {FormatAge(lastSeenSeconds)} before the window's end" : string.Empty)}; its chain reached {headDepth:0} deep.");
         inv.Append(CultureInfo.InvariantCulture,
             $" The longest any blocked statement had been waiting when sampled was {FormatDuration(blockedMs)} (its transaction {FormatDuration(blockedXactMs)} old): the number this finding is graded on, read from the blocked session's own clock, never from captures × cadence.");
         inv.Append(CultureInfo.InvariantCulture,
@@ -216,9 +227,10 @@ public static partial class PgTargetAdvice
         return s_blockingChainStatic with
         {
             Headline = string.Format(CultureInfo.InvariantCulture,
-                "{0} headed a blocking chain {1}: {2:0} {3} queued behind it, the longest blocked for {4}",
+                "{0} headed a blocking chain {1}: {2}, the longest blocked for {3}",
                 head, headPrepared ? "until someone finishes it" : headIdle ? "while idle in transaction" : "while running a statement",
-                headBlocked, headBlocked == 1 ? "session" : "sessions", FormatDuration(blockedMs)),
+                headPeak == 1 ? "1 session queued behind it" : string.Create(CultureInfo.InvariantCulture, $"up to {headPeak:0} sessions queued behind it at once"),
+                FormatDuration(blockedMs)),
             Investigation = inv.ToString(),
             Remediation = rem.ToString(),
         };
@@ -350,7 +362,7 @@ public static partial class PgTargetAdvice
         if (factsByKey.TryGetValue(PgTargetFactKeys.BlockingChain, out var chain) && chain.BaseSeverity > 0
             && chain.Metadata.GetValueOrDefault(PgTargetScorer.BlockingHeadPidKey) == pid)
             inv.Append(CultureInfo.InvariantCulture,
-                $" PG_BLOCKING_CHAIN fired with THIS pid as its head: {chain.Metadata.GetValueOrDefault(PgTargetScorer.BlockingHeadBlockedSessionsKey):0} {(chain.Metadata.GetValueOrDefault(PgTargetScorer.BlockingHeadBlockedSessionsKey) == 1 ? "session" : "sessions")} queued behind the locks this statement holds while it runs.");
+                $" PG_BLOCKING_CHAIN fired with THIS pid as its head: {(HeadPeakBlockedSessions(chain) == 1 ? "1 session queued" : $"up to {HeadPeakBlockedSessions(chain):0} sessions queued at once")} behind the locks this statement holds while it runs.");
         inv.Append(CultureInfo.InvariantCulture,
             $" The bars are {FormatDuration(PgTargetScorer.LongRunningQueryWarningMs)} and {FormatDuration(PgTargetScorer.LongRunningQueryCriticalMs)} of statement duration: unmeasured, chosen and not read from the fleet (threshold_lineage = 0).");
 

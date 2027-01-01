@@ -144,7 +144,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
                        for an alert with no measurement of its own (#1830: the overflow "+N more" text is unparseable and recorded 0). */
                     deliveries.Add(await SendAndRecordAsync(
                         outcome, message.CurrentValue, message.Context,
-                        AlertContextBuilders.ContextToDetailText(message.Context),
+                        PerEventNotification.DetailText(outcome.Context, outcome.DetailText, message),
                         numericCurrentValue: outcome.NumericCurrentValue ?? message.NumericValue, numericThresholdValue: outcome.NumericThresholdValue,
                         deliveryMode: mode, cancellationToken: cancellationToken));
                 }

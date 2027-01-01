@@ -296,7 +296,8 @@ public static class PostgresAlertEvaluator
     /// <param name="Subject">The database / holder / slot, for the dedup fingerprint.</param>
     /// <param name="CurrentValue">Human-readable current value.</param>
     /// <param name="ThresholdValue">Human-readable threshold breached.</param>
-    /// <param name="ShortMessage">One-line body without the server-name prefix, matching the engine's contract.</param>
+    /// <param name="ShortMessage">One-line body without the server-name prefix, matching the engine's contract. Darling also sends it
+    /// as the alert's detail text.</param>
     /// <param name="NumericCurrentValue">For history charting.</param>
     /// <param name="NumericThresholdValue">Numeric twin.</param>
     public sealed record Finding(

@@ -47,6 +47,8 @@ public static partial class PgTargetScorer
     /// <summary>Metadata key: the total sessions the named head had behind it, summed over the captures it headed
     /// (the "most-blocked head" ranking key).</summary>
     public const string BlockingHeadBlockedSessionsKey = "head_blocked_sessions";
+    /// <summary>Metadata key: the most sessions the named head had behind it in any one capture.</summary>
+    public const string BlockingHeadPeakBlockedSessionsKey = "head_peak_blocked_sessions";
     /// <summary>Metadata key: the deepest chain (edges from head to the furthest waiter) any capture recorded.</summary>
     public const string BlockingLongestChainDepthKey = "longest_chain_depth";
     /// <summary>Metadata key: the most distinct blocked sessions any one capture recorded.</summary>

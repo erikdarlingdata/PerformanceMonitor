@@ -15,7 +15,6 @@ using System.Windows.Threading;
 using Hardcodet.Wpf.TaskbarNotification;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Notifications;
-using AlertContextBuilders = PerformanceMonitor.Alerting.AlertContextBuilders;
 
 namespace PerformanceMonitorLite.Services;
 
@@ -249,7 +248,7 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
             if (PerEventNotification.Splits(deliveryMode, outcome.Context))
             {
                 return WithToast(await SendPerEventAsync(
-                    outcome.MetricName, outcome.ServerName, outcome.ThresholdValue,
+                    outcome.MetricName, outcome.ServerName, outcome.ThresholdValue, outcome.DetailText,
                     serverId, outcome.Context, outcome.NumericCurrentValue, outcome.NumericThresholdValue, outcome.Muted,
                     deliveryMode, trayShown, outcome.Subject, cancellationToken), trayShown);
             }
@@ -292,7 +291,7 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
        decided whether to fire; this only shapes delivery. The caller has already decided the split applies
        (PerEventNotification.Splits), so the context carries incidents. */
     private async Task<AlertDelivery?> SendPerEventAsync(
-        string metricName, string serverName, string thresholdValue,
+        string metricName, string serverName, string thresholdValue, string? detailText,
         int serverId, AlertContext context, double? numericCurrentValue, double? numericThresholdValue,
         bool isMuted, AlertNotificationMode deliveryMode, bool trayShown, string? subject, CancellationToken cancellationToken)
     {
@@ -308,7 +307,7 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
             deliveries.Add(await _sendAlert(
                 metricName, serverName, msg.CurrentValue, thresholdValue, serverId,
                 msg.Context, numericCurrentValue ?? msg.NumericValue, numericThresholdValue, isMuted,
-                AlertDetailText.WithSampleAge(AlertContextBuilders.ContextToDetailText(msg.Context), msg.Context),
+                AlertDetailText.WithSampleAge(PerEventNotification.DetailText(context, detailText, msg), msg.Context),
                 deliveryMode, trayShown, subject, cancellationToken));
         }
 

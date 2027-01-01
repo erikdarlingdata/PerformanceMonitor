@@ -160,6 +160,32 @@ public sealed class DarlingDeliveryModeTests
     }
 
     [Fact]
+    public async Task PerEvent_AnAlertOfOneIncidentWithoutDetailItems_KeepsItsExplanation_AndSeveralIncidentsKeepTheirOwnText()
+    {
+        var config = new DarlingConfig();
+        config.Alerts.DeliveryMode = AlertNotificationMode.PerEvent;
+        var (deliverer, history) = BuildDeliverer(config);
+        var outcome = OutcomeWithIncidents(1) with
+        {
+            Context = new AlertContext { Incidents = [new AlertIncident("slot", ["orders_cdc"], OccurrenceCount: 1)] },
+            DetailText = "The slot orders_cdc has lost WAL.",
+        };
+
+        await deliverer.DeliverAsync(outcome, TestContext.Current.CancellationToken);
+        await deliverer.DeliverAsync(OutcomeWithIncidents(1), TestContext.Current.CancellationToken);
+        await deliverer.DeliverAsync(outcome with
+        {
+            Context = new AlertContext { Incidents = [new AlertIncident("a", ["first_pair"], OccurrenceCount: 1), new AlertIncident("b", ["second_pair"], OccurrenceCount: 1)] },
+            DetailText = "Two deadlocks in the last hour.",
+        }, TestContext.Current.CancellationToken);
+
+        Assert.Equal("The slot orders_cdc has lost WAL.", history.Records[0].DetailText);
+        Assert.Contains("db.dbo.T0", history.Records[1].DetailText, StringComparison.Ordinal);
+        Assert.Contains("first_pair", history.Records[2].DetailText, StringComparison.Ordinal);
+        Assert.Contains("second_pair", history.Records[3].DetailText, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task PerServerOverride_PerEvent_WinsOverGlobalSummary_AndSplits()
     {
         var config = new DarlingConfig(); // global Summary

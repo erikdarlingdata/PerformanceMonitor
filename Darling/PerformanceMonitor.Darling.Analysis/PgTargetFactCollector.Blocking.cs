@@ -638,6 +638,7 @@ LIMIT 25";
                 [PgTargetScorer.BlockingHeadPidKey] = head.Pid,
                 [PgTargetScorer.BlockingHeadIsIdleInTransactionKey] = head.IsIdleInTransaction ? 1 : 0,
                 [PgTargetScorer.BlockingHeadBlockedSessionsKey] = named.Value.BlockedSessions,
+                [PgTargetScorer.BlockingHeadPeakBlockedSessionsKey] = head.BlockedSessions,
                 [PgTargetScorer.BlockingHeadCapturesKey] = named.Value.Captures,
                 [PgTargetScorer.BlockingRecurringHeadCapturesKey] = recurringHeadCaptures,
                 ["head_depth"] = named.Value.MaxDepth,

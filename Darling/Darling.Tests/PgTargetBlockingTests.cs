@@ -395,22 +395,40 @@ public sealed class PgTargetBlockingTests
         Assert.Contains("ROLLBACK PREPARED", block.Remediation, StringComparison.Ordinal);
     }
 
+    /// <summary>A stored fact without the head's own peak reads the smaller of the sum and the instance peak.</summary>
+    [Theory]
+    [InlineData(720.0, 5.0, null, "5 sessions")]
+    [InlineData(2.0, 5.0, null, "2 sessions")]
+    [InlineData(240.0, 5.0, 1, "1 session ")]
+    public void TheChainHeadline_CountsTheSessionsBehindTheHeadAtOneTime(double summed, double instancePeak, int? headPeak, string expected)
+    {
+        var chain = Chain(400_000, headBlocked: summed, headCaptures: 240, peakBlocked: instancePeak, headPeakBlocked: headPeak);
+        new FactScorer().ScoreAll([chain]);
+        Assert.Contains(expected, PgTargetAdvice.Compose(PgTargetFactKeys.BlockingChain, Lookup(chain))!.Headline, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TheChainAdvice_NamesTheHeadByStateAndCount_StatesTheSampleCaveat_AndSwitchesTheRemedyOnTheHeadsState()
     {
         var idleHead = Chain(400_000, headIdle: true, headPid: 9000, headBlocked: 720, headCaptures: 240, recurringHeadCaptures: 240,
-            capturesWithBlocking: 240, capturesTotal: 240, peakBlocked: 3, longestDepth: 3, blockedXactMs: 410_000);
+            capturesWithBlocking: 240, capturesTotal: 240, peakBlocked: 5, longestDepth: 3, blockedXactMs: 410_000, headPeakBlocked: 3);
         var parked = Parked(900_000);
         var events = Events(65_000, waits: 6);
         new FactScorer().ScoreAll([idleHead, parked, events]);
         var block = PgTargetAdvice.Compose(PgTargetFactKeys.BlockingChain, Lookup(idleHead, parked, events))!;
 
-        Assert.Equal("billing-worker as billing headed a blocking chain while idle in transaction: 720 sessions queued behind it, the longest blocked for 6 min 40 s", block.Headline);
-        Assert.Contains("pid 9000, idle in transaction, had 720 blocked sessions behind it summed over the 240 captures it headed", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("billing-worker as billing", block.Headline, StringComparison.Ordinal);
+        Assert.Contains("idle in transaction", block.Headline, StringComparison.Ordinal);
+        Assert.Contains("3 sessions", block.Headline, StringComparison.Ordinal);
+        Assert.DoesNotContain("720", block.Headline, StringComparison.Ordinal);
+        Assert.Contains("6 min 40 s", block.Headline, StringComparison.Ordinal);
+        Assert.Contains("pid 9000, idle in transaction", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("3 blocked sessions", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("720 summed over the 240 captures", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("The longest any blocked statement had been waiting when sampled was 6 min 40 s (its transaction 6 min 50 s old)", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("read from the blocked session's own clock, never from captures × cadence", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("Blocking was caught in 240 of the 240 pg_blocking captures in the window", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("3 sessions were blocked at once, the deepest chain was 3 deep", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("5 sessions were blocked at once, the deepest chain was 3 deep", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("The head was IDLE IN TRANSACTION", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("PG_IDLE_IN_TRANSACTION fired in the same window (billing-worker as billing, 15 min)", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("One head was the root in 240 captures", block.Investigation, StringComparison.Ordinal);
@@ -507,7 +525,7 @@ public sealed class PgTargetBlockingTests
         runner.Metadata["runners"] = 1;
         runner.Metadata["captures_with_runners"] = 48;
         runner.Metadata["runner_captures_seen"] = 48;
-        var chain = Chain(400_000, headIdle: false, headPid: 9500, headBlocked: 3);
+        var chain = Chain(400_000, headIdle: false, headPid: 9500, headBlocked: 144, headCaptures: 48, headPeakBlocked: 3);
         new FactScorer().ScoreAll([runner, chain]);
         var block = PgTargetAdvice.Compose(PgTargetFactKeys.LongRunningQuery, Lookup(runner, chain))!;
         Assert.Equal("reporting-batch as reports ran one statement for 40 min, and headed a blocking chain while it ran", block.Headline);
@@ -519,7 +537,9 @@ public sealed class PgTargetBlockingTests
         Assert.Contains("it was on CPU each time it was sampled", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("Sessions waiting on a Lock are not counted here", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("still running the same statement in 48 captures", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("PG_BLOCKING_CHAIN fired with THIS pid as its head: 3 sessions queued", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("PG_BLOCKING_CHAIN fired with THIS pid as its head", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("3 sessions queued", block.Investigation, StringComparison.Ordinal);
+        Assert.DoesNotContain("144", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("10 min and 1 h of statement duration: unmeasured", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("statement_timeout ends any statement past the interval and ROLLS IT BACK", block.Remediation, StringComparison.Ordinal);
         Assert.Contains("get_pg_blocking shows the chain behind it", block.Remediation, StringComparison.Ordinal);
@@ -681,6 +701,7 @@ public sealed class PgTargetBlockingTests
             Assert.Equal(9000, chain.Metadata[PgTargetScorer.BlockingHeadPidKey]);
             Assert.Equal(1, chain.Metadata[PgTargetScorer.BlockingHeadIsIdleInTransactionKey]);
             Assert.Equal(720, chain.Metadata[PgTargetScorer.BlockingHeadBlockedSessionsKey]);
+            Assert.Equal(3, chain.Metadata["head_peak_blocked_sessions"]);
             Assert.Equal(240, chain.Metadata[PgTargetScorer.BlockingHeadCapturesKey]);
             Assert.Equal(240, chain.Metadata[PgTargetScorer.BlockingRecurringHeadCapturesKey]);
             Assert.Equal(3, chain.Metadata[PgTargetScorer.BlockingLongestChainDepthKey]);
@@ -771,7 +792,11 @@ public sealed class PgTargetBlockingTests
                 Assert.Equal(PgTargetFactKeys.IdleInTransaction, card.GetProperty("leaf_fact").GetProperty("key").GetString());
                 Assert.Equal(2, card.GetProperty("fact_count").GetInt32());
                 var advice = card.GetProperty("advice");
-                Assert.Equal("billing-worker as billing headed a blocking chain while idle in transaction: 720 sessions queued behind it, the longest blocked for 6 min 40 s", advice.GetProperty("headline").GetString());
+                var headline = advice.GetProperty("headline").GetString()!;
+                Assert.Contains("billing-worker as billing", headline, StringComparison.Ordinal);
+                Assert.Contains("3 sessions", headline, StringComparison.Ordinal);
+                Assert.DoesNotContain("720", headline, StringComparison.Ordinal);
+                Assert.Contains("6 min 40 s", headline, StringComparison.Ordinal);
                 var investigation = advice.GetProperty("investigation").GetString()!;
                 Assert.Contains("Blocking was caught in 240 of the 240 pg_blocking captures in the window", investigation, StringComparison.Ordinal);
                 Assert.Contains("PG_IDLE_IN_TRANSACTION fired in the same window (billing-worker as billing, 15 min)", investigation, StringComparison.Ordinal);
@@ -1005,36 +1030,42 @@ FROM generate_series(1, $5) AS s(g)", connection);
     private static Fact Chain(
         double blockedMs, bool headIdle = true, double headPid = 9000, double headBlocked = 3, double headCaptures = 1, double recurringHeadCaptures = 1,
         double capturesWithBlocking = 1, double capturesTotal = 240, double peakBlocked = 3, double longestDepth = 3, double blockedXactMs = 0,
-        double headQueryMs = 0, double headXactMs = 900_000, double cycles = 0) => new()
+        double headQueryMs = 0, double headXactMs = 900_000, double cycles = 0, double? headPeakBlocked = null)
     {
-        Source = PgTargetSources.BlockingSource,
-        Key = PgTargetFactKeys.BlockingChain,
-        Value = blockedMs / 1_000.0,
-        ServerId = 1,
-        ObjectName = "billing-worker as billing",
-        DatabaseName = "appdb",
-        Metadata =
+        var fact = new Fact
         {
-            [PgTargetScorer.BlockingMaxBlockedQueryMsKey] = blockedMs,
-            [PgTargetScorer.BlockingMaxBlockedXactMsKey] = blockedXactMs == 0 ? blockedMs + 10_000 : blockedXactMs,
-            [PgTargetScorer.BlockingHeadPidKey] = headPid,
-            [PgTargetScorer.BlockingHeadIsIdleInTransactionKey] = headIdle ? 1 : 0,
-            [PgTargetScorer.BlockingHeadBlockedSessionsKey] = headBlocked,
-            [PgTargetScorer.BlockingHeadCapturesKey] = headCaptures,
-            [PgTargetScorer.BlockingRecurringHeadCapturesKey] = recurringHeadCaptures,
-            ["head_depth"] = longestDepth,
-            ["head_query_ms"] = headQueryMs,
-            ["head_xact_ms"] = headXactMs,
-            ["distinct_heads"] = 1,
-            [PgTargetScorer.BlockingLongestChainDepthKey] = longestDepth,
-            [PgTargetScorer.BlockingPeakBlockedSessionsKey] = peakBlocked,
-            [PgTargetScorer.BlockingCapturesWithBlockingKey] = capturesWithBlocking,
-            [PgTargetScorer.BlockingCapturesTotalKey] = capturesTotal,
-            [PgTargetScorer.BlockingCycleCapturesKey] = cycles,
-            [PgTargetScorer.BlockingDeadlockTimeoutMsKey] = 1_000,
-            [PgTargetScorer.BlockingDeadlockTimeoutFromSnapshotKey] = capturesTotal > 0 ? 1 : 0,
-        },
-    };
+            Source = PgTargetSources.BlockingSource,
+            Key = PgTargetFactKeys.BlockingChain,
+            Value = blockedMs / 1_000.0,
+            ServerId = 1,
+            ObjectName = "billing-worker as billing",
+            DatabaseName = "appdb",
+            Metadata =
+            {
+                [PgTargetScorer.BlockingMaxBlockedQueryMsKey] = blockedMs,
+                [PgTargetScorer.BlockingMaxBlockedXactMsKey] = blockedXactMs == 0 ? blockedMs + 10_000 : blockedXactMs,
+                [PgTargetScorer.BlockingHeadPidKey] = headPid,
+                [PgTargetScorer.BlockingHeadIsIdleInTransactionKey] = headIdle ? 1 : 0,
+                [PgTargetScorer.BlockingHeadBlockedSessionsKey] = headBlocked,
+                [PgTargetScorer.BlockingHeadCapturesKey] = headCaptures,
+                [PgTargetScorer.BlockingRecurringHeadCapturesKey] = recurringHeadCaptures,
+                ["head_depth"] = longestDepth,
+                ["head_query_ms"] = headQueryMs,
+                ["head_xact_ms"] = headXactMs,
+                ["distinct_heads"] = 1,
+                [PgTargetScorer.BlockingLongestChainDepthKey] = longestDepth,
+                [PgTargetScorer.BlockingPeakBlockedSessionsKey] = peakBlocked,
+                [PgTargetScorer.BlockingCapturesWithBlockingKey] = capturesWithBlocking,
+                [PgTargetScorer.BlockingCapturesTotalKey] = capturesTotal,
+                [PgTargetScorer.BlockingCycleCapturesKey] = cycles,
+                [PgTargetScorer.BlockingDeadlockTimeoutMsKey] = 1_000,
+                [PgTargetScorer.BlockingDeadlockTimeoutFromSnapshotKey] = capturesTotal > 0 ? 1 : 0,
+            },
+        };
+        if (headPeakBlocked is { } headPeak)
+            fact.Metadata["head_peak_blocked_sessions"] = headPeak;
+        return fact;
+    }
 
     private static Fact Events(double maxMs, double waits, string? relation = null) => new()
     {
