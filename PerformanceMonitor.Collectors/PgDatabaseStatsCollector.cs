@@ -63,7 +63,8 @@ public sealed class PgDatabaseStatsCollector : PostgresCollectorDefinitionBase<P
         int? PreparedXactCount = null,
         long? OldestPreparedXactSeconds = null,
         long? ParallelWorkersToLaunch = null,
-        long? ParallelWorkersLaunched = null);
+        long? ParallelWorkersLaunched = null,
+        DateTime? PostmasterStartTime = null);
 
     /* VERSION FLOORS, checked column by column rather than assumed, because getting one wrong takes the
        whole collection down every cycle with "column does not exist":
@@ -192,7 +193,8 @@ SELECT
     CASE WHEN d.datname IS NULL THEN inst.background_worker_count END         AS background_worker_count,
     CASE WHEN d.datname IS NULL THEN inst.prepared_xact_count END             AS prepared_xact_count,
     CASE WHEN d.datname IS NULL THEN inst.oldest_prepared_xact_seconds END    AS oldest_prepared_xact_seconds,
-    {parallelColumns}
+    {parallelColumns},
+    (pg_catalog.pg_postmaster_start_time() AT TIME ZONE 'UTC')                AS postmaster_start_time
 FROM pg_catalog.pg_stat_database AS d
 CROSS JOIN inst
 ORDER BY d.datname";
@@ -293,6 +295,9 @@ ORDER BY d.datname";
            row written before the rung: never zero. Kept on the same fill capture as the V367 counters. */
         new CollectorColumn("parallel_workers_to_launch", CollectorColumnType.BigInt),
         new CollectorColumn("parallel_workers_launched", CollectorColumnType.BigInt),
+        /* V424 (#14506): when the server that answered started, naive UTC, on every row. It tells two nodes of a cluster endpoint
+           apart while stats_reset is NULL. Appended last for the positional writer. */
+        new CollectorColumn("postmaster_start_time", CollectorColumnType.Timestamp),
     };
 
     /* #12053 (V367): the fourteen counters added to this table by V367, and the two parallel worker counters V386 added (#12134), are kept on one capture in FillInterval, not on all of
@@ -355,7 +360,8 @@ ORDER BY d.datname";
                 PreparedXactCount: reader.IsDBNull(26) ? null : reader.GetInt32(26),
                 OldestPreparedXactSeconds: Long(reader, 27),
                 ParallelWorkersToLaunch: Long(reader, 28),
-                ParallelWorkersLaunched: Long(reader, 29)));
+                ParallelWorkersLaunched: Long(reader, 29),
+                PostmasterStartTime: reader.IsDBNull(30) ? null : reader.GetDateTime(30)));
         }
 
         if (!ClaimCounterFill(context.ServerId, context.CollectionTime))
@@ -415,6 +421,7 @@ ORDER BY d.datname";
             .Value(row.PreparedXactCount)
             .Value(row.OldestPreparedXactSeconds)
             .Value(row.ParallelWorkersToLaunch)
-            .Value(row.ParallelWorkersLaunched);
+            .Value(row.ParallelWorkersLaunched)
+            .Value(row.PostmasterStartTime);
     }
 }

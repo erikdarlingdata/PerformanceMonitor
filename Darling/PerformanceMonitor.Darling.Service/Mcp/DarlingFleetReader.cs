@@ -405,7 +405,7 @@ CROSS JOIN LATERAL
     (
         SELECT
             collection_time,
-            CASE WHEN NOT " + PostmasterRestart.OtherNodeByStatsResetSql + @" THEN deadlocks - LAG(deadlocks) OVER series END AS raw_delta
+            CASE WHEN NOT " + PostmasterRestart.OtherNodeDatabaseSql + @" THEN deadlocks - LAG(deadlocks) OVER series END AS raw_delta
         FROM pg_database_stats
         WHERE (cardinality(s.ordered_names) > 0 OR s.ordered_null_name)
         AND   server_id = s.server_id

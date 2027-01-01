@@ -16,8 +16,8 @@ In numbers:
 
 - 26 projects (4 app, 10 library, 5 test, 7 tool).
 - 371 Darling MCP tools and 139 Lite MCP tools.
-- 422 store migrations. The newest is version 423.
-- 6039 test classes in 5 test projects.
+- 423 store migrations. The newest is version 424.
+- 6089 test classes in 5 test projects.
 - 30 CI workflows.
 
 To build, run these from the repository root:
@@ -231,7 +231,7 @@ Start here:
 
 ## Store migrations
 
-Darling's PostgreSQL store has 422 migrations. The newest is version 423. The list is in [`Darling/PerformanceMonitor.Darling.Storage/PgMigrations.Ladder.cs`](../Darling/PerformanceMonitor.Darling.Storage/PgMigrations.Ladder.cs). Version numbers are not gapless, so the count is lower than the newest version.
+Darling's PostgreSQL store has 423 migrations. The newest is version 424. The list is in [`Darling/PerformanceMonitor.Darling.Storage/PgMigrations.Ladder.cs`](../Darling/PerformanceMonitor.Darling.Storage/PgMigrations.Ladder.cs). Version numbers are not gapless, so the count is lower than the newest version.
 
 ## MCP tools
 
@@ -764,10 +764,10 @@ A test class is a file whose name ends in `Tests.cs`.
 | Test project | Test classes |
 |---|---|
 | [`Darling/Darling.Tests.Standin/Darling.Tests.Standin.csproj`](../Darling/Darling.Tests.Standin/Darling.Tests.Standin.csproj) | 0 |
-| [`Darling/Darling.Tests/Darling.Tests.csproj`](../Darling/Darling.Tests/Darling.Tests.csproj) | 4523 |
+| [`Darling/Darling.Tests/Darling.Tests.csproj`](../Darling/Darling.Tests/Darling.Tests.csproj) | 4564 |
 | [`Exporter/PerformanceMonitor.Exporter.TestChild/PerformanceMonitor.Exporter.TestChild.csproj`](../Exporter/PerformanceMonitor.Exporter.TestChild/PerformanceMonitor.Exporter.TestChild.csproj) | 0 |
 | [`Exporter/PerformanceMonitor.Exporter.Tests/PerformanceMonitor.Exporter.Tests.csproj`](../Exporter/PerformanceMonitor.Exporter.Tests/PerformanceMonitor.Exporter.Tests.csproj) | 89 |
-| [`Lite.Tests/Lite.Tests.csproj`](../Lite.Tests/Lite.Tests.csproj) | 1427 |
+| [`Lite.Tests/Lite.Tests.csproj`](../Lite.Tests/Lite.Tests.csproj) | 1436 |
 
 ## CI
 
@@ -788,7 +788,7 @@ A test class is a file whose name ends in `Tests.cs`.
 | [`.github/workflows/darling-linux-store.yml`](../.github/workflows/darling-linux-store.yml) | Darling Linux store | `pull_request`, `workflow_call`, `workflow_dispatch` |
 | [`.github/workflows/darling-linux-tests.yml`](../.github/workflows/darling-linux-tests.yml) | Darling Linux tests | `pull_request`, `workflow_call`, `workflow_dispatch` |
 | [`.github/workflows/darling-msi.yml`](../.github/workflows/darling-msi.yml) | Darling MSI | `pull_request`, `workflow_call`, `workflow_dispatch` |
-| [`.github/workflows/darling-ui-smoke.yml`](../.github/workflows/darling-ui-smoke.yml) | Darling UI smoke | `workflow_call`, `workflow_dispatch` |
+| [`.github/workflows/darling-ui-smoke.yml`](../.github/workflows/darling-ui-smoke.yml) | Darling UI smoke | `pull_request`, `workflow_call`, `workflow_dispatch` |
 | [`.github/workflows/darling-upgrade-shapes.yml`](../.github/workflows/darling-upgrade-shapes.yml) | Darling upgrade shapes | `pull_request`, `workflow_call`, `workflow_dispatch` |
 | [`.github/workflows/description-drift.yml`](../.github/workflows/description-drift.yml) | Description drift | `pull_request` |
 | [`.github/workflows/desktop-upgrade.yml`](../.github/workflows/desktop-upgrade.yml) | Desktop upgrade | `pull_request`, `workflow_call` |
@@ -806,4 +806,4 @@ A test class is a file whose name ends in `Tests.cs`.
 
 ---
 
-Generated from commit `06022b12a1`. To refresh it, run `python tools/codemap/codemap.py`.
+Generated from commit `eb06d0b05c`. To refresh it, run `python tools/codemap/codemap.py`.
