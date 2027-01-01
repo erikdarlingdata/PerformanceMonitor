@@ -244,7 +244,7 @@ public sealed partial class AlertEngine
 
         /* An alert that ended while the server was silenced has no clear row from before the start. */
         var open = standing.NewestOpen() is not null
-            && !ClearedOrOwedSinceStart(key, RunnableQueueEvaluator.MetricName);
+            && !EndedBeforeThisSweep(key, RunnableQueueEvaluator.MetricName);
         _activeRunnableQueueAlert[key] = open;
         if (open)
         {
@@ -446,10 +446,10 @@ public sealed partial class AlertEngine
     /// </summary>
     private async Task SeedWaitPileupAsync(string key, DateTime now, CancellationToken ct)
     {
-        var standing = await ReadFirstStandingAsync(key, WaitPileupEvaluator.MetricName, WaitPileupEvaluator.ClearedTitle, ct, countMuted: false);
+        var standing = await ReadFirstAnsweredStandingAsync(key, WaitPileupEvaluator.MetricName, WaitPileupEvaluator.ClearedTitle, ct, countMuted: false);
         /* A clear that is owed, or was sent at this start, is not in what the history says about the time before it. */
         if (standing?.NewestOpen() is not { } fire
-            || ClearedOrOwedSinceStart(key, WaitPileupEvaluator.MetricName))
+            || EndedBeforeThisSweep(key, WaitPileupEvaluator.MetricName))
         {
             return;
         }
@@ -778,7 +778,7 @@ public sealed partial class AlertEngine
             return;
         }
 
-        var fire = ClearedOrOwedSinceStart(key, AttentionEvaluator.MetricName) ? null : standing.NewestOpen();
+        var fire = EndedBeforeThisSweep(key, AttentionEvaluator.MetricName) ? null : standing.NewestOpen();
         _activeAttentionAlert[key] = fire is not null;
         if (fire is not null)
         {

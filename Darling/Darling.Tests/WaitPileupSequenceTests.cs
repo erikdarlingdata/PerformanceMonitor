@@ -319,7 +319,8 @@ public sealed class WaitPileupSequenceTests
         h.Deliverer.Report = o => w.Failing && !o.Muted ? Failed with { ReachedSomebody = lite } : null;
 
         var history = new SequenceAlertHistory(lite);
-        h.OpenFireReader = (q, _) => Task.FromResult(history.Answer(q));
+        var historyFails = false;
+        h.OpenFireReader = (q, _) => historyFails ? throw new InvalidOperationException("history is down") : Task.FromResult(history.Answer(q));
 
         var model = new Model(TimeSpan.FromMinutes(cooldownMinutes), lite);
         var engine = h.Build();
@@ -331,6 +332,7 @@ public sealed class WaitPileupSequenceTests
             switch (what)
             {
                 case "sendfails": w.Failing = !w.Failing; continue;
+                case "historyfails": historyFails = !historyFails; continue;
                 case "mute": w.Muted = !w.Muted; continue;
                 case "suppress": w.Suppressed = !w.Suppressed; continue;
                 case "off":
@@ -467,6 +469,8 @@ public sealed class WaitPileupSequenceTests
     [InlineData("snap:1 snap:1 snap:1 restart snap:10 snap:10 snap:10 snap:10 snap:10 snap:10 snap:0 snap:0 snap:0")]
     [InlineData("snap:1 snap:1 snap:1 restart pass:15 pass:31")]
     [InlineData("snap:1 snap:1 snap:1 suppress snap:0 restart suppress snap:0")]
+    /* The first history read after the restart fails and the second one answers. */
+    [InlineData("snap:1 snap:1 snap:1 pass:15 historyfails restart historyfails snap:0 snap:0 snap:0")]
     public async Task AnAlertFromBeforeARestart_IsNotSentTwice_AndStillClears(string steps)
     {
         Assert.Null(await RunAsync(Parse(steps), cooldownMinutes: 30, lite: false));

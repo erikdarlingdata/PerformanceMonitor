@@ -33,11 +33,6 @@ public sealed partial class AlertEngine
 
     private readonly ConcurrentDictionary<string, List<AlertResolution>> _owedClears = new();
 
-    /// <summary>True when the clear of a server-wide alert was sent since the start, or is owed. The history before the start shows it open.</summary>
-    private bool ClearedOrOwedSinceStart(string key, string metric) =>
-        _clearedSinceStart.ContainsKey((key, metric, null))
-        || (_owedClears.TryGetValue(key, out var owed) && owed.Any(o => o.MetricName == metric));
-
     private const string TempDbSpaceResolvedTitle = "tempdb Space Resolved";
     private const string TempDbLogSpaceResolvedTitle = "tempdb Log Space Resolved";
     private const string TempDbGrowthFitResolvedTitle = "tempdb Growth Fit Resolved";
@@ -58,7 +53,7 @@ public sealed partial class AlertEngine
             return;
         }
 
-        if (HistoryIsOfAnEndedIncident(key, metric)
+        if (EndedBeforeThisSweep(key, metric)
             || await ReadStandingAsync(key, metric, resolutionTitle, ct, countMuted: false, onlyReached: true) is { } standing
                 && standing.NewestOpen() is null)
         {
@@ -66,8 +61,9 @@ public sealed partial class AlertEngine
         }
     }
 
-    /// <summary>True when a clear was owed at the start: the alerts in the history belong to that incident, which is over.</summary>
-    private bool HistoryIsOfAnEndedIncident(string key, string metric) =>
+    /// <summary>Whether the server-wide incident that the history shows open is known to be over: its clear went out after the start,
+    /// where the history read does not look, or it is still owed because the server is silenced.</summary>
+    private bool EndedBeforeThisSweep(string key, string metric) =>
         _clearedSinceStart.ContainsKey((key, metric, null))
         || (_owedClears.TryGetValue(key, out var owed) && owed.Any(o => o.MetricName == metric));
 

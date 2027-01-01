@@ -35,7 +35,7 @@ public sealed class ClientTimeoutsSequenceTests
         public DateTime? LastRead => Runs.LastOrDefault(r => r.Read)?.At;
     }
 
-    private sealed class Model(TimeSpan cooldown)
+    private sealed class Model(TimeSpan cooldown, bool lite)
     {
         private static readonly TimeSpan Stale = TimeSpan.FromMinutes(30);
 
@@ -103,6 +103,8 @@ public sealed class ClientTimeoutsSequenceTests
                 _lastFailure = w.Now;
                 var wait = TimeSpan.FromMinutes(Math.Pow(2, Math.Min(_failures - 1, 10)));
                 (_nextSend, _sentOn) = (w.Now + (wait < cooldown ? wait : cooldown), null);
+                /* Lite cannot tell whether the toast of a failed send showed, so somebody may know of the alert. */
+                _told |= lite;
                 return "failed " + grade;
             }
 
@@ -202,7 +204,7 @@ public sealed class ClientTimeoutsSequenceTests
     }
 
     /// <summary>Runs both and returns the first difference, or null.</summary>
-    private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, int cooldownMinutes)
+    private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, int cooldownMinutes, bool lite)
     {
         var h = new Harness();
         var w = new World { Now = h.Now };
@@ -212,16 +214,13 @@ public sealed class ClientTimeoutsSequenceTests
         h.Settings.ClientTimeoutsEnabled = true;
         h.IsMuted = m => w.Mute == 2 || (w.Mute == 1 && m.ClientAppName == "app1");
         h.Adapter.CollectorReadsOf = c => new CollectorReads(c, w.Runs.LastOrDefault()?.At, 1, new Dictionary<string, DateTime?> { ["db"] = w.LastRead });
-        h.Deliverer.Report = o => w.Failing && !o.Muted && o.Hold is null ? Failed : null;
+        h.Deliverer.Report = o => w.Failing && !o.Muted && o.Hold is null ? Failed with { ReachedSomebody = lite } : null;
 
-        /* The history as both stores answer it: an alert that every channel failed is not read. */
-        var fires = new List<(DateTime At, bool Muted, double Rate)>();
-        var clears = new List<DateTime>();
-        h.OpenFireReader = (q, _) => Task.FromResult(new AlertHistoryStanding(
-            fires.Where(f => f.At < q.UntilUtc && (!f.Muted || (q.CountMuted && !q.OnlyReached))).Reverse()
-                .Select(f => new AlertHistoryFire(f.At, f.Rate, null)).ToList(),
-            clears.Where(c => c < q.UntilUtc).Reverse().Select(c => new AlertHistoryClear(c, null, null)).ToList()));
-        var model = new Model(TimeSpan.FromMinutes(cooldownMinutes));
+        var history = new SequenceAlertHistory(lite);
+        var historyFails = false;
+        h.OpenFireReader = (q, _) => historyFails ? throw new InvalidOperationException("history is down") : Task.FromResult(history.Answer(q));
+
+        var model = new Model(TimeSpan.FromMinutes(cooldownMinutes), lite);
         var engine = h.Build();
         string? owed = null;
 
@@ -231,6 +230,7 @@ public sealed class ClientTimeoutsSequenceTests
             switch (what)
             {
                 case "sendfails": w.Failing = !w.Failing; continue;
+                case "historyfails": historyFails = !historyFails; continue;
                 case "mute": w.Mute = arg; continue;
                 case "suppress": w.Suppressed = !w.Suppressed; continue;
                 case "readfails": w.ReadFails = !w.ReadFails; continue;
@@ -272,7 +272,7 @@ public sealed class ClientTimeoutsSequenceTests
             var got = new List<string>();
             foreach (var clear in h.Resolutions.Skip(resolutions))
             {
-                clears.Add(w.Now);
+                history.Clears.Add(w.Now);
                 if (!clear.ReachedNobody)
                 {
                     got.Add(clear.NotRechecked ? "unchecked" : "clear");
@@ -283,11 +283,8 @@ public sealed class ClientTimeoutsSequenceTests
             {
                 var result = o.Muted ? "muted" : w.Failing ? "failed" : "told";
                 got.Add($"{result} {(o.Severity == AlertSeverityLevel.Critical ? "critical" : "warning")}");
-                if (result is "told" or "muted")
-                {
-                    /* A row after the clear of the same pass, as in the stores. */
-                    fires.Add((w.Now.AddMilliseconds(1), o.Muted, o.NumericCurrentValue ?? 0));
-                }
+                /* A row after the clear of the same pass, as in the stores. */
+                history.Fire(w.Now.AddMilliseconds(1), result, o.NumericCurrentValue ?? 0);
             }
 
             var expected = model.Check(w);
@@ -319,7 +316,7 @@ public sealed class ClientTimeoutsSequenceTests
             WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
         muted: false, trayChannelPresent: false);
 
-    private static async Task<string> ShrinkAsync(List<Step> steps, int cooldown)
+    private static async Task<string> ShrinkAsync(List<Step> steps, int cooldown, bool lite)
     {
         for (var size = steps.Count / 2; size > 0;)
         {
@@ -327,7 +324,7 @@ public sealed class ClientTimeoutsSequenceTests
             for (var at = 0; at + size <= steps.Count; at++)
             {
                 var shorter = steps.Take(at).Concat(steps.Skip(at + size)).ToList();
-                if (await RunAsync(shorter, cooldown) is not null)
+                if (await RunAsync(shorter, cooldown, lite) is not null)
                 {
                     (steps, cut) = (shorter, true);
                     at--;
@@ -337,7 +334,7 @@ public sealed class ClientTimeoutsSequenceTests
             size = cut ? Math.Min(size, steps.Count) : size / 2;
         }
 
-        return $"cooldown {cooldown}: {string.Join(' ', steps)} => {await RunAsync(steps, cooldown)}";
+        return $"cooldown {cooldown}: {string.Join(' ', steps)} => {await RunAsync(steps, cooldown, lite)}";
     }
 
     [Fact]
@@ -348,9 +345,12 @@ public sealed class ClientTimeoutsSequenceTests
         {
             var steps = Generate(seed);
             var cooldown = seed % 2 == 0 ? 5 : 30;
-            if (await RunAsync(steps, cooldown) is not null)
+            foreach (var lite in new[] { false, true })
             {
-                differences.Add($"seed {seed}, {await ShrinkAsync(steps, cooldown)}");
+                if (await RunAsync(steps, cooldown, lite) is not null)
+                {
+                    differences.Add($"seed {seed}, lite {lite}, {await ShrinkAsync(steps, cooldown, lite)}");
+                }
             }
         }
 
@@ -366,12 +366,17 @@ public sealed class ClientTimeoutsSequenceTests
     /* The alert ends after a restart, by a quiet run or by 30 minutes without one. */
     [InlineData(Warned + " pass:15 restart run:0")]
     [InlineData(Warned + " pass:15 restart pass:15 pass:15")]
+    /* The first history read after the restart fails and the second one answers. */
+    [InlineData(Warned + " pass:15 historyfails restart historyfails run:0")]
     /* No run reads the database after the restart. */
     [InlineData(Warned + " pass:15 restart unread:0 unread:0 run:0")]
     /* The reads fail for 30 minutes. */
     [InlineData(Warned + " readfails pass:15 pass:15")]
     /* A second alert inside the cooldown of the first one rises from Warning to Critical. */
     [InlineData(Warned + " run:0 run:0 run:0 run:0 run:20 run:20 run:20 run:200 run:200")]
-    public async Task AShortSequence_AgreesWithTheRules(string steps) =>
-        Assert.Null(await RunAsync(Parse(steps), cooldownMinutes: 30));
+    public async Task AShortSequence_AgreesWithTheRules(string steps)
+    {
+        Assert.Null(await RunAsync(Parse(steps), cooldownMinutes: 30, lite: false));
+        Assert.Null(await RunAsync(Parse(steps), cooldownMinutes: 30, lite: true));
+    }
 }
