@@ -693,7 +693,7 @@ public sealed class DarlingMcpTools
         DarlingAnalysisService analysisService,
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Hours back for the comparison (recent) period. Default 4.")] int hours_back = 4,
+        [Description("Hours back for the comparison (recent) period. Default 4.")] [HoursBackLimit(McpHelpers.MaxHoursBack / 2)] int hours_back = 4,
         [Description("Baseline start, hours back from the comparison's end. Default hours_back + 24; at least 2 x hours_back and at most 168 (so hours_back is at most 84).")] int? baseline_hours_back = null,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         CancellationToken cancellationToken = default)

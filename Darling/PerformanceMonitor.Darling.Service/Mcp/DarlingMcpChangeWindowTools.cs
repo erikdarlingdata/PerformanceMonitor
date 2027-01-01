@@ -75,7 +75,7 @@ public sealed class DarlingMcpChangeWindowTools
     public static Task<string> GetChangeWindows(
         NpgsqlDataSource postgres,
         [Description("One window's id. Omit for the windows in the span.")] long? window_id = null,
-        [Description("1-8760. Default 168. Ignored with window_id.")] int hours_back = DefaultHoursBack,
+        [Description("Default 168. Ignored with window_id.")] [HoursBackLimit(MaxHoursBack)] int hours_back = DefaultHoursBack,
         [Description("1-100. Default 20.")] int limit = DefaultLimit,
         [Description("Rows to skip. Default 0.")] int offset = 0,
         CancellationToken cancellationToken = default) =>

@@ -49,7 +49,7 @@ public sealed class DarlingMcpAgentActivityTools
         [Description("Server name or display name. Optional when one server is monitored.")] string? server_name = null,
         [Description("Only this identity: the identity_id that get_agent_permissions shows.")] long? identity_id = null,
         [Description("Only the identity with this principal name. The case does not matter.")] string? principal_name = null,
-        [Description("Hours of activity ending at as_of, 1 to 168. Default 24.")] int hours_back = 24,
+        [Description("Hours of activity ending at as_of. Default 24.")] int hours_back = 24,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Only events with exactly this request tag.")] string? request_tag = null,
         [Description("Most events returned, 1 to 500. Default 50.")] int limit = 50,

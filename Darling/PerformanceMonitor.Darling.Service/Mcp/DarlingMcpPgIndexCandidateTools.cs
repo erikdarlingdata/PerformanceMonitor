@@ -67,7 +67,7 @@ public sealed class DarlingMcpPgIndexCandidateTools
     public static Task<string> GetPgIndexCandidates(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Hours of captures ending at as_of (default 48). The newest row of each predicate, the newest foreign key capture and the newest index usage capture of each table, in the window, are read.")] int hours_back = DefaultHoursBack,
+        [Description("Hours of captures ending at as_of (default 48). The newest row of each predicate, the newest foreign key capture and the newest index usage capture of each table, in the window, are read.")] [HoursBackLimit(MaxHoursBack)] int hours_back = DefaultHoursBack,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         [Description("Maximum candidates to list. Default 25, most 100. The summary counts every candidate built from the rows read, which are the busiest predicate rows only when summary.predicates_truncated is true.")] int limit = DefaultListed,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,

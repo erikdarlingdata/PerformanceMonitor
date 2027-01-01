@@ -78,7 +78,7 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
         [Description("How many starts, newest first. Default 10, max 100.")] int limit = DefaultLimit,
         [Description("Only this service host's starts. Omit for every host.")] string? service_host = null,
         [Description("List the objects this migration rung (a schema version) created, changed or dropped, for each start that applied it. Omit for the starts themselves.")] int? rung = null,
-        [Description("Only the starts that began in the last this many hours (1 to 9600). Omit for every start.")] int? hours_back = null,
+        [Description("Only the starts that began in the last this many hours. Omit for every start.")] [HoursBackLimit(MaxHoursBack)] int? hours_back = null,
         [Description("Starts to skip, newest first (a page start). Default 0; use next_offset when truncated is true.")] int offset = 0,
         CancellationToken cancellationToken = default) =>
         GetServiceStarts(postgres, limit, service_host, rung, hours_back, offset, McpResponseBudget.DefaultBytes, cancellationToken);

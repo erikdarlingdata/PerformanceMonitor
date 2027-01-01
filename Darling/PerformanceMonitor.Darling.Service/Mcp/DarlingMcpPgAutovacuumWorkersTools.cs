@@ -60,7 +60,7 @@ public sealed class DarlingMcpPgAutovacuumWorkersTools
     public static async Task<string> GetPgAutovacuumWorkers(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Hours of samples ending at as_of (default 24, most 720). The workers listed are the newest sample's, and window counts the whole span.")] int hours_back = DefaultHoursBack,
+        [Description("Hours of samples ending at as_of (default 24). The workers listed are the newest sample's, and window counts the whole span.")] [HoursBackLimit(MaxHoursBack)] int hours_back = DefaultHoursBack,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Add trend.hours[], the busy share of the autovacuum worker slots per hour of the window. Default false.")] bool include_trend = false,
         CancellationToken cancellationToken = default)
