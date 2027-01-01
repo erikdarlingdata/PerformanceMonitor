@@ -150,11 +150,137 @@ public sealed class PgDatabaseNodeChangeLiveTests
         }
     }
 
+    /// <summary>
+    /// The counters are filled at minutes 0, 15 and 30 with 0, 12 and 13. Another node, started at minute 2, answers from minute 10 on,
+    /// so its start lies after the last filled row of the first node and only the minute samples show the change.
+    /// </summary>
+    [Fact]
+    public async Task AStandbyThatRestartedBeforeItTookOver_CountsNothingInTheFilledRowReads()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the PostgreSQL node change tests.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+
+            var end = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+            var start = end.AddHours(-1);
+            var first = end.AddMinutes(-35);
+            await ExecuteAsync(connection, """
+                INSERT INTO collect.pg_database_stats
+                    (collection_id, collection_time, server_id, server_name, database_name, xact_commit, xact_rollback, blks_read, blks_hit,
+                     temp_files, temp_bytes, deadlocks, postmaster_start_time,
+                     tup_returned, checksum_failures, parallel_workers_to_launch, parallel_workers_launched)
+                SELECT 1, $1::timestamp + make_interval(mins => m), $2, 'node-change', 'app', 0, 0, 0, 0, 0, 0, 0,
+                       CASE WHEN m < 10 THEN $1::timestamp - interval '10 days' ELSE $1::timestamp + interval '2 minutes' END,
+                       filled, filled, filled, filled
+                FROM generate_series(0, 30) AS m
+                CROSS JOIN LATERAL (SELECT CASE m WHEN 0 THEN 0 WHEN 15 THEN 12 WHEN 30 THEN 13 END AS filled) AS counter
+                """, [first, ServerId], ct);
+            await ExecuteAsync(connection, """
+                INSERT INTO collect.pg_write_stats (collection_id, collection_time, server_id, server_name, postmaster_start_time)
+                SELECT 1, $1::timestamp + make_interval(mins => m), $2, 'node-change',
+                       CASE WHEN m < 10 THEN $1::timestamp - interval '10 days' ELSE $1::timestamp + interval '2 minutes' END
+                FROM generate_series(0, 30) AS m
+                """, [first, ServerId], ct);
+
+            await using var store = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(scratch.ConnectionString)
+            {
+                SearchPath = "collect,config,public",
+            }.ConnectionString);
+
+            var counters = await DarlingPgDatabaseReader.GetPgDatabaseCountersAsync(store, ServerId, start, end, ct);
+            var read = new (string Read, long? Counted)[]
+            {
+                ("database counters", counters.Single(r => r.DatabaseName == "app").TupReturned),
+                ("checksum failures", await ReadCountAsync(store,
+                    $"SELECT sum(failures) FROM ({PgTargetFactCollector.PgTargetChecksumFailuresSql}) AS q", [ServerId, start, end], ct)),
+                ("parallel workers", await ReadCountAsync(store,
+                    $"SELECT sum(to_launch) FROM ({PgTargetFactCollector.PgTargetParallelWorkersSql}) AS q", [ServerId, start, end], ct)),
+            };
+
+            Assert.Equal(read.Select(r => (r.Read, (long?)1)), read);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+            await scratch.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// A sample a minute with the same deadlock count, and no <c>pg_write_stats</c> rows. Another node's equal count proves nothing about the
+    /// window. A restart of one server keeps its counters, so there the equal count still means no deadlock.
+    /// </summary>
+    [Theory]
+    [InlineData(true, DarlingPgDeadlockReader.CounterVerdict.Unknown)]
+    [InlineData(false, DarlingPgDeadlockReader.CounterVerdict.None)]
+    public async Task AnEqualDeadlockCountOnAnotherNode_IsNoProofOfAQuietWindow(bool otherNode, DarlingPgDeadlockReader.CounterVerdict verdict)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the PostgreSQL node change tests.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+
+            var end = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+            var nextStart = otherNode ? end.AddDays(-20) : end.AddMinutes(-30).AddSeconds(-30);
+            await ExecuteAsync(connection, """
+                INSERT INTO collect.pg_database_stats
+                    (collection_id, collection_time, server_id, server_name, database_name, xact_commit, xact_rollback, blks_read, blks_hit,
+                     temp_files, temp_bytes, deadlocks, postmaster_start_time)
+                SELECT 1, $1::timestamp - make_interval(mins => m), $2, 'node-change', 'app', 0, 0, 0, 0, 0, 0, 5,
+                       CASE WHEN m > 30 THEN $1::timestamp - interval '10 days' ELSE $3::timestamp END
+                FROM generate_series(0, 60) AS m
+                """, [end, ServerId, nextStart], ct);
+
+            await using var store = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(scratch.ConnectionString)
+            {
+                SearchPath = "collect,config,public",
+            }.ConnectionString);
+
+            var answer = await DarlingPgDeadlockReader.GetCounterAnswerAsync(store, ServerId, end.AddHours(-1), end, ct);
+
+            Assert.Empty(answer.Rises);
+            Assert.Equal(verdict, answer.Verdict);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+            await scratch.DisposeAsync();
+        }
+    }
+
     /// <summary>The samples a baseline arm feeds to its buckets, without the buckets.</summary>
     private static string BaselineSamplesSql(string metric)
     {
         var arm = PgTargetBaselineProvider.GetPgTargetBaselineQuery(metric)!;
         return arm[..arm.IndexOf("," + PgBaselineProvider.RobustTierScaffold, StringComparison.Ordinal)] + " SELECT v FROM clean";
+    }
+
+    private static async Task ExecuteAsync(NpgsqlConnection connection, string sql, object[] parameters, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        foreach (var parameter in parameters)
+        {
+            command.Parameters.AddWithValue(parameter);
+        }
+
+        await command.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task<long> ReadCountAsync(NpgsqlDataSource store, string sql, object[] parameters, CancellationToken ct)
