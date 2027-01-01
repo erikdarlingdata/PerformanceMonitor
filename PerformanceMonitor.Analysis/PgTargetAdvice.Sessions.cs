@@ -87,7 +87,8 @@ public static partial class PgTargetAdvice
             "the xmin horizon, when the session holds an xid or xmin; a transaction that only read under READ " +
             "COMMITTED, or updated no rows, pins nothing), every row and relation lock it took (the next writer waits " +
             "on work nobody is doing), and its connection slot. The bars are 60 s (WARNING) and 10 min (CRITICAL) of " +
-            "transaction duration. A holder that pins the horizon is graded one band higher; a " +
+            "transaction duration. A holder whose xid or xmin is at least 50,000,000 " +
+            "transactions old is graded one band higher; a " +
             "holder seen in three or more captures is a code path, not one forgotten session.",
         Remediation:
             "The lever is the application: commit or roll back before the connection is returned to its pool, an " +
@@ -358,6 +359,7 @@ public static partial class PgTargetAdvice
     {
         var heldMs = fact.Metadata.GetValueOrDefault(PgTargetScorer.IdleInTransactionDurationMsKey);
         var horizonAge = fact.Metadata.GetValueOrDefault(PgTargetScorer.IdleInTransactionHolderHorizonAgeKey, -1);
+        var horizonAtBar = horizonAge >= PostgresOutagePredictorThresholds.XminAgeWarningThreshold;
         var escalated = fact.Metadata.GetValueOrDefault(PgTargetScorer.IdleInTransactionHorizonEscalatedKey) > 0;
         var holderCaptures = fact.Metadata.GetValueOrDefault("holder_captures_seen");
         var recurring = fact.Metadata.GetValueOrDefault(PgTargetScorer.IdleInTransactionRecurringCapturesKey);
@@ -377,16 +379,21 @@ public static partial class PgTargetAdvice
             $"The longest idle-in-transaction session in the window: {holder}{database}, had held its transaction open for {FormatDuration(heldMs)}{(hasLastSeen ? $", last seen {FormatAge(lastSeenSeconds)} before the window's end" : string.Empty)}, and was over the {FormatDuration(PgTargetScorer.IdleInTransactionWarningMs)} floor in {holderCaptures:0} of the {capturesWithRows:0} {(capturesWithRows == 1 ? "capture" : "captures")} that stored session rows.");
         inv.Append(CultureInfo.InvariantCulture,
             $" At the peak capture{(hasPeakAge ? $", {FormatAge(peakAgeSeconds)} before the window's end" : string.Empty)}, {peakConcurrent:0} {(peakConcurrent == 1 ? "session was" : "sessions were")} parked past the floor at once; {capturesWithHolders:0} of the captures had at least one, from {identities:0} distinct {(identities == 1 ? "holder" : "holders")} (application, role and database).");
-        if (horizonAge > 0)
+        if (horizonAtBar)
         {
             inv.Append(CultureInfo.InvariantCulture,
-                $" This holder PINS THE XMIN HORIZON: PostgreSQL reports the xid / xmin it holds at an age of {horizonAge:N0} transactions, so no tuple deleted since it began can be removed by autovacuum on ANY table, and freezing cannot advance past it{(escalated ? ": the finding is graded one band higher for it" : string.Empty)}.");
+                $" This holder PINS THE XMIN HORIZON: PostgreSQL reported an xid / xmin held by one of its sessions at an age of {horizonAge:N0} transactions, so no tuple deleted since that one began can be removed by autovacuum on ANY table, and freezing cannot advance past it{(escalated ? ": the finding is graded one band higher for it" : string.Empty)}.");
+        }
+        else if (horizonAge >= 0)
+        {
+            inv.Append(CultureInfo.InvariantCulture,
+                $" One of this holder's sessions held an xid / xmin, at an age of up to {horizonAge:N0} transactions, so no row deleted after it can be removed by autovacuum while it stays open. That age is below the {PostgresOutagePredictorThresholds.XminAgeWarningThreshold:N0} at which this is graded, so it is context, and it grows with every transaction on the server.");
         }
         else
         {
-            inv.Append(" This holder pins NOTHING: the collector recorded no xid or xmin on it (a READ COMMITTED transaction that only read, or an UPDATE that matched no rows, holds no horizon), so vacuum is not waiting on it, its locks and its slot are the whole cost.");
+            inv.Append(" This holder pins NOTHING: the collector recorded no xid or xmin on any of its sessions (a READ COMMITTED transaction that only read, or an UPDATE that matched no rows, holds no horizon), so vacuum is not waiting on it, its locks and its slot are the whole cost.");
         }
-        if (pinning > (horizonAge > 0 ? 1 : 0))
+        if (pinning > (horizonAge >= 0 ? 1 : 0))
             inv.Append(CultureInfo.InvariantCulture, $" {pinning:0} of the holders pinned the horizon at some sighting.");
         if (isRecurring)
             inv.Append(CultureInfo.InvariantCulture,
@@ -422,10 +429,10 @@ public static partial class PgTargetAdvice
             rem.Append(CultureInfo.InvariantCulture, $"; it recurred in {recurring:0} captures, so it is a path that runs, not a one-off");
         rem.Append('.');
         rem.Append(" Two server-side backstops, each with its cost: idle_in_transaction_session_timeout terminates any session idle in a transaction past the interval and ROLLS ITS WORK BACK, so a legitimately long client-side pause inside a transaction dies with the defect (set it above the longest pause the application makes on purpose); pg_terminate_backend(pid) does the same to one session now. Neither is a performance setting.");
-        if (horizonAge > 0)
+        if (horizonAtBar)
             rem.Append(" Because this holder pins the horizon, ending it is what lets autovacuum reclaim the dead tuples that have accumulated behind it: expect the next autovacuum pass on the affected tables to have more to do, not less.");
         rem.Append(" get_pg_session_states shows the parked sessions by application, role and database");
-        if (horizonAge > 0 || hold is not null)
+        if (horizonAge >= 0 || hold is not null)
             rem.Append("; get_pg_xmin_horizon shows whether a session is what holds the horizon back");
         if (lockFired)
             rem.Append("; get_pg_blocking shows the chains behind the locks it holds");
@@ -437,7 +444,7 @@ public static partial class PgTargetAdvice
                 "{0} idle in transaction for {1}{2}: the application never committed or rolled back{3}",
                 holder, FormatDuration(heldMs),
                 peakConcurrent > 1 ? string.Format(CultureInfo.InvariantCulture, " ({0:0} parked at once at the peak)", peakConcurrent) : string.Empty,
-                horizonAge > 0 ? ", and it is holding the xmin horizon back" : string.Empty),
+                horizonAtBar ? ", and it is holding the xmin horizon back" : string.Empty),
             Investigation = inv.ToString(),
             Remediation = rem.ToString(),
         };
