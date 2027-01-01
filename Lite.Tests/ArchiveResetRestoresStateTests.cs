@@ -912,7 +912,7 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM analysis_muted WHERE story_path_hash = 'hash41'"));
 
         var service = new AnalysisService(_duckDb);
-        var servers = new ServerManager(Path.Combine(_tempDir, "config"));
+        var servers = new ServerManager(Directory.CreateDirectory(Path.Combine(_tempDir, "config")).FullName);
         using var unmute = JsonDocument.Parse(await McpAnalysisTools.UnmuteAnalysisFinding(service, servers, "hash41"));
         using var mute = JsonDocument.Parse(await McpAnalysisTools.MuteAnalysisFinding(service, servers, "hash42"));
 
