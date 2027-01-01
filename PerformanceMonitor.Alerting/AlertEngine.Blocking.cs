@@ -151,7 +151,34 @@ public sealed partial class AlertEngine
         && _lastBlockingWaitBreach.TryGetValue(key, out var last) && last.SnapshotTime == record.LastObservedSampleUtc
         && last.Databases.Count > 0
         && until - last.SnapshotTime <= TimeSpan.FromMinutes(EventAlertStanding.StaleIncidentMinutes)
-        && last.Databases.All(d => EventAlertStanding.NotReadSince(reads, d, last.SnapshotTime, snapshot));
+        && last.Databases.All(d => EventAlertStanding.NotReadSince(reads, d, last.SnapshotTime, snapshot, last.Restored));
+
+    /// <summary>The name the blocked databases of a partial streak are saved under, in the per-server incident table.</summary>
+    private const string BlockingWaitDatabasesMetric = "Blocking Wait Streak Databases";
+
+    /// <summary>
+    /// Remembers the blocked databases of the snapshot over the bar, and saves those of a partial streak until one of them was read
+    /// again, so that a run that missed them does not restart the count after a restart either.
+    /// </summary>
+    private async Task RememberBlockedDatabasesAsync(
+        string key, CurrentBlockingWaitResult current, CollectorReads? reads, bool incidentOpen, DateTime now)
+    {
+        var last = _lastBlockingWaitBreach.GetValueOrDefault(key);
+        if (last?.SnapshotTime != current.SnapshotTime)
+        {
+            _lastBlockingWaitBreach[key] = new BlockingWaitBreach(current.SnapshotTime, current.BlockedDatabases, Saved: !incidentOpen);
+            if (!incidentOpen)
+            {
+                await SaveOccurrencesAsync(key, BlockingWaitDatabasesMetric, current.BlockedDatabases.Distinct(StringComparer.Ordinal)
+                    .ToDictionary(d => d, _ => new IncidentOccurrenceState(1, 1, now, now), StringComparer.Ordinal));
+            }
+        }
+        else if (last.Saved && last.Databases.Any(d => reads?.DatabaseReads?.GetValueOrDefault(d) > last.SnapshotTime))
+        {
+            _lastBlockingWaitBreach[key] = last with { Saved = false };
+            await ClearOccurrencesAsync(key, BlockingWaitDatabasesMetric);
+        }
+    }
 
     /* ---------------- blocking (Lite AlertEngine.cs:116-194) ---------------- */
 
@@ -607,7 +634,7 @@ public sealed partial class AlertEngine
             singleSnapshot ? 1 : BlockingWaitBreachSamples, BlockingWaitClearSamples);
         if (breaching && isAzureSqlDb)
         {
-            _lastBlockingWaitBreach[key] = (current.SnapshotTime, current.BlockedDatabases);
+            await RememberBlockedDatabasesAsync(key, current, snapshotReads, incidentOpen, now);
         }
 
         if (incidentOpen && breaching)

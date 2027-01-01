@@ -289,6 +289,51 @@ public sealed class BlockingWaitAlertSequenceModelTests
     }
 
     /// <summary>
+    /// Azure SQL Database: a run that missed the blocked database does not restart the count of 3 snapshots, also when the process
+    /// restarts after it. A run that read it and found no blocking does.
+    /// </summary>
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    public async Task OnAzure_ARestartKeepsTheCount_UnlessTheBlockedDatabaseWasReadBetween(bool readBetween, int alerts)
+    {
+        var h = new Harness();
+        h.Settings.BlockingEnabled = true;
+        h.Settings.BlockingWaitSecondsThreshold = 60;
+        DateTime? run = null, shop = null, before = null;
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, run, Cadence,
+            run is null ? null : new Dictionary<string, DateTime?> { ["shop"] = shop, ["ledger"] = run },
+            run is null ? null : new Dictionary<string, DateTime?> { ["shop"] = before, ["ledger"] = null });
+        var engine = h.Build();
+
+        async Task RunAsync(bool blocked, bool shopRead)
+        {
+            h.Now = h.Now.AddMinutes(Cadence);
+            run = h.Now;
+            (before, shop) = shopRead ? (shop, h.Now) : (before, shop);
+            h.Adapter.BlockingWait = blocked
+                ? new CurrentBlockingWaitResult(h.Now, 90_000, 2, true, Cadence) { BlockedDatabases = ["shop"] }
+                : h.Adapter.BlockingWait;
+            await engine.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: true));
+        }
+
+        await RunAsync(blocked: true, shopRead: true);
+        await RunAsync(blocked: true, shopRead: true);
+        await RunAsync(blocked: false, shopRead: readBetween);
+
+        /* A new process knows no read. Its first check comes before its first run, on a snapshot that is stale by then. */
+        engine = h.Build();
+        (run, shop, before) = (null, null, null);
+        h.Now = h.Now.AddMinutes(11);
+        h.Adapter.BlockingWait = h.Adapter.BlockingWait! with { SnapshotIsFresh = false };
+        await engine.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: true));
+        Assert.Empty(h.Deliverer.Outcomes);
+
+        await RunAsync(blocked: true, shopRead: true);
+        Assert.Equal(alerts, h.Deliverer.Outcomes.Count);
+    }
+
+    /// <summary>
     /// Azure SQL Database: a run that missed the blocked database does not end the alert, before or after a restart. The read of that
     /// database does, once. A new process knows no read from before its start.
     /// </summary>
