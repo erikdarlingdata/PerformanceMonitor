@@ -122,6 +122,10 @@ public static partial class PgTargetAdvice
         var runs = m.GetValueOrDefault(PgTargetScorer.BacklogAutovacuumRunsKey);
         var xminHeld = facts.TryGetValue(PgTargetFactKeys.XminHold, out var xmin) && xmin.Severity > 0;
         var autovacuumOff = facts.TryGetValue(PgTargetFactKeys.ConfigAutovacuumOff, out var off) && off.BaseSeverity > 0;
+        var openTransaction = xminHeld || insertArm ? null : TransactionOpenForTheRun(f, hours, facts);
+        /* Several finished runs per sample and no rise: a faster run would have removed no more. */
+        var runsRemovedLittle = !xminHeld && !insertArm && openTransaction is null && runsComputable && runs >= 3 * trailing
+            && slopeComputable && slope <= 0;
 
         var headline = insertArm
             ? $"{table}{db} has taken {Fmt(inserts)} inserts since its last vacuum, {FactAdvice.RatioText(ratio)}× its insert-vacuum threshold, for {trailing:0} consecutive samples"
@@ -197,6 +201,8 @@ public static partial class PgTargetAdvice
             inv.Append("autovacuum_enabled is OFF on this table (a reloption), so the engine will never clear it. ");
         if (xminHeld)
             inv.Append("PG_XMIN_HOLD co-fired: the xmin horizon is held back, so dead tuples newer than it are not removable by any vacuum, this backlog cannot clear until the holder is released. ");
+        if (openTransaction is not null)
+            inv.Append($"A session of {(string.IsNullOrEmpty(openTransaction.ObjectName) ? "an unnamed application" : openTransaction.ObjectName)} in the same database kept its transaction open for {FormatDuration(openTransaction.Metadata.GetValueOrDefault(PgTargetScorer.IdleInTransactionDurationMsKey))}, at least as long as this run, and held an xid or xmin. VACUUM cannot remove a row that died after that hold began, so more or faster runs do not clear those rows. The two are measured apart, so this can be what keeps them, not proof that it is. ");
         if (autovacuumOff)
             inv.Append("CONFIG_PG_AUTOVACUUM_OFF co-fired: autovacuum is off server-wide, so this backlog is by configuration. ");
         /* The POPULATION, a different number from the named list above: every table that met the gate, which can
@@ -211,6 +217,11 @@ public static partial class PgTargetAdvice
             rem.Append("Resolve PG_XMIN_HOLD first, while the horizon is pinned, no VACUUM (manual or automatic) can remove these tuples, and any tuning below only burns I/O. ");
         }
 
+        if (openTransaction is not null)
+        {
+            rem.Append("End the open transaction first: commit it or roll it back in the application, or run pg_terminate_backend on its pid, which rolls its work back. get_pg_session_states shows the session. The next VACUUM of this table, automatic or by hand, can then clear the rows it kept. ");
+        }
+
         if (autovacuumOff)
         {
             rem.Append("Turn autovacuum back on (autovacuum = on in postgresql.conf, then pg_reload_conf(); on a managed service, set it " + ManagedSettings + ", which applies it); until it is, run VACUUM (ANALYZE) on this table by hand. ");
@@ -219,9 +230,16 @@ public static partial class PgTargetAdvice
         {
             rem.Append($"Re-enable it for this table: ALTER TABLE {target} SET (autovacuum_enabled = true);, or, if it was disabled for a bulk load still in progress, schedule a manual VACUUM when the load ends. Counter-objective: autovacuum I/O returns to this table. ");
         }
+        else if (openTransaction is not null)
+        {
+            /* Ending the transaction is the whole remedy: tuning cannot remove rows it keeps. */
+        }
         else if (runsComputable && runs > 0)
         {
-            rem.Append($"autovacuum is reaching this table and losing, so let it work unthrottled HERE rather than server-wide: ALTER TABLE {target} SET (autovacuum_vacuum_cost_delay = 0);, 0 is the engine's own 'no throttling' value (the server default is a 2 ms delay per 200 cost units); a per-table reloption applies at the next run without a restart. Counter-objective: more read and write I/O from autovacuum while it runs on this table. ");
+            rem.Append(runsRemovedLittle
+                ? $"autovacuum finished {runs:0} runs on this table and the count is still past its line without having risen, so its speed is hardly the limit. Look first for what keeps the rows: get_pg_xmin_horizon shows whether an open transaction, a prepared transaction, a replication slot or a standby holds the horizon. Tune only when nothing does, and then let it work unthrottled HERE rather than server-wide: "
+                : "autovacuum is reaching this table and losing, so let it work unthrottled HERE rather than server-wide: ");
+            rem.Append($"ALTER TABLE {target} SET (autovacuum_vacuum_cost_delay = 0);, 0 is the engine's own 'no throttling' value (the server default is a 2 ms delay per 200 cost units); a per-table reloption applies at the next run without a restart. Counter-objective: more read and write I/O from autovacuum while it runs on this table. ");
             if (capped)
                 rem.Append($"If the line itself is the problem, {Fmt(threshold)} dead rows before a run starts, lower this table's own cap on it: ALTER TABLE {target} SET (autovacuum_vacuum_max_threshold = {Math.Floor(cap / 2):0});, that halves the line. Counter-objective: more frequent, smaller vacuums. ");
             else if (!insertArm && SuggestScaleFactor(threshold, live, BaseOf(m, PgTargetScorer.AutovacuumVacuumBaseKey, DefaultVacuumBase)) is { } lower)
@@ -246,6 +264,18 @@ public static partial class PgTargetAdvice
 
         return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem.ToString().TrimEnd());
     }
+
+    /// <summary>The idle in transaction fact when its session can be what keeps this table's dead rows: same database, an xid or xmin
+    /// held, and open at least as long as the run. Null otherwise.</summary>
+    private static Fact? TransactionOpenForTheRun(Fact backlog, double runHours, IReadOnlyDictionary<string, Fact> facts) =>
+        facts.TryGetValue(PgTargetFactKeys.IdleInTransaction, out var idle)
+        && idle.Severity > 0
+        && !string.IsNullOrEmpty(backlog.DatabaseName)
+        && string.Equals(idle.DatabaseName, backlog.DatabaseName, StringComparison.Ordinal)
+        && idle.Metadata.GetValueOrDefault(PgTargetScorer.IdleInTransactionHolderHorizonAgeKey, -1) >= 0
+        && idle.Metadata.GetValueOrDefault(PgTargetScorer.IdleInTransactionDurationMsKey) >= runHours * 3_600_000
+            ? idle
+            : null;
 
     /* PostgreSQL 18 added autovacuum_vacuum_max_threshold, so its value on a fact (-1 included) says the version 18 rules apply. */
 

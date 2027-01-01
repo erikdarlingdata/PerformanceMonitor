@@ -94,6 +94,8 @@ public sealed class DarlingMcpPgSessionStatesTools
                           : r.PeakXactDurationMs >= 0
                               ? $", and a transaction was open for {FormatDuration(r.PeakXactDurationMs)}."
                               : ".")
+                      + " The age counts transactions, not rows, and one of them can leave any number of dead rows, so when a "
+                      + "table stays past its line in get_pg_autovacuum_health while this transaction stays open, end it."
                       + " It becomes a finding if the age climbs.";
 
             return brief + LongIdleOtherAxis(r,

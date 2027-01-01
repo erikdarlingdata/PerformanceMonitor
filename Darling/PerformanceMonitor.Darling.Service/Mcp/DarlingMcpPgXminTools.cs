@@ -70,7 +70,8 @@ public sealed class DarlingMcpPgXminTools
     /// The remedy for a holder whose own window peak is material, else a sentence (#8322): below
     /// <see cref="DarlingPgSessionStatesReader.MinSustainedHolderHorizonAge"/> (the floor <c>get_pg_session_states</c> grades by,
     /// #8092) every live transaction on a busy server qualifies, so the remedy would blame an innocent client.
-    /// <para>The floor settles only what VACUUM lost: an idle-in-transaction session can still hold locks, so that shape points at
+    /// <para>The age counts transactions, not the dead rows they left, so the sentence names the read that shows a table kept past
+    /// its line. An idle-in-transaction session can also hold locks, so that shape points at
     /// <c>detail</c>'s <c>state</c> and <c>xact_start</c>. Not shared with <c>LongIdleOtherAxis</c>, which grades a duration this
     /// table lacks.</para>
     /// </summary>
@@ -82,8 +83,9 @@ public sealed class DarlingMcpPgXminTools
             + CountText.Plural(peakXminAge, "transaction")
             + " in this window, under the "
             + DarlingPgSessionStatesReader.MinSustainedHolderHorizonAge.ToString("N0", CultureInfo.InvariantCulture)
-            + " that makes a hold: at most that many transactions' row versions waited behind it, so VACUUM lost no more "
-            + "than that to this holder. It becomes a horizon finding if the age climbs.";
+            + " that makes a hold: at most that many transactions' row versions waited behind it. The age counts "
+            + "transactions, not rows, and one of them can leave any number of dead rows, so when a table stays past its line in "
+            + "get_pg_autovacuum_health while this holder stays, end it. It becomes a horizon finding if the age climbs.";
 
         if (source == "session" && IsIdleInTransaction(detail))
         {
