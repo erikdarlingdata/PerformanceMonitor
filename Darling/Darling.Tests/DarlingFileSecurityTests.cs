@@ -737,9 +737,11 @@ public sealed class DarlingFileSecurityTests
            the hardened DACL. */
         var minimalConfig = DarlingInstallerConfigStepTests.ExtractFunction(script, "Write-DarlingMinimalConfig");
         var outsideMinimalConfig = script.Replace(minimalConfig, string.Empty, StringComparison.Ordinal);
-        var constructions = outsideMinimalConfig.Split("New-Object System.Security.AccessControl.FileSecurity", StringSplitOptions.None).Length - 1;
+        /* Constructed with a path, a FileSecurity holds the file's own descriptor, so only the blank ones count. */
+        var constructions = outsideMinimalConfig.Split("New-Object System.Security.AccessControl.FileSecurity", StringSplitOptions.None)
+            .Skip(1).Count(rest => !rest.StartsWith('('));
         Assert.True(constructions == 1,
-            $"expected exactly 1 FileSecurity construction outside Write-DarlingMinimalConfig (the hardened DACL), found {constructions}. A second " +
+            $"expected exactly 1 blank FileSecurity outside Write-DarlingMinimalConfig (the hardened DACL), found {constructions}. A second " +
             "bare descriptor applied over the first is #1957: it resets DACL protection and lets the folder's " +
             "inherited BUILTIN\\Users read come straight back.");
 

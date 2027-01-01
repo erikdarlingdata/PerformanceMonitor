@@ -2261,6 +2261,18 @@ public sealed class McpQueryTools
     }
 
     /// <summary>
+    /// The window notice of an empty <paramref name="answer"/> whose hints name what the range did hold, so no offline answer replaces it. A server
+    /// with no row of <paramref name="relation"/> is judged from its collector's runs too: a range nobody watched is <c>unavailable</c> (#14522).
+    /// </summary>
+    internal static async Task<string> WithWatchedNoticeAsync(
+        string answer, LocalDataService dataService, QueryWindowRelation relation, int serverId, DateTime requestedStart, DateTime windowEnd, string table)
+    {
+        var notice = await EmptyWindowNoticeAsync(dataService, relation, serverId, requestedStart, windowEnd, table)
+            ?? default(McpWindowNotice).Judged(await JudgeAnyAsync(dataService, serverId, WatchersOf(relation), requestedStart, windowEnd), windowEnd);
+        return WithWindowNotice(answer, notice, requestedStart, windowEnd);
+    }
+
+    /// <summary>
     /// #7167: turns an <c>empty</c> <paramref name="answer"/> into <c>unavailable</c>, saying so first, for a server whose newest
     /// collection is older than <see cref="ServerHealthThresholds.OfflineThreshold"/> as of <paramref name="windowEnd"/>.
     /// Darling's twin is <c>DarlingServerOfflineNote.EmptyAsync</c>.

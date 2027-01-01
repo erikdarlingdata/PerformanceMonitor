@@ -16,7 +16,7 @@ namespace PerformanceMonitor.Ui;
 public enum StripGrip { None, Start, End, Middle }
 
 /// <summary>
-/// #13506: the arithmetic of the selection on a time-range strip, shared by the Viewer's and Lite's <c>TimeRangeSlicerControl</c>.
+/// #13506: the arithmetic of the selection on a time-range strip, used by <see cref="TimeRangeSlicerControl"/>.
 /// Positions are parts of the strip in [0, 1].
 /// </summary>
 public static class StripSelection

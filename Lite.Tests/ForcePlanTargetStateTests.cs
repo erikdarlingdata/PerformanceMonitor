@@ -30,10 +30,8 @@ namespace Lite.Tests;
 /// <c>Reverted / ForcingFailed</c> on the proposed plan; <c>Expired / TempTableChanged</c>; <c>Success</c>
 /// via a DIFFERENT plan. Ids here are synthetic; the shapes are the evidence.
 ///
-/// <para>Three layers: the pure gate (<see cref="FactRemediation.ForcePlanBlockers(ForcePlanTarget, ForcePlanTargetState?)"/>
-/// and the state-taking <c>BuildStructuredRemediation</c>) with the unknown-state and FLGP-on arms; the
-/// in-app arming gate (<see cref="OperatorRemediationGate"/>) refusing a surface on the new blockers; and
-/// the DuckDB reader (<see cref="ForcePlanTargetStateReader"/>) round-tripped over seeded
+/// <para>Two layers: the pure gate (<see cref="FactRemediation.ForcePlanBlockers(ForcePlanTarget, ForcePlanTargetState?)"/>
+/// and the state-taking <c>BuildStructuredRemediation</c>) with the unknown-state and FLGP-on arms; and the DuckDB reader (<see cref="ForcePlanTargetStateReader"/>) round-tripped over seeded
 /// <c>query_store_stats</c> + <c>plan_correction</c> rows, plus the parity pin holding Darling's Postgres
 /// twin to the same text.</para>
 /// </summary>
@@ -407,34 +405,6 @@ public sealed class ForcePlanTargetStateTests : IClassFixture<SharedDuckDbFixtur
         /* FLGP off or unknown: no remediation-level guidance. */
         Assert.Null(FactRemediation.BuildStructuredRemediation(Action(Target()), For(Target(), State(flgp: "OFF")))!.Guidance);
         Assert.Null(FactRemediation.BuildStructuredRemediation(Action(Target()))!.Guidance);
-    }
-
-    /* ------------------------------------------------------------------ 3. the in-app Apply gate honors it */
-
-    [Fact]
-    public void TheArmingGate_RefusesASurface_OnEveryNewBlocker()
-    {
-        /* OperatorRemediationGate reads Eligible and Blockers from the projection and nothing else — so
-           the five #3652 blockers disarm the in-app force without the gate learning a single new word. */
-        var capable = new EvictCapability(StatementSupported: true, CredentialHoldsAlterServerState: true);
-        var states = new[]
-        {
-            State(planForced: true, forcingType: "AUTO"),
-            State(planForced: true, forcingType: "MANUAL"),
-            State(apcState: "Reverted", apcReason: "ForcingFailed", apcLastGood: 99),
-            State(apcState: "Expired", apcReason: "TempTableChanged", apcLastGood: 99),
-            State(apcState: "Success", apcLastGood: 101),
-        };
-        foreach (var s in states)
-        {
-            var projected = Project(Target(), s);
-            Assert.False(projected.Eligible);
-            Assert.Null(OperatorRemediationGate.SurfaceFor(projected, remediationCredentialConfigured: true, capable));
-        }
-
-        /* And the clean case still arms. */
-        var clean = Project(Target(), State(apcState: "Active", apcLastGood: 99, flgp: "OFF"));
-        Assert.NotNull(OperatorRemediationGate.SurfaceFor(clean, remediationCredentialConfigured: true, capable));
     }
 
     /* ------------------------------------------------------------------ 4. wire shape + vocabulary */

@@ -67,6 +67,9 @@ public sealed class AlwaysOnOffCollectionHealthTests : IClassFixture<SharedDuckD
         }
     }
 
+    private static string[] Names(JsonElement root, string key) =>
+        root.GetProperty(key).EnumerateArray().Select(n => n.GetString()!).ToArray();
+
     private async Task<JsonElement> ReadAsync()
     {
         var json = await McpHealthTools.GetCollectionHealth(new LocalDataService(_duckDb), _serverManager, ServerName);
@@ -84,20 +87,12 @@ public sealed class AlwaysOnOffCollectionHealthTests : IClassFixture<SharedDuckD
         await SeedPropertiesAsync(DateTime.UtcNow.AddHours(-1), newestFlag);
 
         var root = await ReadAsync();
-        var collectors = root.GetProperty("collectors").EnumerateArray().ToList();
-
-        var ag = collectors.Where(c => c.GetProperty("collector").GetString()!.StartsWith("ag_", StringComparison.Ordinal)).ToList();
-        Assert.Equal(2, ag.Count);
-        foreach (var row in ag)
-        {
-            Assert.Equal("not_collected", row.GetProperty("status").GetString());
-            Assert.Equal(CollectorHealthClassifier.AlwaysOnOffMessage, row.GetProperty("message").GetString());
-            Assert.False(row.TryGetProperty("partial_detail", out _));
-        }
-
-        var note = root.GetProperty("collector_detail_note").GetString()!;
-        Assert.StartsWith("1 of 1 collector below is HEALTHY", note, StringComparison.Ordinal);
-        Assert.Contains(" 0 need a look", note, StringComparison.Ordinal);
+        var group = Assert.Single(root.GetProperty("not_collected").EnumerateArray());
+        Assert.Equal(CollectorHealthClassifier.AlwaysOnOffMessage, group.GetProperty("reason").GetString());
+        Assert.Equal(["ag_database_replica_states", "ag_replica_states"], Names(group, "collectors"));
+        Assert.Empty(root.GetProperty("collectors").EnumerateArray());
+        Assert.Equal(["wait_stats"], Names(root, "healthy_collectors"));
+        Assert.Empty(Names(root, "healthy_zero_rows_collectors"));
     }
 
     [Fact]
@@ -107,12 +102,8 @@ public sealed class AlwaysOnOffCollectionHealthTests : IClassFixture<SharedDuckD
         await SeedPropertiesAsync(DateTime.UtcNow.AddHours(-1), true);
 
         var root = await ReadAsync();
-        var ag = root.GetProperty("collectors").EnumerateArray()
-            .Where(c => c.GetProperty("collector").GetString()!.StartsWith("ag_", StringComparison.Ordinal)).ToList();
-
-        Assert.Equal(2, ag.Count);
-        Assert.All(ag, row => Assert.Equal("HEALTHY", row.GetProperty("status").GetString()));
-        Assert.StartsWith("1 of 3 collectors below is HEALTHY", root.GetProperty("collector_detail_note").GetString()!, StringComparison.Ordinal);
+        Assert.Equal(["ag_database_replica_states", "ag_replica_states"], Names(root, "healthy_zero_rows_collectors").Order(StringComparer.Ordinal));
+        Assert.Empty(root.GetProperty("not_collected").EnumerateArray());
     }
 
     [Fact]
@@ -122,7 +113,7 @@ public sealed class AlwaysOnOffCollectionHealthTests : IClassFixture<SharedDuckD
 
         var root = await ReadAsync();
 
-        Assert.All(root.GetProperty("collectors").EnumerateArray(), row => Assert.NotEqual("not_collected", row.GetProperty("status").GetString()));
+        Assert.Empty(root.GetProperty("not_collected").EnumerateArray());
     }
 
     [Fact]
@@ -142,7 +133,7 @@ public sealed class AlwaysOnOffCollectionHealthTests : IClassFixture<SharedDuckD
         Assert.NotEqual("HEALTHY", band.GetProperty("status").GetString());
         Assert.Contains("permission", band.GetProperty("last_error").GetString()!, StringComparison.OrdinalIgnoreCase);
         /* The other Always On collector stayed HEALTHY, so it alone is reported as not collected. */
-        Assert.Single(root.GetProperty("collectors").EnumerateArray(), r => r.GetProperty("status").GetString() == "not_collected");
+        Assert.Equal(["ag_database_replica_states"], Names(Assert.Single(root.GetProperty("not_collected").EnumerateArray()), "collectors"));
     }
 
     private async Task<DuckDBConnection> SeedConnectionAsync()

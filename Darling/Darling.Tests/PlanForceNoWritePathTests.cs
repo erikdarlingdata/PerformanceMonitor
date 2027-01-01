@@ -21,30 +21,10 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// The claim #2138 phase 1 makes about itself, asserted rather than promised: <b>this build cannot
-/// write to a monitored SQL Server.</b> The force-plan bot judges, journals and shadow-runs; the
-/// write path is its own change (#2731).
-///
-/// <para>Three independent proofs, because each one alone leaves a way through:</para>
-/// <list type="number">
-/// <item><b>The shipped artifact carries no write statement.</b> Every string literal in the compiled
-/// <c>PerformanceMonitor.Darling.Service</c> assembly is searched for
-/// <c>sp_query_store_force_plan</c>, <c>sp_query_store_unforce_plan</c> and <c>FREEPROCCACHE</c>.
-/// This reads the DLL's bytes, not the source, so it cannot be satisfied by a copy that drifts — and
-/// it sees SQL built inline in a command constructor, which a scan of <c>const</c> fields would
-/// miss.</item>
-/// <item><b>The seam has no implementation.</b> Reflection over the shipped assemblies finds no
-/// concrete <see cref="IPlanForceExecutor"/>, so even code that wanted one could not obtain one.</item>
-/// <item><b>The orchestrator has no route to one.</b> <see cref="PlanForceBot"/> holds no field,
-/// constructor parameter or member signature that mentions the executor seam, so there is no place
-/// to hand it an implementation from outside either.</item>
-/// </list>
-///
-/// <para><b>When #2731 lands the write path, these tests go red, and that is the design.</b> The
-/// property they pin is "the write path is not in this build" — a claim that stops being true on
-/// purpose, in a diff whose whole subject is making it stop being true, where relaxing the pin is
-/// the reviewable act rather than a silent side effect. Nothing here should be loosened for any
-/// other reason.</para>
+/// The force-plan bot (#2138) judges and journals. It forces nothing: every string literal in the compiled
+/// <c>PerformanceMonitor.Darling.Service</c> assembly is searched for <c>sp_query_store_force_plan</c>,
+/// <c>sp_query_store_unforce_plan</c> and <c>FREEPROCCACHE</c>. This reads the DLL's bytes, so it also sees SQL built inline.
+/// Approved plan changes run in the Remediation assembly, which only the force tools and the approval press reach.
 ///
 /// <para>Scope, stated so it cannot be overread: the search is the SERVICE assembly, which is the
 /// process that holds connections to monitored servers.
@@ -94,7 +74,7 @@ public sealed class PlanForceNoWritePathTests
                 Assert.False(
                     text.Contains(statement, StringComparison.OrdinalIgnoreCase),
                     $"'{statement}' appears as a string literal in {Path.GetFileName(path)}. " +
-                    "Phase 1 of #2138 ships no write path; the write path is #2731.");
+                    "The service assembly holds no plan write (#2138): approved writes live in the Remediation assembly.");
             }
         }
     }
@@ -118,7 +98,7 @@ public sealed class PlanForceNoWritePathTests
             {
                 Assert.False(
                     text.Contains(statement, StringComparison.OrdinalIgnoreCase),
-                    $"{name} names '{statement}'. The agent hand-off docs must not teach an agent a write (#5632, #2731).");
+                    $"{name} names '{statement}'. The agent hand-off docs must not teach an agent a write (#5632).");
             }
         }
     }
@@ -292,81 +272,5 @@ public sealed class PlanForceNoWritePathTests
         /* #7109: ActionProposalPress.cs is the approval path, which runs the plan tool class's prepare and write steps. */
         Assert.Equal(new[] { "ActionProposalPress.cs", "DarlingMcpPlanForceTools.cs", "DarlingMcpPlanForceTools.Kill.cs", "DarlingMcpPlanForceTools.PlanGuide.cs", "DarlingMcpPlanForceTools.PrepareWrite.cs", "DarlingMcpPlanForceTools.Proposal.cs", "DarlingMcpPlanForceTools.RecompileModule.cs" }, naming);
         Assert.DoesNotContain("PlanForceBot.cs", naming);
-    }
-
-    [Fact]
-    public void TheExecutorSeam_HasNoImplementation_InAnyShippedAssembly()
-    {
-        /* Test fakes implement the seam and must not count — they live in this assembly and never
-           ship. Everything else the service loads is fair game. */
-        var shipped = new[]
-        {
-            typeof(PlanForceBot).Assembly,
-            typeof(PerformanceMonitor.Analysis.ForcePlanBotPolicy).Assembly,
-            typeof(PerformanceMonitor.Darling.Storage.StorageVersion).Assembly,
-        };
-
-        var implementers = new List<string>();
-        foreach (var assembly in shipped)
-        {
-            implementers.AddRange(
-                assembly.GetTypes()
-                    .Where(t => typeof(IPlanForceExecutor).IsAssignableFrom(t) && !t.IsInterface && !t.IsAbstract)
-                    .Select(t => t.FullName ?? t.Name));
-        }
-
-        Assert.Empty(implementers);
-    }
-
-    [Fact]
-    public void TheOrchestrator_HasNoRouteToAnExecutor()
-    {
-        /* Belt to the implementation check's braces: even with no implementation in the box, a
-           constructor parameter or settable member typed on the seam would be a door someone could
-           open from outside the assembly. There is no door. Generic arguments are walked because
-           the shape a factory would take is Func<string, IPlanForceExecutor>, not the bare type. */
-        var bot = typeof(PlanForceBot);
-
-        var referenced = new List<Type>();
-        referenced.AddRange(bot.GetFields(BindingFlags.Instance | BindingFlags.Static
-                | BindingFlags.Public | BindingFlags.NonPublic)
-            .Select(f => f.FieldType));
-        referenced.AddRange(bot.GetProperties(BindingFlags.Instance | BindingFlags.Static
-                | BindingFlags.Public | BindingFlags.NonPublic)
-            .Select(p => p.PropertyType));
-        foreach (var constructor in bot.GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
-        {
-            referenced.AddRange(constructor.GetParameters().Select(p => p.ParameterType));
-        }
-
-        foreach (var method in bot.GetMethods(BindingFlags.Instance | BindingFlags.Static
-            | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
-        {
-            referenced.Add(method.ReturnType);
-            referenced.AddRange(method.GetParameters().Select(p => p.ParameterType));
-        }
-
-        Assert.DoesNotContain(referenced.SelectMany(Flatten), t => t == typeof(IPlanForceExecutor));
-
-        static IEnumerable<Type> Flatten(Type type)
-        {
-            yield return type;
-
-            if (type.HasElementType && type.GetElementType() is Type element)
-            {
-                foreach (var nested in Flatten(element))
-                {
-                    yield return nested;
-                }
-            }
-
-            foreach (var argument in type.IsGenericType ? type.GetGenericArguments() : Array.Empty<Type>())
-            {
-                foreach (var nested in Flatten(argument))
-                {
-                    yield return nested;
-                }
-            }
-        }
     }
 }

@@ -10,6 +10,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common.Investigations;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
@@ -30,16 +31,13 @@ namespace PerformanceMonitor.Darling.Service.Investigations;
 ///
 /// <para>A slow section (grace above <see cref="PendingGrace"/>) does not hold back <c>evidence_ready</c>, which is journaled once per
 /// request.
-/// The request stays a candidate until every section is final. Each section is held to <see cref="MaxSectionBytes"/>.</para>
+/// The request stays a candidate until every section is final. Each section is held to <see cref="EvidenceSectionFit.MaxSectionBytes"/>.</para>
 ///
 /// <para>Every metric linked to a request adds its sections (<see cref="SectionsByKey"/>, #6002). They read the window around the metric's
 /// first linked alert, and their grace counts from that alert when it came after the open.</para>
 /// </summary>
 public sealed partial class InvestigationEvidenceCapture
 {
-    /// <summary>The cap on one section's content, in bytes: the report evidence's cap, aliased (#3684).</summary>
-    public const int MaxSectionBytes = InvestigationToolCore.MaxEvidenceBytes;
-
     /// <summary>The metric whose requests this capture serves.</summary>
     public const string HighCpuMetric = AlertEngine.CpuPersistenceMetric;
 
@@ -441,8 +439,8 @@ LIMIT 10";
                     var rows = await ReadSectionAsync(section, request, from, to, notRun, readToken).ConfigureAwait(false);
                     var scrubbed = ScrubRows(rows.Rows, readToken);
                     writes.Add(new InvestigationEvidenceWrite(section, "ready", rows.ReportXml is null
-                        ? Fit(from, to, scrubbed, rows.DatabasesDropped, notRun)
-                        : FitReportXml(from, to, scrubbed, rows.ReportXml)));
+                        ? EvidenceSectionFit.Fit(from, to, scrubbed, rows.DatabasesDropped, notRun)
+                        : EvidenceSectionFit.FitReportXml(from, to, scrubbed, rows.ReportXml)));
                 }
                 else
                 {
@@ -565,7 +563,7 @@ LIMIT 10";
     }
 
     /// <summary>What one section read found: its ranked rows and, for <c>query_store</c> only, how many databases the cap left out.</summary>
-    /// <remarks><c>blocking_chains</c> (#6002) also returns each row's report XML, aligned with the rows, for <see cref="FitReportXml"/>.</remarks>
+    /// <remarks><c>blocking_chains</c> (#6002) also returns each row's report XML, aligned with the rows, for <see cref="EvidenceSectionFit.FitReportXml"/>.</remarks>
     private sealed record SectionRead(List<JsonObject> Rows, int? DatabasesDropped = null, IReadOnlyList<string?>? ReportXml = null);
 
     /// <summary>The CPU each database burned in the window, the <c>query_store</c> section's own cost figure to rank by.</summary>
@@ -717,54 +715,4 @@ GROUP BY database_name";
         byte[] bytes => JsonValue.Create(Convert.ToHexString(bytes)),
         _ => JsonValue.Create(Convert.ToString(value, CultureInfo.InvariantCulture)),
     };
-
-    /// <summary>The bytes <paramref name="json"/> takes as PostgreSQL prints a jsonb (<c>octet_length(content::text)</c>, which is
-    /// what the table's check holds to the cap): PostgreSQL puts a space after every structural colon and comma, so each
-    /// colon and comma is counted twice, strings included, which only over-counts.</summary>
-    internal static int StoredBytes(string json)
-    {
-        var extra = 0;
-        foreach (var c in json)
-        {
-            if (c == ':' || c == ',')
-                extra++;
-        }
-
-        return Encoding.UTF8.GetByteCount(json) + extra;
-    }
-
-    /// <summary>
-    /// The section's JSON held to <see cref="MaxSectionBytes"/>. Rows come off the tail (lowest-ranked) and are counted in
-    /// <c>rows_dropped</c>.
-    /// No rows is a true "nothing found". <paramref name="databasesDropped"/> is written even when 0, and
-    /// <paramref name="collectorsNotRun"/> only when not empty (#10519).
-    /// </summary>
-    internal static string Fit(DateTime from, DateTime to, List<JsonObject> rows, int? databasesDropped = null, IReadOnlyList<string>? collectorsNotRun = null)
-    {
-        var dropped = 0;
-        while (true)
-        {
-            var content = new JsonObject
-            {
-                ["window_start"] = from.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
-                ["window_end"] = to.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
-                ["rows"] = new JsonArray(rows.GetRange(0, rows.Count - dropped).ConvertAll(r => (JsonNode?)r.DeepClone()).ToArray()),
-            };
-            /* #6002: a ready section that found nothing says so: a frozen true negative, never a dropped section. */
-            if (rows.Count == 0)
-                content["status"] = "empty";
-            if (dropped > 0)
-                content["rows_dropped"] = dropped;
-            if (databasesDropped is not null)
-                content["databases_dropped"] = databasesDropped;
-            /* #10519: a section frozen with a collector that never ran past the window end names it, so its empty list for that
-               collector's part is not read as "nothing found". Left out when every collector ran. */
-            if (collectorsNotRun is { Count: > 0 })
-                content["collectors_not_run"] = new JsonArray(collectorsNotRun.Select(name => (JsonNode?)JsonValue.Create(name)).ToArray());
-            var json = content.ToJsonString();
-            if (StoredBytes(json) <= MaxSectionBytes || dropped >= rows.Count)
-                return json;
-            dropped++;
-        }
-    }
 }

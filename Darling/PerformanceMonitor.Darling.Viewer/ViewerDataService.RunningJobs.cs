@@ -12,72 +12,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
 public sealed partial class ViewerDataService
 {
-    /// <summary>
-    /// The Running Jobs grid's read, Lite's <c>ReadRunningJobsAsync</c> on Postgres: the latest snapshot only.
-    /// <para>A run with no job running writes no row, so the newest row can be weeks old. The latest successful run in
-    /// <c>collection_log</c> decides: if it stored no rows, nothing is running unless a newer snapshot exists. No log row
-    /// keeps the newest snapshot. Same text as <c>DarlingJobReader.RunningJobsSql</c> and Lite's read.</para>
-    /// <para>The <c>$2</c> bound (<see cref="PerformanceMonitor.Alerting.RunningJobsCurrency.Cutoff"/>, #1812) stops an
-    /// offline server or switched-off collector leaving a job reading as running.</para>
-    /// $1 server_id, $2 the oldest collection time still current (naive UTC).
-    /// </summary>
-    public const string RunningJobsSql = """
-        SELECT
-            collection_time,
-            job_name,
-            job_id,
-            job_enabled,
-            start_time,
-            current_duration_seconds,
-            avg_duration_seconds,
-            p95_duration_seconds,
-            successful_run_count,
-            is_running_long,
-            percent_of_average
-        FROM v_running_jobs
-        WHERE server_id = $1
-        AND   collection_time = (
-            SELECT MAX(collection_time)
-            FROM v_running_jobs
-            WHERE server_id = $1
-        )
-        AND   collection_time >= $2
-        AND   (
-            NOT EXISTS
-            (
-                SELECT 1
-                FROM collection_log
-                WHERE server_id = $1
-                AND   collector_name = 'running_jobs'
-                AND   status = 'SUCCESS'
-            )
-            OR EXISTS
-            (
-                SELECT 1
-                FROM
-                (
-                    SELECT collection_time, rows_collected
-                    FROM collection_log
-                    WHERE server_id = $1
-                    AND   collector_name = 'running_jobs'
-                    AND   status = 'SUCCESS'
-                    ORDER BY collection_time DESC
-                    LIMIT 1
-                ) AS last_run
-                WHERE last_run.rows_collected IS NULL
-                OR    last_run.rows_collected > 0
-                OR    v_running_jobs.collection_time > last_run.collection_time
-            )
-        )
-        ORDER BY current_duration_seconds DESC
-        """;
-
     /// <summary>
     /// The msdb-access warning: the latest running_jobs run status from the store, because the viewer never touches the
     /// monitored server. The banner shows on PERMISSIONS or ERROR.
@@ -146,7 +87,7 @@ public sealed partial class ViewerDataService
     {
         var items = new List<RunningJobRow>();
 
-        await using var command = _dataSource.CreateCommand(RunningJobsSql);
+        await using var command = _dataSource.CreateCommand(RunningJobsStatements.RunningJobsSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = cutoff });
@@ -294,22 +235,15 @@ public class RunningJobRow
     /// <summary><see cref="CollectionTime"/> (naive UTC) in the display zone, to the second; the "Collected" column sorts by <see cref="CollectionTime"/>.</summary>
     public string CollectionTimeLocal => HistoryTime.CollectionLocal(CollectionTime);
 
-    public string CurrentDurationFormatted => FormatDuration(CurrentDurationSeconds);
-    public string AvgDurationFormatted => FormatDuration(AvgDurationSeconds);
-    public string P95DurationFormatted => FormatDuration(P95DurationSeconds);
+    public string CurrentDurationFormatted => JobDuration.Format(CurrentDurationSeconds);
+    public string AvgDurationFormatted => JobDuration.Format(AvgDurationSeconds);
+    public string P95DurationFormatted => JobDuration.Format(P95DurationSeconds);
 
     public string PercentOfAverageFormatted => PercentOfAverage.HasValue
         ? $"{PercentOfAverage:F0}%"
         : "N/A";
 
     public string RunningLongDisplay => IsRunningLong ? "Yes" : "";
-
-    private static string FormatDuration(long seconds)
-    {
-        if (seconds < 60) return $"{seconds}s";
-        if (seconds < 3600) return $"{seconds / 60}m {seconds % 60}s";
-        return $"{seconds / 3600}h {(seconds % 3600) / 60}m";
-    }
 }
 
 /// <summary>The running jobs, and the time of the collector's last good collection when no job is listed because that is older

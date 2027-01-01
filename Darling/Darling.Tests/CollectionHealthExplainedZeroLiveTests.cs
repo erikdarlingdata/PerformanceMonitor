@@ -33,7 +33,7 @@ public sealed class CollectionHealthExplainedZeroLiveTests
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     [Fact]
-    public async Task ExplainedZeroCollector_IsNotCountedAsNeedingALook_AndKeepsItsOutputFinding()
+    public async Task ExplainedZeroCollector_IsNotCountedAsNeedingALook_AndIsNamedOnly()
     {
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live get_collection_health explained-zero test.");
@@ -62,13 +62,11 @@ public sealed class CollectionHealthExplainedZeroLiveTests
             var rows = doc.RootElement.GetProperty("collectors").EnumerateArray().ToDictionary(r => r.GetProperty("collector").GetString()!);
             var note = doc.RootElement.GetProperty("collector_detail_note").GetString()!;
 
-            var jobs = rows["running_jobs"];
-            Assert.Equal("HEALTHY", jobs.GetProperty("status").GetString());
-            Assert.False(string.IsNullOrWhiteSpace(jobs.GetProperty("output_finding").GetString()));
+            Assert.Equal(["memory_stats"], rows.Keys);
             Assert.NotEqual("HEALTHY", rows["memory_stats"].GetProperty("status").GetString());
-            Assert.StartsWith("1 of 3 collectors below is HEALTHY", note, StringComparison.Ordinal);
+            Assert.Equal(["wait_stats"], doc.RootElement.GetProperty("healthy_collectors").EnumerateArray().Select(n => n.GetString()));
+            Assert.Equal(["running_jobs"], doc.RootElement.GetProperty("healthy_zero_rows_collectors").EnumerateArray().Select(n => n.GetString()));
             Assert.Contains(" 1 needs a look", note, StringComparison.Ordinal);
-            Assert.Contains(" 1 is HEALTHY and stored nothing", note, StringComparison.Ordinal);
 
             bodySucceeded = true;
         }

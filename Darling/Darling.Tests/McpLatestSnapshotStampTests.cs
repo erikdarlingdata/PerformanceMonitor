@@ -111,7 +111,7 @@ public sealed class McpLatestSnapshotStampTests
     [InlineData(nameof(DarlingPgServerConfigReader.CurrentConfigSql), "collection_time")]
     /* #3653: the four reads behind the retired StampedUnderCollectionTime allowance, now roster rows. */
     [InlineData(nameof(DarlingObjectStatsReader.DatabaseSizeLatestSql), "collection_time")]
-    [InlineData(nameof(DarlingJobReader.RunningJobsSql), "collection_time")]
+    [InlineData(nameof(RunningJobsStatements.RunningJobsSql), "collection_time")]
     [InlineData(nameof(DarlingDataReader.LatestServerPropertiesSql), "collection_time")]
     [InlineData(nameof(DarlingSessionReader.LatestSessionStatsSql), "collection_time")]
     /* #3880: the object-locking read, stamped by Erik's ruling rather than rostered as unstamped debt. It is
@@ -195,7 +195,7 @@ public sealed class McpLatestSnapshotStampTests
         nameof(DarlingPgServerConfigReader.CurrentConfigSql) => DarlingPgServerConfigReader.CurrentConfigSql,
         nameof(DarlingObjectStatsReader.DatabaseSizeLatestSql) => DarlingObjectStatsReader.DatabaseSizeLatestSql,
         nameof(DarlingObjectStatsReader.IndexLockingSql) => DarlingObjectStatsReader.IndexLockingSql,
-        nameof(DarlingJobReader.RunningJobsSql) => DarlingJobReader.RunningJobsSql,
+        nameof(RunningJobsStatements.RunningJobsSql) => RunningJobsStatements.RunningJobsSql,
         nameof(DarlingDataReader.LatestServerPropertiesSql) => DarlingDataReader.LatestServerPropertiesSql,
         nameof(DarlingSessionReader.LatestSessionStatsSql) => DarlingSessionReader.LatestSessionStatsSql,
         _ => throw new ArgumentOutOfRangeException(nameof(sqlName), sqlName, "not a read this census names"),

@@ -1012,9 +1012,9 @@ public sealed partial class DarlingWorker : BackgroundService
        observed for a fault, so an exception it threw after the calling tick returned would go unlogged. */
     private volatile Task? _periodicHoleRepair;
 
-    /* #2138 phase 1: the auto force-plan bot, constructed by RunCollectionLoopAsync alongside the
-       analysis pieces. Null until then. It holds no executor and this build ships none, so its whole
-       output is journal rows — see PlanForceBot and PlanForceNoWritePathTests. */
+    /* #2138: the auto force-plan bot, constructed by RunCollectionLoopAsync alongside the
+       analysis pieces. Null until then. Its whole output is journal
+       rows: see PlanForceBot and PlanForceNoWritePathTests. */
     private PlanForceBot? _planForceBot;
 
     /* The live control-plane state (Stage 1): the last-seen config_version reload beacon and the

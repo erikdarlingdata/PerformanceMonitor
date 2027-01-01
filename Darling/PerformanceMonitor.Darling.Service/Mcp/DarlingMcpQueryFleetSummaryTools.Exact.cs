@@ -284,7 +284,7 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
 
         /* The hourly arms join whole hours, so a day outside the daily arm is its 24 hours there. */
         var hours = plan.TablePairs
-            .Concat(plan.DayPairs.Where(d => !InMid(d.Day)).SelectMany(d => Enumerable.Range(0, QueryStoreHashDaily.HoursPerDay).Select(h => (Hour: d.Day.AddHours(h), d.ServerId))))
+            .Concat(plan.DayPairs.Where(d => !InMid(d.Day)).SelectMany(d => Enumerable.Range(0, QueryStoreDayBuilder.HoursPerDay).Select(h => (Hour: d.Day.AddHours(h), d.ServerId))))
             .ToList();
         var days = plan.DayPairs.Where(d => InMid(d.Day)).ToList();
         /* After its last rollup bucket nothing below the tail can count the server's intervals, so an exact one leaves the open ones to the tail. */

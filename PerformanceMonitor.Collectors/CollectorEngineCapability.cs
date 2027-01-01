@@ -992,6 +992,23 @@ public static class CollectorEngineCapability
 
     /// <summary>What a gated-off collector would have captured. No entry is a vaguer sentence, never a wrong
     /// one — whichever axis called this has already decided that a gap exists.</summary>
+    /// <summary>
+    /// #14511: not-collected rows with each reason written once. A reason several collectors share is worded for "this collector",
+    /// so names and capture paths do not keep equal reasons apart. A reason only one collector has keeps its own words.
+    /// </summary>
+    public static IReadOnlyList<NotCollectedGroup> GroupNotCollected(IEnumerable<(string Collector, string Message)> rows) =>
+        rows
+            .GroupBy(
+                r => r.Message
+                    .Replace($"the {r.Collector} collector", "this collector", StringComparison.Ordinal)
+                    .Replace(CapturePathOf(r.Collector), "its data", StringComparison.Ordinal),
+                StringComparer.Ordinal)
+            .Select(g => new NotCollectedGroup(g.Count() == 1 ? g.First().Message : g.Key, g.Select(r => r.Collector).ToList()))
+            .ToList();
+
+    /// <summary>One reason in <see cref="GroupNotCollected"/> and the collectors it is true of.</summary>
+    public sealed record NotCollectedGroup(string Reason, IReadOnlyList<string> Collectors);
+
     private static string CapturePathOf(string collectorName) =>
         CapturePathByCollector.TryGetValue(collectorName, out var described)
             ? described

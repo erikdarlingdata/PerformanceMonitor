@@ -124,8 +124,8 @@ internal static class LiteBlockingLaneDataStart
         blocking.HasValue && deadlock.HasValue ? (blocking.Value >= deadlock.Value ? blocking : deadlock) : blocking ?? deadlock;
 
     /// <summary>
-    /// #5098: when the blocking read drew the XE reports (<paramref name="blockingReadTookXe"/> true), the start is the XE collector's
-    /// alone (<paramref name="xeOnlyBlockingFloorOf"/>), so a DMV covering the window cannot hide where the XE data starts.
+    /// #5098: when the blocking read drew the XE reports (<paramref name="blockingReadTookXe"/> true), the start is the earlier of the
+    /// XE start (<paramref name="xeOnlyBlockingFloorOf"/> with the threshold's history) and the DMV snapshots' coverage (#14516).
     /// A throwing check falls back to the two-source probe, a throwing threshold read falls back to #5159's answer, and a throw from
     /// the probe itself fails the series.
     /// </summary>
@@ -149,8 +149,11 @@ internal static class LiteBlockingLaneDataStart
         if (fromXe && earliestReportOf is not null && thresholdOf is not null)
         {
             /* #5098: the XE start is the collector's floor, the earliest report and the threshold's history, combined by the shared rule. */
-            return await LocalDataService.CombineBlockingXeStartAsync(
+            var reports = await LocalDataService.CombineBlockingXeStartAsync(
                 xeOnlyBlockingFloorOf!, earliestReportOf, () => ThresholdOrNoneAsync(thresholdOf));
+            /* #14516: the trend draws the DMV snapshots in every minute with no report, so their coverage counts too. */
+            var snapshots = await floorOf(QueryWindowRelation.DmvBlockingSnapshots);
+            return reports is null || snapshots < reports ? snapshots : reports;
         }
 
         return await (fromXe ? xeOnlyBlockingFloorOf!() : floorOf(QueryWindowRelation.BlockedProcessReports));

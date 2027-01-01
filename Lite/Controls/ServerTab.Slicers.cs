@@ -40,7 +40,7 @@ public partial class ServerTab : UserControl
     /// rows with <see cref="TabFirstLoad.RowsHanded"/>. A pick a newer pick or load replaced writes nothing. A selection the strip carried
     /// across its own reload (<see cref="SlicerRangeEventArgs.Carried"/>) runs the read and writes no line.
     /// </summary>
-    private async System.Threading.Tasks.Task RunSlicerPickAsync(Controls.SlicerRangeEventArgs e, StripGridReads.Ticket mine, Func<System.Threading.Tasks.Task> read)
+    private async System.Threading.Tasks.Task RunSlicerPickAsync(SlicerRangeEventArgs e, StripGridReads.Ticket mine, Func<System.Threading.Tasks.Task> read)
     {
         if (e.Carried)
         {
@@ -194,7 +194,7 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>#13019: after a failed load or strip read, the strip raises its pick again or says it did not load (<see cref="StripGridReads.Ticket.StripAfterFailure"/>), with <paramref name="failure"/> when the caller has the reason.</summary>
-    private void SettleFailedStrip(StripGridReads.Ticket? mine, Controls.TimeRangeSlicerControl? strip, string? failure = null)
+    private void SettleFailedStrip(StripGridReads.Ticket? mine, TimeRangeSlicerControl? strip, string? failure = null)
     {
         if (mine is null || strip is null) return;
         switch (mine.StripAfterFailure(strip.IsNarrowed ? strip.SelectionStartUtc : null, strip.IsNarrowed ? strip.SelectionEndUtc : null))
@@ -214,7 +214,7 @@ public partial class ServerTab : UserControl
         }
     }
 
-    private void EmptyStrip(Controls.TimeRangeSlicerControl strip, string sentence)
+    private void EmptyStrip(TimeRangeSlicerControl strip, string sentence)
     {
         /* A sort redraws the strip from this data, so it goes too. */
         if (strip == ActiveQueriesSlicer) _activeQueriesSlicerData = null;
@@ -227,13 +227,13 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>#13019: the pick of the tab's whole range, for a grid whose load <see cref="StripGridReads.Ticket.GridNeedsWholeRange"/>.</summary>
-    private static Controls.SlicerRangeEventArgs WholeRange(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private static SlicerRangeEventArgs WholeRange(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var (startUtc, endUtc) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-        return new Controls.SlicerRangeEventArgs(startUtc, endUtc, carried: true);
+        return new SlicerRangeEventArgs(startUtc, endUtc, carried: true);
     }
 
-    private async void OnBlockingSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
+    private async void OnBlockingSlicerChanged(object? sender, SlicerRangeEventArgs e)
     {
         if (!_blockedProcessReads.TryBeginPick(e.Carried, out var mine)) return;
         /* #11847: a selection the strip carries across its reload raises this inside the refresh pass, so the read runs in the pass's
@@ -254,7 +254,7 @@ public partial class ServerTab : UserControl
             ex => FailBlockingPick(BlockedProcessReportsSubTabIndex, mine, ex));
     }
 
-    private async void OnDeadlockSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
+    private async void OnDeadlockSlicerChanged(object? sender, SlicerRangeEventArgs e)
     {
         if (!_deadlockReads.TryBeginPick(e.Carried, out var mine)) return;
         /* #11847: runs in the pass's scope when the strip carries a selection, see OnBlockingSlicerChanged. */
@@ -325,7 +325,7 @@ public partial class ServerTab : UserControl
     private string _activeQueriesSlicerMetric = "Sessions";
     private List<TimeSliceBucket>? _activeQueriesSlicerData;
 
-    private async void OnActiveQueriesSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
+    private async void OnActiveQueriesSlicerChanged(object? sender, SlicerRangeEventArgs e)
     {
         if (e.Carried && _activeQueriesReads.ShowsRowsWithoutStrip)
         {
@@ -415,7 +415,7 @@ public partial class ServerTab : UserControl
             UpdateQueryStatsEmptyMessage();
 
             if (mine?.GridNeedsWholeRange(QueryStatsSlicer.IsNarrowed) == true)
-                OnQueryStatsSlicerChanged(QueryStatsSlicer, new Controls.SlicerRangeEventArgs(startUtc, endUtc, carried: true));
+                OnQueryStatsSlicerChanged(QueryStatsSlicer, new SlicerRangeEventArgs(startUtc, endUtc, carried: true));
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
@@ -424,14 +424,14 @@ public partial class ServerTab : UserControl
         }
     }
 
-    private async void OnQueryStatsSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
+    private async void OnQueryStatsSlicerChanged(object? sender, SlicerRangeEventArgs e)
     {
         if (e.Carried && _queryStatsReads.LoadsAnotherChoice(CurrentComparisonChoice)) return;
         if (!_queryStatsReads.TryBeginPick(e.Carried, out var mine)) return;
         await (_queryStatsReads.Picking = PickQueryStatsAsync(e, mine));
     }
 
-    private async System.Threading.Tasks.Task PickQueryStatsAsync(Controls.SlicerRangeEventArgs e, StripGridReads.Ticket mine)
+    private async System.Threading.Tasks.Task PickQueryStatsAsync(SlicerRangeEventArgs e, StripGridReads.Ticket mine)
     {
         using var bars = _cpuByDatabase?.WaitForPage();
         var comparison = BeginComparison(TopQueriesByDurationSubTabIndex, e);
@@ -544,7 +544,7 @@ public partial class ServerTab : UserControl
     /// sentence. Reads run off the UI thread. The empty sentence stays if there is no reason or a read fails, and nothing
     /// shows if the slicer moved on.</summary>
     internal static async System.Threading.Tasks.Task ShowQueryStoreEmptyReasonAsync(
-        Controls.TimeRangeSlicerControl slicer, LocalDataService dataService, int serverId, string serverName, bool healthCollectorEnabled, int healthIntervalMinutes)
+        TimeRangeSlicerControl slicer, LocalDataService dataService, int serverId, string serverName, bool healthCollectorEnabled, int healthIntervalMinutes)
     {
         ArgumentNullException.ThrowIfNull(slicer);
         ArgumentNullException.ThrowIfNull(dataService);
@@ -600,14 +600,14 @@ public partial class ServerTab : UserControl
         }
     }
 
-    private async void OnQueryStoreSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
+    private async void OnQueryStoreSlicerChanged(object? sender, SlicerRangeEventArgs e)
     {
         if (e.Carried && _queryStoreGridReads.LoadsAnotherChoice(CurrentComparisonChoice)) return;
         if (!_queryStoreGridReads.TryBeginPick(e.Carried, out var mine)) return;
         await (_queryStoreGridReads.Picking = PickQueryStoreAsync(e, mine));
     }
 
-    private async System.Threading.Tasks.Task PickQueryStoreAsync(Controls.SlicerRangeEventArgs e, StripGridReads.Ticket mine)
+    private async System.Threading.Tasks.Task PickQueryStoreAsync(SlicerRangeEventArgs e, StripGridReads.Ticket mine)
     {
         var comparison = BeginComparison(QueryStoreByDurationSubTabIndex, e);
         /* #11847: runs in the pass's scope when the strip carries a selection, see OnBlockingSlicerChanged. */
@@ -680,14 +680,14 @@ public partial class ServerTab : UserControl
         }
     }
 
-    private async void OnProcStatsSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
+    private async void OnProcStatsSlicerChanged(object? sender, SlicerRangeEventArgs e)
     {
         if (e.Carried && _procStatsReads.LoadsAnotherChoice(CurrentComparisonChoice)) return;
         if (!_procStatsReads.TryBeginPick(e.Carried, out var mine)) return;
         await (_procStatsReads.Picking = PickProcStatsAsync(e, mine));
     }
 
-    private async System.Threading.Tasks.Task PickProcStatsAsync(Controls.SlicerRangeEventArgs e, StripGridReads.Ticket mine)
+    private async System.Threading.Tasks.Task PickProcStatsAsync(SlicerRangeEventArgs e, StripGridReads.Ticket mine)
     {
         var comparison = BeginComparison(TopProceduresSubTabIndex, e);
         /* #11847: runs in the pass's scope when a failed load raises the pick again, see OnBlockingSlicerChanged. */

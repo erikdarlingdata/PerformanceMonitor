@@ -168,7 +168,7 @@ public sealed class CollectionCaveatsWebTests
 
     private static async Task<JsonDocument> HealthAsync(NpgsqlDataSource postgres, string server, CancellationToken ct)
     {
-        var json = await DarlingMcpDataTools.GetCollectionHealth(postgres, server, cancellationToken: ct);
+        var json = await DarlingMcpDataTools.GetCollectionHealth(postgres, server, full_detail: true, cancellationToken: ct);
         var doc = JsonDocument.Parse(json);
         Assert.True(doc.RootElement.TryGetProperty("collectors", out _), json.Length > 400 ? json[..400] : json);
         return doc;

@@ -184,7 +184,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_major_version = 15;
 
     private static async Task<JsonElement> HealthAsync(NpgsqlDataSource postgres, CancellationToken ct)
     {
-        var json = await DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, cancellationToken: ct);
+        var json = await DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, full_detail: true, cancellationToken: ct);
         return JsonDocument.Parse(json).RootElement.Clone();
     }
 
@@ -224,7 +224,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_major_version = 15;
         await InsertRunAsync(connection, "query_store", DateTime.UtcNow.AddMinutes(-5), null, ct);
         await InsertRunAsync(connection, "wait_stats", DateTime.UtcNow.AddMinutes(-2), null, ct);
 
-        var json = await DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, cancellationToken: ct);
+        var json = await DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, full_detail: true, cancellationToken: ct);
         Assert.DoesNotContain("read_source", json, StringComparison.Ordinal);
     });
 

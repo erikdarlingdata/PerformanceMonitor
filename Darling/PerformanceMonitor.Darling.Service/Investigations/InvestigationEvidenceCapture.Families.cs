@@ -13,6 +13,7 @@ using System.Xml.Linq;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Common.Investigations;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -384,7 +385,7 @@ LIMIT $6";
 
     /// <summary>
     /// <c>blocking_chains</c>: one row per blocked and blocking pair in the window (its longest wait), longest wait first, each with the head of
-    /// its chain. Each row's report XML is returned beside the rows, aligned, for <see cref="FitReportXml"/> to fill in under the cap.
+    /// its chain. Each row's report XML is returned beside the rows, aligned, for <see cref="EvidenceSectionFit.FitReportXml"/> to fill in under the cap.
     /// </summary>
     private async Task<SectionRead> ReadBlockingChainsAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken)
     {
@@ -420,81 +421,6 @@ LIMIT $6";
         /* #4348: each report goes through the statement filter whole, before FitReportXml cuts it. */
         return new SectionRead(rows, ReportXml: chains.ConvertAll(r => FilterXml(r.ReportXml)));
     }
-
-    /// <summary>
-    /// The <c>blocking_chains</c> content (#6002): <see cref="Fit"/> places rows without report XML, then each kept row's XML takes what
-    /// is left of <see cref="MaxSectionBytes"/> in row order, cut and flagged <c>report_xml_truncated: true</c> when it does not fit
-    /// (to nothing below <see cref="MinReportXmlChars"/>). A cut report does not parse, so under <c>maskLiterals</c> or
-    /// <c>metadataOnly</c> the masker withholds it whole.
-    /// <para>Each row with a report first reserves its floor, so an earlier report cannot push a later row's flag over the cap (the
-    /// store then refuses the write). When the floors do not fit, rows come off the tail, counted in <c>rows_dropped</c>.</para>
-    /// </summary>
-    internal static string FitReportXml(DateTime from, DateTime to, List<JsonObject> rows, IReadOnlyList<string?> reportXml)
-    {
-        var content = JsonNode.Parse(Fit(from, to, rows))!.AsObject();
-        var kept = content["rows"]!.AsArray();
-        for (var i = 0; i < kept.Count && i < reportXml.Count; i++)
-        {
-            if (string.IsNullOrEmpty(reportXml[i]))
-                continue;
-            kept[i]!.AsObject()["report_xml"] = "";
-            kept[i]!.AsObject()["report_xml_truncated"] = true;
-        }
-
-        while (kept.Count > 0 && FittedBytes(content) > MaxSectionBytes)
-        {
-            kept.RemoveAt(kept.Count - 1);
-            content["rows_dropped"] = (content["rows_dropped"]?.GetValue<int>() ?? 0) + 1;
-        }
-
-        for (var i = 0; i < kept.Count && i < reportXml.Count; i++)
-        {
-            var xml = reportXml[i];
-            if (string.IsNullOrEmpty(xml))
-                continue;
-            var row = kept[i]!.AsObject();
-            row.Remove("report_xml_truncated");
-            row["report_xml"] = xml;
-            if (FittedBytes(content) <= MaxSectionBytes)
-                continue;
-
-            /* The longest prefix that fits, by halving: the bytes a prefix takes grow with its length. The floor ("") is known
-               to fit, so the search always ends inside the cap. */
-            row["report_xml_truncated"] = true;
-            int low = 0, high = xml.Length - 1;
-            while (low < high)
-            {
-                var mid = (low + high + 1) / 2;
-                row["report_xml"] = Prefix(xml, mid);
-                if (FittedBytes(content) <= MaxSectionBytes)
-                    low = mid;
-                else
-                    high = mid - 1;
-            }
-
-            /* #8090: a prefix shorter than an opening element's worth parses as nothing and costs a row of the reader's attention
-               (a few bytes of room left "<" flagged truncated); it is cut to nothing instead, flagged the same way. */
-            row["report_xml"] = Prefix(xml, low < MinReportXmlChars ? 0 : low);
-        }
-
-        return content.ToJsonString(Relaxed);
-    }
-
-    /// <summary>
-    /// The fewest characters a cut <c>report_xml</c> keeps (#8090). When the longest prefix under <see cref="MaxSectionBytes"/> is shorter,
-    /// <see cref="FitReportXml"/> stores <c>""</c> with <c>report_xml_truncated: true</c> rather than a fragment nothing can parse.
-    /// </summary>
-    internal const int MinReportXmlChars = 64;
-
-    /// <summary>XML kept as written (<c>&lt;</c>, not its <c><</c> escape), as the jsonb column prints it, so the cap counts
-    /// what is stored.</summary>
-    private static readonly JsonSerializerOptions Relaxed = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
-
-    private static int FittedBytes(JsonObject content) => StoredBytes(content.ToJsonString(Relaxed));
-
-    /// <summary>The first <paramref name="length"/> characters, one fewer when that would split a surrogate pair.</summary>
-    private static string Prefix(string text, int length) =>
-        length > 0 && char.IsHighSurrogate(text[length - 1]) ? text[..(length - 1)] : text[..length];
 
     /// <summary>The newest report's blocking session per blocked session.</summary>
     private static Dictionary<(string Scope, int Spid), (string Scope, int Spid)> BlockedBy(IEnumerable<BlockedReport> reports)
@@ -909,7 +835,7 @@ LIMIT 10";
         holders = ScrubRows(holders, cancellationToken);
         queries = ScrubRows(queries, cancellationToken);
 
-        return new List<JsonObject> { FitTempDbRow(from, to, timeline, holders, queries, collectorsNotRun) };
+        return new List<JsonObject> { EvidenceSectionFit.FitTempDbRow(from, to, timeline, holders, queries, collectorsNotRun) };
     }
 
     /// <summary>Formats a server-local wall-clock timestamp (e.g. <c>query_snapshots.tran_start_time</c>) as naive ISO
@@ -921,66 +847,6 @@ LIMIT 10";
         DateTimeOffset dto => JsonValue.Create(dto.DateTime.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture)),
         _ => JsonValue.Create(Convert.ToString(value, CultureInfo.InvariantCulture)),
     };
-
-    /// <summary>Builds the <c>tempdb</c> section row and trims from the tail of <c>active_queries</c> then <c>timeline</c> if the envelope would
-    /// exceed <see cref="MaxSectionBytes"/>. A trim writes <c>active_queries_dropped</c> or <c>timeline_dropped</c> (#10367).
-    /// <paramref name="collectorsNotRun"/> is the list <see cref="Fit"/> writes as <c>collectors_not_run</c> around this row. The fit check counts
-    /// that key's bytes too, so <see cref="Fit"/> never has to drop the only row for them (#10519).</summary>
-    internal static JsonObject FitTempDbRow(
-        DateTime from, DateTime to, List<JsonObject> timeline, List<JsonObject> holders, List<JsonObject> queries,
-        IReadOnlyList<string>? collectorsNotRun = null)
-    {
-        var row = new JsonObject
-        {
-            ["timeline"] = new JsonArray(timeline.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
-            ["log_holders"] = new JsonArray(holders.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
-            ["active_queries"] = new JsonArray(queries.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
-        };
-
-        bool Fits()
-        {
-            var envelope = new JsonObject
-            {
-                ["window_start"] = from.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
-                ["window_end"] = to.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
-                ["rows"] = new JsonArray(row.DeepClone()),
-            };
-            /* #10519: Fit adds collectors_not_run around the one row, so the bytes measured here carry it too, built the
-               same way. Without it a row within those bytes of the cap passed here and Fit then dropped the whole row. */
-            if (collectorsNotRun is { Count: > 0 })
-                envelope["collectors_not_run"] = new JsonArray(collectorsNotRun.Select(name => (JsonNode?)JsonValue.Create(name)).ToArray());
-            return StoredBytes(envelope.ToJsonString()) <= MaxSectionBytes;
-        }
-
-        /* #10367: a cut says how many rows it took, the way deadlocks' objects_dropped does, and the count is set before
-           each fit check so its own bytes count against the cap. Left out when nothing was cut. */
-        var activeArray = (JsonArray)row["active_queries"]!;
-        var timelineArray = (JsonArray)row["timeline"]!;
-        var activeKept = activeArray.Count;
-        var timelineKept = timelineArray.Count;
-
-        void RecordDrops()
-        {
-            if (activeKept > activeArray.Count)
-                row["active_queries_dropped"] = activeKept - activeArray.Count;
-            if (timelineKept > timelineArray.Count)
-                row["timeline_dropped"] = timelineKept - timelineArray.Count;
-        }
-
-        while (activeArray.Count > 0 && !Fits())
-        {
-            activeArray.RemoveAt(activeArray.Count - 1);
-            RecordDrops();
-        }
-
-        while (timelineArray.Count > 1 && !Fits())
-        {
-            timelineArray.RemoveAt(timelineArray.Count - 1);
-            RecordDrops();
-        }
-
-        return row;
-    }
 
     /// <summary>
     /// <c>client_timeouts</c> (#6553): what <c>get_client_timeouts</c> answers for the window, from the same shared statements

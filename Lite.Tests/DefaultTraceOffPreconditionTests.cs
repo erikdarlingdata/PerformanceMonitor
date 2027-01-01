@@ -269,7 +269,7 @@ VALUES ($1, $2, $3, 'default_trace_events', $4, 50, $5, $6, 0, 40, 10)";
             await SeedRunAsync(now.AddMinutes(-i * 30 - 2), "SUCCESS", DefaultTraceOffNote.Label + "=1");
         }
 
-        var json = await McpHealthTools.GetCollectionHealth(new LocalDataService(_duckDb), _serverManager, ServerName);
+        var json = await McpHealthTools.GetCollectionHealth(new LocalDataService(_duckDb), _serverManager, ServerName, full_detail: true);
         var row = JsonDocument.Parse(json).RootElement.GetProperty("collectors").EnumerateArray()
             .Single(c => c.GetProperty("collector").GetString() == "default_trace_events");
 

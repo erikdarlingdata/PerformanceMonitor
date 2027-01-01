@@ -85,7 +85,7 @@ public sealed class CollectionHealthReadSourceTests : IDisposable
         await RunAsync(server, "query_store", TimeSpan.FromMinutes(5), Replica);
         await RunAsync(server, "wait_stats", TimeSpan.FromMinutes(2), null);
 
-        var health = JsonDocument.Parse(await McpHealthTools.GetCollectionHealth(service, servers, server.ServerName)).RootElement;
+        var health = JsonDocument.Parse(await McpHealthTools.GetCollectionHealth(service, servers, server.ServerName, full_detail: true)).RootElement;
         Assert.Equal(Replica, CollectorRow(health, "query_store").GetProperty("read_source").GetString());
         Assert.False(CollectorRow(health, "wait_stats").TryGetProperty("read_source", out _));
 
@@ -102,7 +102,7 @@ public sealed class CollectionHealthReadSourceTests : IDisposable
         await RunAsync(server, "query_store", TimeSpan.FromMinutes(20), "replica 3, primary 1");
         await RunAsync(server, "query_store", TimeSpan.FromMinutes(5), null);
 
-        var json = await McpHealthTools.GetCollectionHealth(service, servers, server.ServerName);
+        var json = await McpHealthTools.GetCollectionHealth(service, servers, server.ServerName, full_detail: true);
         Assert.DoesNotContain("read_source", json, StringComparison.Ordinal);
     }
 
@@ -114,7 +114,7 @@ public sealed class CollectionHealthReadSourceTests : IDisposable
         await RunAsync(server, "query_store", TimeSpan.FromMinutes(5), null);
         await RunAsync(server, "wait_stats", TimeSpan.FromMinutes(2), null);
 
-        var health = await McpHealthTools.GetCollectionHealth(service, servers, server.ServerName);
+        var health = await McpHealthTools.GetCollectionHealth(service, servers, server.ServerName, full_detail: true);
         var log = await McpHealthTools.GetCollectionLog(service, servers, server.ServerName);
         Assert.DoesNotContain("read_source", health, StringComparison.Ordinal);
         Assert.DoesNotContain("read_source", log, StringComparison.Ordinal);

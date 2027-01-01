@@ -352,7 +352,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         Assert.Contains(string.Format(System.Globalization.CultureInfo.InvariantCulture, Predicate, "$3"), DarlingObjectStatsReader.DatabaseSizeLatestSql, StringComparison.Ordinal);
         Assert.Contains(string.Format(System.Globalization.CultureInfo.InvariantCulture, Predicate, "$2"), DarlingPvsReader.PvsStatsLatestSql, StringComparison.Ordinal);
 
-        var trend = DarlingPvsReader.PvsTrendSql;
+        var trend = PvsStatements.PvsTrendSql;
         var topDbs = trend[..trend.IndexOf("JOIN top_dbs", StringComparison.Ordinal)];
         Assert.Contains(string.Format(System.Globalization.CultureInfo.InvariantCulture, Predicate, "$3"), topDbs, StringComparison.Ordinal);
         Assert.Contains("LIMIT 5", topDbs, StringComparison.Ordinal);

@@ -50,9 +50,9 @@ public sealed class ViewerDialogsWalkTests
             var button = ClippedTextProbe.Descendants(tab).OfType<Button>().Single(b => b.Tag is string tag && tag == "ServerLabel");
             button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
 
-            var popup = (ColumnFilterPopup)typeof(AlertsHistoryTab).GetField("_filterPopupContent", Instance)!.GetValue(tab)!;
+            var popup = WindowFilterPopupProbe.ContentAt(button);
             var text = ((TextBlock)popup.FindName("HeaderText")).Text;
-            ((Popup)typeof(AlertsHistoryTab).GetField("_filterPopup", Instance)!.GetValue(tab)!).IsOpen = false;
+            ((Popup)popup.Parent).IsOpen = false;
             window.Close();
             return text;
         }));

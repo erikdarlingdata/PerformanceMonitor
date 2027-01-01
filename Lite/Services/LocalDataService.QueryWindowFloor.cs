@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 
@@ -333,12 +334,13 @@ public partial class LocalDataService
     /// (#4766), or <see cref="ServerTimeHelper.ActiveServerClock"/> when null.</para>
     /// <para>Blocked Process Reports takes the earlier of two collectors (#4966). <c>includeAlsoCovered: false</c> is for
     /// a tool that reads only the first.</para>
+    /// <para><paramref name="goodRunsOnly"/>: only a run <see cref="CollectorWatchRules.GoodRunPredicateSql"/> calls good proves collection.</para>
     /// </summary>
-    public async Task<DateTime?> GetQueryWindowFloorAsync(QueryWindowRelation relation, int serverId, DateTime startUtc, DateTime endUtc, ServerClock? serverClock = null, bool includeAlsoCovered = true, DateTime? rowsNotBeforeUtc = null, CancellationToken cancellationToken = default)
+    public async Task<DateTime?> GetQueryWindowFloorAsync(QueryWindowRelation relation, int serverId, DateTime startUtc, DateTime endUtc, ServerClock? serverClock = null, bool includeAlsoCovered = true, DateTime? rowsNotBeforeUtc = null, bool goodRunsOnly = false, CancellationToken cancellationToken = default)
     {
-        var own = await GetOwnQueryWindowFloorAsync(relation, serverId, startUtc, endUtc, serverClock, rowsNotBeforeUtc, cancellationToken);
+        var own = await GetOwnQueryWindowFloorAsync(relation, serverId, startUtc, endUtc, serverClock, rowsNotBeforeUtc, goodRunsOnly, cancellationToken);
         return includeAlsoCovered && QueryWindowRelationAlsoCoveredBy(relation) is QueryWindowRelation also
-            ? EarlierCoverageFloor(own, await GetOwnQueryWindowFloorAsync(also, serverId, startUtc, endUtc, serverClock, rowsNotBeforeUtc, cancellationToken))
+            ? EarlierCoverageFloor(own, await GetOwnQueryWindowFloorAsync(also, serverId, startUtc, endUtc, serverClock, rowsNotBeforeUtc, goodRunsOnly, cancellationToken))
             : own;
     }
 
@@ -371,7 +373,7 @@ public partial class LocalDataService
 
     /// <summary>One relation's own probe, which <see cref="GetQueryWindowFloorAsync"/> documents. Each call opens and releases its
     /// own connection, so the two answers of a grid fed by two collectors never nest the non-recursive read lock.</summary>
-    private async Task<DateTime?> GetOwnQueryWindowFloorAsync(QueryWindowRelation relation, int serverId, DateTime startUtc, DateTime endUtc, ServerClock? serverClock, DateTime? rowsNotBeforeUtc = null, CancellationToken cancellationToken = default)
+    private async Task<DateTime?> GetOwnQueryWindowFloorAsync(QueryWindowRelation relation, int serverId, DateTime startUtc, DateTime endUtc, ServerClock? serverClock, DateTime? rowsNotBeforeUtc = null, bool goodRunsOnly = false, CancellationToken cancellationToken = default)
     {
         var view = QueryWindowRelationView(relation);
         using var _q = TimeQuery("GetQueryWindowFloorAsync", $"{view} window floor");
@@ -414,7 +416,7 @@ public partial class LocalDataService
         var rows = ProbeSource.For(_duckDb, archiveTable, timeColumn, view, archiveSpan, "");
         var runs = collector is null
             ? (ProbeSource?)null
-            : ProbeSource.For(_duckDb, "collection_log", "collection_time", "v_collection_log", logSpan, $" AND collector_name = '{collector}'");
+            : ProbeSource.For(_duckDb, "collection_log", "collection_time", "v_collection_log", logSpan, $" AND collector_name = '{collector}'" + (goodRunsOnly ? $" AND {CollectorWatchRules.GoodRunPredicateSql}" : ""));
 
         /* #6180: the rows' own first time can be bounded below (rowsNotBeforeUtc). A page whose size cut left its oldest rows off
            reads the store without them: the collector's runs, and any row before the start, still prove coverage, and the first

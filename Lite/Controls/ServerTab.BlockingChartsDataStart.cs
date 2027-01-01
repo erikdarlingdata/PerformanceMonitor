@@ -43,9 +43,8 @@ public partial class ServerTab
         data.Select(p => (DateTime?)p.Time).Min();
 
     /// <summary>
-    /// #5098: whether the Blocking Trend and Blocking Stats read drew the XE blocked process reports (the DMV snapshots are the
-    /// fallback when the window holds none). The note then probes the XE collector alone, so a DMV covering the window cannot hide
-    /// where the XE data starts. A window that can never get a note starts no check.
+    /// #5098: whether the window holds an XE blocked process report. The Blocking Stats note then probes the XE collector alone, so a DMV
+    /// covering the window cannot hide where the XE data starts, and the trend's note takes the earlier of the two (#14516). A window that can never get a note starts no check.
     /// </summary>
     private async System.Threading.Tasks.Task<bool> BlockingReadTookXeAsync(DateTime start, DateTime end, IReadOnlyList<string>? databaseNames)
     {
@@ -67,10 +66,10 @@ public partial class ServerTab
 
     /// <summary>
     /// #5098: the blocking chart's note. The DMV branch is the shared step. The XE branch names the combined start
-    /// (<see cref="LocalDataService.GetBlockingXeDataStartAsync"/>) through the same guarded probe, so a failed probe costs only the note.
+    /// (<see cref="LocalDataService.GetBlockingXeDataStartAsync"/>, or <see cref="LocalDataService.GetBlockingTrendDataStartAsync"/> for the trend) through the same guarded probe, so a failed probe costs only the note.
     /// </summary>
     private async System.Threading.Tasks.Task<WatchVerdict?> RefreshBlockingBannerAsync(
-        bool blockingFromXe, TextBlock banner, DateTime start, DateTime end, DateTime? earliestDrawn, IReadOnlyList<string>? databaseNames, bool overRows = true)
+        bool blockingFromXe, TextBlock banner, DateTime start, DateTime end, DateTime? earliestDrawn, IReadOnlyList<string>? databaseNames, bool overRows = true, bool isTrend = false, bool drewSnapshots = false)
     {
         if (!blockingFromXe)
         {
@@ -78,10 +77,12 @@ public partial class ServerTab
         }
 
         var floor = await ProbeWindowFloorOrNullAsync(
-            () => Task.Run(() => _dataService.GetBlockingXeDataStartAsync(_serverId, start, end, databaseNames)),
+            () => Task.Run(() => isTrend
+                ? _dataService.GetBlockingTrendDataStartAsync(_serverId, start, end, databaseNames)
+                : _dataService.GetBlockingXeDataStartAsync(_serverId, start, end, databaseNames)),
             $"[{_server.DisplayName}] {QueryWindowRelation.BlockedProcessReports}", start, end);
-        /* #12948: the chart drew the reports alone, so their collector alone shows what was watched. */
-        var watched = await JudgeRelationForBannerAsync(QueryWindowRelation.BlockedProcessReports, start, end, includeAlsoCovered: false);
+        /* #12948: a chart that drew the reports alone was watched by their collector alone. */
+        var watched = await JudgeRelationForBannerAsync(QueryWindowRelation.BlockedProcessReports, start, end, includeAlsoCovered: drewSnapshots);
         ApplyWindowFloorToBanner(banner, EarlierOfFloorAndRowShown(floor, earliestDrawn), start, GetPickerZone(), watched, end);
         return watched;
     }
@@ -115,7 +116,8 @@ public partial class ServerTab
         var blockingFromXe = await BlockingReadTookXeAsync(start, end, databaseNames);
         var lockWaitWatched = await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.WaitStats, LockWaitTrendTruncationBanner, start, end, overRows: lockWait.Count > 0);
         ShowEmptyChartWatched(LockWaitTrendChart, LockWaitTrendTruncationBanner, lockWait.Count == 0, lockWaitWatched);
-        var blockingWatched = await RefreshBlockingBannerAsync(blockingFromXe, BlockingTrendTruncationBanner, start, end, EarliestBlockingTrendPointDrawn(blocking), databaseNames, overRows: blocking.Count > 0);
+        var blockingWatched = await RefreshBlockingBannerAsync(blockingFromXe, BlockingTrendTruncationBanner, start, end, EarliestBlockingTrendPointDrawn(blocking), databaseNames, overRows: blocking.Count > 0,
+            isTrend: true, drewSnapshots: BlockingWaits.Combine(blocking.Select(p => p.Source)) is BlockingWaits.SnapshotSource or BlockingWaits.MixedSource);
         ShowEmptyChartWatched(BlockingTrendChart, BlockingTrendTruncationBanner, blocking.Count == 0, blockingWatched,
             await ChartLossAsync(blocking.Count == 0, blockingWatched, "blocked_process_report", NoBlockedProcessReportsText, start, end));
         var deadlocksWatched = await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.Deadlocks, DeadlockTrendTruncationBanner, start, end, EarliestBlockingTrendPointDrawn(deadlocks), overRows: deadlocks.Count > 0);

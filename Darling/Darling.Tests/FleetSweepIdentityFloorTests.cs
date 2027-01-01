@@ -173,7 +173,7 @@ VALUES ($1,$2,$3,$4,$5,'dbo','Orders','Id','int',10,2147483647::numeric,1::numer
 
             var run = await FleetSweepStore.GetLatestSweepAsync(postgres, ct);
             Assert.NotNull(run);
-            var verdicts = await FleetSweepStore.GetServerVerdictsForEngineAsync(postgres, run!.SweepId, ct);
+            var verdicts = await FleetSweepStore.GetServerVerdictsAsync(postgres, run!.SweepId, ct);
             Assert.Equal("Critical", verdicts.Single(v => v.ServerId == limitId).Band);
             Assert.Equal("Healthy", verdicts.Single(v => v.ServerId == quietId).Band);
             bodySucceeded = true;

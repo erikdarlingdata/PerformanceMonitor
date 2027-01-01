@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -27,7 +26,7 @@ namespace PerformanceMonitorLite.Tests;
 /// <summary>
 /// #12396: the availability group collectors and their distributed link collectors store nothing on a server without the
 /// feature, and get_collection_health counted them among the collectors that need a look beside a HEALTHY band. They read as
-/// an explained zero now, whole in the default call, a collector that stored rows and then stored none still reads as
+/// an explained zero, named in the default call, a collector that stored rows and then stored none still reads as
 /// stopped, and the default call cuts output_finding at a word boundary.
 /// </summary>
 public sealed class CollectionHealthDagLinkZeroToolTests : IClassFixture<SharedDuckDbFixture>, IDisposable
@@ -38,9 +37,6 @@ public sealed class CollectionHealthDagLinkZeroToolTests : IClassFixture<SharedD
     {
         "ag_replica_states", "ag_database_replica_states", "dag_link_states", "dag_link_db_states",
     };
-
-    /// <summary>Seven days of one run a minute, the most runs one collector can have inside the health window.</summary>
-    private const int SevenDayMinuteRuns = 7 * 24 * 60;
 
     private readonly int _serverId;
     private readonly DuckDbInitializer _duckDb;
@@ -68,7 +64,7 @@ public sealed class CollectionHealthDagLinkZeroToolTests : IClassFixture<SharedD
     }
 
     [Fact]
-    public async Task CollectorsOfAFeatureTheServerLacks_ReadAsAnExplainedZero_WholeInTheDefaultCall()
+    public async Task CollectorsOfAFeatureTheServerLacks_ReadAsAnExplainedZero_AndAreOnlyNamedInTheDefaultCall()
     {
         await SeedRunsAsync("wait_stats", 40);
         await SeedRunsAsync("running_jobs", 0);
@@ -78,7 +74,6 @@ public sealed class CollectionHealthDagLinkZeroToolTests : IClassFixture<SharedD
         }
 
         var cutRoot = await ReadAsync(fullDetail: false);
-        var cut = Rows(cutRoot);
         var whole = Rows(await ReadAsync(fullDetail: true));
         var jobsFinding = whole["running_jobs"].GetProperty("output_finding").GetString();
         Assert.False(string.IsNullOrWhiteSpace(jobsFinding));
@@ -90,9 +85,7 @@ public sealed class CollectionHealthDagLinkZeroToolTests : IClassFixture<SharedD
             var row = whole[name];
             var finding = row.GetProperty("output_finding").GetString();
             var runs = row.GetProperty("total_runs").GetInt64();
-            Assert.Equal("HEALTHY", cut[name].GetProperty("status").GetString());
-            Assert.Equal(finding, cut[name].GetProperty("output_finding").GetString());
-            Assert.False(cut[name].TryGetProperty("output_finding_truncated", out var truncated) && truncated.GetBoolean());
+            Assert.Equal("HEALTHY", row.GetProperty("status").GetString());
 
             /* The row carries the shared formatter's answer for its own collector name and counts. */
             Assert.Equal(
@@ -112,48 +105,11 @@ public sealed class CollectionHealthDagLinkZeroToolTests : IClassFixture<SharedD
 
         Assert.Single(findings);
 
-        /* The collectors counted as needing a look are the ones that are not compact and not an explained zero: none here. */
-        var compactCount = cut.Values.Count(r => r.TryGetProperty("compact", out var compact) && compact.GetBoolean());
-        var explainedCount = FeatureCollectors.Length + 1;
-        Assert.Equal(explainedCount, cut.Count - compactCount);
+        /* None needs a look, so the default call names them and gives no row. */
+        Assert.Empty(cutRoot.GetProperty("collectors").EnumerateArray());
         Assert.Equal(
-            CollectorDetailNote.Build(compactCount, cut.Count, partialCount: 0, notCollectedCount: 0, explainedZeroCount: explainedCount),
-            cutRoot.GetProperty("collector_detail_note").GetString());
-    }
-
-    [Fact]
-    public async Task TheFeatureCollectorSentence_FitsTheDefaultCutWhole_AtTheMostRunsASevenDayWindowHolds()
-    {
-        await SeedRunsAsync("wait_stats", 40);
-        foreach (var name in FeatureCollectors)
-        {
-            await SeedOneRunAMinuteAsync(name);
-        }
-
-        var cut = Rows(await ReadAsync(fullDetail: false));
-        var whole = Rows(await ReadAsync(fullDetail: true));
-
-        foreach (var name in FeatureCollectors)
-        {
-            Assert.Equal(SevenDayMinuteRuns, whole[name].GetProperty("total_runs").GetInt64());
-            Assert.Equal("HEALTHY", cut[name].GetProperty("status").GetString());
-            Assert.False(string.IsNullOrWhiteSpace(whole[name].GetProperty("output_finding").GetString()));
-            Assert.Equal(whole[name].GetProperty("output_finding").GetString(), cut[name].GetProperty("output_finding").GetString());
-            Assert.False(cut[name].TryGetProperty("output_finding_truncated", out var truncated) && truncated.GetBoolean());
-        }
-    }
-
-    [Fact]
-    public async Task TheZeroIsNormalSentence_KeepsItsRunCountInTheDefaultCut_AtTheMostRunsASevenDayWindowHolds()
-    {
-        await SeedRunsAsync("wait_stats", 40);
-        await SeedOneRunAMinuteAsync("running_jobs");
-
-        var cut = Rows(await ReadAsync(fullDetail: false))["running_jobs"].GetProperty("output_finding").GetString()!;
-        var whole = Rows(await ReadAsync(fullDetail: true))["running_jobs"];
-
-        Assert.Equal(SevenDayMinuteRuns, whole.GetProperty("total_runs").GetInt64());
-        Assert.Contains(SevenDayMinuteRuns.ToString("N0", CultureInfo.InvariantCulture), cut, StringComparison.Ordinal);
+            FeatureCollectors.Append("running_jobs").Order(StringComparer.Ordinal),
+            cutRoot.GetProperty("healthy_zero_rows_collectors").EnumerateArray().Select(n => n.GetString()!).Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -231,28 +187,6 @@ public sealed class CollectionHealthDagLinkZeroToolTests : IClassFixture<SharedD
         {
             await SeedLogAsync(collector, now.AddMinutes(-i * 30 - 2), rowsCollected);
         }
-    }
-
-    private async Task SeedOneRunAMinuteAsync(string collector)
-    {
-        var baseId = _nextId;
-        _nextId += SevenDayMinuteRuns;
-        using var readLock = _duckDb.AcquireReadLock();
-        _seedConn ??= await OpenAsync();
-        using var cmd = _seedConn.CreateCommand();
-        cmd.CommandText = @"
-INSERT INTO collection_log
-    (log_id, server_id, server_name, collector_name, collection_time,
-     duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
-SELECT CAST($1 AS BIGINT) + i, $2, $3, $4, CAST($5 AS TIMESTAMP) - to_minutes(CAST(i AS INTEGER)), 50, 'SUCCESS', NULL, 0, 40, 10
-FROM range(CAST($6 AS BIGINT)) AS r(i)";
-        cmd.Parameters.Add(new DuckDBParameter { Value = baseId });
-        cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
-        cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
-        cmd.Parameters.Add(new DuckDBParameter { Value = collector });
-        cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(DateTime.UtcNow.AddSeconds(-5), DateTimeKind.Unspecified) });
-        cmd.Parameters.Add(new DuckDBParameter { Value = SevenDayMinuteRuns });
-        await cmd.ExecuteNonQueryAsync();
     }
 
     private async Task SeedLogAsync(string collector, DateTime collectionTimeUtc, int rowsCollected)

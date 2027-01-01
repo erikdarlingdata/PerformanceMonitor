@@ -521,68 +521,8 @@ ORDER BY server_id, item_key;";
         return items;
     }
 
-    /// <summary>
-    /// One sweep's per-server verdicts for the engine's diff, the same statement as <see cref="GetServerVerdictsAsync"/> but its own method: this is sweep N's join target
-    /// for previous-band and transition computation, and a fault swallowed into empty would make every server read as NEW, the misreading <see cref="GetLatestSweepAsync"/> throws to prevent.
-    /// The engine has no degraded rendering, so it throws and the sweep fails loudly. The presentation read throws too since #4315 (a document with a section silently missing).
-    /// </summary>
-    public static async Task<List<FleetSweepServerVerdict>> GetServerVerdictsForEngineAsync(
-        NpgsqlDataSource postgres, long sweepId, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(postgres);
-
-        var verdicts = new List<FleetSweepServerVerdict>();
-
-        await using var connection = await postgres.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var command = new NpgsqlCommand(GetVerdictsSql, connection)
-        {
-            CommandTimeout = CommandTimeoutSeconds,
-        };
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = sweepId });
-
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-        {
-            verdicts.Add(ReadVerdict(reader));
-        }
-
-        return verdicts;
-    }
-
-    /// <summary>
-    /// The runs inside a span for the daily rollup (#3466), the same statement as <see cref="GetSweepsBySpanAsync"/> but its own method: the rollup posts nothing on an empty day,
-    /// so a store fault swallowed into an empty list would become a permanently quiet channel. The throw lands in the evaluator's catch, which counts it on the swallowed-read surface (#3013)
-    /// and skips the tick without consuming the daily interval. The presentation read throws too since #4315 (an empty timeline reading as a quiet span).
-    /// </summary>
-    public static async Task<List<FleetSweepRun>> GetSweepsBySpanForRollupAsync(
-        NpgsqlDataSource postgres,
-        DateTime spanStartUtc,
-        DateTime spanEndUtc,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(postgres);
-
-        var runs = new List<FleetSweepRun>();
-
-        await using var connection = await postgres.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var command = new NpgsqlCommand(GetRunsBySpanSql, connection)
-        {
-            CommandTimeout = CommandTimeoutSeconds,
-        };
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = AsNaive(spanStartUtc) });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = AsNaive(spanEndUtc) });
-
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-        {
-            runs.Add(ReadRun(reader));
-        }
-
-        return runs;
-    }
-
     /// <summary>The span's would-have-paged ledger rows — the daily rollup's read. Throws on a store
-    /// fault, for <see cref="GetSweepsBySpanForRollupAsync"/>'s reason: a mute's cost degraded to an
+    /// fault, for <see cref="GetSweepsBySpanAsync"/>'s reason: a mute's cost degraded to an
     /// empty list would render the one day the ledger exists for as a clean one.</summary>
     public static async Task<List<FleetSweepLedgerSpanEntry>> GetWouldHavePagedBySpanAsync(
         NpgsqlDataSource postgres,

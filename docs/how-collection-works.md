@@ -154,9 +154,9 @@ In Darling, every daily collector runs detached from its server's pass. A long d
 
 Lite runs a daily collector only while it is open, one collector at a time per server. With a run time, it does not catch up for a day it was closed. Without one, an overdue daily collector runs once when Lite reopens.
 
-`get_collection_health` shows each collector's run time (`run_at`) and when it is next due (`next_run_utc`). A full row always carries both, empty for a collector with no run time. In both apps, a partial row (a collector that needs a look) carries them only for a collector that has a run time. A compact row (a healthy collector with nothing to report) does the same. The health bands stay on the collector's shipped cadence, and a run time does not change them.
+`get_collection_health` shows each collector's run time (`run_at`) and when it is next due (`next_run_utc`). A full row always carries both, empty for a collector with no run time. By default, both apps only name a healthy collector with nothing to report. A collector that needs a look gets a shorter row, which carries them only if the collector has a run time. To see the full row of one collector, pass `collector_name`. To see every full row, pass `full_detail=true`. The health bands stay on the collector's shipped cadence, and a run time does not change them.
 
-A skipped day crosses the 36-hour stale line before the next slot. In both apps, the row says so in `run_time_note`. A full row always carries it (empty when no day was skipped). A partial row carries it only for a collector that has a run time. A compact row never carries it. Lite's note also says that Lite collects only while it is open.
+A skipped day crosses the 36-hour stale line before the next slot. In both apps, the row says so in `run_time_note`. A full row always carries it (empty when no day was skipped). A shorter row carries it only when a day was skipped. Lite's note also says that Lite collects only while it is open.
 
 A partial row leaves out every key whose value is null, false or 0, so a missing key means one of those. Only `collector`, `status`, `partial_detail`, `total_runs` and `errors` are always there. A partial row writes its times to the whole second. `full_detail=true` returns every field, with full precision.
 
@@ -166,7 +166,7 @@ Three independent mechanisms:
 
 - **Daily service purge** — horizons come from `CollectorScheduleDefaults` (7 days for snapshot-ish collectors, 30 for most, 90 for size/index/PVS, 365 for `job_history`, 396 for `server_properties`). With TimescaleDB this is `drop_chunks`, which is metadata-only; without it, a time-sliced `DELETE` that is safe against compressed chunks. Failure-isolated per table, with an auditable run-record under `server_id = 0`. `collection_log` rides the same sweep but is not a collector and carries its own horizon: 60 days, twice the base window, so a run-record outlives the metric rows it explains.
 - **TimescaleDB retention policies** for the rollup tiers — raw `query_stats` at 4 days, hourly aggregates at 90, daily kept indefinitely. Every policy is created *paused* and arms itself only once it can prove each downstream consumer has already captured the range it would drop. The governing rule, stated in the code: never drop what your consumer has not captured yet.
-- **Bounded deletes** for the non-hypertable tables (alert history at 90 days, terminal commands at 30 — a pending command is never purged at any age, and the force-plan bot's decision journal at 365, the longest horizon in the store because it audits writes to production servers rather than measuring them).
+- **Bounded deletes** for the non-hypertable tables (alert history at 90 days, terminal commands at 30 — a pending command is never purged at any age, and the force-plan bot's decision journal at 365, the longest horizon in the store because the record of what the bot would have forced has to outlive the metrics behind each decision).
 
 Darling deliberately does not archive before deleting; compression is the archive.
 

@@ -25,12 +25,29 @@ public class SqlBuilderTests
         Assert.Equal("\"weird\"\"name\"", SqlBuilder.QuoteIdentifier("weird\"name"));
     }
 
-    [Fact]
-    public void BuildSelect_gives_plan_shape_and_query_text_the_shared_query_stats_window_read()
+    public static TheoryData<string, string, string[]> StatementsTheRealRunSends => new()
     {
-        // The two keys are built in DuckDB from the one query_stats window read, so that read is their store SQL.
-        Assert.Equal(SqlBuilder.QueryStatsWindowSql, SqlBuilder.BuildSelect(DimensionTables.PlanShape, null));
-        Assert.Equal(SqlBuilder.QueryStatsWindowSql, SqlBuilder.BuildSelect(DimensionTables.QueryText, null));
-    }
+        { DimensionTables.ProcedurePlan, DimensionOrigins.Both, [SqlBuilder.ProcedureStatsWindowSql, SqlBuilder.PlanDimRoutedBatchSql, SqlBuilder.PlanDimBatchSql] },
+        { HourlyTables.ProcedureStatsHourly, DimensionOrigins.Both, [SqlBuilder.ProcedureStatsWindowSql] },
+        { HourlyTables.QueryStatsHourly, DimensionOrigins.Both, [SqlBuilder.QueryStatsWindowSql] },
+        { DimensionTables.PlanShape, DimensionOrigins.QueryStore, [SqlBuilder.QueryStoreStatsRawSql, SqlBuilder.QueryStorePlanMapBatchSql] },
+        { DimensionTables.QueryText, DimensionOrigins.Both, [SqlBuilder.QueryStatsWindowSql, SqlBuilder.QueryStoreStatsRawSql, SqlBuilder.QueryStoreTextBatchSql, SqlBuilder.QueryTextDimBatchSql] },
+    };
 
+    [Theory]
+    [MemberData(nameof(StatementsTheRealRunSends))]
+    public async Task The_dry_run_prints_the_statements_the_real_run_sends(string table, string origin, string[] statements)
+    {
+        var from = new DateTime(2026, 9, 26, 8, 0, 0, DateTimeKind.Utc);
+        var options = new ExportOptions
+        {
+            Store = "s", FromUtc = from, ToUtc = from.AddHours(1), OutDir = "unused", Tables = [table], DimensionOrigin = origin, DryRun = true,
+        };
+        var output = new StringWriter();
+
+        Assert.Equal(0, await ExportRunner.RunAsync(options, output, TestContext.Current.CancellationToken));
+
+        Assert.All(statements, statement => Assert.Contains(statement, output.ToString()));
+        Assert.Equal(statements.Contains(SqlBuilder.QueryStatsWindowSql), output.ToString().Contains(SqlBuilder.QueryStatsWindowSql));
+    }
 }

@@ -81,12 +81,12 @@ export const COUNT_SERIES = [{ key: "count", label: "Events" }];
 /* #5644 W16: get_blocking_trend counts one point per blocked-process REPORT (a single wait can produce several), so the
    chart says "reports" where the tile beside it counts one event per wait. Same read and same count as COUNT_SERIES. */
 export const BLOCKING_REPORT_SERIES = [{ key: "count", label: "Reports" }];
-/* When get_blocking_trend has no blocked process reports for the window and falls back to the DMV blocking snapshot (AWS RDS and any
-   server without the blocked process report event), a point counts blocked sessions, not reports: title, legend and axis follow the
+/* When get_blocking_trend has no blocked process report for a minute, it reads the DMV blocking snapshot there (#14516), and such
+   a point counts blocked sessions, not reports: title, legend and axis follow the
    answer's `source` (panels.js applies it), so the chart never calls blocked sessions reports. An answer with both counts "rows" (#13667). */
 export const BLOCKING_BY_SOURCE = {
   "DMV snapshot": { title: "Blocking Snapshot Trend", label: "Blocked sessions", unit: "blocked sessions" },
-  "blocked-process-report and DMV snapshot": { title: "Blocking Trend", label: "Blocking rows", unit: "rows" },
+  "blocked-process-report and DMV snapshot": { title: "Blocking Trend", label: "Reports or blocked sessions", unit: "reports or blocked sessions" },
 };
 
 /* #2484: the aggregate lock-wait rate. One numeric key, per the same reasoning as the Current Waits series

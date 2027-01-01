@@ -314,8 +314,8 @@ public sealed class DarlingConfig
     public AnalysisConfig Analysis { get; set; } = new();
 
     /// <summary>
-    /// The auto force-plan bot (#2138). Disabled by default, and with <c>dryRun: true</c> (also the default) it only journals decisions to
-    /// <c>collect.plan_force_actions</c>. Nothing here forces a plan on a monitored server (see <see cref="PlanForceBot"/>, write path #2731).
+    /// The auto force-plan bot (#2138). Disabled by default. Enabled, it records what it would have forced in
+    /// <c>collect.plan_force_actions</c> and forces nothing on a monitored server (see <see cref="PlanForceBot"/>).
     /// </summary>
     [JsonPropertyName("forcePlanBot")]
     public ForcePlanBotFileConfig ForcePlanBot { get; set; } = new();
@@ -1382,8 +1382,7 @@ public sealed class AnalysisConfig
 
 /// <summary>
 /// The darling.json face of <see cref="PerformanceMonitor.Analysis.ForcePlanBotSettings"/> (#2138). File-level (no <c>config_service</c> columns),
-/// so a store reload does not change it. Every default is the safe state. The self-review knobs (<c>firstReviewMinutes</c>,
-/// <c>finalReviewMinutes</c>, <c>minReviewExecutions</c>, <c>netBenefitRatio</c>) feed <see cref="PerformanceMonitor.Analysis.ForcePlanSelfReview"/>.
+/// so a store reload does not change it. Every default is the safe state.
 /// </summary>
 public sealed class ForcePlanBotFileConfig
 {
@@ -1391,7 +1390,7 @@ public sealed class ForcePlanBotFileConfig
     [JsonPropertyName("enabled")]
     public bool Enabled { get; set; }
 
-    /// <summary>Global gate 2 — true (default) journals decisions without touching any server.</summary>
+    /// <summary>Global gate 2, default true. False only changes how a decision is journaled: neither value forces a plan.</summary>
     [JsonPropertyName("dryRun")]
     public bool DryRun { get; set; } = true;
 
@@ -1407,36 +1406,13 @@ public sealed class ForcePlanBotFileConfig
     [JsonPropertyName("maxActionsPerServerPerDay")]
     public int MaxActionsPerServerPerDay { get; set; } = 3;
 
-    /// <summary>Failed forces within the cooldown window that block a query from further forcing.</summary>
+    /// <summary>Failed-force rows within the cooldown window that block a query. The bot writes none, because it forces nothing.</summary>
     [JsonPropertyName("failedForceThreshold")]
     public int FailedForceThreshold { get; set; } = 2;
 
     /// <summary>The failure-memory window in hours (a sliding window, not a permanent flag).</summary>
     [JsonPropertyName("failedForceCooldownHours")]
     public int FailedForceCooldownHours { get; set; } = 168;
-
-    /// <summary>First self-review checkpoint after a live force, in minutes. Read by the review
-    /// state machine, which the write path (#2731) drives — nothing in phase 1 places a force.</summary>
-    [JsonPropertyName("firstReviewMinutes")]
-    public int FirstReviewMinutes { get; set; } = 60;
-
-    /// <summary>Final (terminal) self-review checkpoint, in minutes.</summary>
-    [JsonPropertyName("finalReviewMinutes")]
-    public int FinalReviewMinutes { get; set; } = 1440;
-
-    /// <summary>Executions required before a checkpoint judges cost, and the executions limb of the
-    /// operator flow's post-eviction observation window.</summary>
-    [JsonPropertyName("minReviewExecutions")]
-    public int MinReviewExecutions { get; set; } = 25;
-
-    /// <summary>The elapsed limb of the post-eviction observation window, in minutes — the operator flow
-    /// observes until whichever of the two limbs fires first.</summary>
-    [JsonPropertyName("observationWindowMinutes")]
-    public int ObservationWindowMinutes { get; set; } = 30;
-
-    /// <summary>Post-force cpu/exec must be at or below this fraction of the baseline, or the review unforces.</summary>
-    [JsonPropertyName("netBenefitRatio")]
-    public double NetBenefitRatio { get; set; } = 0.75;
 
     /// <summary>The clamped policy settings this file section resolves to.</summary>
     public PerformanceMonitor.Analysis.ForcePlanBotSettings ToSettings() =>
@@ -1449,11 +1425,6 @@ public sealed class ForcePlanBotFileConfig
             MaxActionsPerServerPerDay = MaxActionsPerServerPerDay,
             FailedForceThreshold = FailedForceThreshold,
             FailedForceCooldownHours = FailedForceCooldownHours,
-            FirstReviewMinutes = FirstReviewMinutes,
-            FinalReviewMinutes = FinalReviewMinutes,
-            MinReviewExecutions = MinReviewExecutions,
-            ObservationWindowMinutes = ObservationWindowMinutes,
-            NetBenefitRatio = NetBenefitRatio,
         }.Normalize();
 }
 
@@ -2993,8 +2964,8 @@ public sealed class MonitoredServer
     public int? StoredServerId { get; set; }
 
     /// <summary>
-    /// <c>config_monitored_servers.plan_force_bot_enabled</c> as read from the store, write-gate 2 of the #2138 two-gate contract.
-    /// A live force on this server requires the global <c>forcePlanBot</c> gates and this flag.
+    /// <c>config_monitored_servers.plan_force_bot_enabled</c> as read from the store: the force-plan bot's per-server switch (#2138).
+    /// It decides whether a decision is journaled as would-force or as a withheld force. Neither forces a plan.
     /// Not settable from the file (<see cref="JsonIgnore"/>): a file knob would be a silent no-op on every seeded box (#2254).
     /// The seed always writes false, and opting a server in is a store write.
     /// </summary>
@@ -3002,8 +2973,8 @@ public sealed class MonitoredServer
     public bool PlanForceBotEnabled { get; set; }
 
     /// <summary>
-    /// The per-server opt-in login a #2138 action runs as. Never the monitoring credential, no fallback: null means no surface
-    /// (<see cref="PerformanceMonitor.Analysis.OperatorRemediationGate.SurfaceFor"/>). Always SQL auth.
+    /// The per-server opt-in login a #2138 action runs as. Never the monitoring credential, no fallback: null means no action can run
+    /// on the server. Always SQL auth.
     /// <para>Settable from the file for the viewer-less container deploy (#2254). Both keys replace the registered server's login on each
     /// start (#6262). Absent keys never clear it. To remove it, delete both keys and run as the store owner
     /// <c>UPDATE config_monitored_servers SET remediation_username = NULL, remediation_encrypted_password = NULL,

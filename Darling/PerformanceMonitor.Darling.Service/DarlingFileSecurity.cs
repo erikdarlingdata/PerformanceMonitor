@@ -700,7 +700,7 @@ public static class DarlingFileSecurity
             return $"{full} is a junction or symbolic link";
         }
 
-        if (!GetFileInformationByHandle(handle, out var information))
+        if (!FileHandleInformation.GetFileInformationByHandle(handle, out var information))
         {
             throw new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastPInvokeError(), $"{full} could not be checked for hard links");
         }
@@ -938,31 +938,6 @@ public static class DarlingFileSecurity
     private static extern uint SetSecurityInfo(
         Microsoft.Win32.SafeHandles.SafeFileHandle handle, int objectType, uint securityInfo,
         IntPtr psidOwner, IntPtr psidGroup, IntPtr pDacl, IntPtr pSacl);
-
-    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
-    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
-    private static extern bool GetFileInformationByHandle(
-        Microsoft.Win32.SafeHandles.SafeFileHandle hFile, out ByHandleFileInformation lpFileInformation);
-
-    /// <summary><c>BY_HANDLE_FILE_INFORMATION</c>: each <c>FILETIME</c> as its two <c>DWORD</c> halves, so nothing
-    /// realigns the struct to 8 bytes.</summary>
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-    private struct ByHandleFileInformation
-    {
-        public uint FileAttributes;
-        public uint CreationTimeLow;
-        public uint CreationTimeHigh;
-        public uint LastAccessTimeLow;
-        public uint LastAccessTimeHigh;
-        public uint LastWriteTimeLow;
-        public uint LastWriteTimeHigh;
-        public uint VolumeSerialNumber;
-        public uint FileSizeHigh;
-        public uint FileSizeLow;
-        public uint NumberOfLinks;
-        public uint FileIndexHigh;
-        public uint FileIndexLow;
-    }
 
 
     /// <summary>
@@ -1410,7 +1385,7 @@ public static class DarlingFileSecurity
                 return null;
             }
 
-            if (!GetFileInformationByHandle(handle, out var information))
+            if (!FileHandleInformation.GetFileInformationByHandle(handle, out var information))
             {
                 var error = System.Runtime.InteropServices.Marshal.GetLastPInvokeError();
                 refusal = $"it could not be checked for hard links ({new System.ComponentModel.Win32Exception(error).Message})";

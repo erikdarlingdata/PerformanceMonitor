@@ -20,16 +20,13 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// The orchestrator itself (#2138 / the #2731 review's coverage catch): policy, review and store each
+/// The orchestrator itself (#2138): policy and store each
 /// have their own spec, but the wiring between them is where a decision goes wrong — so these tests
 /// drive <see cref="PlanForceBot"/> over an in-memory journal and pin the seams: the enabled gate,
 /// the engine gate, the per-pass cap and cross-finding dedup, what each verdict journals, and what
-/// happens when an operator opens every switch on a build that has no write path.
+/// happens when an operator opens every switch on a bot that forces nothing.
 ///
-/// <para>There is no executor fake here because there is no executor: <see cref="PlanForceBot"/>
-/// takes none, and <c>PlanForceNoWritePathTests</c> pins that the build ships no implementation of
-/// the seam and no force/unforce/evict statement anywhere in the service assembly. The write path's
-/// own orchestration tests arrive with it (#2731).</para>
+/// <para><c>PlanForceNoWritePathTests</c> pins that the service assembly holds no force, unforce or evict statement.</para>
 ///
 /// <para>#3654 added the gate's STATE half to the bot: the fake store answers the batched
 /// forcing/APC state read too, so the five #3652 blockers, the unavailable-state arm and the FLGP
@@ -582,9 +579,9 @@ public sealed class PlanForceBotTests
     /* ---------------- every switch open, and still no write ---------------- */
 
     [Fact]
-    public async Task EveryGateOpen_JournalsTheForceDecisionAsWithheld_BecauseThisBuildHasNoWritePath()
+    public async Task EveryGateOpen_JournalsTheForceDecisionAsWithheld_BecauseTheBotForcesNothing()
     {
-        /* The honest end of the phase-1 story: an operator who sets enabled + dryRun:false + the
+        /* An operator who sets enabled + dryRun:false + the
            per-server opt-in has opened every switch there is, the policy returns Force, and the bot
            still cannot touch the server. The row has to SAY that rather than quietly reading as a
            would-force, or the trail would tell an operator who believes the bot is live exactly what
@@ -602,13 +599,7 @@ public sealed class PlanForceBotTests
         Assert.Equal(PgPlanForceActionStore.ActionForce, row.Action);
         Assert.Equal(PgPlanForceActionStore.ModeLive, row.Mode);
         Assert.Equal(PgPlanForceActionStore.OutcomeWithheld, row.Outcome);
-        Assert.Contains("no write path", row.Detail);
-
-        /* Not 'attempting' and not 'failed', and those are load-bearing: 'attempting' would surface
-           the row as an orphaned intent owed a self-review of a force that never happened, and
-           'failed' would spend the query's failure-memory budget for a failure nobody had. */
-        Assert.NotEqual(PgPlanForceActionStore.OutcomeAttempting, row.Outcome);
-        Assert.NotEqual(PgPlanForceActionStore.OutcomeFailed, row.Outcome);
+        Assert.Contains("nothing was forced", row.Detail);
 
         /* One decision row, no completion row: there is nothing to complete. */
         Assert.Null(row.RelatedActionId);

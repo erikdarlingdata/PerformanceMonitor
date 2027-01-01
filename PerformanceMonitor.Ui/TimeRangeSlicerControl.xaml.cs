@@ -1,3 +1,11 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -7,16 +15,17 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
-using PerformanceMonitorLite.Models;
-using PerformanceMonitorLite.Services;
 using PerformanceMonitor.Common;
-using PerformanceMonitor.Ui;
 // The DisplayZone property below hides the type's simple name inside this class.
 using UiDisplayZone = PerformanceMonitor.Ui.DisplayZone;
 
-namespace PerformanceMonitorLite.Controls;
+namespace PerformanceMonitor.Ui;
 
-public partial class TimeRangeSlicerControl : UserControl, PerformanceMonitor.Ui.ITimeStrip
+/// <summary>
+/// The time-range strip above a grid, in Lite and in the Darling Viewer. Bucket times and the <see cref="RangeChanged"/> payload are
+/// naive UTC, like the stores' collection_time. Only the axis labels and the range caption are worded in <see cref="DisplayZone"/>.
+/// </summary>
+public partial class TimeRangeSlicerControl : UserControl, ITimeStrip
 {
     private List<TimeSliceBucket> _data = new();
     private List<(int Start, int Count)> _runs = new();
@@ -62,14 +71,13 @@ public partial class TimeRangeSlicerControl : UserControl, PerformanceMonitor.Ui
 
     /// <summary>
     /// Fired when the user finishes adjusting the slicer handles.
-    /// StartUtc/EndUtc are in UTC (matching DuckDB collection_time).
+    /// StartUtc/EndUtc are in UTC (matching the store's collection_time).
     /// </summary>
     public event EventHandler<SlicerRangeEventArgs>? RangeChanged;
 
     /// <summary>
     /// The zone the time axis labels and range caption are worded in (#4766), read on each draw. The data and selection are
-    /// naive-UTC instants and never move with it. ServerTab sets it. Left null, it is the zone the display mode names for the
-    /// selected server.
+    /// naive-UTC instants and never move with it. The host tab sets it. Left null, it is UTC.
     /// </summary>
     public Func<TimeZoneInfo>? DisplayZone { get; set; }
 
@@ -147,7 +155,7 @@ public partial class TimeRangeSlicerControl : UserControl, PerformanceMonitor.Ui
     }
 
     /// <summary>
-    /// The window came back empty (Lite click-through F15): drops the previous bars and selection and says so over the chart area
+    /// The window came back empty: drops the previous bars and selection and says so over the chart area
     /// only. The text is drawn on the canvas, so it hides with the canvas when the user collapses the slicer.
     /// </summary>
     public void ShowEmpty(string text, string? detail = null)
@@ -188,7 +196,7 @@ public partial class TimeRangeSlicerControl : UserControl, PerformanceMonitor.Ui
         {
             Visibility = Visibility.Visible; // it stood collapsed while the host showed its sentence
             /* Only this strip's own sentence goes: a comparison writes to the same element. */
-            if (host.Text == PerformanceMonitor.Ui.EmptyState.ShownText(text))
+            if (host.Text == EmptyState.ShownText(text))
             {
                 host.Visibility = Visibility.Collapsed;
             }
@@ -203,14 +211,14 @@ public partial class TimeRangeSlicerControl : UserControl, PerformanceMonitor.Ui
     {
         if (!_isLoading) return;
         _isLoading = false;
-        ShowEmpty(PerformanceMonitor.Ui.ComparisonBaselineNote.StripNotLoaded);
+        ShowEmpty(ComparisonBaselineNote.StripNotLoaded);
     }
 
     /// <summary>True for an answer to a choice that another pick replaced, and for a sort, which redraws the data the strip has: "Loading..."
     /// stays. The read of the picked choice ends it.</summary>
     private bool IsOlderAnswer()
     {
-        if (_isLoading && !PerformanceMonitor.Ui.ReadChoice.IsCurrent) return true;
+        if (_isLoading && !ReadChoice.IsCurrent) return true;
         _isLoading = false;
         return false;
     }
@@ -219,7 +227,7 @@ public partial class TimeRangeSlicerControl : UserControl, PerformanceMonitor.Ui
     private void HandOverEmptyText()
     {
         if (_emptyText is not { } text || EmptyMessage is not { } host) return;
-        PerformanceMonitor.Ui.EmptyState.SetShortened(host, text, _emptyDetail);
+        EmptyState.SetShortened(host, text, _emptyDetail);
         host.Visibility = Visibility.Visible;
         Visibility = Visibility.Collapsed;
     }
@@ -269,9 +277,9 @@ public partial class TimeRangeSlicerControl : UserControl, PerformanceMonitor.Ui
             TextAlignment = TextAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
             MaxWidth = Math.Max(40, w - 16),
-            Foreground = FindBrush("ForegroundMutedBrush", "#A8AEBA"),
             IsHitTestVisible = false,
         };
+        UseThemeBrush(tb, TextBlock.ForegroundProperty, ("ForegroundMutedBrush", "#A8AEBA"));
         tb.Measure(new Size(tb.MaxWidth, double.PositiveInfinity));
         Canvas.SetLeft(tb, Math.Max(0, (w - tb.DesiredSize.Width) / 2));
         Canvas.SetTop(tb, Math.Max(0, (h - tb.DesiredSize.Height) / 2));
@@ -363,13 +371,7 @@ public partial class TimeRangeSlicerControl : UserControl, PerformanceMonitor.Ui
 
     // ── Display zone ──
 
-    /// <summary>
-    /// The zone the labels and the range caption are worded in: the one the tab set, else the zone the display mode
-    /// names for the selected server.
-    /// </summary>
-    private TimeZoneInfo CurrentZone() =>
-        DisplayZone?.Invoke()
-        ?? ServerTab.PickerZone(ServerTimeHelper.CurrentDisplayMode, ServerTimeHelper.ActiveServerClock);
+    private TimeZoneInfo CurrentZone() => DisplayZone?.Invoke() ?? TimeZoneInfo.Utc;
 
     /// <summary>
     /// The labels along the time axis (#4766): one at every whole wall-clock multiple of a step in <paramref name="zone"/> between
@@ -400,7 +402,7 @@ public partial class TimeRangeSlicerControl : UserControl, PerformanceMonitor.Ui
         SlicerCanvas.Children.Clear();
         SlicerBorder.IsHitTestVisible = !_isLoading;
         MetricLabel.Text = _data.Count < 1 || _isLoading ? "" : _metricLabel;
-        if (_isLoading) { DrawText(PerformanceMonitor.Ui.EmptyState.LoadingText); return; }
+        if (_isLoading) { DrawText(EmptyState.LoadingText); return; }
         if (_data.Count < 1) { DrawText(_emptyText); return; }
 
         var w = SlicerBorder.ActualWidth;
@@ -427,11 +429,10 @@ public partial class TimeRangeSlicerControl : UserControl, PerformanceMonitor.Ui
             linePoints.Add(new Point(x, y));
         }
 
-        /* #6651 (#5644 W7): a stretch with no samples (the collector was off overnight) is a break in the strip, not a ramp or a flat
+        /* #6651 (#5644 W7): a stretch with no samples (nothing collected overnight) is a break in the strip, not a ramp or a flat
            line across it. LoadData judged it on the real buckets, before the fill. */
         var runs = _runs;
 
-        var fillBrush = FindBrush("SlicerChartFillBrush", "#332EAEF1");
         var areaGeo = new StreamGeometry();
         using (var ctx = areaGeo.Open())
         {
@@ -442,9 +443,10 @@ public partial class TimeRangeSlicerControl : UserControl, PerformanceMonitor.Ui
                 ctx.LineTo(new Point(linePoints[start + count - 1].X, chartBottom), true, false);
             }
         }
-        SlicerCanvas.Children.Add(new Path { Data = areaGeo, Fill = fillBrush });
+        var area = new Path { Data = areaGeo };
+        UseThemeBrush(area, Shape.FillProperty, ("SlicerChartFillBrush", "#332EAEF1"));
+        SlicerCanvas.Children.Add(area);
 
-        var lineBrush = FindBrush("SlicerChartLineBrush", "#2EAEF1");
         var lineGeo = new StreamGeometry();
         using (var ctx = lineGeo.Open())
         {
@@ -457,10 +459,11 @@ public partial class TimeRangeSlicerControl : UserControl, PerformanceMonitor.Ui
                 for (int i = start + 1; i < start + count; i++) ctx.LineTo(linePoints[i], true, false);
             }
         }
-        SlicerCanvas.Children.Add(new Path { Data = lineGeo, Stroke = lineBrush, StrokeThickness = 1.5 });
+        var line = new Path { Data = lineGeo, StrokeThickness = 1.5 };
+        UseThemeBrush(line, Shape.StrokeProperty, ("SlicerChartLineBrush", "#2EAEF1"));
+        SlicerCanvas.Children.Add(line);
 
-        // X-axis labels — whole wall-clock hours of the display zone (#4766), skip if too close
-        var labelBrush = FindBrush("SlicerLabelBrush", "#E4E6EB");
+        // X-axis labels — whole wall-clock multiples of a round step in the display zone (#4766), skip if too close
         const double minLabelSpacingPx = 90;
         const double labelHalfWidth = 25;
         double lastLabelX = -minLabelSpacingPx;
@@ -468,10 +471,11 @@ public partial class TimeRangeSlicerControl : UserControl, PerformanceMonitor.Ui
         {
             var x = NormAtUtc(tickUtc) * w;
             if (x - lastLabelX < minLabelSpacingPx) continue;
-            /* #8224: a label is centred on its hour, so one whose left edge would sit under the start handle at rest (the
+            /* #8224: a label is centred on its instant, so one whose left edge would sit under the start handle at rest (the
                handle's width from the left edge) is left out rather than cut; the right edge keeps the same room. */
             if (x - labelHalfWidth < HandleWidthPx + 2 || x > w - 40) continue;
-            var tb = new TextBlock { Text = text, FontSize = 9, Foreground = labelBrush };
+            var tb = new TextBlock { Text = text, FontSize = 9 };
+            UseThemeBrush(tb, TextBlock.ForegroundProperty, ("SlicerLabelBrush", "#E4E6EB"));
             Canvas.SetLeft(tb, x - labelHalfWidth);
             Canvas.SetTop(tb, chartBottom + 2);
             SlicerCanvas.Children.Add(tb);
@@ -479,10 +483,10 @@ public partial class TimeRangeSlicerControl : UserControl, PerformanceMonitor.Ui
         }
 
         // Selection overlays
-        var overlayBrush = FindBrush("SlicerOverlayBrush", "#99000000");
-        var selectedBrush = FindBrush("SlicerSelectedBrush", "#22FFFFFF");
-        var handleBrush = FindBrush("SlicerHandleBrush", "#E4E6EB");
-        var handleHoverBrush = FindBrush("SlicerHandleHoverBrush", "#2EAEF1");
+        var overlayBrush = ("SlicerOverlayBrush", "#99000000");
+        var selectedBrush = ("SlicerSelectedBrush", "#22FFFFFF");
+        var handleBrush = ("SlicerHandleBrush", "#E4E6EB");
+        var handleHoverBrush = ("SlicerHandleHoverBrush", "#2EAEF1");
 
         var selLeft = NormAtUtc(Selected.StartUtc) * w;
         var selRight = NormAtUtc(Selected.EndUtc) * w;
@@ -533,23 +537,22 @@ public partial class TimeRangeSlicerControl : UserControl, PerformanceMonitor.Ui
         }
     }
 
-    private void AddRect(double x, double y, double width, double height, Brush fill)
+    private void AddRect(double x, double y, double width, double height, (string Key, string Fallback) fill)
     {
-        var rect = new Rectangle { Width = width, Height = height, Fill = fill };
+        var rect = new Rectangle { Width = width, Height = height };
+        UseThemeBrush(rect, Shape.FillProperty, fill);
         Canvas.SetLeft(rect, x); Canvas.SetTop(rect, y);
         SlicerCanvas.Children.Add(rect);
     }
 
-    private void AddLine(double x1, double y1, double x2, double y2, Brush stroke, double opacity)
+    private void AddLine(double x1, double y1, double x2, double y2, (string Key, string Fallback) stroke, double opacity)
     {
-        SlicerCanvas.Children.Add(new Line
-        {
-            X1 = x1, Y1 = y1, X2 = x2, Y2 = y2,
-            Stroke = stroke, StrokeThickness = 1, Opacity = opacity
-        });
+        var line = new Line { X1 = x1, Y1 = y1, X2 = x2, Y2 = y2, StrokeThickness = 1, Opacity = opacity };
+        UseThemeBrush(line, Shape.StrokeProperty, stroke);
+        SlicerCanvas.Children.Add(line);
     }
 
-    private void DrawHandle(double x, double canvasHeight, Brush brush)
+    private void DrawHandle(double x, double canvasHeight, (string Key, string Fallback) brush)
     {
         AddRect(x, 0, HandleWidthPx, canvasHeight, brush);
         ((Rectangle)SlicerCanvas.Children[^1]).Opacity = 0.7;
@@ -564,10 +567,14 @@ public partial class TimeRangeSlicerControl : UserControl, PerformanceMonitor.Ui
         }
     }
 
-    private Brush FindBrush(string key, string fallbackHex)
+    /// <summary>Binds <paramref name="property"/> to the host theme's brush, so a drawn strip follows a theme change. The fallback
+    /// colour is for a host without the brush.</summary>
+    private void UseThemeBrush(FrameworkElement element, DependencyProperty property, (string Key, string Fallback) brush)
     {
-        if (TryFindResource(key) is Brush b) return b;
-        return new SolidColorBrush((Color)ColorConverter.ConvertFromString(fallbackHex));
+        if (TryFindResource(brush.Key) is Brush)
+            element.SetResourceReference(property, brush.Key);
+        else
+            element.SetValue(property, new SolidColorBrush((Color)ColorConverter.ConvertFromString(brush.Fallback)));
     }
 
     // ── Range label ──

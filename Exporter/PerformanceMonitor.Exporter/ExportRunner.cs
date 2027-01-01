@@ -114,7 +114,7 @@ public sealed class ExportRunner
         {
             output.WriteLine($"Exporting {string.Join(", ", requestedSystemHealthTables)}...");
             var systemHealthEntries = await SystemHealthExporter.ExportAsync(
-                connectionStringBuilder, options, requestedSystemHealthTables, ct).ConfigureAwait(false);
+                connectionStringBuilder, options, requestedSystemHealthTables, output, ct).ConfigureAwait(false);
             foreach (var entry in systemHealthEntries)
             {
                 tableEntries.Add(entry);
@@ -172,10 +172,9 @@ public sealed class ExportRunner
             }
             else
             {
-                List<string>? rawColumns = null;
-                if (!HourlyTables.All.Contains(table) && !QueryStoreTables.All.Contains(table))
+                List<string> rawColumns;
+                await using (var discoveryConnection = await StoreConnectionFactory.OpenAsync(connectionStringBuilder, ct).ConfigureAwait(false))
                 {
-                    await using var discoveryConnection = await StoreConnectionFactory.OpenAsync(connectionStringBuilder, ct).ConfigureAwait(false);
                     rawColumns = await RawColumnDiscovery.DiscoverAsync(discoveryConnection, table, ct).ConfigureAwait(false);
                 }
 
@@ -424,7 +423,11 @@ public sealed class ExportRunner
 
             if (HourlyTables.All.Contains(table) || DimensionTables.All.Contains(table) || QueryStoreTables.All.Contains(table))
             {
-                output.WriteLine(SqlBuilder.BuildSelect(table, rawColumns: null));
+                foreach (var line in DryRunSql.Lines(table, options, DateTime.UtcNow))
+                {
+                    output.WriteLine(line);
+                }
+
                 continue;
             }
 
@@ -440,7 +443,7 @@ public sealed class ExportRunner
 
             await using var connection = await StoreConnectionFactory.OpenAsync(connectionStringBuilder, ct).ConfigureAwait(false);
             var rawColumns = await RawColumnDiscovery.DiscoverAsync(connection, table, ct).ConfigureAwait(false);
-            output.WriteLine(SqlBuilder.BuildSelect(table, rawColumns));
+            output.WriteLine(SqlBuilder.BuildRawSelect(table, rawColumns));
         }
 
         // --dry-run prints every optional table's SQL too (--also names and registry names given to --tables), with
@@ -473,7 +476,9 @@ public sealed class ExportRunner
                 continue;
             }
 
-            output.WriteLine(SqlBuilder.BuildOptionalSelect(table, columns, ColumnPolicies.For(table.Name)));
+            output.WriteLine(table.Name == "query_snapshots"
+                ? QuerySnapshotsExporter.BuildSelect(columns.Select(c => c.Name).ToList())
+                : SqlBuilder.BuildOptionalSelect(table, columns, ColumnPolicies.For(table.Name)));
         }
 
         return 0;

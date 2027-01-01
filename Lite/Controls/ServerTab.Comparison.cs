@@ -297,7 +297,7 @@ public partial class ServerTab : UserControl
     }
 
     /// <inheritdoc cref="BeginComparison(int, DateTime, DateTime, ComparisonStart)"/>
-    private BegunComparison BeginComparison(int subTab, Controls.SlicerRangeEventArgs pick) =>
+    private BegunComparison BeginComparison(int subTab, SlicerRangeEventArgs pick) =>
         BeginComparison(subTab, pick.StartUtc, pick.EndUtc, pick.Carried ? ComparisonStart.CarriedPick : ComparisonStart.Pick);
 
     private ComparisonChoice CurrentComparisonChoice => ComparisonChoice.Of(CompareToCombo.SelectedIndex, RangePicker.Value, SelectedDatabaseFilter, _queryTagChoice);

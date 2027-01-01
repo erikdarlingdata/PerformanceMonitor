@@ -191,25 +191,33 @@ namespace PerformanceMonitor.Common
         /// </summary>
         public static SevereErrorRecord? ParseSevereError(string? eventXml)
         {
-            var ev = EventRoot(eventXml);
-            if (ev == null)
-                return null;
-
-            var severity = ParseInt(DataValue(ev, "severity"));
-            var errorNumber = ParseInt(DataValue(ev, "error_number"));
+            var record = ParseErrorReported(eventXml);
 
             // sp_HealthParser's always-on base filter (line ~4900): severity < 16 never surfaces, and
             // 17830/18056 never surface, whatever @warnings_only is set to.
-            if (severity is null || severity < 16)
+            if (record == null || record.Severity is null or < 16)
                 return null;
-            if (errorNumber is { } number && SystemHealthSignificance.IgnoredSevereErrorNumbers.Contains(number))
+            if (record.ErrorNumber is { } number && SystemHealthSignificance.IgnoredSevereErrorNumbers.Contains(number))
+                return null;
+
+            return record;
+        }
+
+        /// <summary>
+        /// Shreds any <c>error_reported</c> event, whatever its severity or number. Null only for blank or unparseable XML.
+        /// <see cref="ParseSevereError"/> is this with sp_HealthParser's base filter.
+        /// </summary>
+        public static SevereErrorRecord? ParseErrorReported(string? eventXml)
+        {
+            var ev = EventRoot(eventXml);
+            if (ev == null)
                 return null;
 
             return new SevereErrorRecord
             {
                 EventTime = ParseTimestamp(ev),
-                ErrorNumber = errorNumber,
-                Severity = severity,
+                ErrorNumber = ParseInt(DataValue(ev, "error_number")),
+                Severity = ParseInt(DataValue(ev, "severity")),
                 State = ParseInt(DataValue(ev, "state")),
                 Message = DataValue(ev, "message"),
                 DatabaseName = null, // sp_HealthParser: DB_NAME(database_id) — needs a live connection.

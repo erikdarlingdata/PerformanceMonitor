@@ -24,80 +24,8 @@ namespace PerformanceMonitor.Darling.Service;
 /// </summary>
 public sealed class DarlingDeltaCalculator : CollectorDeltaCalculator
 {
-    // Seed queries are verbatim from Lite's DeltaCalculator, in a dialect both engines run. Pinned by
-    // DarlingDeltaSeederTests and LiteDeltaSeederTests. Every monitored delta family needs a seed (#3540).
-    //
-    // $1 is CollectorDeltaCalculator.SeedCutoff(), bound on both the outer read and the inner MAX(). Either unbounded
-    // scans every hypertable chunk and can time out (#1772). The delta gap policy discards older rows anyway.
-    //
-    // Two shapes, by how the collector writes (#3540):
-    // - Latest collection per server (wait_stats and other families that write every key each pass).
-    // - Latest row per key (procedure_stats, query_stats, pg_wait_stats, pg_statement_stats), which skip idle or
-    //   churned keys: DISTINCT ON (server_id, key) ... ORDER BY collection_time DESC within the cutoff (#7156, #7252).
-    //   An older seed row gives a longer first interval, still bounded by the gap policy.
-    //
-    // query_stats keys on sql_handle:statement_start_offset:statement_end_offset:plan_handle, offsets stored since
-    // Darling V128 / Lite v61 (#3540), -1 meaning end of batch. A row with NULL offsets seeds no key but still feeds
-    // the pass window (#3614), so the offset filter is not in the WHERE.
-
-    public const string WaitStatsSeedSql = @"
-SELECT server_id, wait_type, waiting_tasks_count, wait_time_ms, signal_wait_time_ms, collection_time
-FROM wait_stats
-WHERE collection_time >= $1
-AND   (server_id, collection_time) IN (
-    SELECT server_id, MAX(collection_time) FROM wait_stats WHERE collection_time >= $1 GROUP BY server_id
-)";
-
-    public const string FileIoStatsSeedSql = @"
-SELECT server_id, database_name, file_name,
-       num_of_reads, num_of_writes, read_bytes, write_bytes,
-       io_stall_read_ms, io_stall_write_ms,
-       io_stall_queued_read_ms, io_stall_queued_write_ms,
-       collection_time
-FROM file_io_stats
-WHERE collection_time >= $1
-AND   (server_id, collection_time) IN (
-    SELECT server_id, MAX(collection_time) FROM file_io_stats WHERE collection_time >= $1 GROUP BY server_id
-)";
-
-    public const string PerfmonStatsSeedSql = @"
-SELECT server_id, object_name, counter_name, instance_name, cntr_value, collection_time
-FROM perfmon_stats
-WHERE collection_time >= $1
-AND   (server_id, collection_time) IN (
-    SELECT server_id, MAX(collection_time) FROM perfmon_stats WHERE collection_time >= $1 GROUP BY server_id
-)";
-
-    // This one also SELECTs collection_time. Without it the memory-grant baselines seeded with a null timestamp, which disarms the
-    // gap policy for the two monotonic counters where a stale baseline shows as a fabricated spike (grant timeouts, forced grants).
-    public const string MemoryGrantStatsSeedSql = @"
-SELECT server_id, pool_id, resource_semaphore_id, timeout_error_count, forced_grant_count, collection_time
-FROM memory_grant_stats
-WHERE collection_time >= $1
-AND   (server_id, collection_time) IN (
-    SELECT server_id, MAX(collection_time) FROM memory_grant_stats WHERE collection_time >= $1 GROUP BY server_id
-)";
-
-    /* #3540 A4: the six families below were never seeded. Column lists and key formats mirror each
-       collector's own CalculateDelta* call exactly — a key that differs by one character seeds a
-       baseline nothing will ever read. LatchStatsCollector / SpinlockStatsCollector key on the class
-       / spinlock name and write every row every pass, so they take the latest-collection shape. */
-
-    public const string LatchStatsSeedSql = @"
-SELECT server_id, latch_class, waiting_requests_count, wait_time_ms, max_wait_time_ms, collection_time
-FROM latch_stats
-WHERE collection_time >= $1
-AND   (server_id, collection_time) IN (
-    SELECT server_id, MAX(collection_time) FROM latch_stats WHERE collection_time >= $1 GROUP BY server_id
-)";
-
-    public const string SpinlockStatsSeedSql = @"
-SELECT server_id, spinlock_name, collisions, spins, sleep_time, backoffs, collection_time
-FROM spinlock_stats
-WHERE collection_time >= $1
-AND   (server_id, collection_time) IN (
-    SELECT server_id, MAX(collection_time) FROM spinlock_stats WHERE collection_time >= $1 GROUP BY server_id
-)";
+    // The seed queries Lite shares are CollectorDeltaCalculator's. Every monitored delta family needs a seed (#3540).
+    // $1 is CollectorDeltaCalculator.SeedCutoff() in the ones here too.
 
     /* #10539: ResourceGovernorStatsCollector keys groups and pools on (id, name, statistics_start_time) and writes every group every
        pass, so it takes the latest-collection shape. The pool counter rides on each of its groups' rows, so the pool key is built from
@@ -110,41 +38,6 @@ WHERE collection_time >= $1
 AND   (server_id, collection_time) IN (
     SELECT server_id, MAX(collection_time) FROM resource_governor_stats WHERE collection_time >= $1 GROUP BY server_id
 )";
-
-    /* ProcedureStatsCollector keys on plan_handle, falling back to database.schema.object when the
-       handle is null; the SQL builds the SAME string (a null part formats as empty, as C# string
-       interpolation does) so DISTINCT ON partitions by the key the collector will present. Latest row
-       per key, because a TOP (150) drops and readmits plans between passes. */
-    public const string ProcedureStatsSeedSql = @"
-SELECT DISTINCT ON (server_id, delta_key)
-       server_id, delta_key,
-       execution_count, total_worker_time, total_elapsed_time,
-       total_logical_reads, total_logical_writes, total_physical_reads, total_spills,
-       collection_time
-FROM (
-    SELECT server_id,
-           COALESCE(plan_handle, COALESCE(database_name, '') || '.' || COALESCE(schema_name, '') || '.' || COALESCE(object_name, '')) AS delta_key,
-           execution_count, total_worker_time, total_elapsed_time,
-           total_logical_reads, total_logical_writes, total_physical_reads, total_spills,
-           collection_time
-    FROM procedure_stats
-    WHERE collection_time >= $1
-) AS recent
-ORDER BY server_id, delta_key, collection_time DESC";
-
-    // QueryStatsCollector keys on the dm_exec_query_stats row identity (sql_handle, both statement offsets, plan_handle) and its
-    // TOP (n) churns like procedure_stats', so: latest row per that identity. DISTINCT ON treats NULL offsets as one group, which
-    // is harmless because those pre-V128 rows feed the pass window only. The eight counters are the ones the collector's
-    // CalculateDeltaWithSeriesAge calls difference.
-    public const string QueryStatsSeedSql = @"
-SELECT DISTINCT ON (server_id, sql_handle, statement_start_offset, statement_end_offset, plan_handle)
-       server_id, sql_handle, statement_start_offset, statement_end_offset, plan_handle,
-       execution_count, total_worker_time, total_elapsed_time,
-       total_logical_reads, total_logical_writes, total_physical_reads, total_rows, total_spills,
-       collection_time
-FROM query_stats
-WHERE collection_time >= $1
-ORDER BY server_id, sql_handle, statement_start_offset, statement_end_offset, plan_handle, collection_time DESC";
 
     /* PgWaitStatsCollector keys on the numeric wait_event_id (never the name — it changes case across
        Aurora majors) and skips idle rows at the write, so: latest row per (server, event id). */

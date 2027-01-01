@@ -29,7 +29,7 @@ public sealed record StructuredRemediation(
 /// One force-plan target. <see cref="Eligible"/> / <see cref="Blockers"/> are the auto-force bot's policy, filled by
 /// <c>FactRemediation.ForcePlanBlockers</c>, which the bot consults before acting. <see cref="ForceSql"/> /
 /// <see cref="UnforceSql"/> / <see cref="VerifySql"/> are advisory: read-only MCP surfaces never execute them.
-/// <para>#3652: <see cref="Blockers"/> is the #2138 wire contract (<c>OperatorRemediationGate</c> and the bot branch on it),
+/// <para>#3652: <see cref="Blockers"/> is the #2138 wire contract (the bot branches on it),
 /// and <see cref="Eligible"/> is <c>blockers.Count == 0</c>. <see cref="StateNote"/> is non-null whenever state was
 /// unavailable, so silence never reads clean. <see cref="ForceSql"/> stays under every blocker for an operator who has
 /// decided. The Apply button reads <see cref="Eligible"/>. The added members have defaults for hand-built sites.</para>

@@ -18,6 +18,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common.Investigations;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Investigations;
 using PerformanceMonitor.Darling.Storage;
@@ -427,9 +428,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
                 .ToList();
             var rows = reports.Select((_, i) => new JsonObject { ["blocked_spid"] = 60 + i, ["report_xml"] = null }).ToList();
 
-            var fitted = InvestigationEvidenceCapture.FitReportXml(WindowStart, WindowEnd, rows, reports);
+            var fitted = EvidenceSectionFit.FitReportXml(WindowStart, WindowEnd, rows, reports);
 
-            Assert.True(InvestigationEvidenceCapture.StoredBytes(fitted) <= InvestigationToolCore.MaxEvidenceBytes);
+            Assert.True(EvidenceSectionFit.StoredBytes(fitted) <= InvestigationToolCore.MaxEvidenceBytes);
             var kept = JsonNode.Parse(fitted)!["rows"]!.AsArray();
             Assert.Equal(3, kept.Count);
             Assert.Equal(reports[0], kept[0]!["report_xml"]!.GetValue<string>());
@@ -464,9 +465,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
                 .ToList();
             var rows = reports.Select((_, i) => new JsonObject { ["blocked_spid"] = 60 + i, ["report_xml"] = null }).ToList();
 
-            var fitted = InvestigationEvidenceCapture.FitReportXml(WindowStart, WindowEnd, rows, reports);
+            var fitted = EvidenceSectionFit.FitReportXml(WindowStart, WindowEnd, rows, reports);
 
-            Assert.True(InvestigationEvidenceCapture.StoredBytes(fitted) <= InvestigationToolCore.MaxEvidenceBytes);
+            Assert.True(EvidenceSectionFit.StoredBytes(fitted) <= InvestigationToolCore.MaxEvidenceBytes);
             var kept = JsonNode.Parse(fitted)!["rows"]!.AsArray();
             Assert.Equal(reports.Count, kept.Count);
             Assert.Equal(reports[0], kept[0]!["report_xml"]!.GetValue<string>());
@@ -498,12 +499,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         var huge = "<r>" + string.Concat(Enumerable.Repeat("<n>x</n>", 5_000)) + "</r>";
         static List<JsonObject> Rows() => new() { new JsonObject { ["blocked_spid"] = 60, ["report_xml"] = null }, new JsonObject { ["blocked_spid"] = 61, ["report_xml"] = null } };
 
-        var probe = JsonNode.Parse(InvestigationEvidenceCapture.FitReportXml(WindowStart, WindowEnd, Rows(), new[] { huge, huge }))!["rows"]!.AsArray();
+        var probe = JsonNode.Parse(EvidenceSectionFit.FitReportXml(WindowStart, WindowEnd, Rows(), new[] { huge, huge }))!["rows"]!.AsArray();
         var longest = probe[0]!["report_xml"]!.GetValue<string>().Length;
         Assert.InRange(longest, 1_000, huge.Length - 1);
         var first = huge[..(longest - 10)];
 
-        var kept = JsonNode.Parse(InvestigationEvidenceCapture.FitReportXml(WindowStart, WindowEnd, Rows(), new[] { first, huge }))!["rows"]!.AsArray();
+        var kept = JsonNode.Parse(EvidenceSectionFit.FitReportXml(WindowStart, WindowEnd, Rows(), new[] { first, huge }))!["rows"]!.AsArray();
         Assert.Equal(2, kept.Count);
         Assert.Equal(first, kept[0]!["report_xml"]!.GetValue<string>());
         Assert.Null(kept[0]!["report_xml_truncated"]);
@@ -889,12 +890,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
                 ["window_end"] = "2026-01-01T00:10:00Z",
                 ["rows"] = new JsonArray(Enumerable.Range(0, rows).Select(_ => (JsonNode?)new JsonObject { ["s"] = "pwdencrypt" }).ToArray()),
             }.ToJsonString();
-            while (InvestigationEvidenceCapture.StoredBytes(Content(rowCount + 1)) <= InvestigationToolCore.MaxEvidenceBytes)
+            while (EvidenceSectionFit.StoredBytes(Content(rowCount + 1)) <= InvestigationToolCore.MaxEvidenceBytes)
                 rowCount++;
             var content = Content(rowCount);
-            Assert.True(InvestigationEvidenceCapture.StoredBytes(content) <= InvestigationToolCore.MaxEvidenceBytes);
+            Assert.True(EvidenceSectionFit.StoredBytes(content) <= InvestigationToolCore.MaxEvidenceBytes);
             var scrubbed = DerivedStoreScrub.Json(content)!;
-            Assert.True(InvestigationEvidenceCapture.StoredBytes(scrubbed) > InvestigationToolCore.MaxEvidenceBytes);
+            Assert.True(EvidenceSectionFit.StoredBytes(scrubbed) > InvestigationToolCore.MaxEvidenceBytes);
 
             await setup.Requests.RecordEvidenceAsync(requestId, ServerId, new[]
             {
@@ -1195,8 +1196,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
     /// assert on the row <c>FitTempDbRow</c> returns would pass whether the row survived the fit or was dropped whole.</summary>
     private static (JsonObject Row, string Stored) StoredTempDbSection(JsonObject fitted)
     {
-        var stored = InvestigationEvidenceCapture.Fit(WindowStart, WindowEnd, new List<JsonObject> { fitted });
-        Assert.True(InvestigationEvidenceCapture.StoredBytes(stored) <= InvestigationEvidenceCapture.MaxSectionBytes);
+        var stored = EvidenceSectionFit.Fit(WindowStart, WindowEnd, new List<JsonObject> { fitted });
+        Assert.True(EvidenceSectionFit.StoredBytes(stored) <= EvidenceSectionFit.MaxSectionBytes);
         var content = JsonNode.Parse(stored)!.AsObject();
         Assert.Null(content["rows_dropped"]);
         Assert.Null(content["status"]);
@@ -1213,7 +1214,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
         var holders = TempDbHolderRows();
         for (var textChars = 3600; textChars < 4000; textChars++)
         {
-            var fitted = InvestigationEvidenceCapture.FitTempDbRow(
+            var fitted = EvidenceSectionFit.FitTempDbRow(
                 WindowStart, WindowEnd, timeline, holders, TempDbQueryRows(10, textChars));
             var (row, _) = StoredTempDbSection(fitted);
 
@@ -1232,7 +1233,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
     public void TempDbEvidence_WhenTheTimelineMustShrinkToo_KeepsTheRowAndCountsBothCuts()
     {
         var holders = TempDbHolderRows();
-        var fitted = InvestigationEvidenceCapture.FitTempDbRow(
+        var fitted = EvidenceSectionFit.FitTempDbRow(
             WindowStart, WindowEnd, TempDbTimelineRows(20, 2000), holders, TempDbQueryRows(10, 500));
         var (row, _) = StoredTempDbSection(fitted);
 
@@ -1248,7 +1249,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
     [Fact]
     public void TempDbEvidence_WhenItFits_CarriesNoDropCounts()
     {
-        var fitted = InvestigationEvidenceCapture.FitTempDbRow(
+        var fitted = EvidenceSectionFit.FitTempDbRow(
             WindowStart, WindowEnd, TempDbTimelineRows(20, 0), TempDbHolderRows(), TempDbQueryRows(10, 500));
         var (row, _) = StoredTempDbSection(fitted);
 
@@ -1268,21 +1269,21 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
         var notRun = new List<string> { "query_snapshots" };
         var timeline = TempDbTimelineRows(20, 0);
         var holders = TempDbHolderRows();
-        var keyBytes = InvestigationEvidenceCapture.StoredBytes(InvestigationEvidenceCapture.Fit(WindowStart, WindowEnd, new List<JsonObject>(), null, notRun))
-            - InvestigationEvidenceCapture.StoredBytes(InvestigationEvidenceCapture.Fit(WindowStart, WindowEnd, new List<JsonObject>()));
+        var keyBytes = EvidenceSectionFit.StoredBytes(EvidenceSectionFit.Fit(WindowStart, WindowEnd, new List<JsonObject>(), null, notRun))
+            - EvidenceSectionFit.StoredBytes(EvidenceSectionFit.Fit(WindowStart, WindowEnd, new List<JsonObject>()));
         var nearCap = 0;
         for (var textChars = 3600; textChars < 4000; textChars++)
         {
             var queries = TempDbQueryRows(10, textChars);
-            var withoutKey = InvestigationEvidenceCapture.FitTempDbRow(WindowStart, WindowEnd, timeline, holders, queries);
-            var withoutKeyBytes = InvestigationEvidenceCapture.StoredBytes(
-                InvestigationEvidenceCapture.Fit(WindowStart, WindowEnd, new List<JsonObject> { withoutKey }));
-            if (withoutKeyBytes > InvestigationEvidenceCapture.MaxSectionBytes - keyBytes)
+            var withoutKey = EvidenceSectionFit.FitTempDbRow(WindowStart, WindowEnd, timeline, holders, queries);
+            var withoutKeyBytes = EvidenceSectionFit.StoredBytes(
+                EvidenceSectionFit.Fit(WindowStart, WindowEnd, new List<JsonObject> { withoutKey }));
+            if (withoutKeyBytes > EvidenceSectionFit.MaxSectionBytes - keyBytes)
                 nearCap++;
 
-            var fitted = InvestigationEvidenceCapture.FitTempDbRow(WindowStart, WindowEnd, timeline, holders, queries, notRun);
-            var stored = InvestigationEvidenceCapture.Fit(WindowStart, WindowEnd, new List<JsonObject> { fitted }, null, notRun);
-            Assert.True(InvestigationEvidenceCapture.StoredBytes(stored) <= InvestigationEvidenceCapture.MaxSectionBytes);
+            var fitted = EvidenceSectionFit.FitTempDbRow(WindowStart, WindowEnd, timeline, holders, queries, notRun);
+            var stored = EvidenceSectionFit.Fit(WindowStart, WindowEnd, new List<JsonObject> { fitted }, null, notRun);
+            Assert.True(EvidenceSectionFit.StoredBytes(stored) <= EvidenceSectionFit.MaxSectionBytes);
             var content = JsonNode.Parse(stored)!.AsObject();
             Assert.Single(content["rows"]!.AsArray());
             Assert.Null(content["rows_dropped"]);
@@ -1423,7 +1424,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
 
             var section = Assert.Single(await setup.Requests.ReadEvidenceAsync(requestId, ct), r => r.Section == "tempdb");
             Assert.Equal("ready", section.State);
-            Assert.True(Encoding.UTF8.GetByteCount(section.ContentJson!) <= InvestigationEvidenceCapture.MaxSectionBytes);
+            Assert.True(Encoding.UTF8.GetByteCount(section.ContentJson!) <= EvidenceSectionFit.MaxSectionBytes);
             var content = JsonNode.Parse(section.ContentJson!)!.AsObject();
             Assert.Null(content["rows_dropped"]);
             var row = Assert.Single(content["rows"]!.AsArray())!.AsObject();
@@ -1497,7 +1498,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
             ["log_holders"] = new JsonArray(holders.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
             ["active_queries"] = new JsonArray(queries.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
         };
-        return InvestigationEvidenceCapture.StoredBytes(new JsonObject
+        return EvidenceSectionFit.StoredBytes(new JsonObject
         {
             ["window_start"] = WindowStart.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
             ["window_end"] = WindowEnd.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
@@ -1538,7 +1539,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
             : Enumerable.Range(0, 10).Select(i => MimicHolderRow(i == 0 ? firstLogin : GrowsToPlaceholder, GrowsToPlaceholder)).ToList();
 
         var baseline = TempDbRowBytes(timeline, HoldersWith(""), queries);
-        var paddingChars = InvestigationEvidenceCapture.MaxSectionBytes + rawOverCap - baseline;
+        var paddingChars = EvidenceSectionFit.MaxSectionBytes + rawOverCap - baseline;
         Assert.True(paddingChars > 0, "the padding must be a positive length");
         var paddedLogin = new string('a', paddingChars);
 
@@ -1573,7 +1574,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
             /* ContentJson is content::text, already printed with PostgreSQL's spaces, so its own byte count is what
                ck_investigation_evidence_content holds to the cap. StoredBytes estimates that text from compact JSON, and run on
                the printed text it would count every space a second time. */
-            Assert.True(Encoding.UTF8.GetByteCount(section.ContentJson!) <= InvestigationEvidenceCapture.MaxSectionBytes);
+            Assert.True(Encoding.UTF8.GetByteCount(section.ContentJson!) <= EvidenceSectionFit.MaxSectionBytes);
             var content = JsonNode.Parse(section.ContentJson!)!.AsObject();
             Assert.Null(content["rows_dropped"]);
             var row = Assert.Single(content["rows"]!.AsArray())!.AsObject();

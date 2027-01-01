@@ -190,10 +190,10 @@ public sealed class BlockingDatabaseFilterToolTests : IClassFixture<SharedDuckDb
         Assert.Equal(JsonValueKind.Null, root.GetProperty("database_name").ValueKind);
     }
 
-    /// <summary>The DMV-snapshot arm still fills in only where the FILTERED report arm has no rows, so a database that has
-    /// snapshots but no report in the window is answered from them, and one that has reports is not doubled.</summary>
+    /// <summary>The DMV-snapshot arm fills in only the minutes where the FILTERED report arm has no rows (#14516), so a minute
+    /// that has both is not doubled.</summary>
     [Fact]
-    public async Task BlockingTrend_DmvArm_IsUsedOnlyWhenTheFilteredReportArmIsEmpty()
+    public async Task BlockingTrend_DmvArm_FillsOnlyTheMinutesWithNoReport()
     {
         await SeedReportAsync(Minute(30), "DbA", 11);
         await SeedSnapshotAsync(Minute(30), "DbA", 71);
@@ -211,14 +211,17 @@ public sealed class BlockingDatabaseFilterToolTests : IClassFixture<SharedDuckDb
         /* B has snapshots and no report, so the DMV snapshot answered. */
         Assert.Equal("DMV snapshot", b.GetProperty("source").GetString());
 
-        /* Adding B to A: the reports answer (A's row), so the source is the reports and B's snapshots are not mixed in. */
+        /* Adding B to A: A's minute keeps its report, and B's two minutes keep their snapshots. */
         var unfiltered = Parse(await McpBlockingTools.GetBlockingTrend(_service, _serverManager, ServerName));
-        Assert.Equal("blocked-process-report", unfiltered.GetProperty("source").GetString());
+        Assert.Equal(3, unfiltered.GetProperty("trend").GetArrayLength());
+        Assert.Equal("blocked-process-report and DMV snapshot", unfiltered.GetProperty("source").GetString());
+        Assert.Equal(JsonValueKind.String, unfiltered.GetProperty("count_note").ValueKind);
+        Assert.Equal(JsonValueKind.Null, a.GetProperty("count_note").ValueKind);
         Assert.Equal(JsonValueKind.Null, unfiltered.GetProperty("database_name").ValueKind);
     }
 
-    /// <summary>#13667: on Azure SQL Database (edition 5) each database has its own source, so an answer can hold both kinds of row. The first point
-    /// is DbB's snapshot, so the answer's source is not the first point's.</summary>
+    /// <summary>#13667: on Azure SQL Database (edition 5) each database has its own source, so a severity answer can hold both kinds of row.
+    /// The trend can on every edition (#14516). The first point is DbB's snapshot, so the answer's source is not the first point's.</summary>
     [Theory]
     [InlineData(5, 2, "blocked-process-report and DMV snapshot")]
     [InlineData(3, 1, "blocked-process-report")]
@@ -233,9 +236,10 @@ public sealed class BlockingDatabaseFilterToolTests : IClassFixture<SharedDuckDb
         var trend = Parse(await McpBlockingTools.GetBlockingTrend(_service, _serverManager, ServerName));
         var stats = Parse(await McpHealthTools.GetBlockingStats(_service, _serverManager, ServerName));
 
-        Assert.Equal(points, trend.GetProperty("trend").GetArrayLength());
+        Assert.Equal(2, trend.GetProperty("trend").GetArrayLength());
         Assert.Equal(points, stats.GetProperty("blocking_duration").GetArrayLength());
-        Assert.Equal(source, trend.GetProperty("source").GetString());
+        Assert.Equal("blocked-process-report and DMV snapshot", trend.GetProperty("source").GetString());
+        Assert.Equal(PerformanceMonitor.Common.BlockingWaits.MixedCountNote(perDatabase: edition == 5), trend.GetProperty("count_note").GetString());
         Assert.Equal(source, stats.GetProperty("source").GetString());
     }
 

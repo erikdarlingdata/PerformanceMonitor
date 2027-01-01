@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
@@ -173,14 +174,14 @@ public sealed class McpPayloadClockFrameDisciplineTests
 
     private static string DarlingSql(string name) => name switch
     {
-        "RunningJobsSql" => DarlingJobReader.RunningJobsSql,
+        "RunningJobsSql" => RunningJobsStatements.RunningJobsSql,
         "BlockedProcessReportsSql" => DarlingBlockingReader.BlockedProcessReportsSql,
         "DmvBlockingSnapshotsSql" => DarlingBlockingReader.DmvBlockingSnapshotsSql,
         "RecentDeadlocksSql" => DarlingBlockingReader.RecentDeadlocksSql,
         "IndexUsageSql" => DarlingObjectStatsReader.IndexUsageSql,
         "IndexUsageMatchCountSql" => DarlingObjectStatsReader.IndexUsageMatchCountSql,
         "PvsStatsLatestSql" => DarlingPvsReader.PvsStatsLatestSql,
-        "PvsTrendSql" => DarlingPvsReader.PvsTrendSql,
+        "PvsTrendSql" => PvsStatements.PvsTrendSql,
         "PlanCorrectionsSql" => DarlingPlanCorrectionReader.PlanCorrectionsSql,
         "AutomaticTuningSql" => DarlingPlanCorrectionReader.AutomaticTuningSql,
         "ActiveQueriesSql" => DarlingSessionReader.ActiveQueriesSql,

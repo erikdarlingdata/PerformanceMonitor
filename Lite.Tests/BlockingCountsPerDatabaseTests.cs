@@ -176,8 +176,17 @@ public sealed class BlockingCountsPerDatabaseTests : IClassFixture<SharedDuckDbF
         /* minute | rows | source */
         var trend = await service.GetBlockingTrendAsync(ServerId, hoursBack: 2);
         Assert.Equal(
-            azure ? ["0|2|" + Snapshot, "1|3|" + Both, "2|1|" + Report] : new[] { "1|2|" + Report, "2|1|" + Report },
+            azure
+                ? ["0|2|" + Snapshot, "1|3|" + Both, "2|1|" + Report, "3|1|" + Snapshot]
+                : new[] { "0|1|" + Snapshot, "1|2|" + Report, "2|1|" + Report, "3|1|" + Snapshot },
             trend.Select(p => $"{(p.Time - minute).TotalMinutes:0}|{p.Count}|{p.Source}"));
+
+        /* #14516: a narrower window before or after the reports holds no point the wider one lacks. */
+        foreach (var (from, to) in new[] { (-20, 1), (3, 4) })
+        {
+            var narrow = Assert.Single(await service.GetBlockingTrendAsync(ServerId, 0, minute.AddMinutes(from), minute.AddMinutes(to)));
+            Assert.Contains(trend, p => (p.Time, p.Count, p.Source) == (narrow.Time, narrow.Count, narrow.Source));
+        }
 
         /* minute | rows | total | longest | average | source */
         var stats = await service.GetBlockingDurationStatsAsync(ServerId, hoursBack: 2);

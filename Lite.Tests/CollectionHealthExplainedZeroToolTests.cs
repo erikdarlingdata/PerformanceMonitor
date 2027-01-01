@@ -54,7 +54,7 @@ public sealed class CollectionHealthExplainedZeroToolTests : IClassFixture<Share
     }
 
     [Fact]
-    public async Task ExplainedZeroCollector_IsNotCountedAsNeedingALook_AndKeepsItsOutputFinding()
+    public async Task ExplainedZeroCollector_IsNamedAmongTheHealthyZeros_AndHasNoRow()
     {
         await SeedRunsAsync("wait_stats", "SUCCESS", 40, null);
         await SeedRunsAsync("running_jobs", "SUCCESS", 0, null);
@@ -62,16 +62,11 @@ public sealed class CollectionHealthExplainedZeroToolTests : IClassFixture<Share
 
         var json = await McpHealthTools.GetCollectionHealth(new LocalDataService(_duckDb), _serverManager, ServerName);
         var root = JsonDocument.Parse(json).RootElement;
-        var rows = root.GetProperty("collectors").EnumerateArray().ToDictionary(c => c.GetProperty("collector").GetString()!);
-        var note = root.GetProperty("collector_detail_note").GetString()!;
+        var failing = Assert.Single(root.GetProperty("collectors").EnumerateArray());
 
-        var jobs = rows["running_jobs"];
-        Assert.Equal("HEALTHY", jobs.GetProperty("status").GetString());
-        Assert.False(string.IsNullOrWhiteSpace(jobs.GetProperty("output_finding").GetString()));
-        Assert.NotEqual("HEALTHY", rows["memory_stats"].GetProperty("status").GetString());
-        Assert.StartsWith("1 of 3 collectors below is HEALTHY", note, StringComparison.Ordinal);
-        Assert.Contains(" 1 needs a look", note, StringComparison.Ordinal);
-        Assert.Contains(" 1 is HEALTHY and stored nothing", note, StringComparison.Ordinal);
+        Assert.Equal("memory_stats", failing.GetProperty("collector").GetString());
+        Assert.Equal("running_jobs", Assert.Single(root.GetProperty("healthy_zero_rows_collectors").EnumerateArray()).GetString());
+        Assert.Equal("wait_stats", Assert.Single(root.GetProperty("healthy_collectors").EnumerateArray()).GetString());
     }
 
     [Fact]
@@ -81,10 +76,10 @@ public sealed class CollectionHealthExplainedZeroToolTests : IClassFixture<Share
         await SeedRunsAsync("memory_stats", "SUCCESS", 0, null);
 
         var json = await McpHealthTools.GetCollectionHealth(new LocalDataService(_duckDb), _serverManager, ServerName);
-        var note = JsonDocument.Parse(json).RootElement.GetProperty("collector_detail_note").GetString()!;
+        var root = JsonDocument.Parse(json).RootElement;
 
-        Assert.Contains(" 1 needs a look", note, StringComparison.Ordinal);
-        Assert.DoesNotContain("stored nothing", note, StringComparison.Ordinal);
+        Assert.Equal("memory_stats", Assert.Single(root.GetProperty("collectors").EnumerateArray()).GetProperty("collector").GetString());
+        Assert.Empty(root.GetProperty("healthy_zero_rows_collectors").EnumerateArray());
     }
 
     [Fact]
