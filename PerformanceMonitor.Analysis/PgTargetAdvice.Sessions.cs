@@ -39,8 +39,8 @@ public static partial class PgTargetAdvice
             "itself enforces: max_connections minus superuser_reserved_connections, the slots an ordinary role can " +
             "take. Past that line a new connection is refused outright (FATAL: too many clients already / remaining " +
             "connection slots are reserved), there is no queue, so for the application that asked this is an " +
-            "outage, not a slowdown. The ceiling is the engine's own; the 80% / 90% bands on the ratio sit far above " +
-            "anything the measured fleet reached (fleet maximum 10.3% of ceiling over 7 days; threshold_lineage = 1). The numerator is " +
+            "outage, not a slowdown. The ceiling is the engine's own; the bands on the ratio are 80% and " +
+            "90%. The numerator is " +
             "pg_stat_database.numbackends where the store carries it: the backends attached to a database, summed over " +
             "the databases at one minute, the window's peak minute, and otherwise the peak session capture from " +
             "pg_session_states, whose count includes PostgreSQL's own background processes (which hold no connection " +
@@ -87,9 +87,7 @@ public static partial class PgTargetAdvice
             "the xmin horizon, when the session holds an xid or xmin; a transaction that only read under READ " +
             "COMMITTED, or updated no rows, pins nothing), every row and relation lock it took (the next writer waits " +
             "on work nobody is doing), and its connection slot. The bars are 60 s (WARNING) and 10 min (CRITICAL) of " +
-            "transaction duration, measured against the dogfood fleet: zero idle-in-transaction rows reached 60 s over " +
-            "7 days across 50 clusters (maximum 27.7 s), so a row over the floor is outside anything the measured " +
-            "population does (threshold_lineage = 1). A holder that pins the horizon is graded one band higher; a " +
+            "transaction duration. A holder that pins the horizon is graded one band higher; a " +
             "holder seen in three or more captures is a code path, not one forgotten session.",
         Remediation:
             "The lever is the application: commit or roll back before the connection is returned to its pool, an " +
@@ -310,9 +308,7 @@ public static partial class PgTargetAdvice
                 $" The peak was seen over {captures:0} {(captures == 1 ? "capture" : "captures")} that stored session rows (the collector stores a capture only when some session had a transaction open past its floor, so quiet minutes are absent from this series); the newest capture in the window had {latest:0} sessions.");
         if (pendingRestart)
             inv.Append(" A max_connections change is already pending a restart on this server: the ceiling stated here is the RUNNING value, not the pending one.");
-        inv.Append(" The ceiling is the engine's own line; the 80% / 90% bands on the ratio sit far above anything the measured fleet reached (fleet maximum 10.3% of ceiling over 7 days; threshold_lineage = 1).");
-        if (fromNumbackends)
-            inv.Append(" That fleet read was of the capture peak; the level was read against the same ceilings on 2026-09-20 (numbackends/ceiling p99 median 1.8%, fleet maximum 10.0% over 20 h across the same 50 clusters) and agrees with the capture peak within 10%, so the bars stand.");
+        inv.Append(" The ceiling is the engine's own line; the bands on the ratio are 80% and 90%.");
 
         AppendHolders(inv, fact);
 
@@ -417,7 +413,7 @@ public static partial class PgTargetAdvice
                     $" PG_CONNECTION_SATURATION fired: the pool peaked at {saturation.Metadata.GetValueOrDefault("saturation_ratio") * 100:0}% of its usable ceiling (graded from pg_stat_database.numbackends with no session capture behind it, so its idle-in-transaction share is unobserved).");
         }
         inv.Append(CultureInfo.InvariantCulture,
-            $" The bars are {FormatDuration(PgTargetScorer.IdleInTransactionWarningMs)} and {FormatDuration(PgTargetScorer.IdleInTransactionCriticalMs)} of transaction duration, measured against the dogfood fleet: zero idle-in-transaction rows reached 60 s over 7 days across 50 clusters (maximum 27.7 s), so this is outside anything the measured population does (threshold_lineage = 1).");
+            $" The bars are {FormatDuration(PgTargetScorer.IdleInTransactionWarningMs)} and {FormatDuration(PgTargetScorer.IdleInTransactionCriticalMs)} of transaction duration.");
 
         var rem = new StringBuilder();
         rem.Append(CultureInfo.InvariantCulture,

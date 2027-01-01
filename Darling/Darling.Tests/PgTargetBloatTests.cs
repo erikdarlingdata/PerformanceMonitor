@@ -321,7 +321,7 @@ public sealed class PgTargetBloatTests
 
         var under = Scored(Table("public.orders", GiB, 2 * GiB, 300 * MiB));
         var context = PgTargetAdvice.Compose(PgTargetFactKeys.BloatTrend, Lookup(under))!;
-        Assert.Contains("under the measured line", context.Headline, StringComparison.Ordinal);
+        Assert.Contains("under the line", context.Headline, StringComparison.Ordinal);
         Assert.Contains("the fact is context, not a finding", context.Investigation, StringComparison.Ordinal);
     }
 

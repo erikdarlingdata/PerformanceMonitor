@@ -75,8 +75,7 @@ public static partial class PgTargetAdvice
 
         return new AdviceBlock(
             Headline: $"Aurora local storage is low{member}: {free} free",
-            Investigation: Where + $"The newest FreeLocalStorage reading{member} is {free}, under {bar}. Both bars are chosen, not measured " +
-                "(threshold_lineage = 0).",
+            Investigation: Where + $"The newest FreeLocalStorage reading{member} is {free}, under {bar}.",
             Remediation: Fix);
     }
 
@@ -189,10 +188,9 @@ public static partial class PgTargetAdvice
 
         sb.Append(". ");
 
-        sb.Append("The floor this fact fired at (")
+        sb.Append("The floor this fact fired at is ")
           .Append(RatePerSec(PgTargetScorer.TempSpillConcerningBytesPerSec))
-          .Append(") is fleet-measured, about the 99.7th percentile of the measured fleet's five-minute spill rates (threshold_lineage = 1); the baseline-relative comparison " +
-                  "against this database's own hour-of-week temp rate is the later slice. ");
+          .Append(". ");
 
         sb.Append(WorkMemStatement(knob, spill));
 

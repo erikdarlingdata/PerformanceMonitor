@@ -400,13 +400,13 @@ public sealed class PgTargetSessionsTests
         Assert.Contains("40 active, 30 idle in transaction, 20 other", block.Investigation, StringComparison.Ordinal);
         /* 30 / 90 is past the parked bar: the population is named. */
         Assert.Contains("33% of the peak: the pool is being filled by PARKED connections", block.Investigation, StringComparison.Ordinal);
-        /* The cliff is an outage, not a wait; the count's known bias; the exception-table caveat; the lineage. */
+        /* The cliff is an outage, not a wait; the count's known bias; the exception-table caveat; the bars. */
         Assert.Contains("FATAL: too many clients already", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("a refusal is an outage, not a slowdown", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("ratio reads a few points high, the safe direction for a cliff", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("seen over 48 captures that stored session rows", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("the newest capture in the window had 60 sessions", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("fleet maximum 10.3% of ceiling over 7 days; threshold_lineage = 1", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("80% and 90%", block.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("pending a restart on this server", block.Investigation, StringComparison.Ordinal);
 
         /* Both levers, each with its counter-objective, and the parked-connections lever first because the
@@ -477,7 +477,7 @@ public sealed class PgTargetSessionsTests
            read. The only digits are the two bands it names as a judgment. */
         Assert.StartsWith("Connections peaked near the usable ceiling", saturation!.Headline, StringComparison.Ordinal);
         Assert.Contains("max_connections minus superuser_reserved_connections", saturation.Investigation, StringComparison.Ordinal);
-        Assert.Contains("80% / 90% bands on the ratio sit far above anything the measured fleet reached", saturation.Investigation, StringComparison.Ordinal);
+        Assert.Contains("80% and 90%", saturation.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain(" of ", saturation.Headline, StringComparison.Ordinal);
         Assert.Contains("pgbouncer", saturation.Remediation, StringComparison.Ordinal);
         Assert.Contains("takes a restart", saturation.Remediation, StringComparison.Ordinal);
@@ -587,9 +587,7 @@ public sealed class PgTargetSessionsTests
         Assert.Contains("The numerator above is the level, not that capture", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("the breakdown and the idle-in-transaction share are its own, over its own 40", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("numbackends carried a value at 241 of the window's 241 one-minute pg_database_stats samples", block.Investigation, StringComparison.Ordinal);
-        /* The measured note keeps its pinned clause and gains the second sentence: the read was of the capture peak. */
-        Assert.Contains("fleet maximum 10.3% of ceiling over 7 days; threshold_lineage = 1", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("That fleet read was of the capture peak; the level was read against the same ceilings on 2026-09-20 (numbackends/ceiling p99 median 1.8%, fleet maximum 10.0% over 20 h across the same 50 clusters) and agrees with the capture peak within 10%, so the bars stand.", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("80% and 90%", block.Investigation, StringComparison.Ordinal);
         /* The capture-only caveats are not claimed of the level. */
         Assert.DoesNotContain("so the ratio reads a few points high", block.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("numbackends not yet collected", block.Investigation, StringComparison.Ordinal);
@@ -720,9 +718,7 @@ public sealed class PgTargetSessionsTests
         Assert.DoesNotContain("The capture peak was seen over", block.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("PARKED", block.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("numbackends not yet collected", block.Investigation, StringComparison.Ordinal);
-        /* The measured clause and its level sentence still stand. */
-        Assert.Contains("fleet maximum 10.3% of ceiling over 7 days; threshold_lineage = 1", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("That fleet read was of the capture peak; the level was read against the same ceilings on 2026-09-20", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("80% and 90%", block.Investigation, StringComparison.Ordinal);
         /* Remediation: the levers stand on the usable count; no parked sentence; the tool sentence says the capture
            table has nothing for this window instead of pointing at it. */
         Assert.StartsWith("Two capacity levers", block.Remediation, StringComparison.Ordinal);

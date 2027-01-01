@@ -510,10 +510,10 @@ public sealed class PgTargetMemoryTests
         var lifted = PgTargetAdvice.Compose(PgTargetFactKeys.ConfigMemoryOvercommit, pressured.ToFactLookup())!;
         Assert.EndsWith(": more than double", lifted.Headline, StringComparison.Ordinal);
         Assert.Contains("PG_HOST_MEMORY_PRESSURE co-fires", lifted.Investigation, StringComparison.Ordinal);
-        Assert.Contains("2× band is measured against the dogfood fleet", lifted.Investigation, StringComparison.Ordinal);
+        Assert.Contains("2× is the critical line", lifted.Investigation, StringComparison.Ordinal);
         var pressure = PgTargetAdvice.Compose(PgTargetFactKeys.HostMemoryPressure, pressured.ToFactLookup())!;
         Assert.Contains("fell to 5% of total and stayed under 10% for 3 consecutive samples", pressure.Headline, StringComparison.Ordinal);
-        Assert.Contains("threshold_lineage = 1", pressure.Investigation, StringComparison.Ordinal);
+        Assert.Contains("10% and 3%", pressure.Investigation, StringComparison.Ordinal);
         Assert.Contains("CONFIG_PG_MEMORY_OVERCOMMIT fired in the same window", pressure.Investigation, StringComparison.Ordinal);
 
         /* Serverless framing on the sum. */
