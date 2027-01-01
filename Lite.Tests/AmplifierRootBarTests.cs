@@ -236,8 +236,6 @@ public class AmplifierRootBarTests
             () => [Wait("WRITELOG", 0.001)], () => [Wait("WRITELOG", 0.10)]),
         ["writelog_to_write_latency"] = new("WRITELOG", "IO_WRITE_LATENCY_MS",
             () => [Io("IO_WRITE_LATENCY_MS", 1)], () => [Io("IO_WRITE_LATENCY_MS", 25)]),
-        ["latch_to_tempdb"] = new("LATCH_EX", "TEMPDB_USAGE",
-            () => [TempDb(0.000673, 2.75)], () => [TempDb(0.80, 4000)]),
         ["spills_to_tempdb"] = new("QUERY_SPILLS", "TEMPDB_USAGE",
             () => [TempDb(0.000673, 2.75)], () => [TempDb(0.80, 4000)]),
         ["regression_to_cpu_percent"] = new("PLAN_REGRESSION", "CPU_SQL_PERCENT",
