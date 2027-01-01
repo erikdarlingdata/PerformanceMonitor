@@ -302,7 +302,7 @@ SELECT $1, $2, $3, $6, 'agent:agent-a', jsonb_build_object('called_id', journal_
             await RanAsync(connection, request, AgentChangeKinds.SessionKill, """{"session":{"session_id":51,"login_name":"app","program_name":"etl","database_name":"Shop"}}""", at, ct);
             await RanAsync(connection, request, AgentChangeKinds.SessionKill, """{"session":{"session_id":60,"login_name":"app","application_name":"etl","database":"Shop"}}""", T0.AddDays(-2), ct);
             await RanAsync(connection, request, AgentChangeKinds.SessionKill, """{"session":null}""", T0.AddDays(-3), ct);
-            await ExecAsync(connection, $"INSERT INTO collect.query_stats (collection_time, server_id, server_name, query_hash, plan_handle) VALUES ('{T0.AddHours(-1):yyyy-MM-dd HH:mm}', 7, 'srv-7', '0xBB', '0x02')", ct);
+            await ExecAsync(connection, $"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, query_hash, plan_handle) VALUES (1, '{T0.AddHours(-1):yyyy-MM-dd HH:mm}', 7, 'srv-7', '0xBB', '0x02')", ct);
 
             const string once = "Ran 1 time on this target in the last 30 days, last on 2026-10-17 12:00 UTC.";
             Assert.Equal(once, await LineAsync(store, request, "evict_cached_plan", """{"plan_handle":"0x02"}""", "{}", ct));
