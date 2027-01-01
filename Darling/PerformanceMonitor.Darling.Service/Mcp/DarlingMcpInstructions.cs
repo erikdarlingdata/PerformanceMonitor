@@ -56,21 +56,20 @@ internal static class DarlingMcpInstructions
         DarlingPeerDirectory.Snapshot peers, IReadOnlyCollection<string> catalog, IReadOnlyCollection<string> served,
         string settings, string switchOff, bool frontDoor)
     {
-        /* #5789: a step or a pick that names an unserved tool is dropped, so no client is pointed at a tool tools/list lacks. */
-        var tail = served.Contains(MuteTool) ? BodyTail : BodyTail.Replace(WorkflowMuteStep, "", StringComparison.Ordinal);
         var count = $"This server exposes {served.Count} of its {catalog.Count} tools{switchOff}.";
-        var text = WithoutUnservedPicks(Opening + Picks, served.Contains) + "\n\n" + Boundaries + " " + count + "\n\n" + settings;
+        var text = Opening + Picks + "\n\n" + Boundaries + " " + count + "\n\n" + settings;
         if (frontDoor)
             text += "\n\n" + DarlingFrontDoorFanOut.InstructionsLine;
-        text += "\n\n" + tail;
+        text = WithoutUnservedTools(text + "\n\n" + BodyTail, served.Contains);
 
         /* Operator text of any length goes last, so what it pushes past a client's limit is only itself (#14474). */
         var section = DarlingPeerDirectory.InstructionsSection(peers);
         return section.Length == 0 ? text : text + "\n\n" + section;
     }
 
-    /// <summary><paramref name="text"/> less each "Picking a tool" line that names a tool <paramref name="served"/> does not hold.</summary>
-    internal static string WithoutUnservedPicks(string text, Func<string, bool> served)
+    /// <summary><paramref name="text"/> less each "Picking a tool" line and the Workflow step that name a tool <paramref name="served"/>
+    /// does not hold, so no client is pointed at a tool <c>tools/list</c> lacks (#5789).</summary>
+    internal static string WithoutUnservedTools(string text, Func<string, bool> served)
     {
         foreach (var line in Picks.ReplaceLineEndings("\n").Split('\n'))
         {
@@ -78,7 +77,7 @@ internal static class DarlingMcpInstructions
                 text = text.Replace(line + "\r\n", "", StringComparison.Ordinal).Replace(line + "\n", "", StringComparison.Ordinal);
         }
 
-        return text;
+        return served(MuteTool) ? text : text.Replace(WorkflowMuteStep, "", StringComparison.Ordinal);
     }
 
     private static readonly Regex BacktickedName = new("`([a-z_]+)`", RegexOptions.CultureInvariant);
@@ -101,7 +100,7 @@ internal static class DarlingMcpInstructions
         : !served.Any(DarlingMcpWritePolicy.IsServerAdmin) ? $": {DarlingMcpWritePolicy.ServerAdminSetting} is off"
         : "";
 
-    /// <summary>The Workflow line's last step, which names a write tool. <see cref="Compose"/> drops it when that
+    /// <summary>The Workflow line's last step, which names a write tool. <see cref="WithoutUnservedTools"/> drops it when that
     /// tool is not served. <c>RenderedInstructions_NameOnlyServedTools</c> fails if this stops matching the line.</summary>
     private const string WorkflowMuteStep = " -> `mute_analysis_finding` to silence an accepted pattern";
 
@@ -158,13 +157,13 @@ internal static class DarlingMcpInstructions
 
         ## Reading an answer with no data
 
-        Branch on `status`, not on the message text:
-        - `empty`: we looked and found nothing. A true negative.
+        Branch on `status`, then read the message:
+        - `empty`: no rows. An all-clear unless the answer names a gap.
         - `unavailable`: no data now, or nothing watched the range. Check collection health.
         - `not_collected`: not collected here. When the reason is the engine, that is permanent: nothing to enable or fix. For a PostgreSQL target use the `get_pg_*` reads.
         - `precondition`: the one to act on. A setup step on the monitored server is missing, and the message gives the fix. A few also need a service reconnect, and say so.
         - `error`: the read failed. Retry or report it, never read it as an all-clear.
-        - `invalid`: the request was refused. Correct `hints.parameter` before you resend.
+        - `invalid`: the request was refused. Fix what the message names, then resend.
         - `busy`: correct but not run. Call again after `hints.retry_after_seconds`.
 
         PostgreSQL waits: Aurora native > the `pg_wait_sampling` extension > the service-side sampler (`engine_cumulative`, `extension_sampled`, `service_sampled`). Sampled waits are a floor, not parity. Never add instruments.

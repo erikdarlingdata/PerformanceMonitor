@@ -85,13 +85,13 @@ internal static class McpInstructions
 
         ## Reading an answer with no data
 
-        Branch on `status`, not on the message text:
-        - `empty`: we looked and found nothing. A true negative.
+        Branch on `status`, then read the message:
+        - `empty`: no rows. An all-clear unless the answer names a gap.
         - `unavailable`: no data now, or nothing watched the range. Check collection health.
         - `not_collected`: not collected here. When the reason is the engine, that is permanent: nothing to enable or fix.
         - `precondition`: the one to act on. A setup step on the monitored server is missing, and the message gives the fix. A few also need a reconnect, and say so.
         - `error`: the read failed. Retry or report it, never read it as an all-clear.
-        - `invalid`: the request was refused. Correct `hints.parameter` before you resend.
+        - `invalid`: the request was refused. Fix what the message names, then resend.
 
         ## Past windows
 

@@ -120,12 +120,12 @@ public sealed class McpMissMessageParityPinTests
         ", so the calendar is empty because nothing has been collected, not because those days were quiet. Check that the service is running and that the server is enabled for collection.",
 
         /* The server instructions teach each status word once per app (#2511, #14474), so both apps must say the same. */
-        "- `empty`: we looked and found nothing. A true negative.",
+        "- `empty`: no rows. An all-clear unless the answer names a gap.",
         "- `unavailable`: no data now, or nothing watched the range. Check collection health.",
         "- `not_collected`: not collected here. When the reason is the engine, that is permanent: nothing to enable or fix.",
         "- `precondition`: the one to act on. A setup step on the monitored server is missing, and the message gives the fix.",
         "- `error`: the read failed. Retry or report it, never read it as an all-clear.",
-        "- `invalid`: the request was refused. Correct `hints.parameter` before you resend.",
+        "- `invalid`: the request was refused. Fix what the message names, then resend.",
 
         /* The confidence DEFINITION (#3538 A6). The confidence_basis STRING itself is built by the shared
            StoryConfidence.DescribeBasis and is byte-identical by construction, so it does not belong here;

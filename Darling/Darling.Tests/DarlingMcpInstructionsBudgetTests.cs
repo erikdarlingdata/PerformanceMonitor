@@ -65,9 +65,9 @@ public sealed class DarlingMcpInstructionsBudgetTests
         Assert.True(over.Count == 0, $"over {InstructionsBudget} characters: " + string.Join("; ", over));
     }
 
-    /// <summary>The picks lead, and /core keeps only the picks it serves.</summary>
+    /// <summary>The picks lead, and /core names only tools it serves.</summary>
     [Fact]
-    public void PickingATool_ComesFirst_AndCoreNamesOnlyPicksItServes()
+    public void PickingATool_ComesFirst_AndCoreNamesOnlyToolsItServes()
     {
         static List<string> Picked(string text)
         {
@@ -80,7 +80,11 @@ public sealed class DarlingMcpInstructionsBudgetTests
         Assert.Equal(text.IndexOf("## ", StringComparison.Ordinal), text.IndexOf("## Picking a tool", StringComparison.Ordinal));
         Assert.Contains("get_job_history", Picked(text));
         Assert.All(Picked(text), name => Assert.Contains(name, Catalog()));
-        Assert.All(Picked(DarlingCoreToolProfile.CoreInstructions(text)), name => Assert.Contains(name, DarlingCoreToolProfile.Closure));
+
+        var core = DarlingCoreToolProfile.CoreInstructions(text);
+        Assert.NotEmpty(Picked(core));
+        var named = Regex.Matches(core, "`([a-z_]+)`").Select(m => m.Groups[1].Value).Where(Catalog().Contains).Distinct();
+        Assert.All(named, name => Assert.Contains(name, DarlingCoreToolProfile.Closure));
     }
 
     /// <summary>The defect this whole phase fixes: a "Tool Reference" table restates what a tool's own

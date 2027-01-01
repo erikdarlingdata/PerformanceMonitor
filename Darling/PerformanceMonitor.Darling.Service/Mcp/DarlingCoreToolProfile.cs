@@ -80,9 +80,9 @@ internal static class DarlingCoreToolProfile
         "get_tool_guide describes it. Connect to / for the rest, including every write tool. The tool count below is for /.";
 
     /// <summary>The instructions a <c>/core</c> session serves: <see cref="CoreNote"/>, then the full set's
-    /// instructions less the picks this endpoint does not serve.</summary>
+    /// instructions less the picks and the workflow step this endpoint does not serve.</summary>
     internal static string CoreInstructions(string? fullInstructions) =>
-        string.IsNullOrEmpty(fullInstructions) ? CoreNote : CoreNote + "\n\n" + DarlingMcpInstructions.WithoutUnservedPicks(fullInstructions, Closure.Contains);
+        string.IsNullOrEmpty(fullInstructions) ? CoreNote : CoreNote + "\n\n" + DarlingMcpInstructions.WithoutUnservedTools(fullInstructions, Closure.Contains);
 
     /// <summary>
     /// Narrows a session's served tools to the closure. A tool left out is absent from the collection the SDK's <c>tools/call</c>
