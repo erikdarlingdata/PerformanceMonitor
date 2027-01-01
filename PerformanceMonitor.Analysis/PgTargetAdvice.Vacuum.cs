@@ -219,7 +219,7 @@ public static partial class PgTargetAdvice
 
         if (openTransaction is not null)
         {
-            rem.Append($"First confirm on the server that the same transaction is still open: in pg_stat_activity, a session of this database whose state is 'idle in transaction' must have an xact_start at least {FormatDuration(openTransaction.Metadata.GetValueOrDefault(PgTargetScorer.IdleInTransactionHorizonHoldMsKey))} ago. A pooled connection can already be in another transaction. Then end it: commit it or roll it back in the application, or run pg_terminate_backend on its pid, which rolls its work back. The next VACUUM of this table, automatic or by hand, can then clear the rows it kept. ");
+            rem.Append($"First confirm on the server that the same transaction is still open: in pg_stat_activity, a session of this database whose state is 'idle in transaction' must have an xact_start at least {FormatDuration(openTransaction.Metadata.GetValueOrDefault(PgTargetScorer.IdleInTransactionHorizonHoldMsKey))} ago and a backend_xid or backend_xmin that is not null. A session without either keeps no rows, and a pooled connection can already be in another transaction. Then end it: commit it or roll it back in the application, or run pg_terminate_backend on its pid, which rolls its work back. The next VACUUM of this table, automatic or by hand, can then clear the rows it kept. ");
         }
 
         if (autovacuumOff)

@@ -501,7 +501,8 @@ public sealed class PgTargetVacuumTests
             Assert.Contains("billing-worker", held.Investigation, StringComparison.Ordinal);
             Assert.Contains("4 h", held.Investigation, StringComparison.Ordinal);
             Assert.DoesNotContain("9 h", held.Investigation, StringComparison.Ordinal);
-            /* Confirm by its start that it is the same transaction, then end it. */
+            /* Confirm that it is the same transaction and that it holds something, then end it. */
+            Assert.Contains("backend_xmin", held.Remediation, StringComparison.Ordinal);
             Assert.InRange(held.Remediation.IndexOf("xact_start", StringComparison.Ordinal), 0,
                 held.Remediation.IndexOf("pg_terminate_backend", StringComparison.Ordinal));
             Assert.Contains("Never switch autovacuum off", held.Remediation, StringComparison.Ordinal);
