@@ -17,24 +17,43 @@ using PerformanceMonitor.Ui;
 using Xunit;
 
 /// <summary>
-/// Opens the column filter popup of a window the way a click on the header's filter button does, and filters through its controls.
+/// Opens the column filter popup of a window or tab the way a click on the header's filter button does, and filters through its controls.
 /// Lives in Darling.Tests and is compiled into Lite.Tests by a link; global namespace so both suites use it without a <c>using</c>.
 /// </summary>
 internal static class WindowFilterPopupProbe
 {
     /// <summary>The window's popup lists a text column's values, filters stay over a refresh, and Clear all shows every row again.</summary>
     internal static void Check<TRow>(Window window, string gridName, string textColumn, string numberColumn, Func<string, long, TRow> row)
+        where TRow : class =>
+        Check(window, gridName, textColumn, numberColumn, row, null, null);
+
+    /// <summary>The same check where <paramref name="load"/> gives the rows and <paramref name="texts"/> names the count and the empty sentence beside the grid.</summary>
+    internal static void Check<TRow>(
+        Window window, string gridName, string textColumn, string numberColumn, Func<string, long, TRow> row,
+        Action<List<TRow>>? load, (string Count, string Empty)? texts)
         where TRow : class
     {
         StaTestThread.ShowOffScreen(window);
         try
         {
             ClippedTextProbe.Settle(window);
-            var grid = (DataGrid)window.FindName(gridName);
-            var manager = (DataGridFilterManager<TRow>)window.GetType()
-                .GetField("_filterManager", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+            var owner = window.Content as UserControl ?? (Control)window;
+            var grid = (DataGrid)owner.FindName(gridName);
+            var manager = (DataGridFilterManager<TRow>)owner.GetType()
+                .GetField("_filterManager", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(owner)!;
+            load ??= manager.UpdateData;
             List<TRow> Rows() => [row("ValueA", 1), row("ValueB", 77), row("ValueB", 2)];
-            manager.UpdateData(Rows());
+            void CountSays(string expected)
+            {
+                if (texts is not null)
+                    Assert.Equal(expected, ((TextBlock)owner.FindName(texts.Value.Count)).Text.Split(' ')[0]);
+            }
+            void EmptySentenceIs(Visibility expected)
+            {
+                if (texts is not null)
+                    Assert.Equal(expected, ((TextBlock)owner.FindName(texts.Value.Empty)).Visibility);
+            }
+            load(Rows());
 
             var popup = Open(window, grid, textColumn);
             Assert.NotNull(popup.ListModel);
@@ -44,8 +63,9 @@ internal static class WindowFilterPopupProbe
             popup.ListModel.Entries.Single(e => e.Value == "ValueA").IsTicked = false;
             Click(ApplyButton(popup));
             Assert.Equal(2, grid.Items.Count);
+            CountSays("2");
 
-            manager.UpdateData(Rows());
+            load(Rows());
             Assert.Equal(2, grid.Items.Count);
 
             popup = Open(window, grid, numberColumn);
@@ -54,11 +74,22 @@ internal static class WindowFilterPopupProbe
             Click(ApplyButton(popup));
             Assert.Single(grid.Items);
 
-            popup = Open(window, grid, textColumn);
+            /* A refresh while the filters hide every row, then Clear all. */
+            popup = Open(window, grid, numberColumn);
+            ((TextBox)popup.FindName("ValueTextBox")).Text = "999";
+            Click(ApplyButton(popup));
+            CountSays("0");
+            load(Rows());
+            Assert.Empty(grid.Items);
+            EmptySentenceIs(Visibility.Visible);
+
+            popup = Open(window, grid, numberColumn);
             Assert.Equal(Visibility.Visible, ClearAll(popup).Visibility);
             Click(ClearAll(popup));
             Assert.Empty(manager.Filters);
             Assert.Equal(3, grid.Items.Count);
+            CountSays("3");
+            EmptySentenceIs(Visibility.Collapsed);
         }
         finally
         {
@@ -70,17 +101,21 @@ internal static class WindowFilterPopupProbe
     {
         /* Headers are virtualized, so the column is scrolled into view before its button exists in the visual tree. */
         var column = grid.Columns.Single(c => c.Header is Panel header && header.Children.OfType<Button>().Any(b => (string?)b.Tag == columnName));
-        grid.ScrollIntoView(grid.Items[0], column);
+        grid.ScrollIntoView(grid.Items.Count > 0 ? grid.Items[0] : null, column);
         ClippedTextProbe.Settle(window);
 
         var button = ((Panel)column.Header).Children.OfType<Button>().First();
         Click(button);
-        return PresentationSource.CurrentSources.OfType<PresentationSource>()
+        return ContentAt(button);
+    }
+
+    /// <summary>The filter popup's content that a click on <paramref name="button"/> opened; its <c>Parent</c> is the <see cref="Popup"/>.</summary>
+    internal static ColumnFilterPopup ContentAt(Button button) =>
+        PresentationSource.CurrentSources.OfType<PresentationSource>()
             .Where(source => source.RootVisual is not null)
             .SelectMany(source => ClippedTextProbe.Descendants(source.RootVisual))
             .OfType<ColumnFilterPopup>()
             .Single(content => content.Parent is Popup popup && popup.PlacementTarget == button);
-    }
 
     private static Button ClearAll(ColumnFilterPopup popup) => (Button)popup.FindName("ClearAllButton");
 

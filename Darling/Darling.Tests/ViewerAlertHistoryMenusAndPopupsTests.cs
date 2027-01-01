@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -30,7 +29,6 @@ namespace Darling.Tests;
 [Collection("viewer-time-statics")]
 public sealed class ViewerAlertHistoryMenusAndPopupsTests
 {
-    private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.NonPublic;
     private const string ThemeUri = "pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml";
 
     [Fact]
@@ -47,7 +45,7 @@ public sealed class ViewerAlertHistoryMenusAndPopupsTests
                 var button = ClippedTextProbe.Descendants(tab).OfType<Button>().Single(b => b.Tag is string tag && tag == "ServerLabel");
                 button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 StaTestThread.WaitForIdle(window.Dispatcher, TimeSpan.FromSeconds(10));
-                var popup = (Popup)typeof(AlertsHistoryTab).GetField("_filterPopup", Instance)!.GetValue(tab)!;
+                var popup = (Popup)WindowFilterPopupProbe.ContentAt(button).Parent;
                 Assert.True(popup.IsOpen, "the click did not open the filter popup");
 
                 /* A test window is shown unactivated, so keyboard focus stays where a mouse click leaves it in the app: in the window. */

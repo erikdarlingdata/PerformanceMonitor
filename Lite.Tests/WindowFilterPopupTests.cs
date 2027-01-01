@@ -7,15 +7,18 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.Reflection;
 using System.Windows;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Services;
 using PerformanceMonitorLite.Windows;
 using Xunit;
 
 namespace PerformanceMonitorLite.Tests;
 
-/// <summary>The column filter popup of Lite's history and drill-down windows lists a column's values and clears every filter at once.</summary>
+/// <summary>The column filter popup of Lite's history and drill-down windows, and of its Alert History and Job History tabs, lists a column's values and clears every filter at once.</summary>
 [Collection("application-theme")] // #8395: changes the application-scope theme
 public sealed class WindowFilterPopupTests
 {
@@ -26,6 +29,8 @@ public sealed class WindowFilterPopupTests
     [InlineData(nameof(QueryStatsHistoryWindow))]
     [InlineData(nameof(QueryStoreHistoryWindow))]
     [InlineData(nameof(WaitDrillDownWindow))]
+    [InlineData(nameof(AlertsHistoryTab))]
+    [InlineData(nameof(JobHistoryTab))]
     public void TheWindowsFilterPopup_ListsTheValues_AndClearAllShowsEveryRow(string windowName) => StaTestThread.Run(() =>
     {
         var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -56,6 +61,28 @@ public sealed class WindowFilterPopupTests
                         new WaitDrillDownWindow(null!, 1, "S", "SOS_SCHEDULER_YIELD", 24, TimeZoneInfo.Utc),
                         "ResultsDataGrid", "DatabaseName", "CpuTimeMs", (text, number) => new QuerySnapshotRow { DatabaseName = text, CpuTimeMs = number });
                     break;
+                case nameof(AlertsHistoryTab):
+                    var alerts = new AlertsHistoryTab();
+                    alerts.Initialize(null!, _ => null);
+                    WindowFilterPopupProbe.Check<AlertHistoryRow>(
+                        new Window { Content = alerts, Width = 1000, Height = 600 },
+                        "AlertsDataGrid", "MetricName", "CurrentValueDisplay", (text, number) => new AlertHistoryRow { MetricName = text, CurrentValue = number },
+                        rows => alerts.ShowAlerts(rows), ("AlertCountIndicator", "NoAlertsMessage"));
+                    break;
+                case nameof(JobHistoryTab):
+                    var jobs = new JobHistoryTab();
+                    jobs.Initialize(null!);
+                    WindowFilterPopupProbe.Check<JobHistoryRow>(
+                        new Window { Content = jobs, Width = 1000, Height = 600 },
+                        "JobHistoryDataGrid", "JobName", "RetriesDisplay", (text, number) => new JobHistoryRow { JobName = text, RetriesAttempted = (int)number },
+                        rows =>
+                        {
+                            jobs.BindRows(rows, new Dictionary<int, ServerClock>());
+                            /* What a finished load records: the count text needs both. */
+                            Set(jobs, "_lastReadRowCount", rows.Count);
+                            Set(jobs, "_lastRefreshed", DateTime.UtcNow);
+                        }, ("JobCountIndicator", "NoJobsMessage"));
+                    break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(windowName));
             }
@@ -65,4 +92,7 @@ public sealed class WindowFilterPopupTests
             app.Resources.MergedDictionaries.Remove(theme);
         }
     });
+
+    private static void Set(JobHistoryTab tab, string field, object value) =>
+        typeof(JobHistoryTab).GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(tab, value);
 }

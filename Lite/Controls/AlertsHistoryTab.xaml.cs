@@ -13,7 +13,6 @@ using System.Linq;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -33,10 +32,9 @@ namespace PerformanceMonitorLite.Controls;
 public partial class AlertsHistoryTab : UserControl
 {
     private LocalDataService? _dataService;
-    private DataGridFilterManager<AlertHistoryRow>? _filterManager;
+    private readonly DataGridFilterManager<AlertHistoryRow> _filterManager;
     private readonly ScopedLoadGenerations _loads = new();
-    private Popup? _filterPopup;
-    private ColumnFilterPopup? _filterPopupContent;
+    private readonly ColumnFilterPopupController _filterPopup;
     private DateTime? _lastRefreshed;
 
     /// <summary>The read's row cap (D7): the newest 500 alerts. The count text says "showing the newest 500" when the read
@@ -71,6 +69,8 @@ public partial class AlertsHistoryTab : UserControl
     public AlertsHistoryTab()
     {
         InitializeComponent();
+        _filterManager = new DataGridFilterManager<AlertHistoryRow>(AlertsDataGrid);
+        _filterPopup = new ColumnFilterPopupController(new Dictionary<DataGrid, IDataGridFilterManager> { [AlertsDataGrid] = _filterManager }, ShowFilteredCount);
         /* #6136: each column is at least as wide as its own header, so no title is cut at a fixed width. */
         Loaded += (_, _) => DataGridHeaderFit.Apply(this);
         RangePicker.Value = TimeRangePresets.FromLegacyHours(24)!; /* 24 hours, as the list opened */
@@ -95,7 +95,6 @@ public partial class AlertsHistoryTab : UserControl
     {
         _dataService = dataService;
         _openTabClock = openTabClock;
-        _filterManager = new DataGridFilterManager<AlertHistoryRow>(AlertsDataGrid);
         _staleDataTimer.Start();
     }
 
@@ -168,10 +167,7 @@ public partial class AlertsHistoryTab : UserControl
             }
         }
 
-        if (_filterManager != null)
-            _filterManager.UpdateData(alerts);
-        else
-            AlertsDataGrid.ItemsSource = alerts;
+        _filterManager.UpdateData(alerts);
 
         var displayCount = AlertsDataGrid.ItemsSource is ICollection<AlertHistoryRow> coll ? coll.Count : alerts.Count;
         NoAlertsMessage.Visibility = displayCount == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -397,53 +393,18 @@ public partial class AlertsHistoryTab : UserControl
 
     #region Column Filter Handlers
 
-    private void FilterButton_Click(object sender, RoutedEventArgs e)
+    private void FilterButton_Click(object sender, RoutedEventArgs e) => _filterPopup.HandleFilterButtonClick(sender);
+
+    internal void ApplyColumnFilter(ColumnFilterState filterState) => _filterPopup.Apply(AlertsDataGrid, filterState);
+
+    /// <summary>Rewrites the count and the empty sentence after a column filter changed, from what the grid now shows.</summary>
+    private void ShowFilteredCount()
     {
-        if (sender is not Button button || button.Tag is not string columnName) return;
-
-        if (_filterPopup == null)
-        {
-            _filterPopupContent = new ColumnFilterPopup();
-            _filterPopupContent.FilterApplied += FilterPopup_FilterApplied;
-            _filterPopupContent.FilterCleared += FilterPopup_FilterCleared;
-
-            _filterPopup = new Popup
-            {
-                Child = _filterPopupContent,
-                StaysOpen = false,
-                Placement = PlacementMode.Bottom,
-                AllowsTransparency = true
-            };
-        }
-
-        ColumnFilterState? existingFilter = null;
-        _filterManager?.Filters.TryGetValue(columnName, out existingFilter);
-        _filterPopupContent!.Initialize(columnName, existingFilter, columnHeader: ColumnFilterPopup.ColumnHeaderFor(button));
-
-        _filterPopup.PlacementTarget = button;
-        _filterPopup.IsOpen = true;
-    }
-
-    private void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e)
-    {
-        if (_filterPopup != null)
-            _filterPopup.IsOpen = false;
-
-        ApplyColumnFilter(e.FilterState);
-    }
-
-    /// <summary>Applies a column filter, then rebuilds the count text from what the grid now shows and the last read's size (the
-    /// Viewer's tab does the same). The popup's Clear button raises FilterApplied with an empty filter, so clearing comes through here too (#5542 L6).</summary>
-    internal void ApplyColumnFilter(ColumnFilterState filterState)
-    {
-        _filterManager?.SetFilter(filterState);
         AlertCountIndicator.Text = JobHistoryCap.CountText(AlertsDataGrid.Items.Count, _lastReadRowCount, RowCap, "alert");
-    }
-
-    private void FilterPopup_FilterCleared(object? sender, EventArgs e)
-    {
-        if (_filterPopup != null)
-            _filterPopup.IsOpen = false;
+        if (AlertsDataGrid.Items.Count > 0)
+        {
+            NoAlertsMessage.Visibility = Visibility.Collapsed;
+        }
     }
 
     #endregion
@@ -567,7 +528,7 @@ public partial class AlertsHistoryTab : UserControl
     /// <summary>Whether Dismiss All must dismiss the rows on screen by key (a column filter is set or the last read hit the
     /// cap) rather than the whole window (#7160).</summary>
     internal bool DismissAllUsesShownRows()
-        => AlertDismissScope.UseShownRows(_filterManager?.AnyFilterActive == true, _lastReadRowCount, RowCap);
+        => AlertDismissScope.UseShownRows(_filterManager.AnyFilterActive, _lastReadRowCount, RowCap);
 
     private async void DismissAll_Click(object sender, RoutedEventArgs e) => await DismissAllAsync();
 

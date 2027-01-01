@@ -7,7 +7,6 @@
  */
 
 using System.Linq;
-using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -25,8 +24,6 @@ namespace PerformanceMonitorLite.Tests;
 [Collection("application-theme")] // #8395: changes the application-scope theme
 public sealed class FilterPopupHeaderTests
 {
-    private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.NonPublic;
-
     [Fact]
     public void TheAlertHistoryServerFilter_HeadsItsPopupWithTheColumnHeader()
     {
@@ -38,9 +35,9 @@ public sealed class FilterPopupHeaderTests
             var button = ClippedTextProbe.Descendants(tab).OfType<Button>().Single(b => b.Tag is string tag && tag == "ServerLabel");
             button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
 
-            var popup = (ColumnFilterPopup)typeof(AlertsHistoryTab).GetField("_filterPopupContent", Instance)!.GetValue(tab)!;
+            var popup = WindowFilterPopupProbe.ContentAt(button);
             var text = ((TextBlock)popup.FindName("HeaderText")).Text;
-            ((Popup)typeof(AlertsHistoryTab).GetField("_filterPopup", Instance)!.GetValue(tab)!).IsOpen = false;
+            ((Popup)popup.Parent).IsOpen = false;
             window.Close();
             return text;
         }));

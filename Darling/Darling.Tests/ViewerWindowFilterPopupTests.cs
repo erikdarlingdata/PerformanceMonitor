@@ -7,23 +7,27 @@
  */
 
 using System;
+using System.Reflection;
 using System.Windows;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>The column filter popup of the Viewer's history and drill-down windows lists a column's values and clears every filter at once.</summary>
+/// <summary>The column filter popup of the Viewer's history and drill-down windows, and of its Alert History and Job History tabs, lists a column's values and clears every filter at once.</summary>
 [Collection("application-theme")] // #8395: changes the application-scope theme
 public sealed class ViewerWindowFilterPopupTests
 {
     private const string ThemeUri = "pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml";
+    private const string NoStore = "Host=127.0.0.1;Port=1;Username=x;Password=x;Database=x";
 
     [Theory]
     [InlineData(nameof(ProcedureHistoryWindow))]
     [InlineData(nameof(QueryStatsHistoryWindow))]
     [InlineData(nameof(QueryStoreHistoryWindow))]
     [InlineData(nameof(WaitDrillDownWindow))]
+    [InlineData(nameof(AlertsHistoryTab))]
+    [InlineData(nameof(JobHistoryTab))]
     public void TheWindowsFilterPopup_ListsTheValues_AndClearAllShowsEveryRow(string windowName) => StaTestThread.Run(() =>
     {
         var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -54,6 +58,32 @@ public sealed class ViewerWindowFilterPopupTests
                         new WaitDrillDownWindow(null!, 1, "S", "SOS_SCHEDULER_YIELD", DateTime.UtcNow.AddHours(-1), DateTime.UtcNow),
                         "ResultsDataGrid", "DatabaseName", "CpuTimeMs", (text, number) => new ViewerQuerySnapshotRow { DatabaseName = text, CpuTimeMs = number });
                     break;
+                case nameof(AlertsHistoryTab):
+                    var alerts = new AlertsHistoryTab();
+                    alerts.Initialize(new ViewerDataService(NoStore));
+                    WindowFilterPopupProbe.Check<ViewerAlertRow>(
+                        new Window { Content = alerts, Width = 1000, Height = 600 },
+                        "AlertsDataGrid", "MetricName", "CurrentValueDisplay", (text, number) => new ViewerAlertRow
+                        {
+                            AlertTime = DateTime.UtcNow, MetricName = text, CurrentValue = number, ThresholdValue = 0, AlertSent = true,
+                            NotificationType = "email", Muted = false,
+                        },
+                        rows => alerts.ShowAlerts(rows), ("AlertCountIndicator", "NoAlertsMessage"));
+                    break;
+                case nameof(JobHistoryTab):
+                    var jobs = new JobHistoryTab();
+                    jobs.Initialize(new ViewerDataService(NoStore));
+                    WindowFilterPopupProbe.Check<ViewerJobHistoryRow>(
+                        new Window { Content = jobs, Width = 1000, Height = 600 },
+                        "JobHistoryDataGrid", "JobName", "RetriesDisplay", (text, number) => new ViewerJobHistoryRow { JobName = text, RetriesAttempted = (int)number },
+                        rows =>
+                        {
+                            jobs.BindRows(rows);
+                            /* What a finished load records: the count text needs both. */
+                            Set(jobs, "_lastReadRowCount", rows.Count);
+                            Set(jobs, "_lastRefreshed", DateTime.UtcNow);
+                        }, ("JobCountIndicator", "NoJobsMessage"));
+                    break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(windowName));
             }
@@ -63,4 +93,7 @@ public sealed class ViewerWindowFilterPopupTests
             app.Resources.MergedDictionaries.Remove(theme);
         }
     });
+
+    private static void Set(JobHistoryTab tab, string field, object value) =>
+        typeof(JobHistoryTab).GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(tab, value);
 }

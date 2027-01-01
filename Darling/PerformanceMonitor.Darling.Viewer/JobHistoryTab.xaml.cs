@@ -13,7 +13,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Threading;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
@@ -31,10 +30,9 @@ public partial class JobHistoryTab : UserControl
 
     /// <summary>The registered servers' names and addresses by server id, for a name that two servers share (#14110). Set by the shell.</summary>
     internal Func<IReadOnlyDictionary<int, (string Name, string Address)>>? RegisteredServers { get; set; }
-    private DataGridFilterManager<ViewerJobHistoryRow>? _filterManager;
+    private readonly DataGridFilterManager<ViewerJobHistoryRow> _filterManager;
     private readonly PerformanceMonitor.Ui.ScopedLoadGenerations _loads = new();
-    private Popup? _filterPopup;
-    private ColumnFilterPopup? _filterPopupContent;
+    private readonly ColumnFilterPopupController _filterPopup;
     private DateTime? _lastRefreshed;
 
     /// <summary>The server (null is All Servers) whose job runs are on screen (#13501).</summary>
@@ -53,6 +51,8 @@ public partial class JobHistoryTab : UserControl
     public JobHistoryTab()
     {
         InitializeComponent();
+        _filterManager = new DataGridFilterManager<ViewerJobHistoryRow>(JobHistoryDataGrid);
+        _filterPopup = new ColumnFilterPopupController(new Dictionary<DataGrid, IDataGridFilterManager> { [JobHistoryDataGrid] = _filterManager }, ShowFilteredCount);
         /* #5562: the shared picker; the old combo defaulted to the last 24 hours and offered 7, 30 and 90 days, which are
            one click away in the picker's presets (1w, 1mo) and a typed "90d". */
         TimeRangePickerControl.ZoneProvider = PickerZone;
@@ -67,11 +67,10 @@ public partial class JobHistoryTab : UserControl
         Loaded += (_, _) => DataGridHeaderFit.Apply(this);
     }
 
-    /// <summary>Wires the data service and the column-filter manager, and starts the stale-data ticker.</summary>
+    /// <summary>Wires the data service and starts the stale-data ticker.</summary>
     public void Initialize(ViewerDataService dataService)
     {
         _dataService = dataService;
-        _filterManager = new DataGridFilterManager<ViewerJobHistoryRow>(JobHistoryDataGrid);
         _staleDataTimer.Start();
     }
 
@@ -197,14 +196,7 @@ public partial class JobHistoryTab : UserControl
         PopulateServerFilter(all);
         PopulateCategoryFilter(all);
 
-        if (_filterManager != null)
-        {
-            _filterManager.UpdateData(all);
-        }
-        else
-        {
-            JobHistoryDataGrid.ItemsSource = all;
-        }
+        _filterManager.UpdateData(all);
     }
 
     /// <param name="loadTimer">The load's phase clock; null starts one that logs a slow load itself (#8549: the tab had no SlowLoad line).</param>
@@ -557,10 +549,10 @@ public partial class JobHistoryTab : UserControl
         }
 
         /* The rows can be on the grid before the server list arrives: show, sort and filter them again by their new labels. */
-        if (PopulateServerFilter(rows) && _filterManager is { } manager && ReferenceEquals(manager.UnfilteredRows, rows))
+        if (PopulateServerFilter(rows) && ReferenceEquals(_filterManager.UnfilteredRows, rows))
         {
-            manager.UpdateData(rows);
-            if (manager.AnyFilterActive && _lastRefreshed is not null)
+            _filterManager.UpdateData(rows);
+            if (_filterManager.AnyFilterActive && _lastRefreshed is not null)
             {
                 JobCountIndicator.Text = CountTextFor(JobHistoryDataGrid.Items.Count);
             }
@@ -799,64 +791,23 @@ public partial class JobHistoryTab : UserControl
 
     #region Column Filter Handlers
 
-    private void FilterButton_Click(object sender, RoutedEventArgs e)
+    private void FilterButton_Click(object sender, RoutedEventArgs e) => _filterPopup.HandleFilterButtonClick(sender);
+
+    internal void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e) => _filterPopup.Apply(JobHistoryDataGrid, e.FilterState);
+
+    /// <summary>Rewrites the count and the empty sentence after a column filter changed, from what the grid now shows.</summary>
+    private void ShowFilteredCount()
     {
-        if (sender is not Button button || button.Tag is not string columnName)
-        {
-            return;
-        }
-
-        if (_filterPopup == null)
-        {
-            _filterPopupContent = new ColumnFilterPopup();
-            _filterPopupContent.FilterApplied += FilterPopup_FilterApplied;
-            _filterPopupContent.FilterCleared += FilterPopup_FilterCleared;
-
-            _filterPopup = new Popup
-            {
-                Child = _filterPopupContent,
-                StaysOpen = false,
-                Placement = PlacementMode.Bottom,
-                AllowsTransparency = true
-            };
-        }
-
-        ColumnFilterState? existingFilter = null;
-        _filterManager?.Filters.TryGetValue(columnName, out existingFilter);
-        _filterPopupContent!.Initialize(columnName, existingFilter, columnHeader: ColumnFilterPopup.ColumnHeaderFor(button));
-
-        _filterPopup.PlacementTarget = button;
-        _filterPopup.IsOpen = true;
-    }
-
-    internal void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e)
-    {
-        if (_filterPopup != null)
-        {
-            _filterPopup.IsOpen = false;
-        }
-
-        _filterManager?.SetFilter(e.FilterState);
-
         /* A grid that a failed read emptied has no count, and its message says that the read failed. */
         if (_lastRefreshed is null)
         {
             return;
         }
 
-        /* The count follows the column filter, and keeps the cap label whenever the read hit the cap (#4966): this used
-           to rewrite it as a bare "N run(s)", which took the label off a count whose read was still cut. */
+        /* The count follows the column filter and keeps the cap label whenever the read hit the cap (#4966). */
         JobCountIndicator.Text = CountTextFor(JobHistoryDataGrid.Items.Count);
         EmptyState.SetMessage(NoJobsMessage, CurrentEmptyNote());
         NoJobsMessage.Visibility = JobHistoryDataGrid.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private void FilterPopup_FilterCleared(object? sender, EventArgs e)
-    {
-        if (_filterPopup != null)
-        {
-            _filterPopup.IsOpen = false;
-        }
     }
 
     #endregion
