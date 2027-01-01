@@ -32,9 +32,8 @@ public sealed record BlockingDurationStatsPoint(
 public partial class LocalDataService
 {
     /// <summary>
-    /// Blocking duration per minute, the companion to <see cref="GetBlockingTrendAsync"/> over the same two sources. This read
-    /// chooses between them for the window, the trend for each minute: XE reports, or the DMV snapshots of a scope with no report in the window (no double count, #13667). Both arms
-    /// honor the #1319 database filter.
+    /// Blocking duration per minute, the companion to <see cref="GetBlockingTrendAsync"/> with its source rule: XE reports, or the
+    /// DMV snapshots in a minute where a scope has no report (no double count, #13667, #14539). Both arms honor the #1319 database filter.
     /// </summary>
     public async Task<List<BlockingDurationStatsPoint>> GetBlockingDurationStatsAsync(
         int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
@@ -89,7 +88,7 @@ FROM (
     SELECT bucket, event_count, total_duration_ms, max_duration_ms, timed_count, source FROM bpr
     UNION ALL
     SELECT bucket, event_count, total_duration_ms, max_duration_ms, timed_count, source FROM dmv
-    WHERE session_scope NOT IN (SELECT session_scope FROM bpr)
+    WHERE NOT EXISTS (SELECT 1 FROM bpr WHERE bpr.bucket = dmv.bucket AND bpr.session_scope = dmv.session_scope)
 ) AS arms
 GROUP BY bucket
 ORDER BY bucket", perDatabase);
