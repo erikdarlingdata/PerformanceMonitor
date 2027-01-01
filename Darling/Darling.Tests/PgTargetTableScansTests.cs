@@ -358,7 +358,7 @@ VALUES ($1, $2, $3, $4, 'appdb', 'public', $5, 8192000, 1000, 0, 0, 1000, 0, TRU
         Assert.Contains("up to 25 GB", capped.Investigation, StringComparison.Ordinal);
     }
 
-    /// <summary>Both cache cards open with a fully read 1 GB table that is too large to stay in the cache, and keep their own text after it.</summary>
+    /// <summary>Both cache cards open with a fully read 1 GB table that is larger than a quarter of the cache, and keep their own text after it.</summary>
     [Theory]
     [InlineData(PgTargetFactKeys.BufferCachePressure, 128, false, true)]
     [InlineData(PgTargetFactKeys.BufferCachePressure, 4000, false, true)]

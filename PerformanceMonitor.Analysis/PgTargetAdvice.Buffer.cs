@@ -378,9 +378,9 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// The table whose full reads fired in the same window and cannot stay in shared_buffers, or null. PostgreSQL reads a table larger
-    /// than a quarter of shared_buffers through a small ring (initscan, NBuffers / 4). A smaller one can be all cache hits. Aurora has
-    /// its own storage layer, so it is left out.
+    /// The table whose full reads fired in the same window, or null. A full read of a table larger than a quarter of shared_buffers goes
+    /// through a small ring (initscan, NBuffers / 4), so it does not fill the cache, but blocks already there are hits. A smaller table
+    /// can be all hits. Aurora has its own storage layer, so it is left out.
     /// </summary>
     private static string? ScansFirstSentence(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -394,10 +394,11 @@ public static partial class PgTargetAdvice
 
         var database = string.IsNullOrEmpty(scans.DatabaseName) ? string.Empty : $" in {scans.DatabaseName}";
         var bytes = FmtBytes(scans.Metadata.GetValueOrDefault(PgTargetScorer.TableScansBytesPerHourKey));
-        return $"Look at the full reads of {scans.ObjectName}{database} first: {PgTargetFactKeys.TableScans} fired in the same window with " +
-               $"{(TableScansAreCapped(scans.Metadata) ? "up to" : "about")} {bytes} an hour. The table is {KnobMb(heapMb)}, and PostgreSQL does not keep a " +
-               "full read of a table larger than a quarter of shared_buffers in the cache, so those reads count as misses again and " +
-               "again. Fix them, then judge this finding again on the next pass. ";
+        return $"Check the full reads of {scans.ObjectName}{database} first: {PgTargetFactKeys.TableScans} fired in the same window with " +
+               $"{(TableScansAreCapped(scans.Metadata) ? "up to" : "about")} {bytes} an hour. The table is {KnobMb(heapMb)}, and PostgreSQL does not bring the " +
+               "whole of a table larger than a quarter of shared_buffers into the cache for a full read, so those reads can count as misses " +
+               "each time. pg_statio_user_tables shows it: heap_blks_read against heap_blks_hit for that table, read twice with time between. " +
+               "If most are misses, fix those reads first, then judge this finding again on the next pass. ";
     }
 
     private static string SharedBuffersRemediation(Fact? knob, Fact? pressure, string? sizing, string? noMemory, string? scansFirst)

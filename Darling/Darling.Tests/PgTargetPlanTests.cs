@@ -356,7 +356,7 @@ public sealed class PgTargetPlanTests
         Assert.DoesNotContain("plan hash ", solo.Investigation, StringComparison.Ordinal);
         Assert.Contains("the plan's top node is the same in both.", solo.Investigation, StringComparison.Ordinal);
 
-        /* The static block claims no figure and is the same object from both entry points. */
+        /* The static block is the same object from both entry points. */
         var stat = PgTargetAdvice.Static(PgTargetFactKeys.PlanRegression)!;
         Assert.Equal("A statement's per-call time stepped up when its captured plan changed", stat.Headline);
         Assert.DoesNotContain("%", stat.Investigation, StringComparison.Ordinal);
