@@ -91,7 +91,7 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
     {
         for (var day = At(13, 0, 0); day < At(20, 0, 0); day = day.AddDays(1))
         {
-            Assert.NotNull(await QueryStoreComparisonDaily.BuildDayAsync(connection, day, SeedThrough.AddDays(1), ct));
+            Assert.NotNull(await QueryStoreComparisonDaily.Builder.BuildDayAsync(connection, day, SeedThrough.AddDays(1), ct));
         }
 
         await ExecAsync(connection, "ANALYZE collect.query_store_comparison_daily", ct);

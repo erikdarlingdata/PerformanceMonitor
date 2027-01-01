@@ -2059,23 +2059,8 @@ FROM (
             _logger?.LogWarning(
                 "Query Store wide interval table (#3953): server {ServerId} has raw Query Store rows through {Newest:o} that no apply of this table wrote (an old writer that only knew V143, a build without this writer, or a second service process); its coverage restarts",
                 serverId, newest);
-            await ResetCoverageAsync(connection, null, serverId, newest, commandTimeoutSeconds, cancellationToken);
+            await QueryStoreIntervalApply.ResetCoverageAsync(connection, null, ResetCoverageSql, serverId, Clock(), newest, commandTimeoutSeconds, cancellationToken);
         }
-    }
-
-    private async Task ResetCoverageAsync(
-        NpgsqlConnection connection,
-        NpgsqlTransaction? transaction,
-        int serverId,
-        DateTime lacking,
-        int commandTimeoutSeconds,
-        CancellationToken cancellationToken)
-    {
-        await using var reset = new NpgsqlCommand(ResetCoverageSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
-        reset.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
-        reset.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Clock() });
-        reset.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = lacking });
-        await reset.ExecuteNonQueryAsync(cancellationToken);
     }
 
     /// <summary>
@@ -2117,8 +2102,10 @@ FROM (
                     "SET LOCAL lock_timeout = '" + ApplyLockTimeoutSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) + "s';",
                     commandTimeoutSeconds, cancellationToken);
 
-                await StampAsync(connection, transaction, serverId, collectionTime, commandTimeoutSeconds, cancellationToken);
-                await ReplayPendingAsync(connection, transaction, serverId, commandTimeoutSeconds, cancellationToken);
+                await QueryStoreIntervalApply.StampAsync(connection, transaction, StampSql, serverId, collectionTime, Clock(), commandTimeoutSeconds, cancellationToken);
+                await QueryStoreIntervalApply.ReplayPendingAsync(connection, transaction, PendingForServerSql, DeletePendingSql, MaxReplaysPerApply, serverId,
+                    (pendingTime, databaseName) => UpsertAsync(connection, transaction, serverId, pendingTime, new[] { databaseName }, isReplay: true, commandTimeoutSeconds, cancellationToken),
+                    commandTimeoutSeconds, cancellationToken);
                 await UpsertAsync(connection, transaction, serverId, collectionTime, names, isReplay: false, commandTimeoutSeconds, cancellationToken);
 
                 await transaction.ReleaseAsync(SavepointName, cancellationToken);
@@ -2150,52 +2137,6 @@ FROM (
     {
         await using var command = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
         await command.ExecuteNonQueryAsync(cancellationToken);
-    }
-
-    private async Task StampAsync(
-        NpgsqlConnection connection,
-        NpgsqlTransaction transaction,
-        int serverId,
-        DateTime collectionTime,
-        int commandTimeoutSeconds,
-        CancellationToken cancellationToken)
-    {
-        await using var stamp = new NpgsqlCommand(StampSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
-        stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
-        stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = collectionTime });
-        stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Clock() });
-        await stamp.ExecuteNonQueryAsync(cancellationToken);
-    }
-
-    private async Task ReplayPendingAsync(
-        NpgsqlConnection connection,
-        NpgsqlTransaction transaction,
-        int serverId,
-        int commandTimeoutSeconds,
-        CancellationToken cancellationToken)
-    {
-        var pending = new List<(DateTime CollectionTime, string DatabaseName)>();
-        await using (var read = new NpgsqlCommand(PendingForServerSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds })
-        {
-            read.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
-            read.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = MaxReplaysPerApply });
-            await using var reader = await read.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                pending.Add((reader.GetDateTime(0), reader.GetString(1)));
-            }
-        }
-
-        foreach (var (pendingTime, databaseName) in pending)
-        {
-            await UpsertAsync(connection, transaction, serverId, pendingTime, new[] { databaseName }, isReplay: true, commandTimeoutSeconds, cancellationToken);
-
-            await using var delete = new NpgsqlCommand(DeletePendingSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
-            delete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
-            delete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = pendingTime });
-            delete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = databaseName });
-            await delete.ExecuteNonQueryAsync(cancellationToken);
-        }
     }
 
     private async Task UpsertAsync(
@@ -2239,7 +2180,7 @@ FROM (
             _logger?.LogWarning(
                 "Query Store wide interval table (#3953): the pending batch for server {ServerId} at {CollectionTime:o} was purged from raw before it could replay; the server's coverage restarts above it",
                 serverId, collectionTime);
-            await ResetCoverageAsync(connection, transaction, serverId, collectionTime, commandTimeoutSeconds, cancellationToken);
+            await QueryStoreIntervalApply.ResetCoverageAsync(connection, transaction, ResetCoverageSql, serverId, Clock(), collectionTime, commandTimeoutSeconds, cancellationToken);
             return;
         }
 
@@ -2251,7 +2192,7 @@ FROM (
             _logger?.LogWarning(
                 "Query Store wide interval table (#3953): the batch for server {ServerId} at {CollectionTime:o} carried {Rows} row(s) with no first_execution_time, which this table cannot hold; the server's coverage restarts above it",
                 serverId, collectionTime, nullFirstExecutionRows);
-            await ResetCoverageAsync(connection, transaction, serverId, collectionTime, commandTimeoutSeconds, cancellationToken);
+            await QueryStoreIntervalApply.ResetCoverageAsync(connection, transaction, ResetCoverageSql, serverId, Clock(), collectionTime, commandTimeoutSeconds, cancellationToken);
         }
     }
 
