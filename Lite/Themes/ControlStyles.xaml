@@ -3,7 +3,7 @@
     <!-- The control styles of this app that the other app does not share, for every theme. A color must be a DynamicResource: it is
          in the theme's own file, which this file cannot see when it loads. -->
     <ResourceDictionary.MergedDictionaries>
-        <ResourceDictionary Source="pack://application:,,,/PerformanceMonitor.Ui;component/Themes/SharedStyles.xaml"/>
+        <ResourceDictionary Source="pack://application:,,,/PerformanceMonitor.Ui;component/Themes/SharedControlStyles.xaml"/>
     </ResourceDictionary.MergedDictionaries>
 
     <!-- #8221: the server pickers name each item by the server, where a screen reader would say the model type. -->

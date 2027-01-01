@@ -108,6 +108,8 @@ namespace PerformanceMonitor.Ui
             var dictionaries = Application.Current.Resources.MergedDictionaries;
             dictionaries.Clear();
             dictionaries.Add(dictionary);
+            /* #8144: after the color theme, so a theme switch (which clears the list above) keeps the shared text styles. */
+            dictionaries.Add(new ResourceDictionary { Source = SharedStylesUri });
 
             TabItemStyleRefresh.Reapply(tabItems);
 
@@ -354,7 +356,7 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// #8144: the styles both apps share. Every theme file holds them already, through its app's <c>ControlStyles.xaml</c>.
+        /// #8144: the text styles both apps share. <see cref="Apply"/> merges it after the color theme.
         /// <para>Built on each read: a <c>pack://</c> URI parses only after an <c>Application</c> registers the scheme, so a static
         /// initializer would fail the type (#8170).</para>
         /// </summary>
