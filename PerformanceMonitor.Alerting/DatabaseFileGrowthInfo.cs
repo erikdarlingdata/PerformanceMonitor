@@ -71,7 +71,7 @@ public class DatabaseFileGrowthInfo
     /// <summary>
     /// The <c>collection_time</c> of the NEWEST sample for this file (the collector's clock): the identity of the observation this row
     /// reports (#3636). The engine keeps the stamp it last alerted on per (server, database, file) and does not re-fire the RISE gate on
-    /// the same one, whatever the cooldown (the guard of <c>ForcePlanFailureInfo.ObservedAtUtc</c>, #3579). The LEVEL gate never
+    /// the same one, whatever the cooldown. The LEVEL gate never
     /// consults it.
     /// <para>Nullable so an adapter without it repeats on the cooldown instead of going silent. Both shipped adapters supply it.</para>
     /// </summary>

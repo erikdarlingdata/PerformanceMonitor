@@ -23,7 +23,7 @@ namespace PerformanceMonitor.Alerting;
 public sealed partial class AlertEngine
 {
     /// <summary>
-    /// One forced plan the engine currently holds active (#2157), with the #3579 observation memory. Mutable: the pass updates it
+    /// One forced plan the engine currently holds active (#2157). Mutable: the pass updates it
     /// in place under the per-server evaluation gate.
     /// </summary>
     private sealed class ForcePlanActivePlan
@@ -43,15 +43,12 @@ public sealed partial class AlertEngine
         /// <summary>The first check in a row that did not return this plan (#13785), or null while it is returned.</summary>
         public DateTime? AbsentSince { get; set; }
 
-        /// <summary>The <see cref="ForcePlanFailureInfo.ObservedAtUtc"/> of the row this plan last FIRED on
-        /// (#3579), or null when it has not fired since it entered the active set or the adapter supplied no
-        /// stamp. Set on fire only — including a muted fire, which stamps it exactly as it stamps the
-        /// cooldown — never on a pass that merely saw the plan.</summary>
-        public DateTime? LastAlertedObservedAtUtc { get; set; }
+        /// <summary>The severity of this plan's open page, or null while no page is open (#14436). A muted page counts. A page that
+        /// nobody received does not.</summary>
+        public AlertSeverityLevel? PagedSeverity { get; set; }
 
-        /// <summary>#7086: true once a page went out for this plan (a muted fire counts, as it stamps the cooldown).
-        /// A recovery is announced only for a plan somebody was told about.</summary>
-        public bool Paged { get; set; }
+        /// <summary>A recovery is announced only for a plan that was paged (#7086).</summary>
+        public bool Paged => PagedSeverity is not null;
 
         /// <summary>#7086: the observation this plan was last held on, so one held row is written per collection.</summary>
         public DateTime? LastHeldObservedAtUtc { get; set; }
@@ -63,7 +60,7 @@ public sealed partial class AlertEngine
         public bool IsRepeat { get; set; }
     }
 
-    private static readonly string[] ForcePlanCollectors = ["query_store"];
+    private static readonly string[] ForcePlanCollectors = ["query_store_forced_plans"];
 
     /* What follows the plan's name in its clear. The restart check finds a plan's clear by it. */
     private const string ForcePlanCleared = " no longer failing to force";
@@ -1245,10 +1242,12 @@ public sealed partial class AlertEngine
         var judged = new HashSet<string>(StringComparer.Ordinal);
         foreach (var fire in standing.Fires)
         {
-            if (ReadForcePlan(fire) is not { } named)
+            if (ReadForcePlan(fire) is not { } stored)
             {
                 continue;
             }
+
+            var (named, storedSeverity) = stored;
 
             /* The fires are newest first, and only a plan's newest one can be open. */
             var planKey = ForcePlanTokens.PlanKey(named.DatabaseName, named.QueryId, named.PlanId);
@@ -1284,15 +1283,14 @@ public sealed partial class AlertEngine
 
             if (!plan.Paged)
             {
-                plan.LastAlertedObservedAtUtc = fire.FireAtUtc;
-                plan.Paged = true;
+                plan.PagedSeverity = storedSeverity ?? ForcePlanTokens.SeverityFor(current.GetValueOrDefault(planKey) ?? named);
                 _lastForcePlanAlert.TryAdd(key + "|" + planKey, fire.FireAtUtc);
             }
         }
     }
 
-    /// <summary>The plan a stored fire names in its fields, or null. The time of the fire stands for its collection.</summary>
-    private static ForcePlanFailureInfo? ReadForcePlan(AlertHistoryFire fire)
+    /// <summary>The plan a stored fire names in its fields and the severity it carries, or null. The time of the fire stands for its collection.</summary>
+    private static (ForcePlanFailureInfo Plan, AlertSeverityLevel? Severity)? ReadForcePlan(AlertHistoryFire fire)
     {
         if (!AlertContextSerializer.TryDeserialize(fire.ContextJson, out var context))
         {
@@ -1306,7 +1304,7 @@ public sealed partial class AlertEngine
                 && long.TryParse(Field("Query ID"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var queryId)
                 && long.TryParse(Field("Plan ID"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var planId))
             {
-                return new ForcePlanFailureInfo { DatabaseName = database, QueryId = queryId, PlanId = planId, ObservedAtUtc = fire.FireAtUtc };
+                return (new ForcePlanFailureInfo { DatabaseName = database, QueryId = queryId, PlanId = planId, ObservedAtUtc = fire.FireAtUtc }, context.SeverityOverride);
             }
         }
 
@@ -1316,9 +1314,8 @@ public sealed partial class AlertEngine
     /// <summary>
     /// Forced Query Store plans the engine is failing to reproduce (#2157): only plans whose <c>force_failure_count</c> rose since
     /// the previous collection. The query runs on another plan, and nothing else in the product witnesses it.
-    /// <para>A plan fires once per observation (#3579): the same two rows outlive the cooldown, so a repeat of the last fired
-    /// <see cref="ForcePlanFailureInfo.ObservedAtUtc"/> is declined. A newer stamp with a rise fires under cooldown, a plan that
-    /// stops appearing announces a recovery, and a row without a stamp repeats on cooldown. Poison Wait has the same guard (#2704).</para>
+    /// <para>A plan pages once per episode (#14436): a further rise sends nothing while its page is open, unless its severity is higher.
+    /// A plan that stops appearing announces a recovery and ends the episode.</para>
     /// </summary>
     private async Task CheckForcePlanFailuresAsync(
         string key, string serverName, int? serverId, string fingerprintServer, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
@@ -1388,18 +1385,6 @@ public sealed partial class AlertEngine
             plan.LastSeenAt = now;
             plan.AbsentSince = null;
 
-            /* #3579: the observation guard. The row's stamp is the collection that produced the rise; if it
-               is not NEWER than the one this plan last fired on, this pass is re-reading an observation the
-               operator already has a card for, and no amount of elapsed cooldown makes it a second event.
-               "Not newer" rather than "equal" so the contract reads as stated — fire once per NEW
-               observation — and an older stamp (nothing produces one today; a deleted newest row or a clock
-               step would) is not mistaken for news. A null on either side never matches: a stampless row
-               keeps the cooldown-repeat, and a plan that has not fired yet is always eligible. */
-            bool sameObservation =
-                failure.ObservedAtUtc is { } observedAt
-                && plan.LastAlertedObservedAtUtc is { } lastAlertedAt
-                && observedAt <= lastAlertedAt;
-
             var cooldownKey = key + "|" + planKey;
 
             /* #7086: a plan pages when it fails AGAIN. All 5 field pages were automatically forced plans that failed once and
@@ -1430,9 +1415,10 @@ public sealed partial class AlertEngine
                 plan.IsRepeat = true;
             }
 
-            /* An observation the plan's standing fire already covers (a restart seeded it from the open row) is neither
-               held nor paged: that card is the operator's, and a second digest line for it would be noise. */
-            if (!suppressed && !plan.IsRepeat && !sameObservation
+            /* While a page is open, a rise is neither held nor paged. Only a higher severity sends again. */
+            var severity = ForcePlanTokens.SeverityFor(failure);
+            var pages = plan.PagedSeverity is { } openSeverity ? severity > openSeverity : plan.IsRepeat;
+            if (!suppressed && !plan.Paged && !plan.IsRepeat
                 && (plan.LastHeldObservedAtUtc is not { } lastHeld || failure.ObservedAtUtc > lastHeld))
             {
                 plan.LastHeldObservedAtUtc = failure.ObservedAtUtc;
@@ -1468,14 +1454,15 @@ public sealed partial class AlertEngine
                         MetricName = ForcePlanTokens.MetricName,
                         DatabaseName = failure.DatabaseName
                     }),
-                    Severity: ForcePlanTokens.SeverityFor(failure),
+                    Severity: severity,
                     ShortMessage: $"{failure.DatabaseName} plan {failure.PlanId} failed to force {failure.FailureDelta}x ({heldReasonText})",
                     Hold: new AlertHold("failed once, pages if it fails again within 24 hours"))
                 {
                     Subject = planKey,
                 }, ct);
             }
-            else if (!suppressed && !sameObservation && plan.IsRepeat && CooldownElapsed(_lastForcePlanAlert, cooldownKey, now, alertCooldown))
+            else if (!suppressed && pages
+                && EscalationOpensGate(ForcePlanTokens.MetricName, cooldownKey, plan.Paged, _lastForcePlanAlert, now, alertCooldown))
             {
                 var reasonText = ForcePlanTokens.HumanizeReason(failure.FailureReason);
                 var forcingText = string.IsNullOrWhiteSpace(failure.ForcingType) ? "unknown" : failure.ForcingType.Trim();
@@ -1487,11 +1474,9 @@ public sealed partial class AlertEngine
                     DatabaseName = failure.DatabaseName
                 };
                 var mute = JudgeMute(muteCtx);
-                var priorObservedAtUtc = plan.LastAlertedObservedAtUtc; /* #4752: what a fire nobody received puts back */
-                var priorPaged = plan.Paged;
-                plan.Paged = true;
+                var priorSeverity = plan.PagedSeverity; /* #4752: what a fire nobody received puts back */
+                plan.PagedSeverity = severity;
                 _lastForcePlanAlert[cooldownKey] = now; /* stamped even when muted, like the others */
-                plan.LastAlertedObservedAtUtc = failure.ObservedAtUtc; /* #3579: and so is the observation */
 
                 /* #2109 discipline: the same facts the prose carries, as discrete fields, so a consumer
                    never has to parse the title to learn which plan this is about.
@@ -1526,20 +1511,15 @@ public sealed partial class AlertEngine
                     reasonText,
                     Context: context, DetailText: detailText,
                     NumericCurrentValue: failure.FailureDelta, NumericThresholdValue: null,
-                    Muted: mute.Muted, Hold: mute.Hold, Severity: ForcePlanTokens.SeverityFor(failure),
+                    Muted: mute.Muted, Hold: mute.Hold, Severity: severity,
                     ShortMessage: $"{failure.DatabaseName} plan {failure.PlanId} failed to force {failure.FailureDelta}x ({reasonText})")
                 {
                     Subject = planKey,
                 }, ct);
-                AfterFire(ForcePlanTokens.MetricName, _lastForcePlanAlert, cooldownKey, now, alertCooldown, delivery);
-
-                /* #4752: the observation was stamped before delivery. A fire nobody received puts back the
-                   one this plan last fired on, so the retry reads the same observation as news rather than
-                   as one the operator already has a card for. */
-                if (EveryChannelFailed(delivery))
+                /* A send that failed on every channel or that a cooldown held told nobody, so the page is not open. */
+                if (AfterFire(ForcePlanTokens.MetricName, _lastForcePlanAlert, cooldownKey, now, alertCooldown, delivery, retryHeld: true))
                 {
-                    plan.LastAlertedObservedAtUtc = priorObservedAtUtc;
-                    plan.Paged = priorPaged;
+                    plan.PagedSeverity = priorSeverity;
                 }
             }
         }
@@ -1547,7 +1527,7 @@ public sealed partial class AlertEngine
         /* Plans that were alerting and no longer are: the counter stopped rising, because the force was
            removed, the plan became reproducible again, or the query stopped running. All three mean "no
            longer failing", which is what the recovery says — deliberately not claiming it was fixed.
-           #13785: a query_store run that stopped or missed the database also returns no row, so a paged plan needs a later read. */
+           #13785: a collection that stopped or missed the database also returns no row, so a paged plan needs a later read. */
         if (active.Count > 0)
         {
             var recovered = active.Where(p => !current.ContainsKey(p.Key)).ToList();
@@ -1571,9 +1551,7 @@ public sealed partial class AlertEngine
                     unreadReason = verdict.Reason;
                 }
 
-                /* Removing the plan drops its #3579 observation memory with it, deliberately: a plan that
-                   recovers and later fails again is a new episode and starts with no memory, exactly as the
-                   cooldown clock beside it does. */
+                /* A plan that recovers and later fails again is a new episode, so its page and its cooldown end here. */
                 active.Remove(planKey);
                 _lastForcePlanAlert.TryRemove(key + "|" + planKey, out _);
                 /* #7086: the first-failure memory stays (see its field); a plan only ever held has no page to resolve. */

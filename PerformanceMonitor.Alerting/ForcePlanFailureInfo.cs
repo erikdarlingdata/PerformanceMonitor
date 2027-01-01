@@ -13,7 +13,7 @@ namespace PerformanceMonitor.Alerting;
 /// <summary>
 /// A forced plan whose <c>force_failure_count</c> rose between the two latest collections (#2157). The delta, not the level: the
 /// count is cumulative and travels with a restored database. A rise means the query silently uses the optimizer's plan, a drop
-/// (unforce and re-force) silently re-arms. <see cref="ObservedAtUtc"/> fires once per observation, not per cooldown (#3579).
+/// (unforce and re-force) silently re-arms. <see cref="ObservedAtUtc"/> tells one rise from the next.
 /// </summary>
 public sealed class ForcePlanFailureInfo
 {
@@ -45,10 +45,9 @@ public sealed class ForcePlanFailureInfo
     public long TotalFailures { get; set; }
 
     /// <summary>
-    /// The newer sample's <c>collection_time</c> (collector's clock), the identity of this observation (#3579). The engine keeps the
-    /// last stamp it alerted on per plan and does not re-fire it, whatever the cooldown.
-    ///
-    /// <para>Null never equals a remembered stamp, so only the cooldown rate-limits it. Both adapters always supply it.</para>
+    /// The <c>collection_time</c> (collector's clock) of the sample that showed the rise, the identity of this observation (#3579).
+    /// The engine judges each one once.
+    /// <para>A row without it cannot be judged for repetition and pages at once. Both adapters always supply it.</para>
     /// </summary>
     public DateTime? ObservedAtUtc { get; set; }
 }
