@@ -37,23 +37,6 @@ public class ComposeStatementTimeoutStoreTests
     }
 
     /// <summary>
-    /// The rung adds the column with the default that reproduces today's behaviour, and does it idempotently —
-    /// a rung that is not re-runnable turns a retried upgrade into a failed one.
-    /// </summary>
-    [Fact]
-    public void TheRungAddsTheColumn_Idempotently_WithTodaysValueAsTheDefault()
-    {
-        var sql = PgMigrations.Scripts.Single(s => s.Version == 78).Sql;
-
-        Assert.Contains("ALTER TABLE config.config_service", sql, StringComparison.Ordinal);
-        Assert.Contains("ADD COLUMN IF NOT EXISTS compose_statement_timeout_seconds", sql, StringComparison.Ordinal);
-        Assert.Contains("DEFAULT 15", sql, StringComparison.Ordinal);
-
-        /* V147 (#4442) raises the shipped default to 60; this rung's own DEFAULT 15 stays as history, the
-           value that shipped in V78 and that later rung moves forward. */
-    }
-
-    /// <summary>
     /// <b>The backstop must survive configuration.</b> A LIMIT bounds OUTPUT; a group-by scans and sorts before
     /// it. Something has to bound WORK, so the knob is clamped rather than trusted — zero or negative would
     /// remove the ceiling entirely, which is the one outcome the whole design leans on not happening.

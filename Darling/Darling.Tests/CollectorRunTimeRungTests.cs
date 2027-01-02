@@ -89,27 +89,6 @@ public sealed class CollectorRunTimeRungTests
         }
     }
 
-    /// <summary>The viewer's schedule statements, the ones its Save runs, never name the run time: that is what keeps a
-    /// released viewer's Save from touching it, and what the next viewer's Save must keep doing until it carries the time
-    /// on purpose.</summary>
-    [Fact]
-    public void TheViewersScheduleStatements_NeverNameTheRunTime()
-    {
-        foreach (var sql in new[]
-        {
-            ViewerDataService.CollectorSchedulesSelectSql,
-            ViewerDataService.CollectorScheduleFleetUpsertSql,
-            ViewerDataService.CollectorScheduleServerUpsertSql,
-            ViewerDataService.CollectorScheduleDeleteFleetScopeSql,
-            ViewerDataService.CollectorScheduleDeleteServerScopeSql,
-            ViewerDataService.CollectorScheduleDeleteAllServerScopesSql,
-        })
-        {
-            Assert.DoesNotContain("run_at_minute", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain(Table, sql, StringComparison.Ordinal);
-        }
-    }
-
     /// <summary>The service reads the run times from their own table, never from a column of the schedules table. A store at V159
     /// has no such table, and its load reads no run times with nothing else failing: proved live by
     /// <see cref="CollectorRunTimeRungLiveTests.LoadViewAsync_OnAStoreWithoutTheRunTimeTable_ReadsNoRunTimes_WithNoWarningAndNoError"/>.

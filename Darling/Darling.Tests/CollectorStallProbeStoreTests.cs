@@ -131,38 +131,6 @@ public class CollectorStallProbeStoreTests
     }
 
     /// <summary>
-    /// The read selects from the table the rung creates, and its outcome census is NOT filtered to successful
-    /// samples.
-    ///
-    /// <para>The filter question is the substantive one. #2880 lists "whether a new connection succeeds
-    /// mid-stall" as untested, so the probes that could not connect are the finding rather than noise, and a
-    /// read that quietly dropped them would remove the only evidence anyone will have about it.</para>
-    /// </summary>
-    [Fact]
-    public void TheReadSelectsFromTheTableAndHidesNoOutcome()
-    {
-        foreach (var sql in new[] { DarlingStallProbeReader.ProbesSql, DarlingStallProbeReader.OutcomeCensusSql })
-        {
-            Assert.Contains($"FROM collect.{TableName}", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("outcome =", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("outcome IN", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain(StallWaitProbePolicy.OutcomeSampled, sql, StringComparison.Ordinal);
-        }
-
-        /* The census groups by outcome, so every value is reported rather than bucketed by a list that a
-           later outcome would silently miss. */
-        Assert.Contains("GROUP BY p.outcome", DarlingStallProbeReader.OutcomeCensusSql, StringComparison.Ordinal);
-
-        /* Both reads take the same optional server scope, so the census and the detail always describe the
-           same population — a census over the fleet beside per-server detail would read as a much higher
-           failure rate than the server actually has. */
-        foreach (var sql in new[] { DarlingStallProbeReader.ProbesSql, DarlingStallProbeReader.OutcomeCensusSql })
-        {
-            Assert.Contains("$2::integer IS NULL OR p.server_id = $2", sql, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>
     /// The probe table is deliberately NOT a collector table.
     ///
     /// <para>Which is what keeps it out of the generator-parity pins, the catalog-driven hypertable

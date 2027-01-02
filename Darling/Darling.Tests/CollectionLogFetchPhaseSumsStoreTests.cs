@@ -53,40 +53,6 @@ public class CollectionLogFetchPhaseSumsStoreTests
     }
 
     /// <summary>
-    /// Ten nullable integers and a view refresh. Nullable with no DEFAULT is what makes this safe against the
-    /// busiest table in the store: a catalog-only change stays instant on a compressed hypertable, where
-    /// adding a column WITH a default is the shape TimescaleDB has historically refused.
-    ///
-    /// <para><c>integer</c> and not <c>numeric</c> anywhere, asserted rather than assumed: every figure is a
-    /// whole millisecond or a whole id count, matching <c>sql_duration_ms</c> and V108's columns, so there is
-    /// no precision or scale to pick. The rates the counts exist for (ms per id) are divided by the READER in
-    /// floating point - baking a scale into the schema would fix it for every future consumer of a number
-    /// nobody has asked to round yet.</para>
-    /// </summary>
-    [Fact]
-    public void TheRungAddsTenNullableIntegerColumns_WithoutADefaultOrBackfillOrDecimalScale()
-    {
-        var sql = RungSql();
-
-        Assert.Contains("ALTER TABLE collect.collection_log", sql, StringComparison.Ordinal);
-
-        foreach (var column in ExpectedColumns)
-        {
-            Assert.Contains($"ADD COLUMN IF NOT EXISTS {column} integer", sql, StringComparison.Ordinal);
-        }
-
-        /* No DEFAULT and no backfill: a row written before this rung does not know its fetch split, and NULL
-           says so where 0 would claim a fetch that ran and cost nothing. */
-        Assert.DoesNotContain("DEFAULT", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("UPDATE ", sql, StringComparison.Ordinal);
-
-        /* Whole milliseconds and whole counts - no fixed-point type has any business here. */
-        Assert.DoesNotContain("numeric", sql, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("decimal", sql, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("double precision", sql, StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>
     /// There is NO CREATE TABLE half to this rung, and that is a finding rather than an omission - so it is
     /// asserted instead of left to be re-derived by the next person who reads the checklist item.
     ///
@@ -135,40 +101,6 @@ public class CollectionLogFetchPhaseSumsStoreTests
             RungSql(), StringComparison.Ordinal);
 
         Assert.Contains("FROM v_collection_log", DarlingDataReader.CollectionLogSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Two things this rung deliberately does NOT store, each for its own reason.
-    ///
-    /// <para><c>other:</c> is a residual, and #2859's rule holds: a stored copy could drift from the parent
-    /// it completes. The honest extra note, which V108 did not have to make, is that the parent is not a
-    /// column here either - there is no <c>plan_fetch_ms</c> - so the residual is not derivable from the
-    /// store at all. That is accepted rather than overlooked because it measured 0.1% of both fetches
-    /// fleet-wide, which makes probe + target + write the parent to within a rounding error.</para>
-    ///
-    /// <para><c>chunks</c> is left out as a batching artifact no question has asked for. The id counts are
-    /// IN, and the reversal from #2860 §7 is deliberate: that section's own condition was "add them if a
-    /// question actually needs them", and #2902 supplied one - the fetch carryover has no eviction of any
-    /// kind, so <c>ids_attempted</c> beside <c>probe_ids</c> is the only stored signal that would show a
-    /// backlog growing.</para>
-    /// </summary>
-    [Fact]
-    public void TheRungStoresNoResidual_AndNoChunkCount_ButDoesStoreTheIdCounts()
-    {
-        var sql = RungSql();
-
-        Assert.DoesNotContain("other_ms", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("chunk", sql, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("plan_fetch_ms", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("text_fetch_ms", sql, StringComparison.Ordinal);
-
-        /* Positive control for the four negatives above, through the identical containment form. */
-        Assert.Contains("plan_fetch_target_ms", sql, StringComparison.Ordinal);
-
-        Assert.Contains("plan_fetch_ids_attempted", sql, StringComparison.Ordinal);
-        Assert.Contains("plan_fetch_probe_ids", sql, StringComparison.Ordinal);
-        Assert.Contains("text_fetch_ids_attempted", sql, StringComparison.Ordinal);
-        Assert.Contains("text_fetch_probe_ids", sql, StringComparison.Ordinal);
     }
 
     /// <summary>

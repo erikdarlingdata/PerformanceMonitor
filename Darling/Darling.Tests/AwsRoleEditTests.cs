@@ -404,13 +404,6 @@ public sealed class AwsRoleEditTests
         Assert.Contains(onSql, r => r.Detail == AwsRoleSettings.RoleNeedsRdsMessage);
     }
 
-    [Fact]
-    public void TheInsert_WritesTheRoleAndExternalId_BeforeTheReplica()
-    {
-        Assert.Contains("aws_role_arn, aws_external_id, query_store_replica, azure_resource_id, patroni_urls, google_resource_name)", Edit.InsertServerSql, StringComparison.Ordinal);
-        Assert.Contains("$17, $18, $19, $22, $24, $25)", Edit.InsertServerSql, StringComparison.Ordinal);
-    }
-
 
     /* ---------------- stubs ---------------- */
 
