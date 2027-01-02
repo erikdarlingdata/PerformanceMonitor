@@ -276,6 +276,51 @@ public sealed class AlertResolutionRestartTests
             firstCloseStatus == 200 ? "sent" : $"failed: {NotificationRouter.GenericChannel}", store.Records[^1].ResolutionOutcome);
     }
 
+    /// <summary>Per-event mode pages each database on its own and one clear closes them all. A rule switched on after the fire stops
+    /// that clear only when it covers every database that was paged, also when the service restarted in between.</summary>
+    [Theory]
+    [InlineData("Payroll", false, false)]
+    [InlineData("Payroll", true, false)]
+    [InlineData(null, false, true)]
+    [InlineData(null, true, true)]
+    public async Task ARuleForOnePagedDatabase_LeavesTheClearOfTheOthers(string? ruleDatabase, bool restart, bool muted)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string metric = "Version Store (PVS)";
+        var pagerDuty = new List<string>();
+        var config = new DarlingConfig();
+        config.Webhooks.PagerDutyRoutingKey = "rk-test";
+        config.Webhooks.PagerDutyAutoResolve = true;
+        config.Alerts.DeliveryMode = AlertNotificationMode.PerEvent;
+        MuteRule? rule = null;
+        List<string> Keys(string action) => pagerDuty.Select(p => JsonDocument.Parse(p).RootElement)
+            .Where(e => e.GetProperty("event_action").GetString() == action)
+            .Select(e => e.GetProperty("dedup_key").GetString()!).ToList();
+        bool Muted(AlertMuteContext context) => rule?.MatchesAt(context, FiredAt) == true;
+        var store = new HistoryBackedStore();
+        var deliverer = Build(config, store, Muted, pagerDuty);
+        var context = new AlertContext
+        {
+            Incidents = AlertContextBuilders.PvsPressureIncidents(Server, new[]
+            {
+                new PvsPressureInfo { DatabaseName = "Sales" }, new PvsPressureInfo { DatabaseName = "Payroll" },
+            }).ToList(),
+        };
+        await deliverer.DeliverAsync(new AlertOutcome(
+            ServerKey, Server, metric, "60%", "40%", context, DetailText: null,
+            NumericCurrentValue: 60, NumericThresholdValue: 40, Muted: false, Severity: null), ct);
+        Assert.Equal(2, Keys("trigger").Distinct().Count());
+
+        rule = new MuteRule { ServerName = Server, MetricName = metric, DatabasePattern = ruleDatabase };
+        store.Now = FiredAt.AddMinutes(1);
+        var clearing = restart ? Build(config, store, Muted, pagerDuty) : deliverer;
+        await clearing.DeliverResolutionAsync(
+            new AlertResolution(ServerKey, Server, metric, "Version Store (PVS) Cleared", "below the threshold"), cancellationToken: ct);
+
+        Assert.Equal(muted ? 0 : 2, Keys("resolve").Count);
+        Assert.Equal(muted ? "muted" : "sent", store.Records[^1].ResolutionOutcome);
+    }
+
     /// <summary>#13586: the fires before and after a restart went to two routes. Each gets one clear. Its time and duration come
     /// from the fire since the restart, because the earlier one can belong to an episode that ended while the service was down.</summary>
     [Fact]
