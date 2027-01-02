@@ -112,7 +112,8 @@ public sealed class AlertFeedRowsLiveTests
 
     private static DateTime Now()
     {
-        var now = LiveClock.Now();
+        /* The adapter measures its windows from the real clock, so the rows do too. */
+        var now = DateTime.UtcNow;
         return new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Unspecified);
     }
 }
