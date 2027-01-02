@@ -123,6 +123,33 @@ public sealed class PgAlertRowSubjectTests
         Assert.True(rule.MatchesAt(Fire(newest), Now));
         Assert.False(rule.MatchesAt(Fire(older), Now));
         Assert.False(rule.MatchesAt(Fire(ledger), Now));
-        Assert.Equal(2, row.Events!.Count);
+        /* The clear and the toast are judged against the row. Its third item counts the older report, whose victim is not shown. */
+        Assert.Equal(3, row.Events!.Count);
+        var pair = Parse(DarlingWorker.BuildPgDeadlockDetailText(new[] { older, newest }, patterns), row.MetricName!);
+        Assert.Equal(rule.QueryTextPattern, pair.SeedQueryTextPattern(t => t));
+        Assert.False(rule.MatchesAt(pair, Now));
+        Assert.True(rule.MatchesAt(Parse(DarlingWorker.BuildPgDeadlockDetailText(new[] { newest }, patterns), row.MetricName!), Now));
+    }
+
+    [Fact]
+    public void WithOneAlertPerEvent_EachDeadlockRowNamesItsOwnVictim()
+    {
+        static DarlingPgDeadlockReader.PgDeadlockRow Report(string hash, string victim) => new(Now, 3101, 2, hash, null, null, victim, 1);
+        const string updateStock = "UPDATE stock SET qty = ? WHERE id = ?";
+        const string updateOrders = "UPDATE orders SET qty = ? WHERE id = ?";
+        const string updateLedger = "UPDATE ledger SET total = ? WHERE id = ?";
+        var context = new AlertContext
+        {
+            Incidents = new[] { Report("H1", updateStock), Report("H2", updateOrders), Report("H3", updateLedger) }
+                .Select(DarlingWorker.BuildPgDeadlockIncident).ToList(),
+        };
+
+        var rows = PerEventNotification.Split(context, maxPerCycle: 1)
+            .Select(m => Parse(PerEventNotification.DetailText(context, "the alert's text", m), "Deadlocks Detected"))
+            .ToList();
+
+        Assert.Equal(
+            new[] { new[] { updateStock }, new[] { updateOrders, updateLedger } },
+            rows.Select(r => r.Events!.SelectMany(e => e.QueryTexts).Select(q => q!).ToArray()));
     }
 }
