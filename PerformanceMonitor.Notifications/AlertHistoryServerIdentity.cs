@@ -33,6 +33,22 @@ public static class AlertHistoryServerIdentity
     public static int StorageId(string serverId) =>
         int.TryParse(serverId, NumberStyles.Integer, CultureInfo.InvariantCulture, out var sid) ? sid : CostKeyServerId(serverId);
 
+    /// <summary>
+    /// The server id a mute check uses for an alert's key: a server's own key (its decimal id, negative for some servers) or the id
+    /// inside a cost key. Null for every other key and for 0. Strict (no '+', no spaces), so only a real id can match a rule.
+    /// </summary>
+    public static int? MuteServerId(string serverKey)
+    {
+        var id = CostKeyServerId(serverKey);
+        if (id == 0 && int.TryParse(serverKey, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var plain)
+            && plain.ToString(CultureInfo.InvariantCulture) == serverKey)
+        {
+            id = plain;
+        }
+
+        return id == 0 ? null : id;
+    }
+
     private static int CostKeyServerId(string? key)
     {
         if (key is null || !key.StartsWith(CostKeyPrefix, StringComparison.Ordinal))
