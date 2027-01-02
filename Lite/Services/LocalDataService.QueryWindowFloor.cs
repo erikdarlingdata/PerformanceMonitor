@@ -151,9 +151,9 @@ public partial class LocalDataService
             var found = new System.Collections.Generic.List<int>();
             using var connection = await OpenConnectionAsync();
             using var command = connection.CreateCommand();
-            /* A server with a logged run of the relation's collector in the window counts as well as one with a row (a quiet collector stores none); the collector name is from the closed map. */
+            /* A server with a good run of the relation's collector in the window counts as well as one with a row (a quiet collector stores none); the collector name is from the closed map. */
             var runs = collectorName is { } collector
-                ? $" UNION SELECT server_id FROM {(hot ? "collection_log" : "v_collection_log")} WHERE collector_name = '{collector}' AND collection_time > $1 AND collection_time <= $2{scope}"
+                ? $" UNION SELECT server_id FROM {(hot ? "collection_log" : "v_collection_log")} WHERE collector_name = '{collector}' AND {CollectorWatchRules.GoodRunPredicateSql} AND collection_time > $1 AND collection_time <= $2{scope}"
                 : "";
             command.CommandText = $"SELECT server_id FROM (SELECT server_id FROM {(hot ? view.Substring(2) : view)} WHERE {timeColumn} > $1 AND {timeColumn} <= $2{scope}{runs}) AS u GROUP BY server_id ORDER BY server_id";
             command.Parameters.Add(new DuckDBParameter { Value = startUtc });
@@ -334,13 +334,13 @@ public partial class LocalDataService
     /// (#4766), or <see cref="ServerTimeHelper.ActiveServerClock"/> when null.</para>
     /// <para>Blocked Process Reports takes the earlier of two collectors (#4966). <c>includeAlsoCovered: false</c> is for
     /// a tool that reads only the first.</para>
-    /// <para><paramref name="goodRunsOnly"/>: only a run <see cref="CollectorWatchRules.GoodRunPredicateSql"/> calls good proves collection.</para>
+    /// <para>Only a run <see cref="CollectorWatchRules.GoodRunPredicateSql"/> calls good proves collection (#14583).</para>
     /// </summary>
-    public async Task<DateTime?> GetQueryWindowFloorAsync(QueryWindowRelation relation, int serverId, DateTime startUtc, DateTime endUtc, ServerClock? serverClock = null, bool includeAlsoCovered = true, DateTime? rowsNotBeforeUtc = null, bool goodRunsOnly = false, CancellationToken cancellationToken = default)
+    public async Task<DateTime?> GetQueryWindowFloorAsync(QueryWindowRelation relation, int serverId, DateTime startUtc, DateTime endUtc, ServerClock? serverClock = null, bool includeAlsoCovered = true, DateTime? rowsNotBeforeUtc = null, CancellationToken cancellationToken = default)
     {
-        var own = await GetOwnQueryWindowFloorAsync(relation, serverId, startUtc, endUtc, serverClock, rowsNotBeforeUtc, goodRunsOnly, cancellationToken);
+        var own = await GetOwnQueryWindowFloorAsync(relation, serverId, startUtc, endUtc, serverClock, rowsNotBeforeUtc, cancellationToken);
         return includeAlsoCovered && QueryWindowRelationAlsoCoveredBy(relation) is QueryWindowRelation also
-            ? EarlierCoverageFloor(own, await GetOwnQueryWindowFloorAsync(also, serverId, startUtc, endUtc, serverClock, rowsNotBeforeUtc, goodRunsOnly, cancellationToken))
+            ? EarlierCoverageFloor(own, await GetOwnQueryWindowFloorAsync(also, serverId, startUtc, endUtc, serverClock, rowsNotBeforeUtc, cancellationToken))
             : own;
     }
 
@@ -373,7 +373,7 @@ public partial class LocalDataService
 
     /// <summary>One relation's own probe, which <see cref="GetQueryWindowFloorAsync"/> documents. Each call opens and releases its
     /// own connection, so the two answers of a grid fed by two collectors never nest the non-recursive read lock.</summary>
-    private async Task<DateTime?> GetOwnQueryWindowFloorAsync(QueryWindowRelation relation, int serverId, DateTime startUtc, DateTime endUtc, ServerClock? serverClock, DateTime? rowsNotBeforeUtc = null, bool goodRunsOnly = false, CancellationToken cancellationToken = default)
+    private async Task<DateTime?> GetOwnQueryWindowFloorAsync(QueryWindowRelation relation, int serverId, DateTime startUtc, DateTime endUtc, ServerClock? serverClock, DateTime? rowsNotBeforeUtc = null, CancellationToken cancellationToken = default)
     {
         var view = QueryWindowRelationView(relation);
         using var _q = TimeQuery("GetQueryWindowFloorAsync", $"{view} window floor");
@@ -416,7 +416,7 @@ public partial class LocalDataService
         var rows = ProbeSource.For(_duckDb, archiveTable, timeColumn, view, archiveSpan, "");
         var runs = collector is null
             ? (ProbeSource?)null
-            : ProbeSource.For(_duckDb, "collection_log", "collection_time", "v_collection_log", logSpan, $" AND collector_name = '{collector}'" + (goodRunsOnly ? $" AND {CollectorWatchRules.GoodRunPredicateSql}" : ""));
+            : ProbeSource.For(_duckDb, "collection_log", "collection_time", "v_collection_log", logSpan, $" AND collector_name = '{collector}' AND {CollectorWatchRules.GoodRunPredicateSql}");
 
         /* #6180: the rows' own first time can be bounded below (rowsNotBeforeUtc). A page whose size cut left its oldest rows off
            reads the store without them: the collector's runs, and any row before the start, still prove coverage, and the first
@@ -545,7 +545,7 @@ public partial class LocalDataService
         }
     }
 
-    /// <summary>Whether the collector's runs in <c>v_collection_log</c> (<c>collection_time</c>, UTC) include one at or before
+    /// <summary>Whether the collector's good runs in <c>v_collection_log</c> (<c>collection_time</c>, UTC) include one at or before
     /// <paramref name="startUtc"/>.</summary>
     private static async Task<bool> HasCollectorRunAtOrBeforeAsync(LockedConnection connection, string collector, int serverId, DateTime startUtc)
     {
@@ -555,6 +555,7 @@ SELECT 1
 FROM v_collection_log
 WHERE server_id = $1
 AND   collector_name = '{collector}'
+AND   {CollectorWatchRules.GoodRunPredicateSql}
 AND   collection_time <= $2
 LIMIT 1";
         olderRunCommand.Parameters.Add(new DuckDBParameter { Value = serverId });
@@ -613,6 +614,7 @@ SELECT MIN(collection_time)
 FROM v_collection_log
 WHERE server_id = $1
 AND   collector_name = '{collector}'
+AND   {CollectorWatchRules.GoodRunPredicateSql}
 AND   collection_time > $2
 AND   collection_time <= $3";
             runCommand.Parameters.Add(new DuckDBParameter { Value = serverId });

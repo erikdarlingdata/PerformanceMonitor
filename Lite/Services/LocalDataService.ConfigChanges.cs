@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Helpers;
 
@@ -176,15 +177,16 @@ public partial class LocalDataService
             return floor;
         }
 
-        /* A snapshot before the window only proves coverage if the server was monitored during it: at least one run in the
-           window. With none, nothing was read, and the null answer says so. */
+        /* A snapshot before the window only proves coverage if the server was monitored during it: at least one good run in the
+           window, and no failed one of the snapshot's own collector, which looked and could not tell (#14583). */
         var view = QueryWindowRelationView(relation);
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
         command.CommandText = $@"
 SELECT 1
 WHERE EXISTS (SELECT 1 FROM {view} WHERE server_id = $1 AND capture_time <= $2)
-AND   EXISTS (SELECT 1 FROM v_collection_log WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3 AND collector_name <> '{CollectionCycleSkip.CollectorName}')";
+AND   EXISTS (SELECT 1 FROM v_collection_log WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3 AND collector_name <> '{CollectionCycleSkip.CollectorName}' AND {CollectorWatchRules.GoodRunPredicateSql})
+AND   NOT EXISTS (SELECT 1 FROM v_collection_log WHERE server_id = $1 AND collector_name = '{QueryWindowRelationCollector(relation)}' AND collection_time > $2 AND collection_time <= $3)";
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startUtc });
         command.Parameters.Add(new DuckDBParameter { Value = endUtc });
