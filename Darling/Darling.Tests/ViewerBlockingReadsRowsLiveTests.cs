@@ -20,7 +20,7 @@ namespace Darling.Tests;
 /// <summary>Which stored blocking rows the viewer grid lists, from the reports and from the snapshots.</summary>
 /* #1776 own-store: each test boots its own database through ScratchPostgres and works entirely inside it, so it is left out of
    [Collection("live-postgres")] deliberately. */
-public sealed class ViewerBlockingRowsLiveTests
+public sealed class ViewerBlockingReadsRowsLiveTests
 {
     private const int ServerId = 14673;
     private const int OtherServerId = 14674;
