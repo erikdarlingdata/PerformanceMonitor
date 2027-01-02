@@ -15,7 +15,7 @@ using PerformanceMonitor.Alerting;
 
 namespace PerformanceMonitor.Darling.Service;
 
-public sealed partial class DarlingSelfAlertEvaluator
+internal sealed partial class DarlingSelfAlertEvaluator
 {
     /// <summary>The alerts about one server whose state <see cref="Forget"/> drops.</summary>
     private static readonly string[] s_endedWithServer =
