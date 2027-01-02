@@ -77,6 +77,7 @@ public sealed class PgPlanCaptureReadinessCollectorRowsLiveTests
         Assert.Equal((false, "-1"), (off.IsSatisfied, off.Observed));
         Assert.Equal((false, "(setting absent - library not loaded)"), (absent.IsSatisfied, absent.Observed));
         Assert.NotEqual(off.Detail, absent.Detail);
+        Assert.NotEqual(on.Detail, absent.Detail);
     }
 
     /// <summary>A table with the catalog view's name in a schema ahead of pg_catalog does not decide whether auto_explain is available.</summary>
