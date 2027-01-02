@@ -209,6 +209,8 @@ public sealed class AlertWebhookCancelTests
             _teamsUrl = teamsUrl;
         }
 
+        public IReadOnlyList<NotificationRoute> NotificationRoutes { get; set; } = [];
+
         public bool SmtpEnabled => false;
         public string SmtpServer => "";
         public int SmtpPort => 25;
