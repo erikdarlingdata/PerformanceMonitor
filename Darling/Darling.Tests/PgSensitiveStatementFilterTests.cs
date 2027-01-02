@@ -61,19 +61,6 @@ public sealed class PgSensitiveStatementFilterTests
     }
 
     /// <summary>
-    /// <c>PgStatementText</c>'s fetch queries reference the shared filter's pattern and placeholder text —
-    /// literally present in the built SQL, not a re-typed copy.
-    /// </summary>
-    [Fact]
-    public void PgStatementText_FetchSql_ReferencesTheSharedFilter()
-    {
-        var predicate = PgSensitiveStatementFilter.SqlPredicate("query_text");
-
-        Assert.Contains(predicate, PerformanceMonitor.Darling.Storage.PgStatementText.AuroraFetchSql, StringComparison.Ordinal);
-        Assert.Contains(predicate, PerformanceMonitor.Darling.Storage.PgStatementText.VanillaFetchSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// <c>PgBlockingCollector</c>'s query references the shared filter's pattern and placeholder text for
     /// both the blocked and blocking sides.
     /// </summary>

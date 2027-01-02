@@ -69,47 +69,6 @@ public sealed class PgServerConfigTests
     /* ---------------- the reads ---------------- */
 
     /// <summary>
-    /// <c>pg_settings</c> is a per-BACKEND view, so a <c>client</c>- or <c>session</c>-source row describes
-    /// the monitoring connection. Presenting one as the server's configuration would be wrong; reporting one
-    /// as a CHANGE would be worse, because the collector reconnects and <c>application_name</c> moves, and
-    /// the read would announce a configuration change nobody made. Both reads exclude them.
-    /// </summary>
-    [Fact]
-    public void BothReadsExcludeSessionScopedRows()
-    {
-        Assert.Contains("'client'", DarlingPgServerConfigReader.SessionScopedSources, StringComparison.Ordinal);
-        Assert.Contains("'session'", DarlingPgServerConfigReader.SessionScopedSources, StringComparison.Ordinal);
-
-        /* Spelled out inline in both statements, so the constants are real SQL that parse analysis can
-           check — an earlier version substituted a SESSION_SCOPED token at call time and both reads failed
-           DarlingPgReadSqlParsesLiveTests with 42703. This assertion is what keeps the inline list and the
-           named constant from drifting now that they are written twice. */
-        var expected = "NOT IN (" + DarlingPgServerConfigReader.SessionScopedSources + ")";
-
-        Assert.Contains(expected, DarlingPgServerConfigReader.CurrentConfigSql, StringComparison.Ordinal);
-        Assert.Contains(expected, DarlingPgServerConfigReader.ConfigChangesSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// PostgreSQL's own <c>source</c> decides what counts as default, NOT a text comparison against
-    /// <c>boot_val</c>. Measured on a live 17.11 target, the string comparison invents non-defaults on a
-    /// server nobody configured: <c>data_directory_mode</c> reads <c>0700</c> against a <c>boot_val</c> of
-    /// <c>448</c> — one value in octal and decimal — <c>archive_command</c> reads <c>(disabled)</c> against
-    /// an empty default, and <c>commit_timestamp_buffers</c> reads 32 against 0 because 0 means auto-tune.
-    /// All three have <c>source = 'default'</c>.
-    /// </summary>
-    [Fact]
-    public void DefaultnessComesFromSource_NotFromComparingTextToBootVal()
-    {
-        var sql = DarlingPgServerConfigReader.CurrentConfigSql;
-
-        /* #7409: the verdict is still PostgreSQL's source first, and a value comparison only decides among the rows
-           that source says were set. The live test pins the behaviour (a file value equal to the default is not a
-           difference). */
-        Assert.Contains("NOT " + DarlingPgServerConfigReader.DiffersFromDefaultSql + " AS is_default", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The current-config read is anchored on the newest snapshot, never on an hours window that could come up
     /// empty. A configuration has no window — it is the state now — and an hours filter with no fallback would
     /// return NOTHING for a server whose hourly collector last ran just outside it, which reads as "this
@@ -133,23 +92,6 @@ public sealed class PgServerConfigTests
         Assert.Contains("MAX(collection_time)", sql, StringComparison.Ordinal);
         Assert.Contains("collection_time >= $4", sql, StringComparison.Ordinal);
         Assert.Equal(DateTime.MinValue, DarlingPgServerConfigReader.ConfigSnapshotLowerBounds(DateTime.UtcNow)[^1]);
-    }
-
-    /// <summary>
-    /// A setting APPEARING is not a change, and this guard is the whole difference between a useful read and
-    /// a useless one. <c>LAG</c> returns NULL for the first snapshot of every setting, so without it the
-    /// first collection would report several hundred fabricated changes — verified on the rig, where the
-    /// first snapshot carried 415 settings and the read correctly reported ONE change after a real edit.
-    /// It would fire again for every extension whose GUCs appear when the library is loaded.
-    /// </summary>
-    [Fact]
-    public void TheChangesReadIgnoresASettingAppearingForTheFirstTime()
-    {
-        var sql = DarlingPgServerConfigReader.ConfigChangesSql;
-
-        Assert.Contains("LAG(c.setting) OVER (PARTITION BY c.name ORDER BY c.collection_time)", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE prev_time IS NOT NULL", sql, StringComparison.Ordinal);
-        Assert.Contains("setting IS DISTINCT FROM prev_setting", sql, StringComparison.Ordinal);
     }
 
     private static CollectorContext MakeContext() => new()

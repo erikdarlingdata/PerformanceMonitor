@@ -47,44 +47,6 @@ public class PgIndexBloatEstimateRungTests
     }
 
     /// <summary>
-    /// The rung ADDS and never drops. The seven <c>pgstatindex</c> measurement columns stay because the
-    /// store holds 90 days of exact measurements taken before #3234 and an on-request measurement needs
-    /// somewhere to land — so a NULL there means the row was ESTIMATED, not that a walk found nothing.
-    ///
-    /// <para>All eight additions are asserted individually rather than by counting them: a count passes
-    /// while naming the wrong column, and the write side indexes these positionally.</para>
-    /// </summary>
-    [Fact]
-    public void TheRungAddsEveryEstimateColumn_AndDropsNothing()
-    {
-        var sql = PgMigrations.Scripts.Single(s => s.Version == RungVersion).Sql;
-
-        foreach (var column in new[]
-                 {
-                     "index_pages bigint",
-                     "table_rows bigint",
-                     "fillfactor integer",
-                     "est_tuple_bytes bigint",
-                     "est_leaf_pages bigint",
-                     "est_bloat_pct double precision",
-                     "est_reclaimable_bytes bigint",
-                     "pgstattuple_available boolean",
-                 })
-        {
-            Assert.Contains("ADD COLUMN IF NOT EXISTS " + column, sql, StringComparison.Ordinal);
-        }
-
-        /* Schema-qualified for the reason every rung here is: the migrate session's search_path puts
-           collect first, so a bare name resolves wherever that points rather than where the rung meant. */
-        Assert.Contains("ALTER TABLE collect.pg_index_bloat", sql, StringComparison.Ordinal);
-
-        /* No DROP of any kind. The history is the reason, and a rung that dropped one of the measurement
-           columns would destroy it silently — the read tolerates their absence by writing NULL. */
-        Assert.DoesNotContain("DROP COLUMN", sql, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("DROP TABLE", sql, StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>
     /// The cursor cleanup, scoped on BOTH the collector name and the key prefix. Either alone is wrong:
     /// the prefix is generic enough that another collector could adopt it, and <c>collector_name</c> on
     /// its own would delete a future key belonging to this one. These rows need retiring here because

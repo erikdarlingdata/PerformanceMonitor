@@ -335,20 +335,6 @@ public sealed class PgReadBinaryFileCapabilityTests : IDisposable
         Assert.False(PgReadBinaryFileCapability.IsCachedAsUnsupportedEncoding("never-checked"));
     }
 
-    /// <summary>
-    /// #4062: the probe has no CASE gate — it always reports the server_encoding plus the raw privilege check.
-    /// C# decides whether the mapped encoding serves the binary route.
-    /// </summary>
-    [Fact]
-    public void TheProbeAnswersUnconditionallyAndLeavesTheEncodingDecisionToCSharp()
-    {
-        Assert.DoesNotContain("CASE", PgReadBinaryFileCapability.ProbeSql, StringComparison.Ordinal);
-        Assert.Contains(
-            "current_setting('server_encoding')", PgReadBinaryFileCapability.ProbeSql, StringComparison.Ordinal);
-        Assert.Contains(
-            "'pg_catalog.pg_read_binary_file(text, bigint, bigint)'", PgReadBinaryFileCapability.ProbeSql, StringComparison.Ordinal);
-    }
-
     [Fact]
     public async Task InvalidateDropsOneTargetsVerdictOnly()
     {

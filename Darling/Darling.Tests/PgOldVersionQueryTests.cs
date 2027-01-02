@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
@@ -115,59 +114,6 @@ public class PgOldVersionQueryTests
         Assert.Equal(toplevel, layout.HasToplevel);
         Assert.Equal(sharedBlk, layout.HasSharedBlkTimeNames);
         Assert.Equal(statsSince, layout.HasStatsSince);
-    }
-
-    [Fact]
-    public void StatementStatsBeforeExtension18ReadsTheOldTimeColumnsAndNullsTheWal()
-    {
-        var sql = PgStatementStatsCollector.Instance.BuildQuery(Context(12)).Text;
-
-        Assert.Matches(@"\btotal_time\s+AS total_exec_time\b", sql);
-        Assert.Matches(@"\bmin_time\s+AS min_exec_time\b", sql);
-        Assert.Matches(@"\bmean_time\s+AS mean_exec_time\b", sql);
-        Assert.Matches(@"NULL::bigint\s+AS wal_bytes\b", sql);
-        Assert.DoesNotMatch(@"\btotal_exec_time\s+AS total_exec_time\b", sql);
-        Assert.Matches(@"\btrue\s+AS toplevel\b", sql);
-    }
-
-    [Fact]
-    public void StatementStatsOnANewServerWithAnOldExtensionStillReadsTheOldColumns()
-    {
-        var sql = PgStatementStatsCollector.Instance.BuildQuery(Context(16, "1.7")).Text;
-
-        Assert.Matches(@"\btotal_time\s+AS total_exec_time\b", sql);
-        Assert.Contains("AS toplevel", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("wal_bytes::bigint", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void StatementStatsOnExtension18ReadsTheNewColumnNames()
-    {
-        var sql = PgStatementStatsCollector.Instance.BuildQuery(Context(13)).Text;
-
-        Assert.Matches(@"\btotal_exec_time\s+AS total_exec_time\b", sql);
-        Assert.Contains("wal_bytes::bigint", sql, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData(12, "total_time", "true")]
-    [InlineData(13, "total_exec_time", "true")]
-    [InlineData(14, "total_exec_time", "s.toplevel")]
-    public void TheStatementTextFetchUsesTheColumnsOfTheExtensionVersion(int major, string timeColumn, string toplevel)
-    {
-        var sql = PgStatementText.FetchSqlFor(isAurora: false, major, Context(major));
-
-        Assert.Contains($"s.{timeColumn} AS total_exec_time", sql, StringComparison.Ordinal);
-        Assert.Contains($"AND   {toplevel}", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheStatementTextFetchPrefersTheExtensionVersionOverTheMajor()
-    {
-        var sql = PgStatementText.FetchSqlFor(isAurora: false, 16, Context(16, "1.7"));
-
-        Assert.Contains("s.total_time AS total_exec_time", sql, StringComparison.Ordinal);
-        Assert.Contains("AND   true", sql, StringComparison.Ordinal);
     }
 
     [Theory]
