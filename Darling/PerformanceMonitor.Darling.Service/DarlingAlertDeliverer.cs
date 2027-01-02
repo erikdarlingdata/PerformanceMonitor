@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -331,9 +332,19 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
 
         public string? TriageUrl { get; set; }
 
-        /// <summary>The newest delivered fire's detail text: the Database, Wait Type, Job and Query a mute rule is judged
-        /// against, read the way the viewer reads a row (<see cref="AlertMuteContext.PopulateFromDetailText"/>).</summary>
-        public string? DetailText { get; set; }
+        /// <summary>One delivered detail text for each set of values that a mute rule is judged against, by <see cref="DetailTextKey"/>.
+        /// Per-event mode sends one message for each incident, and a later fire can name another database or query, so an episode
+        /// can hold several texts. A rule stops the clear only when it covers all of them.</summary>
+        public Dictionary<string, string?> DetailTexts { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>The values that a mute rule reads from a text (<see cref="AlertMuteContext.PopulateFromDetailText"/>). The dedup key
+        /// cannot stand in for them: one query in two databases has one key, and so has one deadlock shape with two victims.</summary>
+        public static string DetailTextKey(string? detailText, string metricName)
+        {
+            var read = new AlertMuteContext();
+            read.PopulateFromDetailText(detailText, metricName);
+            return JsonSerializer.Serialize(new { read.Events, read.DatabaseName, read.QueryText, read.WaitType, read.JobName, read.ClientAppName });
+        }
 
         /// <summary>Every destination each channel was fired to during the episode, each once (#6928). A severity filter can send a
         /// Warning fire and the Critical fire after it to different routes, and the clear owes each of them its close.</summary>
@@ -363,7 +374,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
         public List<string> RouteGoneChannels { get; } = new();
 
         /// <summary>One record for the clear of a whole metric: the first fire's time and link (or <paramref name="opening"/>'s),
-        /// the newest fire's value and text, and every destination and key.</summary>
+        /// the newest fire's value, and every text, destination and key.</summary>
         public static DeliveredFire Merge(IReadOnlyList<DeliveredFire> fires, DeliveredFire? opening = null)
         {
             var first = opening ?? fires.MinBy(f => f.FiredAtUtc)!;
@@ -373,10 +384,14 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
                 LastFiredAtUtc = newest.LastFiredAtUtc,
                 TriageUrl = first.TriageUrl,
                 LastValue = newest.LastValue,
-                DetailText = newest.DetailText,
             };
-            foreach (var fire in fires)
+            foreach (var fire in fires.OrderBy(f => f.LastFiredAtUtc))
             {
+                foreach (var (message, text) in fire.DetailTexts)
+                {
+                    merged.DetailTexts[message] = text;
+                }
+
                 foreach (var (channel, reached) in fire.Channels)
                 {
                     foreach (var (destination, routeId) in reached)
@@ -492,7 +507,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
 
             fire.LastFiredAtUtc = now;
             fire.LastValue = currentValue;
-            fire.DetailText = detailText;
+            fire.DetailTexts[DeliveredFire.DetailTextKey(detailText, outcome.MetricName)] = detailText;
             fire.FiredTiers[context?.AgReplicaIdentity ?? ""] = context?.SeverityOverride;
             foreach (var (channel, where, routeId) in delivered)
             {
@@ -688,7 +703,8 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
         }
 
         var channels = string.Join(",", s_channelOrder.Where(c => targets.Any(t => t.Channel == c) || routeGone.Contains(c)));
-        if (IsMuted(resolution, options, fire.DetailText))
+        /* One clear closes every message of the fire, so a rule stops it only when it covers each of them. */
+        if (fire.DetailTexts.Values.DefaultIfEmpty().All(text => IsMuted(resolution, options, text)))
         {
             _logger.LogInformation("Alert resolution for {Metric} on {Server} muted by a mute rule",
                 resolution.MetricName, resolution.ServerName);
@@ -902,7 +918,6 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
                     ? AlertMetricClassifier.FormatMeasurement(value)
                     : value.ToString("0.##", CultureInfo.InvariantCulture)
                 : "",
-            DetailText = newest.DetailText,
         };
         string? firstDedupKey = null;
 
@@ -921,6 +936,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
             var dedupKey = route.Destinations.FirstOrDefault(d => d.Channel == NotificationRouter.PagerDutyChannel)?.SentKey
                 ?? WebhookAlertService.DerivePagerDutyDedupKeyForSend(serverId, resolution.MetricName, context, _settings);
             firstDedupKey = dedupKey;
+            fire.DetailTexts.TryAdd(DeliveredFire.DetailTextKey(row.DetailText, resolution.MetricName), row.DetailText);
             foreach (var destination in route.Destinations)
             {
                 /* #6718: the key the generic post rendered, stored on its destination as sent. A row written before that was

@@ -50,7 +50,8 @@ public sealed partial class ViewerDataService
 SELECT s.request_id, s.server_id, COALESCE(sv.display_name, sv.server_name, s.server_name) AS server_name, s.family, s.first_metric,
        s.opened_at, s.alert_count, s.effective_state,
        s.claimed_by, s.lease_until, s.claim_count, s.expires_at, s.reported_at, s.closed_at, s.closed_by, s.closed_reason,
-       (SELECT p.verdict FROM config.investigation_reports AS p WHERE p.request_id = s.request_id) AS verdict, s.practice_of
+       (SELECT p.verdict FROM config.investigation_reports AS p WHERE p.request_id = s.request_id) AS verdict, s.practice_of,
+       s.held_window_id, w.reason AS hold_reason, w.ends_at AS hold_ends_at, s.hold_released_at
 FROM (
     SELECT r.*,
            CASE
@@ -63,6 +64,7 @@ FROM (
     FROM config.investigation_requests AS r
 ) AS s
 LEFT JOIN servers AS sv ON sv.server_id = s.server_id
+LEFT JOIN config.investigation_change_windows AS w ON w.window_id = s.held_window_id
 WHERE ($1::text IS NULL OR s.effective_state = $1)
 ORDER BY s.opened_at DESC, s.request_id
 LIMIT 500";
@@ -154,6 +156,8 @@ LIMIT 500";
                 ClosedReason = reader.IsDBNull(15) ? null : reader.GetString(15),
                 Verdict = reader.IsDBNull(16) ? null : reader.GetString(16),
                 PracticeOf = reader.IsDBNull(17) ? null : reader.GetGuid(17),
+                HeldBy = reader.IsDBNull(18) || reader.IsDBNull(20) ? null : new InvestigationRequestHold(
+                    reader.GetInt64(18), reader.GetString(19), reader.GetDateTime(20), reader.IsDBNull(21) ? null : reader.GetDateTime(21)),
             });
         }
 
@@ -227,6 +231,10 @@ LIMIT 500";
                 .ReadCorrectionsOrNoneAsync(connection, [requestId], ViewerReadScope.Effective(cancellationToken));
             if (corrections.TryGetValue(requestId, out var list))
                 detail.Reports[0].Corrections.AddRange(list);
+
+            detail.Reports[0].Feedback.AddRange(
+                await new InvestigationFeedbackStore(_dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds)
+                    .ReadAsync(connection, [requestId], ViewerReadScope.Effective(cancellationToken)));
         }
 
         await using (var journal = Command(connection, InvestigationJournalSelectSql, requestId))
@@ -566,6 +574,16 @@ public sealed class InvestigationRequestViewRow
     /// <summary>"Practice" for a practice request, empty otherwise: the Requests tab's marker column.</summary>
     public string PracticeDisplay => PracticeOf is null ? "" : "Practice";
 
+    /// <summary>The planned change window that held the request when it opened (#9485); null when none did.</summary>
+    public InvestigationRequestHold? HeldBy { get; init; }
+
+    /// <summary>Why no agent takes a request that waits or expired, empty when no window holds it. A hold outlasts its window's
+    /// end until an alert or a cleared window releases it, so a past end is worded as past.</summary>
+    public string HeldDisplay => HeldBy is { IsHeld: true } held && State is ("open" or "expired")
+        ? (held.EndsAtUtc > DateTime.UtcNow ? "Held until " : "Held by a change window that ended ")
+            + ViewerTimeHelper.FormatFleetWide(held.EndsAtUtc, "yyyy-MM-dd HH:mm") + ": " + held.Reason
+        : "";
+
     /// <summary>True when a person may still close it: open, claimed or reported.</summary>
     public bool IsClosable => State is "open" or "claimed" or "reported";
 
@@ -623,6 +641,9 @@ public sealed class InvestigationReportViewRow
 
     /// <summary>The agent's dated corrections to this report (#10245), oldest first. The report above never changes.</summary>
     public List<InvestigationReportCorrection> Corrections { get; } = new();
+
+    /// <summary>What people said about this report (#5913), newest first.</summary>
+    public List<InvestigationFeedbackRow> Feedback { get; } = new();
 }
 
 /// <summary>A note as the Notes tab lists it.</summary>
