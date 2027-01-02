@@ -200,6 +200,17 @@ public static class QueryStoreRegressionRules
             ComparedSentence(baselineDays, plansRead),
         }.Where(sentence => sentence.Length > 0).Select(sentence => " " + sentence));
 
+    /// <summary>#14517: said after the all-clear when the read of what was not compared failed.</summary>
+    public const string NotComparedUnreadSentence =
+        "Which queries and databases had no baseline could not be read, so any that had none were not compared and are not named here.";
+
+    /// <summary>#14517: the hint, true, that goes with <see cref="NotComparedUnreadSentence"/> in place of the count and the database list.</summary>
+    public const string NotComparedUnreadHint = "not_compared_unread";
+
+    /// <summary>#14517: <see cref="AllClearTail"/> when the read of what was not compared failed.</summary>
+    public static string UnreadAllClearTail(int baselineDays, string? plansRead = QueryHistoryRead) =>
+        " " + NotComparedUnreadSentence + " " + ComparedSentence(baselineDays, plansRead);
+
     /// <summary>#14517: the <c>unavailable</c> text when every database that ran in the window has no baseline.</summary>
     public static string NothingComparedMessage(string serverName, IReadOnlyList<string> databasesNotCompared, long queriesWithoutBaseline) =>
         $"No query on {serverName} could be compared, so this is NOT a clean bill of health. {DatabasesNotComparedSentence(databasesNotCompared)} {QueriesWithoutBaselineSentence(queriesWithoutBaseline)}";
