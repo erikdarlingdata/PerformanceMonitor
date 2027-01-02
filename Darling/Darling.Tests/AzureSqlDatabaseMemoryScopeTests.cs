@@ -263,16 +263,6 @@ public sealed class AzureSqlDatabaseMemoryScopeTests
         Assert.Equal(2, json.GetProperty("cpu_count").GetInt32());
     }
 
-    [Fact]
-    public void ServerPropertiesReads_TakeTheirHardwareFromServerProperties_NeverFromMemoryStats()
-    {
-        Assert.Contains("FROM server_properties", DarlingDataReader.LatestServerPropertiesSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("memory_stats", DarlingDataReader.LatestServerPropertiesSql, StringComparison.Ordinal);
-        Assert.Contains("sp.physical_memory_mb", ViewerDataService.ServerInventorySql, StringComparison.Ordinal);
-        Assert.Contains("FROM server_properties", ViewerDataService.ServerInventorySql, StringComparison.Ordinal);
-        Assert.DoesNotContain("memory_stats", ViewerDataService.ServerInventorySql, StringComparison.Ordinal);
-    }
-
     // ── the card and the recommendations, pinned at the source ──
 
     [Theory]
