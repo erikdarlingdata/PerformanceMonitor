@@ -16,10 +16,10 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>Which stored sessions the Long-Running Query alert read returns.</summary>
+/// <summary>Which stored sessions the session reads return.</summary>
 /* #1776 own-store: the test boots its own database through ScratchPostgres and works entirely inside it, so it is left out of
    [Collection("live-postgres")] deliberately. */
-public sealed class PgLongRunningSessionsRowsLiveTests
+public sealed class PgSessionStatesRowsLiveTests
 {
     private const int ServerId = 14673;
     private const int OtherServerId = 14674;
@@ -69,6 +69,45 @@ public sealed class PgLongRunningSessionsRowsLiveTests
         Assert.Equal(new long[] { 2, 6, 11, 12, 13, 14 }, await ReadAsync(postgres, ServerId, now, excludeBackups: false, limit: 50, ct));
         Assert.Equal(new long[] { 2, 6 }, await ReadAsync(postgres, ServerId, now, excludeBackups: true, limit: 2, ct));
         Assert.Empty(await ReadAsync(postgres, StoppedServerId, now, excludeBackups: true, limit: 50, ct));
+    }
+
+    [Fact]
+    public async Task TheWindowRead_AndItsCaptureCounts_CoverOneServerAndOneWindow()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a PostgreSQL connection string to run the live session states read.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        var start = new DateTime(2026, 7, 18, 12, 0, 0, DateTimeKind.Utc);
+        var end = start.AddHours(1);
+        foreach (var (server, minute, backend) in new[] { (ServerId, 10, 1L), (ServerId, 0, 2L), (ServerId, 61, 3L), (OtherServerId, 10, 4L) })
+        {
+            await StoreRowSeed.InsertAsync(connection, "pg_session_states", server, "pm14673-" + server, start.AddMinutes(minute), ct, ("backend_id", backend));
+        }
+
+        Task Log(int minute, int rows, string status = "SUCCESS", string collector = "pg_session_states", int server = ServerId) =>
+            StoreRowSeed.InsertAsync(connection, "collection_log", server, "pm14673-" + server, start.AddMinutes(minute), ct,
+                ("collector_name", collector), ("status", status), ("rows_collected", rows));
+        await Log(10, 1);
+        await Log(20, 0);
+        await Log(30, 0);
+        await Log(0, 1);
+        await Log(61, 1);
+        await Log(40, 1, status: "ERROR");
+        await Log(40, 1, collector: "pg_blocking_edges");
+        await Log(40, 1, server: OtherServerId);
+
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var sessions = await DarlingPgSessionStatesReader.GetPgSessionStatesAsync(postgres, ServerId, start, end, 50, ct);
+        Assert.Equal(new long[] { 1 }, sessions.Select(s => s.BackendId));
+
+        /* Two captures found no reportable session, and they still count as captures. */
+        var counts = await DarlingPgSessionStatesReader.GetPgSessionStatesCaptureCountsAsync(postgres, ServerId, start, end, ct);
+        Assert.Equal((1L, 3L), (counts.CapturesWithSessions, counts.CapturesTotal));
     }
 
     private static async Task<long[]> ReadAsync(NpgsqlDataSource postgres, int serverId, DateTime now, bool excludeBackups, int limit, CancellationToken ct)
