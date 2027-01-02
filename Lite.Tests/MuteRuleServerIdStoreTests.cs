@@ -115,7 +115,7 @@ public sealed class MuteRuleServerIdStoreTests : IDisposable
 
         var args = updated.RootElement.GetProperty("undo").GetProperty("arguments");
         await McpAlertTools.UpdateMuteRuleAsync(service, Archive, "r", args.GetProperty("changes_json").GetString()!, Registered);
-        Assert.Equal(("old-name", (int?)ServerA), await StoredServerAsync(store));
+        Assert.Equal((SharedName, (int?)ServerA), await StoredServerAsync(store));
     }
 
     [Fact]
