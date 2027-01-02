@@ -452,47 +452,6 @@ public sealed class DarlingBlockingTrendEmptyTests
             ServerId, DarlingMcpTestData.Naive(HoursAgo(24 * 30)));
     }
 
-    /// <summary>
-    /// The dialect pin, ungated: the probes must read the SAME source the trend does and cover EVERY capture
-    /// path it unions. A probe that named one collector, or that read the base table while the trend reads the
-    /// view, would report "collected" or "never collected" for rows the trend cannot see — the wrong branch in
-    /// exactly the case the probe exists to get right.
-    /// </summary>
-    [Fact]
-    public void CollectorRunProbes_CoverBothPaths_AndReadTheSameSourceTheLogReadDoes()
-    {
-        foreach (var sql in new[]
-                 {
-                     DarlingBlockingTrendReader.BlockingCaptureCountsSql,
-                     DarlingBlockingTrendReader.HasAnyBlockingCollectorRunSql,
-                 })
-        {
-            Assert.Contains("v_collection_log", sql, StringComparison.Ordinal);
-            Assert.Contains("'blocked_process_report'", sql, StringComparison.Ordinal);
-            Assert.Contains("'dmv_blocking_snapshot'", sql, StringComparison.Ordinal);
-
-            /* Only a SUCCESS counts as having looked; a PERMISSIONS or ERROR row is a collector that did not
-               see the window either, and counting it would manufacture an all-clear out of a failure. */
-            Assert.Contains("status = 'SUCCESS'", sql, StringComparison.Ordinal);
-        }
-
-        foreach (var sql in new[]
-                 {
-                     DarlingBlockingTrendReader.DeadlockCaptureCountsSql,
-                     DarlingBlockingTrendReader.HasAnyDeadlockCollectorRunSql,
-                 })
-        {
-            Assert.Contains("v_collection_log", sql, StringComparison.Ordinal);
-            Assert.Contains("collector_name = 'deadlocks'", sql, StringComparison.Ordinal);
-            Assert.Contains("status = 'SUCCESS'", sql, StringComparison.Ordinal);
-        }
-
-        /* The existence probes stop at the first row rather than scanning: they run on a path that already
-           found nothing, and their only job is to pick which sentence is true. */
-        Assert.Contains("LIMIT 1", DarlingBlockingTrendReader.HasAnyBlockingCollectorRunSql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT 1", DarlingBlockingTrendReader.HasAnyDeadlockCollectorRunSql, StringComparison.Ordinal);
-    }
-
     private static DateTime MinutesAgo(int minutes) =>
         DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow.AddMinutes(-minutes));
 

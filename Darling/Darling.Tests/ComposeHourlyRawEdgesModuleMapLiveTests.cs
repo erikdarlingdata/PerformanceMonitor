@@ -314,8 +314,62 @@ public sealed class ComposeHourlyRawEdgesModuleMapLiveTests
         });
     }
 
+    [Fact]
+    public async Task AScopedRun_ReadsOnlyItsOwnServer_FromTheRegistryAndTheMap()
+    {
+        await RunLiveAsync(async store =>
+        {
+            var (h1, h2) = (store.Layout.H1, store.Layout.H2);
+            await SeedAnchorAsync(store);
+            await ProcAsync(store, ServerA, Database, "usp_A", "0xH", h1.AddHours(2));
+            await ProcAsync(store, ServerB, Database, "usp_B", "0xH", h1.AddHours(2));
+            await ProcAsync(store, ServerA, Database, "usp_Filler", "0xW", h2.AddHours(-1));
+            await QsAsync(store, ServerA, Database, "HH", "0xH", h1.AddHours(4).AddMinutes(5), 100, 300);
+            await QsAsync(store, ServerB, Database, "HH", "0xH", h1.AddHours(4).AddMinutes(5), 1000, 300);
+            Assert.Equal(3, await store.RefreshMapAsync());
+            await store.RefreshAggregateAsync();
+
+            var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(store.DataSource, store.Ct);
+            var (plan, parseError) = ComposeSpec.TryParsePanel((JsonObject)JsonNode.Parse(PanelByDatabaseAndObject)!, Array.Empty<string>());
+            Assert.True(parseError is null, parseError);
+            var candidate = ComposeSourceRouter.HourlyRawEdgesCandidate(plan!, store.Anchor, store.WindowStart, store.WindowEnd, rollups, coverage);
+            Assert.NotNull(candidate);
+            var (compiled, error) = ComposeCompiler.Compile(plan!, new ComposeRunContext(
+                new[] { ServerA }, store.WindowStart, store.WindowEnd, ComposeRunContext.NoVariables, rollups, store.Anchor, coverage,
+                HourlyEdges: new ComposeHourlyEdgesVerdict(candidate!.SourceTable, candidate.HourStartUtc, candidate.HourEndUtc, new[] { ServerA }),
+                ModuleMapThrough: await store.WatermarkAsync()));
+            Assert.True(error is null, error);
+            Assert.Contains(Hybrid, compiled!.Sql, StringComparison.Ordinal);
+
+            await using var connection = await store.DataSource.OpenConnectionAsync(store.Ct);
+            /* A nested loop looks each map row up by its server name, so its row count does not show the scope. */
+            await using (var set = new NpgsqlCommand("SET enable_nestloop = off", connection))
+            {
+                await set.ExecuteNonQueryAsync(store.Ct);
+            }
+
+            await using var explain = new NpgsqlCommand("EXPLAIN (ANALYZE, FORMAT JSON) " + compiled.Sql, connection);
+            foreach (var parameter in compiled.Parameters)
+            {
+                explain.Parameters.Add(parameter);
+            }
+
+            var executed = (string)(await explain.ExecuteScalarAsync(store.Ct))!;
+            Assert.True(ScannedRows(JsonNode.Parse(executed), "srv") == 1, executed);
+            Assert.True(ScannedRows(JsonNode.Parse(executed), "mm") == 2, executed);
+        });
+    }
 
     /* ---- helpers ---- */
+
+    /// <summary>The rows that the scans of one table alias returned, from the executed plan.</summary>
+    private static double ScannedRows(JsonNode? node, string alias) => node switch
+    {
+        JsonArray array => array.Sum(n => ScannedRows(n, alias)),
+        JsonObject o => (o["Alias"]?.GetValue<string>() == alias && o["Node Type"]!.GetValue<string>().Contains("Scan", StringComparison.Ordinal)
+            ? o["Actual Rows"]!.GetValue<double>() * o["Actual Loops"]!.GetValue<double>() : 0) + o.Sum(p => p.Value is JsonArray or JsonObject ? ScannedRows(p.Value, alias) : 0),
+        _ => 0,
+    };
 
     private static string HybridRows(JsonObject payload) => payload["rows"]!.ToJsonString();
 
