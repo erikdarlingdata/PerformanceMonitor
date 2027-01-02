@@ -35,6 +35,7 @@ internal static class ServerEditSave
     {
         /* Read first: the update puts the saved settings on opened. */
         var oldId = RemoteCollectorService.GetServerId(opened);
+        var oldName = opened.DisplayName;
 
         /* Before the first write: the old host is still the confirmed one, with its own password stored (#14258). */
         var leftHost = manager.KeepConnectionToLeftHost(server);
@@ -60,6 +61,11 @@ internal static class ServerEditSave
             }
 
             manager.ConfirmHost(server);
+            if (LeavesId(manager, oldId, RemoteCollectorService.GetServerId(server)))
+            {
+                manager.EndServerAlerts?.Invoke(oldId, oldName);
+            }
+
             return muteRulesMove;
         }
         catch
@@ -69,9 +75,12 @@ internal static class ServerEditSave
         }
     }
 
+    private static bool LeavesId(ServerManager manager, int oldId, int newId) =>
+        oldId != newId && !manager.GetAllServers().Any(s => RemoteCollectorService.GetServerId(s) == oldId);
+
     private static Task<bool> MoveMuteRules(ServerManager manager, int oldId, int newId)
     {
-        if (manager.MuteRules is not { } rules || oldId == newId || manager.GetAllServers().Any(s => RemoteCollectorService.GetServerId(s) == oldId))
+        if (manager.MuteRules is not { } rules || !LeavesId(manager, oldId, newId))
         {
             return Task.FromResult(true);
         }

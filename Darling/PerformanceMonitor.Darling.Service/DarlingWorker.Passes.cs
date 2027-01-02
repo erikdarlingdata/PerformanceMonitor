@@ -857,7 +857,7 @@ public sealed partial class DarlingWorker
     {
         var hasEngine = AlertServerOverride is not null || (engine is not null && config is not null);
         var hasPileup = PileupServerOverride is not null || (config is { Analysis.Enabled: true } && notifications is not null);
-        if (!hasEngine && !hasPileup)
+        if (!hasEngine && !hasPileup && _leftMonitoring.IsEmpty)
         {
             return false;
         }
@@ -900,6 +900,7 @@ public sealed partial class DarlingWorker
 
             /* #10164: the overrun clock starts with the pass's own work, after the wait. */
             Volatile.Write(ref _alertEnginePassWorkStartedTicks, SelfAlertPassClock().Ticks);
+            await EndRemovedServersAsync(engine, token);
             await RunAlertEnginePassAsync(targets, poolMaxSize, sweepWidth, engine, config, notifications, token);
         }, stoppingToken);
         return true;

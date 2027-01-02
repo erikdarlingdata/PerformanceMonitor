@@ -197,6 +197,34 @@ public sealed class McpServerAdminToolsTests : IDisposable
             answer["display_name"]!.GetValue<string>(), answer["undo"]!["arguments"]!["server_name"]!.GetValue<string>()));
     }
 
+    /// <summary>A server with a new id leaves its alerts behind under the old one (#14650). Another server that keeps the old id
+    /// keeps the alerts too.</summary>
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    public async Task AHostEdit_EndsTheAlertsOfTheOldId_UnlessAnotherServerHasIt(bool twin, int ends)
+    {
+        var manager = SeededRaw(
+            new ServerConnection { Id = "a", ServerName = "sql02", DisplayName = "Orders" },
+            new ServerConnection { Id = "b", ServerName = twin ? "sql02" : "sql05", DisplayName = "Other" });
+        var ended = new List<(int Id, string Name)>();
+        manager.EndServerAlerts = (id, name) => ended.Add((id, name));
+        var opened = manager.GetServerById("a")!.CopyForEdit();
+        var oldId = StoreId(opened);
+
+        var renamed = opened.CopyForEdit();
+        renamed.DisplayName = "Orders 2";
+        Assert.True(await ServerEditSave.Persist(manager, renamed, opened, useProfile: false, null, null));
+        Assert.Empty(ended);
+
+        opened = manager.GetServerById("a")!.CopyForEdit();
+        var moved = opened.CopyForEdit();
+        moved.ServerName = "sql09";
+        Assert.True(await ServerEditSave.Persist(manager, moved, opened, useProfile: false, null, null));
+
+        Assert.Equal(Enumerable.Repeat((oldId, "Orders 2"), ends), ended);
+    }
+
     /// <summary>Two entries for one host share an id, so its rules stay for the one that keeps the host.</summary>
     [Fact]
     public async Task AHostEdit_LeavesTheMuteRules_WhenAnotherServerHasTheOldId()

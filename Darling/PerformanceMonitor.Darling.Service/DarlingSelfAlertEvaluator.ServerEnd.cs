@@ -1,0 +1,56 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using PerformanceMonitor.Alerting;
+
+namespace PerformanceMonitor.Darling.Service;
+
+public sealed partial class DarlingSelfAlertEvaluator
+{
+    /// <summary>The alerts about one server whose state <see cref="Forget"/> drops.</summary>
+    private static readonly string[] s_endedWithServer =
+    {
+        "Collection Stopped", ServerUnreachableMetric, CaptureDownMetric, AgentDownMetric, AgentAlertSetupMetric,
+        BackupOverdueMetric, LogBackupOverdueMetric, CheckDbOverdueMetric, IdentityCapacityMetric,
+    };
+
+    /// <summary>
+    /// Closes the alerts about a server that left monitoring. The history says which are open and reached somebody, because
+    /// <see cref="Forget"/> has dropped the state by then. An alert sent after <paramref name="leftAtUtc"/> belongs to a server that was
+    /// added again, and stays open.
+    /// </summary>
+    internal async Task EndServerAsync(int serverId, string serverName, DateTime leftAtUtc, CancellationToken cancellationToken)
+    {
+        var key = Key(serverId);
+        foreach (var metric in s_endedWithServer)
+        {
+            var titles = StateAlertResolutionTitles[metric];
+            try
+            {
+                var standing = await _historyStore.GetReachedStandingAsync(key, metric, titles, _utcNow());
+                if (standing.NewestOpen() is not { } open || open.FireAtUtc > leftAtUtc)
+                {
+                    continue;
+                }
+
+                await RecordResolutionAsync(new AlertResolution(
+                    key, serverName, metric, titles[0],
+                    $"{serverName}: this server is no longer monitored, so its open alert is closed"), cancellationToken);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger?.LogError(ex, "Could not close the open {Metric} alert of {Server}, which left monitoring", metric, serverName);
+            }
+        }
+    }
+}

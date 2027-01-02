@@ -1,0 +1,141 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Notifications;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>A server that leaves monitoring ends its open alerts (#14650).</summary>
+public sealed class AlertServerEndTests
+{
+    private const string Volume = "Volume Free Space";
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private static AlertEngineTests.Harness WithLowVolume()
+    {
+        var h = new AlertEngineTests.Harness();
+        h.Settings.LowDiskEnabled = true;
+        h.Adapter.Volumes.Add(new VolumeFreeSpaceInfo { MountPoint = "D:\\", TotalMb = 102400, FreeMb = 8192 });
+        return h;
+    }
+
+    [Fact]
+    public async Task AnOpenAlert_GetsOneEnd_AndAServerAddedAgainStartsANewOne()
+    {
+        var h = WithLowVolume();
+        var engine = h.Build();
+        var snapshot = AlertEngineTests.Harness.Snapshot();
+        await engine.EvaluateServerAsync(snapshot, Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        await engine.EndServerAsync("another-server", "another-server", Ct);
+        Assert.Empty(h.Resolutions);
+
+        await engine.EndServerAsync(snapshot.ServerKey, snapshot.ServerName, Ct);
+        await engine.EndServerAsync(snapshot.ServerKey, snapshot.ServerName, Ct);
+        var end = Assert.Single(h.Resolutions);
+        Assert.Equal((Volume, "Volume Free Space Resolved", false), (end.MetricName, end.Title, end.ReachedNobody));
+
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot(), Ct);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+    }
+
+    /// <summary>The sweep that waits while the server ends would otherwise alert for a server that is gone.</summary>
+    [Fact]
+    public async Task ASweepThatWaitedForTheEnd_DoesNotAlertAgain()
+    {
+        var h = WithLowVolume();
+        var ending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var engine = new AlertEngine(
+            h.Settings, h.Adapter, h.StateStore, h.Deliverer, _ => false,
+            resolutionCallback: async (_, _) =>
+            {
+                ending.SetResult();
+                await release.Task;
+            },
+            utcNow: () => h.Now);
+        var snapshot = AlertEngineTests.Harness.Snapshot();
+        await engine.EvaluateServerAsync(snapshot, Ct);
+
+        var end = engine.EndServerAsync(snapshot.ServerKey, snapshot.ServerName, Ct);
+        await ending.Task.WaitAsync(Ct);
+        var sweep = engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot(), Ct);
+        Assert.False(sweep.IsCompleted);
+        release.SetResult();
+        await end;
+
+        Assert.False((await sweep).Evaluated);
+        Assert.Single(h.Deliverer.Outcomes);
+    }
+
+    /// <summary>The removal lands during a pass. Its alerts, known only to the history, end after that pass and before the server that
+    /// was added again under the same id is evaluated.</summary>
+    [Fact]
+    public async Task ARemovedServer_EndsAfterTheRunningPass_AndBeforeTheServerAddedAgainIsEvaluated()
+    {
+        var h = new AlertEngineTests.Harness();
+        h.OpenFireReader = (query, _) => Task.FromResult(query.MetricName == "High CPU"
+            ? AlertHistoryStanding.Of(new AlertHistoryFire(h.Now.AddHours(-1), 97, null))
+            : AlertHistoryStanding.Empty);
+        var engine = h.Build();
+        var worker = SelfAlertFleetPassTests.MakeWorker();
+        var removed = SelfAlertFleetPassTests.MakeServer("removed", connected: true);
+        var readded = new DarlingWorker.ServerLoopState { Config = removed.Config, Runtime = removed.Runtime };
+        var servers = new List<DarlingWorker.ServerLoopState> { removed };
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var endsSeen = new List<int>();
+        worker.AlertServerOverride = async (server, _) =>
+        {
+            if (server == removed)
+            {
+                await held.Task;
+            }
+
+            endsSeen.Add(h.Resolutions.Count);
+        };
+
+        Assert.True(worker.TryStartAlertEnginePass(new[] { removed }, 1, engine, new DarlingConfig(), null, Ct));
+        worker.ReconcileServers(servers, Array.Empty<MonitoredServer>());
+        Assert.False(worker.TryStartAlertEnginePass(new[] { readded }, 1, engine, new DarlingConfig(), null, Ct));
+        held.SetResult();
+        await worker.AlertEnginePassForTests!;
+        Assert.True(worker.TryStartAlertEnginePass(new[] { readded }, 1, engine, new DarlingConfig(), null, Ct));
+        await worker.AlertEnginePassForTests!;
+
+        Assert.Equal(new[] { 0, 1 }, endsSeen);
+        Assert.Equal("High CPU", Assert.Single(h.Resolutions).MetricName);
+    }
+
+    [Theory]
+    [InlineData(-1, 1)]
+    [InlineData(1, 0)]
+    public async Task AServiceAlertAboutTheServer_Ends_UnlessTheServerAddedAgainSentIt(int minutesAfterRemoval, int ends)
+    {
+        var h = new DarlingSelfAlertTests.Harness();
+        var left = new DateTime(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc);
+        h.History.StandingFor = (key, metric) => key == "7" && metric == "Server Unreachable"
+            ? AlertHistoryStanding.Of(new AlertHistoryFire(left.AddMinutes(minutesAfterRemoval), 0, null))
+            : AlertHistoryStanding.Empty;
+        var evaluator = new DarlingSelfAlertEvaluator(h.Settings, h.Deliverer, h.History, _ => false);
+
+        await evaluator.EndServerAsync(7, "SQL01", left, Ct);
+
+        Assert.Equal(ends, h.History.Records.Count(r => r.MetricName == "Server Restored"));
+        Assert.Equal(ends, h.History.Records.Count);
+    }
+}

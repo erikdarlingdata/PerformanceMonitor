@@ -685,6 +685,8 @@ public partial class MainWindow : Window
                    constructs its own and cannot pollute this one. */
                 readFailures: AlertReadFailureCounter.Shared);
 
+            _serverManager.EndServerAlerts = (id, name) => _ = EndServerAlertsAsync(id, name);
+
             _agentIdentityAlerts = new Services.AgentIdentityAlertEvaluator(
                 new Database.AgentIdentityStore(_databaseInitializer),
                 new LiteAlertDeliverer(_emailAlertService, _muteRuleService, _serverManager, () => _trayService, Dispatcher),
@@ -2930,6 +2932,8 @@ public partial class MainWindow : Window
             await _collectorService.DropLongQueryTraceOfRemovedServerAsync(server, sessionDrop.Token);
         }
 
+        await EndServerAlertsAsync(removedServerId, server.DisplayName);
+
         /* #4795: from the first drop to the delete nothing is awaited, so this runs on the UI thread without a
            timer tick in between. The state used to be dropped, then the tag clear awaited, then the registry entry
            deleted by the caller: a tick during that await still found the server registered and re-created the
@@ -2960,6 +2964,26 @@ public partial class MainWindow : Window
         }
 
         return statusIsClean;
+    }
+
+    /// <summary>Ends a server's alerts. A failure or the timeout is logged and never stops the removal or the edit.</summary>
+    private async Task EndServerAlertsAsync(int serverId, string serverName)
+    {
+        if (_alertEngine is null)
+        {
+            return;
+        }
+
+        using var limit = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(_backgroundCts.Token);
+        limit.CancelAfter(TimeSpan.FromSeconds(30));
+        try
+        {
+            await _alertEngine.EndServerAsync(serverId.ToString(), serverName, limit.Token);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("Alerts", $"The open alerts of '{serverName}' were not all closed: {ex.Message}");
+        }
     }
 
     private bool _sidebarCollapsed;

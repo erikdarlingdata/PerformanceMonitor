@@ -363,7 +363,9 @@ public partial class ManageServersWindow : Window
         var result = MessageBox.Show(
             $"Delete server '{selected.DisplayNameWithIntent}'?\n\n" +
             "This removes the server definition from the store, so the Darling service stops collecting it on " +
-            "its next reload. Already-collected history is kept.",
+            "its next reload. Already-collected history is kept. The settings saved for this server are deleted, and adding it " +
+            "again does not bring them back: tags, collector schedules, alert threshold overrides, identity capacity " +
+            "exclusions, saved PerfCast data and access grants.",
             "Delete Server",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning);

@@ -1427,6 +1427,36 @@ public sealed partial class DarlingWorker
         return false;
     }
 
+    /// <summary>The servers a reconcile removed whose open alerts are not closed yet.</summary>
+    private readonly ConcurrentQueue<(int Id, string Name, DateTime LeftAtUtc)> _leftMonitoring = new();
+
+    /// <summary>
+    /// Closes the alerts of the servers that left monitoring. Runs only at the start of an engine pass: no earlier sweep of such a
+    /// server is running then, and a server that was added again is not evaluated before its old alerts ended.
+    /// </summary>
+    private async Task EndRemovedServersAsync(AlertEngine? engine, CancellationToken cancellationToken)
+    {
+        while (_leftMonitoring.TryDequeue(out var left))
+        {
+            try
+            {
+                if (_selfAlerts is not null)
+                {
+                    await _selfAlerts.EndServerAsync(left.Id, left.Name, left.LeftAtUtc, cancellationToken);
+                }
+
+                if (engine is not null)
+                {
+                    await engine.EndServerAsync(left.Id.ToString(CultureInfo.InvariantCulture), left.Name, cancellationToken);
+                }
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogError(ex, "[{Server}] closing the alerts of a server that left monitoring failed", left.Name);
+            }
+        }
+    }
+
     /// <summary>
     /// Reconciles the live <see cref="ServerLoopState"/> set to the store's enabled set, keyed by server_id. ADD: connects on
     /// its next tick (<see cref="TryConnectAsync"/>). REMOVE: dropped. STAY: the held config is refreshed so a non-connection
@@ -1461,6 +1491,7 @@ public sealed partial class DarlingWorker
                 /* Drop the Stage 4 self-alert edge state so a later re-add starts from the Unknown baseline
                    (no stale "was online" / "was stopped" flag carried across a remove+re-add). */
                 _selfAlerts?.Forget(id);
+                _leftMonitoring.Enqueue((id, state.Config.DisplayName, DateTime.UtcNow));
                 /* And its delta baselines + pass window (#3540 A4), for the same reason: a re-add mints a fresh
                    ServerLoopState, and its first pass must be a first pass, not a subtraction from whatever the
                    removed server's counters were. An in-flight body for the retired state can still make delta
