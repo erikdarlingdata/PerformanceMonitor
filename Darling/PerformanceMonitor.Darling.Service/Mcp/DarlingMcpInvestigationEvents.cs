@@ -166,9 +166,9 @@ internal static class DarlingMcpInvestigationEvents
     }
 
     /// <summary>
-    /// The <c>events/poll</c> answer. A null cursor starts now and returns no events. Otherwise it returns the <c>opened</c>
-    /// events journaled after the cursor, oldest first, at most <c>maxEvents</c> (100 at most). The cursor moves past every
-    /// event kind the read met (<see cref="DarlingMcpInvestigationTools.WaitCursor"/>).
+    /// The <c>events/poll</c> answer. A null cursor starts now and returns no events. Otherwise it returns one event for each
+    /// request opened, or released from a change window, after the cursor, oldest first, at most <c>maxEvents</c> (100 at most).
+    /// The cursor moves past every event kind the read met (<see cref="DarlingMcpInvestigationTools.WaitCursor"/>).
     /// </summary>
     internal static async Task<JsonNode> PollAsync(
         JsonNode? parameters, OpenedReader read, RequestReader rows, ServerResolver resolveServer, Protector protect,

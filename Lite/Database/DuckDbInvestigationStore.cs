@@ -13,6 +13,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Services;
 
@@ -40,6 +41,10 @@ public sealed partial class DuckDbInvestigationStore : IInvestigationRequestStor
     private static readonly string GroupingWindowCapSql = string.Create(CultureInfo.InvariantCulture,
         $"INTERVAL {(int)InvestigationRules.GroupingWindowCap.TotalMinutes} MINUTE");
 
+    /* #14635: whether request r counts as resolved. An alert that joins after the mark makes the request live again. */
+    internal const string RequestResolvedPredicate = @"EXISTS (SELECT 1 FROM investigation_journal AS j
+               WHERE j.request_id = r.request_id AND j.event = 'resolved' AND j.event_time > r.last_alert_at)";
+
     /* #6778: a reported request takes a quiet re-fire (same metric, severity not above max_severity, no resolved journal row, inside the window and cap); the claim deadline applies to open and claimed rows only. */
     /* #5632: the window slides (Darling's twin): window_until is the latest alert + 30 minutes, held to the first alert + 4 hours, and
        the alert-time test ($4 <= window_until) is the sliding bound. The wall-clock test stays on the open time ($3 is now), widened to
@@ -48,7 +53,8 @@ public sealed partial class DuckDbInvestigationStore : IInvestigationRequestStor
 SELECT r.request_id,
        r.max_severity,
        EXISTS (SELECT 1 FROM investigation_request_alerts AS a
-               WHERE a.request_id = r.request_id AND a.metric_name = $5) AS has_metric
+               WHERE a.request_id = r.request_id AND a.metric_name = $5) AS has_metric,
+       " + RequestResolvedPredicate + @" AS resolved
 FROM investigation_requests AS r
 WHERE r.server_id = $1
   AND r.family = $2
@@ -56,7 +62,7 @@ WHERE r.server_id = $1
        OR r.state = 'reported'
           AND EXISTS (SELECT 1 FROM investigation_request_alerts AS a2 WHERE a2.request_id = r.request_id AND a2.metric_name = $5)
           AND (CASE WHEN $6 = 'critical' THEN 1 ELSE 0 END) <= (CASE WHEN r.max_severity = 'critical' THEN 1 ELSE 0 END)
-          AND NOT EXISTS (SELECT 1 FROM investigation_journal AS j WHERE j.request_id = r.request_id AND j.event = 'resolved'))
+          AND NOT " + RequestResolvedPredicate + @")
   AND r.opened_at >= $3 - " + GroupingWindowCapSql + @"
   AND $4 <= r.window_until
 ORDER BY r.opened_at DESC
@@ -482,6 +488,7 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
         Guid? joinId = null;
         string? maxSeverity = null;
         var newMetric = false;
+        var wasResolved = false;
         using (var find = Command(connection, FindJoinSql, alert.ServerId, alert.Family, now, alertTime, alert.MetricName, severity))
         using (var found = await find.ExecuteReaderAsync(cancellationToken))
         {
@@ -490,14 +497,15 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
                 joinId = found.GetGuid(0);
                 maxSeverity = found.IsDBNull(1) ? null : found.GetString(1);
                 newMetric = !found.GetBoolean(2);
+                wasResolved = found.GetBoolean(3);
             }
         }
 
         if (joinId is Guid join)
         {
             /* #6010, D6 (Darling's #6003): a join is an event only when it brings a metric the request has not seen or a
-               severity above its max_severity; any other join is journaled as a quiet join. */
-            var evented = InvestigationEvents.JoinIsEvent(newMetric, maxSeverity, severity);
+               severity above its max_severity, or when it follows a resolved mark; any other join is journaled as a quiet join. */
+            var evented = InvestigationEvents.JoinIsEvent(newMetric, maxSeverity, severity, wasResolved);
             var newMax = InvestigationEvents.SeverityRank(severity) > InvestigationEvents.SeverityRank(maxSeverity)
                 ? severity
                 : maxSeverity ?? severity;
@@ -1133,89 +1141,89 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
         return 1;
     }
 
-    /* #6010, D7 (Darling's #6003): a live request is resolved when EVERY metric linked to it has a resolution row after that
-       metric's last alert on the same server. A resolution row's context_json names the metric it resolves in its top-level
-       Resolves member; the candidate rows come back and C# parses each context (a text match would miss the escapings).
-       A metric with no candidate comes back once with a NULL context, so a request with an uncleared metric is unresolved.
-       Read through v_config_alert_log (live plus archive) so an archived resolution still counts.
-       The bound on h.alert_time is the oldest last alert among the candidates. It saves the per-row work (the Resolves test
-       and the join) on every older row, live or archived; the rows are still read, and the saving was measured on Darling's
-       PostgreSQL store only. A live follow-up can pull the oldest last alert back by up to 30 days, so the saving is smaller
-       while one is open. It drops no candidate: a resolution row a candidate can use is after that candidate's last alert,
-       so after the oldest one. It is not the clock minus a fixed window, because a follow-up opens now but copies its
-       source's alert rows with their original times, so its last alert can be weeks old. */
-    internal const string ResolveCandidatesSql = @"
-WITH m AS (SELECT a.request_id, a.server_id, a.metric_name, max(a.alert_time) AS last_alert
-           FROM investigation_request_alerts AS a
-           WHERE a.request_id IN (SELECT r.request_id
-                                  FROM investigation_requests AS r
-                                  WHERE r.state IN ('open', 'claimed', 'reported')
-                                    AND r.opened_at > $1 - INTERVAL 2 DAY)
-           GROUP BY a.request_id, a.server_id, a.metric_name)
-SELECT m.request_id, m.metric_name, h.context_json
-FROM m
-LEFT JOIN v_config_alert_log AS h
-       ON h.server_id = m.server_id
-      AND h.alert_time > m.last_alert
-      AND h.alert_time > (SELECT min(last_alert) FROM m)
-      AND strpos(h.context_json, 'Resolves') > 0";
+    /* The live requests the resolved sweep looks at (#6010). $1 is now. */
+    private const string ResolvablePredicate = @"
+    r.state IN ('open', 'claimed', 'reported')
+    AND r.opened_at > $1 - INTERVAL 2 DAY
+    AND NOT " + RequestResolvedPredicate;
 
-    /* Journals resolved once per request (once key resolved:<request_id>); the state is checked again under the write lock. */
+    /* The resolution rows since each server's first linked alert, live or archived: a follow-up copies alerts that can be weeks
+       old, so the bound is never a fixed window. The second bound on h.alert_time saves the per-row work on older rows.
+       C# reads context_json, whatever its escaping. */
+    internal const string ResolveClearsSql = @"
+WITH s AS (SELECT r.server_id, min(a.alert_time) AS first_alert
+           FROM investigation_requests AS r
+           JOIN investigation_request_alerts AS a ON a.request_id = r.request_id
+           WHERE " + ResolvablePredicate + @"
+           GROUP BY r.server_id)
+SELECT s.server_id, h.alert_time, h.context_json
+FROM s
+JOIN v_config_alert_log AS h
+  ON h.server_id = s.server_id
+ AND h.alert_time > s.first_alert
+ AND h.alert_time > (SELECT min(first_alert) FROM s)
+ AND strpos(h.context_json, 'Resolves') > 0";
+
+    /* The linked alerts of the requests on the servers that had a clear ($2), each with its newest time. A context that names no
+       subject decides nothing, so those alerts come back as one row per metric. */
+    internal const string ResolveFiresSql = @"
+SELECT r.request_id, r.server_id, a.metric_name, max(a.alert_time) AS last_alert,
+       CASE WHEN strpos(a.context_json, 'FiredSubject') > 0 THEN a.context_json END AS fired_context
+FROM investigation_requests AS r
+JOIN investigation_request_alerts AS a ON a.request_id = r.request_id
+WHERE list_contains($2::VARCHAR[], r.server_id::VARCHAR)
+  AND " + ResolvablePredicate + @"
+GROUP BY 1, 2, 3, 5";
+
+    /* Journals resolved once per clear: the first row's key is resolved:<request_id>, a later row's adds its number. The state is
+       checked again under the write lock. */
     internal const string ResolveInsertSql = @"
 INSERT INTO investigation_journal (journal_id, event_time, request_id, route_id, server_id, event, actor, once_key)
 SELECT (SELECT coalesce(max(journal_id), 0) FROM investigation_journal) + row_number() OVER (),
-       $1, r.request_id, r.route_id, r.server_id, 'resolved', 'service', 'resolved:' || r.request_id::VARCHAR
+       $1, r.request_id, r.route_id, r.server_id, 'resolved', 'service',
+       'resolved:' || r.request_id::VARCHAR
+       || (SELECT CASE WHEN count(*) = 0 THEN '' ELSE ':' || (count(*) + 1)::VARCHAR END
+           FROM investigation_journal AS e
+           WHERE e.request_id = r.request_id AND e.event = 'resolved')
 FROM investigation_requests AS r
 WHERE list_contains($2::VARCHAR[], r.request_id::VARCHAR)
   AND r.state IN ('open', 'claimed', 'reported')
+  AND NOT " + RequestResolvedPredicate + @"
 ON CONFLICT (once_key) DO NOTHING";
 
+    /* The clears are read first, as Darling's twin does, so an alert that lands between the reads keeps its request live. */
     private async Task<int> SweepResolvedAsync(DuckDBConnection connection, DateTime now, CancellationToken cancellationToken)
     {
-        var requests = new Dictionary<Guid, Dictionary<string, bool>>();
-        using (var candidates = Command(connection, ResolveCandidatesSql, now))
-        using (var reader = await candidates.ExecuteReaderAsync(cancellationToken))
+        var clears = new List<InvestigationResolution.Clear>();
+        using (var read = Command(connection, ResolveClearsSql, now))
+        using (var reader = await read.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
             {
-                var requestId = reader.GetGuid(0);
-                var metric = reader.GetString(1);
-                if (!requests.TryGetValue(requestId, out var metrics))
-                {
-                    metrics = new Dictionary<string, bool>(StringComparer.Ordinal);
-                    requests[requestId] = metrics;
-                }
-
-                metrics.TryAdd(metric, false);
-                if (!reader.IsDBNull(2) && !metrics[metric] && ResolvesMetric(reader.GetString(2), metric))
-                {
-                    metrics[metric] = true;
-                }
+                clears.Add(new(reader.GetInt32(0), null, reader.GetDateTime(1), reader.GetString(2)));
             }
         }
 
-        var cleared = requests.Where(r => r.Value.Values.All(done => done)).Select(r => r.Key).ToList();
-        return cleared.Count == 0 ? 0 : await ExecAsync(connection, ResolveInsertSql, cancellationToken, now, cleared.Select(id => id.ToString()).ToArray());
-    }
-
-    /// <summary>The member of a resolution row's context that names the metric it resolves (the shared <c>AlertResolutionRecords.ResolvesMember</c>, written by both products).</summary>
-    private const string ResolvesMember = PerformanceMonitor.Alerting.AlertResolutionRecords.ResolvesMember;
-
-    private static bool ResolvesMetric(string contextJson, string metric)
-    {
-        try
+        if (clears.Count == 0)
         {
-            using var document = System.Text.Json.JsonDocument.Parse(contextJson);
-            return document.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object
-                && document.RootElement.TryGetProperty(ResolvesMember, out var member)
-                && member.ValueKind == System.Text.Json.JsonValueKind.String
-                && string.Equals(member.GetString(), metric, StringComparison.Ordinal);
+            return 0;
         }
-        catch (System.Text.Json.JsonException)
+
+        var servers = clears.Select(clear => clear.ServerId.ToString(CultureInfo.InvariantCulture)).Distinct().ToArray();
+        var fires = new List<InvestigationResolution.Fire>();
+        using (var read = Command(connection, ResolveFiresSql, now, servers))
+        using (var reader = await read.ExecuteReaderAsync(cancellationToken))
         {
-            /* A context that is not JSON names nothing; the row is stored data, not a store read. */
-            return false;
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                fires.Add(new(reader.GetGuid(0), reader.GetInt32(1), null, reader.GetString(2), reader.GetDateTime(3),
+                    reader.IsDBNull(4) ? null : reader.GetString(4)));
+            }
         }
+
+        var resolved = InvestigationResolution.Resolved(fires, clears);
+        return resolved.Length == 0 ? 0
+            : await ExecAsync(connection, ResolveInsertSql, cancellationToken, now, resolved.Select(id => id.ToString()).ToArray());
     }
 
     /// <summary>

@@ -245,9 +245,9 @@ SELECT NOT EXISTS (
                  OR g.scope_server_id = $3
                  OR g.scope_tag_id IN (SELECT m.tag_id FROM config.server_tag_map AS m WHERE m.server_id = $3))))";
 
-    /// <summary>The resolve sweep's mark on a request (#7109): a <c>resolved</c> journal row, as the proposal sweep's kill void reads it.</summary>
+    /// <summary>The resolve sweep's mark on a request (#7109), as the proposal sweep's kill void reads it.</summary>
     internal const string RequestResolvedSql =
-        "SELECT EXISTS (SELECT 1 FROM config.investigation_journal WHERE request_id = $1 AND event = 'resolved')";
+        "SELECT EXISTS (SELECT 1 FROM config.investigation_requests AS r WHERE r.request_id = $1 AND " + RequestResolvedPredicate + ")";
 
     /// <summary>The server action a gated kind runs, null for a kind that only changes the monitoring store. The write's re-check keys on it,
     /// so a call site cannot forget to name its action.</summary>
