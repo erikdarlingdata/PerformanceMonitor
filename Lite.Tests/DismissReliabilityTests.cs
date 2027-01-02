@@ -1,13 +1,15 @@
 using System;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Services;
 using Xunit;
 
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// Tests that the write lock prevents race conditions with dismiss operations.
+/// Each alert dismiss, and the dismissal purge, takes the store write lock, so it cannot run beside another reader or writer.
 /// </summary>
 [Collection(global::Lite.Tests.StoreLockRendezvousCollection.Name)]
 public class DismissReliabilityTests : IDisposable
@@ -35,62 +37,52 @@ public class DismissReliabilityTests : IDisposable
         }
     }
 
-    [Fact]
-    public async Task WriteLock_BlocksReadersDuringDismiss()
+    /// <summary>
+    /// A read lock on another thread keeps every alert write out. A write that opens under a read lock runs beside it, so no
+    /// timeout is thrown and the case fails.
+    /// </summary>
+    [Theory]
+    [InlineData(nameof(LocalDataService.DismissAlertsAsync))]
+    [InlineData(nameof(LocalDataService.DismissAllVisibleAlertsWindowAsync))]
+    [InlineData(nameof(LocalDataService.PurgeOldDismissedArchiveAlertsAsync))]
+    public async Task AlertWrite_WhileAReadLockIsHeld_TimesOutOnTheWriteLock(string method)
     {
         using var initializer = new DuckDbInitializer(_dbPath);
         await initializer.InitializeFromTemplateAsync();
+        var budget = TimeSpan.FromMilliseconds(100);
+        var service = new LocalDataService(initializer, budget, budget);
+        var alert = new AlertHistoryRow { AlertTime = DateTime.UtcNow, ServerId = 1, ServerName = "example-sql-01", MetricName = "CPU" };
 
-        // Acquire write lock on this thread
-        using var writeLock = initializer.AcquireWriteLock();
-
-        // A second write lock with timeout from a different thread should throw TimeoutException
-        Exception? caughtException = null;
-        var thread = new System.Threading.Thread(() =>
+        Func<Task<int>> write = method switch
         {
-            try
-            {
-                using var secondLock = initializer.AcquireWriteLock(timeout: TimeSpan.FromMilliseconds(50));
-            }
-            catch (Exception ex)
-            {
-                caughtException = ex;
-            }
-        });
-        thread.Start();
-        thread.Join(2000);
+            nameof(LocalDataService.DismissAlertsAsync) => () => service.DismissAlertsAsync([alert]),
+            nameof(LocalDataService.DismissAllVisibleAlertsWindowAsync) => () => service.DismissAllVisibleAlertsWindowAsync(DateTime.UtcNow.AddDays(-1), null),
+            nameof(LocalDataService.PurgeOldDismissedArchiveAlertsAsync) => () => service.PurgeOldDismissedArchiveAlertsAsync(),
+            _ => throw new ArgumentOutOfRangeException(nameof(method), method, "No such alert write."),
+        };
 
-        Assert.NotNull(caughtException);
-        Assert.IsAssignableFrom<TimeoutException>(caughtException);
-        Assert.Contains("could not acquire", caughtException.Message, StringComparison.OrdinalIgnoreCase);
-    }
-
-    [Fact]
-    public async Task WriteLock_Timeout_ThrowsTimeoutException()
-    {
-        using var initializer = new DuckDbInitializer(_dbPath);
-        await initializer.InitializeFromTemplateAsync();
-
-        // Simulate archival holding the write lock on a background thread
-        using var archivalLock = initializer.AcquireWriteLock();
-
-        // A concurrent dismiss attempt with timeout should throw TimeoutException
-        var lockAcquired = false;
-        var thread = new System.Threading.Thread(() =>
+        /* The lock belongs to the thread that takes it, so one thread takes, holds and releases it. */
+        using var held = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var reader = new Thread(() =>
         {
-            try
-            {
-                using var dismissLock = initializer.AcquireWriteLock(timeout: TimeSpan.FromMilliseconds(100));
-                lockAcquired = true;
-            }
-            catch (TimeoutException)
-            {
-                lockAcquired = false;
-            }
-        });
-        thread.Start();
-        thread.Join(2000);
+            using var readLock = initializer.AcquireReadLock();
+            held.Set();
+            release.Wait();
+        }) { IsBackground = true };
+        reader.Start();
+        try
+        {
+            held.Wait(TestContext.Current.CancellationToken);
+            await Assert.ThrowsAnyAsync<TimeoutException>(write);
+        }
+        finally
+        {
+            release.Set();
+            reader.Join();
+        }
 
-        Assert.False(lockAcquired, "Dismiss should not acquire write lock while archival holds it");
+        /* With the reader gone the same call succeeds, so the timeout came from the lock. */
+        await write();
     }
 }
