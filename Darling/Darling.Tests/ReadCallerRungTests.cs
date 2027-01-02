@@ -9,7 +9,6 @@
 using System;
 using System.Globalization;
 using System.Linq;
-using System.Reflection;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -27,7 +26,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// Pins the rung that records who made each read (V183, #5793): its place at the top of the ladder, the shape of its script,
-/// the probe's sentinel, and on a live store: a store at V182 holding rows migrates with every row kept (caller NULL, count
+/// and on a live store: a store at V182 holding rows migrates with every row kept (caller NULL, count
 /// 0), a second run changes nothing, a slow read stores its caller and get_slow_reads returns it, get_read_latency returns
 /// distinct_callers, and no column of either table is named like personal data.
 /// </summary>
@@ -59,7 +58,7 @@ public sealed class ReadCallerRungTests
     }
 
     /// <summary>A store at V182 that already holds read-latency and slow-read rows takes V183: every row is kept with a NULL
-    /// caller and a count of 0, the probe maps to 183, and a second run changes nothing.</summary>
+    /// caller and a count of 0, and a second run changes nothing.</summary>
     [Fact]
     public async Task AStoreAtV182WithRows_TakesV183_AndKeepsEveryRow()
     {
@@ -82,7 +81,6 @@ VALUES ('2026-10-01 05:00', 'mcp', 'get_wait_stats', 'ok', '24h', 7, 700, 300, A
        ('2026-10-01 06:00', 'web', 'get_blocking', 'ok', 'none', 2, 40, 30, ARRAY[2]::bigint[]);
 INSERT INTO collect.slow_reads (read_time, surface, route, outcome, total_ms, arguments, arguments_truncated, statements, statement_count, statements_truncated)
 VALUES ('2026-10-01 05:10', 'mcp', 'get_wait_stats', 'timeout', 60000, '{}', false, '[]', 0, false);", ct);
-        Assert.Equal(182, await ProbedVersionAsync(connection, ct));
 
         /* V183 and the rungs above it (V184, #5632; V185, #5812) all apply. */
         Assert.Equal(LadderCounts.Above(182), await PgMigrations.MigrateAsync(connection, ct));
@@ -94,7 +92,6 @@ VALUES ('2026-10-01 05:10', 'mcp', 'get_wait_stats', 'timeout', 60000, '{}', fal
 
     private static async Task AssertMigratedAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
         Assert.Equal("2|2|9", await ScalarAsync(connection, @"
 SELECT count(*) || '|' || count(*) FILTER (WHERE distinct_callers = 0) || '|' || sum(run_count) FROM collect.read_latency", ct));
         Assert.Equal("1|1", await ScalarAsync(connection, @"
@@ -146,17 +143,6 @@ WHERE table_schema = 'collect' AND table_name IN ('slow_reads', 'read_latency')"
         var latency = JsonNode.Parse(await DarlingMcpReadLatencyTools.GetReadLatency(postgres, 24, null, null, 50, cancellationToken: ct))!;
         var row = latency.AsObject().Select(p => p.Value).OfType<JsonArray>().SelectMany(a => a).OfType<JsonObject>().Single(r => (string?)r["route"] == "get_wait_stats");
         Assert.Equal(2, (int)row["distinct_callers"]!);
-    }
-
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var count = method.GetParameters().Length;
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-        var args = Enumerable.Range(0, count).Select(i => (object)reader.GetBoolean(i)).ToArray();
-        return (int)method.Invoke(null, args)!;
     }
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)

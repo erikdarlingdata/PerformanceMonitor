@@ -460,11 +460,6 @@ public sealed class PgLogEventMetricsRungTests
     private const int RungVersion = 130;
     private const int PreviousVersion = 129;
 
-    /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument — V131 appended
-    /// its own — so the invariant that outlives the handoff is that the ordinal is FIXED: a later rung
-    /// appends after it and never shifts it.</summary>
-    private const int ProbeOrdinal = 105;
-
     private static readonly string[] Columns =
     {
         "relation_name", "bytes", "duration_ms", "pages_removed", "pages_remaining", "tuples_removed", "tuples_remaining",
@@ -526,35 +521,6 @@ public sealed class PgLogEventMetricsRungTests
         /* 53 since #12844: the three PgBouncer collectors (V410). */
         Assert.Equal(53, CollectorCatalog.All.Count(c => c.TargetEngine == CollectorTargetEngine.PostgreSql));
         Assert.Equal(30, CollectorScheduleDefaults.All["pg_log_events"].RetentionDays);
-    }
-
-    [Fact]
-    public void TheProbeCarriesThisRungsSentinel_AndAFullyMigratedStoreMapsToTheLaddersTop()
-    {
-        Assert.Contains(
-            "table_name = 'pg_log_events'\n                                                     AND   column_name = 'wal_bytes'",
-            ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* This rung's sentinel sits strictly BELOW the last argument now that V131 has appended its own; the
-           "is the last argument" claim moved to NotificationRoutesRungTests with the top. */
-        Assert.True(ProbeOrdinal < arity - 1, "V130's sentinel is expected to sit below the top rung's now that V131 has landed");
-
-        /* Every sentinel true = a fully-migrated store, which must map to exactly the ladder's top. Stated
-           against StorageVersion rather than this rung's number, so it survives every later rung. */
-        var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
-
-        var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 }
 

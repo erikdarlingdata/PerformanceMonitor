@@ -131,7 +131,7 @@ public sealed class DarlingMcpStoreMetricsTools
             return daysError;
         }
 
-        var walHoursError = DarlingReadWindow.ValidateHoursBack(wal_hours_back, DarlingStoreWalReader.MaxHoursBack);
+        var walHoursError = DarlingReadWindow.ValidateHoursBack(wal_hours_back, DarlingStoreWalReader.MaxHoursBack, nameof(wal_hours_back));
         if (walHoursError != null)
         {
             return walHoursError;

@@ -223,54 +223,6 @@ public sealed class GrantHourlyRollupLiveTests
         }
     }
 
-    /// <summary>
-    /// #11213: a store that has the timescaledb extension but a plain <c>query_stats</c> (never converted) builds no aggregate, because the rung builds it only
-    /// on a hypertable. The viewer's V354 sentinel reads done for that shape, so the store does not read as V353 forever. The sentinel is found by its distance from the probe's last column, one column per rung above it.
-    /// </summary>
-    [Fact]
-    public async Task AStoreWithTheExtensionAndAPlainQueryStats_ReadsV354AsDone_AndAHypertableWithoutTheAggregateDoesNot()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
-        await using var c = new NpgsqlConnection(scratch.ConnectionString);
-        await c.OpenAsync(ct);
-        var bodySucceeded = false;
-        try
-        {
-            await PgMigrations.MigrateAsync(c, ct);
-            Assert.SkipUnless(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The V354 sentinel test needs the TimescaleDB extension.");
-            Assert.Equal(1L, await ScalarAsync<long>(c, "SELECT count(*) FROM pg_extension WHERE extname = 'timescaledb'", ct));
-            Assert.Equal(0L, await ScalarAsync<long>(c, "SELECT count(*) FROM pg_inherits WHERE inhparent = to_regclass('collect.query_stats')", ct));
-            Assert.Null(await ScalarAsync<string>(c, $"SELECT to_regclass('{View}')::text", ct));
-            Assert.True(await V354SentinelAsync(c, ct), "extension installed, query_stats plain: the rung builds nothing, so the sentinel reads done");
-
-            /* A hypertable whose aggregate is missing is a store the rung has not run on: the sentinel reads not done. Chunks are what make a hypertable inherit, so one row. */
-            await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
-            await ScratchPostgres.StopSchedulerAsync(c, ct);
-            await DarlingMcpTestData.RegisterServerAsync(c, ServerA, "a11213-a", ct);
-            await InsertSeedAsync(c, ct);
-            Assert.Equal(1L, await ScalarAsync<long>(c, "SELECT (count(*) > 0)::int FROM pg_inherits WHERE inhparent = to_regclass('collect.query_stats')", ct));
-            Assert.False(await V354SentinelAsync(c, ct), "a hypertable with chunks and no aggregate is not at V354");
-            await TimescaleSupport.EnsureContinuousAggregatesAsync(c, null, ct);
-            Assert.True(await V354SentinelAsync(c, ct), "the aggregate exists");
-            bodySucceeded = true;
-        }
-        finally
-        {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
-        }
-    }
-
-    private static async Task<bool> V354SentinelAsync(NpgsqlConnection c, CancellationToken ct)
-    {
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, c);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-        /* The probe's sentinels run in rung order, so this rung's is found by its distance from the newest: each rung added above it moves it one column in, up to V385. The probe is frozen
-           there (#12180), so a rung after V385 has no column and is not counted (#12192: counting it read V353's column, which is done on a store without the aggregate). */
-        return reader.GetBoolean(reader.FieldCount - 1 - LadderCounts.ProbedAbove(RungVersion));
-    }
-
     /// <summary>A TimescaleDB store the ensure sweep has built every aggregate on, with the background workers stopped so only the test refreshes.</summary>
     private static async Task WithTimescaleStoreAsync(Func<NpgsqlConnection, CancellationToken, Task> body)
     {

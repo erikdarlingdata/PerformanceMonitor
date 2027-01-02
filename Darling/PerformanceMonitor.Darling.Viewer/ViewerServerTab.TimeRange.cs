@@ -172,7 +172,7 @@ public partial class ViewerServerTab
     {
         /* Only the VISIBLE server tab auto-refreshes (the viewer's visible-only rule); a background tab's
            timer no-ops until the user switches to it, at which point MainWindow reloads it on activation. */
-        if (!IsVisible || _refreshInFlight)
+        if (!IsVisible || _refreshInFlight || _dataService.StoreRefusal is not null)
         {
             return Task.CompletedTask;
         }

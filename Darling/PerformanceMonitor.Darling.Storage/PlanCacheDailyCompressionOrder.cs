@@ -31,9 +31,6 @@ public static class PlanCacheDailyCompressionOrder
     /// <summary>The order the rung gives both plan cache dailies.</summary>
     public const string OrderBy = "query_hash, bucket DESC";
 
-    /// <summary>The viewer's catalog probe of the rung: the sentinel index exists.</summary>
-    public const string ProbeSentinelSql = "to_regclass('collect." + SentinelIndex + "') IS NOT NULL";
-
     /// <summary>The rung: the sentinel index, then one guarded ALTER and one history row per plan cache daily.</summary>
     public static string MigrationSql(int lockTimeoutSeconds) =>
         "SET LOCAL lock_timeout = '" + lockTimeoutSeconds.ToString(CultureInfo.InvariantCulture) + "s';\n\n"

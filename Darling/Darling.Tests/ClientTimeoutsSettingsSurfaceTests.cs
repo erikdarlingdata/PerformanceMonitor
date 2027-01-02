@@ -82,7 +82,7 @@ public sealed class ClientTimeoutsSettingsSurfaceTests
         var viewerColumns = ViewerDataService.AlertSettingsSelectSql
             .Replace("SELECT ", "", StringComparison.Ordinal).Split(" FROM ")[0]
             .Split(',').Select(c => c.Trim()).ToList();
-        Assert.Equal(112, viewerColumns.Count);
+        Assert.Equal(116, viewerColumns.Count);
         Assert.Equal(Expected, viewerColumns.Skip(73).Take(3).ToArray());
 
         var service = File.ReadAllText(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "StoreConfigProvider.cs"));
@@ -91,9 +91,6 @@ public sealed class ClientTimeoutsSettingsSurfaceTests
         var select = service[start..];
         select = select[(select.IndexOf("SELECT", StringComparison.Ordinal) + 6)..select.IndexOf("FROM config_alert_settings WHERE id = 1", StringComparison.Ordinal)];
         var serviceColumns = select.Split(',').Select(c => c.Trim()).Where(c => c.Length > 0).ToList();
-        /* #10165 (V352): the service's and the MCP's reads carry the Long-Running Job limit as a 113th column, which the viewer adds only above V352. */
-        /* #1119 (V363): and the Report Failure switch and lookback as the 114th and 115th, which the viewer adds only at V363. */
-        /* #14043 (V422): and the Agent Alert Fired switch as the 116th, which the viewer adds only at V422. */
         Assert.Equal(116, serviceColumns.Count);
         Assert.Equal(Expected, serviceColumns.Skip(73).Take(3).ToArray());
         Assert.Contains("ClientTimeoutsEnabled = reader.GetBoolean(73),", service, StringComparison.Ordinal);
@@ -117,7 +114,7 @@ public sealed class ClientTimeoutsSettingsSurfaceTests
         /* The viewer's bind supplies $74 to $76 at indexes 73 to 75, in column order (V200's excluded_volumes follows at 76). */
         var row = new AlertSettingsRow { ClientTimeoutsEnabled = true, ClientTimeoutsWarningPerMinute = 5, ClientTimeoutsCriticalPerMinute = 11 };
         var command = Bind(row);
-        Assert.Equal(112, command.Parameters.Count);
+        Assert.Equal(116, command.Parameters.Count);
         Assert.Equal(true, command.Parameters[73].Value);
         Assert.Equal(5, command.Parameters[74].Value);
         Assert.Equal(11, command.Parameters[75].Value);

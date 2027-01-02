@@ -266,32 +266,6 @@ public sealed class OverviewBaselineEntriesLiveTests
     }
 
     /// <summary>
-    /// A store as V333 left it has no entry table. The Viewer's schema gate reads the store's version as 333 and never reads the table,
-    /// so the band is the compute's and no error is raised and caught on the way.
-    /// </summary>
-    [Fact]
-    public async Task AStoreOlderThanTheTable_IsNeverReadForAnEntry_AndTheViewerComputes()
-    {
-        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), Skip);
-        var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
-        await using var connection = await OpenStoreAsync(scratch, ct);
-        await SeedAsync(connection, ServerA, Now, ct);
-
-        await RungRewindArtifacts.DropSentinelsAboveAsync(connection, 333, ct);
-        await ExecAsync(connection, ct, "DELETE FROM darling_schema_version WHERE version >= " + OverviewBaselineEntries.Version);
-        Assert.Null(await ScalarObjectAsync(connection, ct, "SELECT to_regclass('collect.overview_baseline_entries')::text"));
-
-        await using var viewer = new ViewerDataService(scratch.ConnectionString);
-        Assert.Equal(333, await viewer.GetStoreSchemaVersionAsync(ct));
-        foreach (var metric in Metrics)
-        {
-            AssertSameSteps(await ComputedStepsAsync(scratch, ServerA, metric, Now, ct),
-                await viewer.GetBaselineStepsForLaneAsync(ServerA, metric, Now.AddHours(-4), Now, Now, ct));
-        }
-    }
-
-    /// <summary>
     /// The entry's means are overwritten with 9999, so a band drawn from it is told apart from the compute's. The Viewer draws the
     /// 9999 band at the entry's own key, and computes for a time on another day, for an entry whose window is not the 30 days before
     /// its key day, and for an entry of a compute version this build does not know.

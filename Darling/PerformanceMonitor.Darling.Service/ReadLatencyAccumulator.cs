@@ -54,6 +54,10 @@ public enum ReadOutcome
     /// <summary>#5506 part 3: a read answered from the read cache, or by joining an identical read already running. Its
     /// elapsed time is the caller's own. Not a store read: the long-read table leaves it out.</summary>
     CacheHit,
+
+    /// <summary>#14550: a call the tool refused as given (<see cref="PerformanceMonitor.Common.McpRefusal"/>). It gave no data, so
+    /// the long-read table and the read percentiles leave it out.</summary>
+    Refused,
 }
 
 /// <summary>
@@ -81,6 +85,7 @@ public sealed class ReadLatencyAccumulator
         ReadOutcome.QueueWait => "queue_wait",
         ReadOutcome.Busy => "busy",
         ReadOutcome.CacheHit => "cache_hit",
+        ReadOutcome.Refused => "refused",
         _ => throw new ArgumentOutOfRangeException(nameof(outcome), outcome, "No stored label for this read outcome."),
     };
 

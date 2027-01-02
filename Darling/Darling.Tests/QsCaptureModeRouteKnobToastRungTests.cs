@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Npgsql;
@@ -47,7 +46,7 @@ namespace Darling.Tests;
 ///
 /// <para>The collector's gate and reader (a 2016 body has ten ordinals and never names the 2017+ column; the
 /// row stores NULL there) are <c>Lite.Tests.QueryStoreHealthCollectorDefinitionTests</c>; the DuckDB twin's
-/// climb is <c>Lite.Tests.QsCaptureModeRungTests</c>. This file is the RUNG: the ladder, the DDL, the probe,
+/// climb is <c>Lite.Tests.QsCaptureModeRungTests</c>. This file is the RUNG: the ladder, the DDL,
 /// the two writers, and the live round trip.</para>
 ///
 /// <para>It no longer carries the exit criterion's last clause. The rung merged (f2e1816f8) with every one of the
@@ -69,7 +68,7 @@ namespace Darling.Tests;
 /// type, description, web catalogue and both grids in <c>DarlingMcpConfigHistoryToolsSurfaceAndSqlTests</c>
 /// and <c>Lite.Tests.QueryStoreHealthCaptureModePublishTests</c>; the clutter view's null placeholder in
 /// <c>QueryStoreClutterTests</c> and <c>QueryStoreClutterLivePostgresTests</c>; (b), (c) and (d) in #3712's and
-/// #3783's tests when they land. This rung test owns the DDL shape, the ladder, the probe, the writers and the
+/// #3783's tests when they land. This rung test owns the DDL shape, the ladder, the writers and the
 /// Lite twin, not the consumer roster. One arm of that clause does survive, in
 /// <see cref="TheDimensionSweepWritesToastBytes_AndNullLiveBytes_AndNoOtherKindTouchesEither"/>: (d) has no
 /// WRITER in this rung, so the sweep names none of the three checkpointer columns — a writer pin on one file,
@@ -78,14 +77,6 @@ namespace Darling.Tests;
 public sealed class QsCaptureModeRouteKnobToastRungTests
 {
     private const int RungVersion = 137;
-    private const int PreviousVersion = 136;
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument — V138 (#3691,
-    /// the pg_server_config scope columns) appended its own — so this is a position within the signature
-    /// rather than its end, the handoff <see cref="PgDatabaseSizeStatsAndHostMemoryRungTests"/> made to this
-    /// file one rung ago.</summary>
-    private const int ProbeOrdinal = 112;
-
     private const string HealthTable = "query_store_health";
     private const string SettingsTable = "config_alert_settings";
     private const string MetricsTable = "store_metrics";
@@ -319,41 +310,6 @@ public sealed class QsCaptureModeRouteKnobToastRungTests
         }
     }
 
-
-    /* ---- the probe (three sites, top arm) ------------------------------------------------------------ */
-
-    /// <summary>
-    /// The viewer probe's three sites carry this rung's sentinel, and the map treats it as the TOP arm. The
-    /// probe asks the question, the caller reads the answer, the map has the parameter — a sentinel present at
-    /// only some of them shifts every LATER ordinal onto the wrong column, and a missing top arm maps a
-    /// fully-migrated store one rung short, permanently.
-    /// </summary>
-    [Fact]
-    public void TheProbeMapsAFullyMigratedStoreToThisTopRung()
-    {
-        Assert.Contains(
-            $"table_name = '{HealthTable}'\n                                                     AND   column_name = 'query_capture_mode'",
-            ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* A position within the signature, not its end: `ProbeOrdinal == arity - 1` asserted this rung is the
-           NEWEST sentinel, which stopped being true the moment V138 appended its own. */
-        Assert.True(ProbeOrdinal < arity - 1);
-
-        var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
-
-        var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-    }
 
 
     private static CollectorContext Context(int majorVersion, bool isAzure) => new()

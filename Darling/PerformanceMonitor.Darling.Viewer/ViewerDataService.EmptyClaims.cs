@@ -214,12 +214,6 @@ public sealed partial class ViewerDataService
         int serverId, DateTime startUtc, DateTime endUtc, Action<string> reading, CancellationToken cancellationToken)
     {
         cancellationToken = ViewerReadScope.Effective(cancellationToken);
-        reading("store schema version");
-        if ((_cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken)) is not int version || version < QueryStoreIntervalWideMinSchemaVersion)
-        {
-            return (null, true, true);
-        }
-
         reading("Query Store interval table or raw decision");
         var now = DateTime.UtcNow;
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);

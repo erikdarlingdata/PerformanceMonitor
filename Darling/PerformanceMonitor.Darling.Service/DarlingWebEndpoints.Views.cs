@@ -346,6 +346,14 @@ public static partial class DarlingWebEndpoints
         }
     }
 
+    /// <summary>One line for a refused web read: the refused parameter when the read's catalog entry declares it, never other text.</summary>
+    private static void LogWebRefusal(ILogger? logger, string name, string result)
+    {
+        var parameter = McpRefusal.ParameterOf(result);
+        var declared = parameter is not null && CatalogDescriptors.TryGetValue(name, out var read) && read.Params.Any(p => p.Name == parameter);
+        logger?.LogInformation("Web read {Route} refused a call: parameter {Parameter}", name, declared ? parameter : "not named");
+    }
+
     /// <summary>The outcome of a tool answer, as the read loop classifies it (<see cref="WebReadVerdict"/>, with no fallback noted).</summary>
     internal static ReadOutcome ToolResultOutcome(string result, System.Threading.CancellationToken requestAborted) =>
         WebReadVerdict(result, null, requestAborted).Outcome;
@@ -353,7 +361,7 @@ public static partial class DarlingWebEndpoints
     /// <summary>#11776: the outcome and slow-read <c>error_class</c> the <c>/api/read/*</c> loop records for a tool's answer text.
     /// A server-error envelope is read by its sentence (a caught 57014 is a timeout, any other caught failure is <c>tool_error</c>).
     /// A <c>timed_out</c> status answer, a read the service's own deadline stopped, is <see cref="ReadOutcome.Timeout"/> with
-    /// <see cref="SlowReadLog.ClientTimeoutClass"/>, as the MCP surface records it (<c>McpToolLatencyFilter.ClassifyResult</c>). Every
+    /// <see cref="SlowReadLog.ClientTimeoutClass"/>, as the MCP surface records it (<c>McpToolLatencyFilter.ClassifyResult</c>). A refusal is <see cref="ReadOutcome.Refused"/>. Every
     /// other answer is <see cref="ReadOutcome.Ok"/>, which a noted <paramref name="fallback"/> replaces (<see cref="ReadScope.Resolve"/>).
     /// A non-<c>ok</c> status answer is never cached (<see cref="ReadResultCache.IsCacheableText"/>). Internal for a unit test.</summary>
     internal static (ReadOutcome Outcome, string? ErrorClass) WebReadVerdict(string result, ReadFallback? fallback, System.Threading.CancellationToken requestAborted)
@@ -363,7 +371,8 @@ public static partial class DarlingWebEndpoints
         var timedOut = !isServerError && ReadOutcomeClassifier.IsTimedOutAnswer(result);
         var measured = isServerError
             ? ReadOutcomeClassifier.ClassifySentence(sentence!, requestAborted)
-            : timedOut ? ReadOutcome.Timeout : ReadOutcome.Ok;
+            : timedOut ? ReadOutcome.Timeout
+            : McpRefusal.IsRefused(result) ? ReadOutcome.Refused : ReadOutcome.Ok;
         var outcome = ReadScope.Resolve(measured, fallback);
         var errorClass = outcome == ReadOutcome.Error ? "tool_error"
             : timedOut ? SlowReadLog.ClientTimeoutClass

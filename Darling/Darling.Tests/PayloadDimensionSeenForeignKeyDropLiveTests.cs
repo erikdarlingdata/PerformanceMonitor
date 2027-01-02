@@ -9,7 +9,6 @@
 using System;
 using System.Globalization;
 using System.Linq;
-using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -36,7 +35,7 @@ public sealed class PayloadDimensionSeenForeignKeyDropLiveTests
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     [Fact]
-    public async Task AStoreTheLadderBuildsFromEmpty_HasNoStampForeignKey_KeepsThePrimaryKeysAndStampIndexes_AndTheProbeNamesTheNewestRung()
+    public async Task AStoreTheLadderBuildsFromEmpty_HasNoStampForeignKey_KeepsThePrimaryKeysAndStampIndexes()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
@@ -56,7 +55,6 @@ public sealed class PayloadDimensionSeenForeignKeyDropLiveTests
                 await AssertKeepsItsKeyAndStampIndexAsync(connection, dimTable, ct);
             }
 
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(StorageVersion.SchemaVersion, await TopVersionAsync(connection, ct));
             bodySucceeded = true;
         }
@@ -88,7 +86,6 @@ public sealed class PayloadDimensionSeenForeignKeyDropLiveTests
                 Assert.True(await KeyPresentAsync(connection, dimTable, ct), "the store at V325 holds the key");
             }
 
-            Assert.Equal(PayloadDimensionSeenForeignKeyDrop.Version - 1, await ProbedVersionAsync(connection, ct));
             var before = await StampFingerprintAsync(connection, ct);
 
             var applied = await PgMigrations.MigrateAsync(connection, ct);
@@ -102,7 +99,6 @@ public sealed class PayloadDimensionSeenForeignKeyDropLiveTests
             }
 
             Assert.Equal(before, await StampFingerprintAsync(connection, ct));
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(StorageVersion.SchemaVersion, await TopVersionAsync(connection, ct));
 
             /* The rung runs again on a store that already lacks the keys. */
@@ -184,7 +180,6 @@ public sealed class PayloadDimensionSeenForeignKeyDropLiveTests
             }
 
             Assert.Equal(before, await StampFingerprintAsync(connection, ct));
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             bodySucceeded = true;
         }
         finally
@@ -214,14 +209,12 @@ public sealed class PayloadDimensionSeenForeignKeyDropLiveTests
             await ExecAsync(connection, PayloadDimensionSeen.ForeignKeySql(PayloadDimensions.QueryPlanDimTable), ct);
             Assert.True(await KeyPresentAsync(connection, PayloadDimensions.QueryPlanDimTable, ct));
             Assert.False(await KeyPresentAsync(connection, PayloadDimensions.QueryTextDimTable, ct));
-            Assert.Equal(PayloadDimensionSeenForeignKeyDrop.Version - 1, await ProbedVersionAsync(connection, ct));
 
             var log = new CapturingTestLogger();
             var applied = await PgMigrations.MigrateAsync(connection, log, ct);
 
             Assert.Equal(0, applied);
             Assert.False(await KeyPresentAsync(connection, PayloadDimensions.QueryPlanDimTable, ct), log.Joined);
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(before, await StampFingerprintAsync(connection, ct));
             var named = LinesNaming(log);
             Assert.Single(named);
@@ -281,7 +274,6 @@ public sealed class PayloadDimensionSeenForeignKeyDropLiveTests
 
             await PgMigrations.MigrateAsync(connection, ct);
             Assert.False(await KeyPresentAsync(connection, PayloadDimensions.QueryTextDimTable, ct));
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             bodySucceeded = true;
         }
         finally
@@ -291,7 +283,7 @@ public sealed class PayloadDimensionSeenForeignKeyDropLiveTests
     }
 
     [Fact]
-    public async Task AStoreBelowV298_WithNoStampTablesAndSoNoKeys_DoesNotReadAsV326()
+    public async Task AStoreBelowV298_WithNoStampTables_HasNoKeyForTheReassertToDrop()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
@@ -305,7 +297,7 @@ public sealed class PayloadDimensionSeenForeignKeyDropLiveTests
         {
             await PgMigrations.MigrateAsync(connection, ct);
 
-            /* A store at V297 has no stamp tables, so it holds no key either: the keys' absence alone does not make it a V326 store. */
+            /* A store at V297 has no stamp tables, so it holds no key either and the reassert has nothing to drop. */
             await RungRewindArtifacts.DropSentinelsAboveAsync(connection, 297, ct);
             await ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version > 297", ct);
             foreach (var dimTable in PayloadDimensions.DimTables)
@@ -314,7 +306,6 @@ public sealed class PayloadDimensionSeenForeignKeyDropLiveTests
             }
 
             Assert.False((bool)(await ScalarAsync(connection, PayloadDimensionSeenForeignKeyDrop.ForeignKeyPresentSql, ct))!);
-            Assert.True(await ProbedVersionAsync(connection, ct) < PayloadDimensionSeenForeignKeyDrop.Version, "a store with no stamp tables read as V326");
             Assert.False(await PayloadDimensionSeenForeignKeyDrop.ReassertAsync(connection, logger: null, ct));
             bodySucceeded = true;
         }
@@ -379,24 +370,6 @@ public sealed class PayloadDimensionSeenForeignKeyDropLiveTests
 
     private static async Task<int> TopVersionAsync(NpgsqlConnection connection, CancellationToken ct) =>
         Convert.ToInt32(await ScalarAsync(connection, "SELECT max(version) FROM darling_schema_version", ct), CultureInfo.InvariantCulture);
-
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-
-        var sentinels = new object[arity];
-        for (var i = 0; i < arity; i++)
-        {
-            sentinels[i] = reader.GetBoolean(i);
-        }
-
-        return (int)method.Invoke(null, sentinels)!;
-    }
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
     {

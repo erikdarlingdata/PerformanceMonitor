@@ -57,7 +57,7 @@ public sealed class McpPvsTools
         {
             if (trend_hours_back != 0)
             {
-                var hoursError = McpHelpers.ValidateHoursBack(trend_hours_back);
+                var hoursError = McpHelpers.ValidateHoursBack(trend_hours_back, nameof(trend_hours_back));
                 if (hoursError != null) return hoursError;
             }
 

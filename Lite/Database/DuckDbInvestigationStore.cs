@@ -719,6 +719,12 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
             }
         }
 
+        /* Refused before the report is written: a note id taken from an emptied table would displace the saved note with that id. */
+        if (!string.IsNullOrWhiteSpace(report.ProposedNote))
+        {
+            PreservedTableRestore.ThrowIfRestorePending(_db.ArchivePath, "investigation_notes");
+        }
+
         await ExecAsync(connection, ReportInsertSql, cancellationToken,
             report.RequestId, report.ReportFormat, report.AgentId, report.ClaimId, now, report.Verdict,
             report.RootCause, report.RootCauseFound, report.Summary, report.EvidenceJson, serverId,
@@ -1257,6 +1263,7 @@ ON CONFLICT (once_key) DO NOTHING";
         decidedBy = decidedBy.Trim();
         var now = Now();
         using var writeLock = _db.AcquireWriteLock(_lockBudget);
+        PreservedTableRestore.ThrowIfRestorePending(_db.ArchivePath, "investigation_notes");
         using var connection = await OpenAsync(cancellationToken);
         using var transaction = connection.BeginTransaction();
         Guid? sourceRequest;

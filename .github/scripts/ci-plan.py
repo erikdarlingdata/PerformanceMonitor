@@ -1404,7 +1404,7 @@ def build_selection(map_path: str, map_error: str, root: str = ROOT, event: str 
         out["shared_diff"] = text
         # #10543: the readers of a shared const or enum the change edits, so map_select narrows that change instead of FULL.
         shared = [f for f in files or [] if f.startswith(_CS.SHARED_PROJECT_DIRS)]
-        # #11437: a change that only adds a migration rung leaves the three store files out of the map walk, and out of the shared const rule.
+        # #11437: a change that only adds a migration rung leaves the two store files out of the map walk, and out of the shared const rule.
         if any(f in _CS.RUNG_FILES for f in files or []):
             check = _CS.rung_check(root, "HEAD^1", "HEAD", files)
             if check["ok"]:

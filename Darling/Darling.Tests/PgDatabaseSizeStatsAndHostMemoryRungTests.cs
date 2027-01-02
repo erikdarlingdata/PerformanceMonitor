@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Npgsql;
@@ -36,25 +35,18 @@ namespace Darling.Tests;
 /// <c>LongRunningQueryExclusionKnobRungTests</c>, V135) moved on again to <c>QsCaptureModeRouteKnobToastRungTests</c>
 /// when V137 (#3796 / #3712 / #3783 — the Query Store capture modes, the route knob's store column and the plan
 /// dimension's TOAST bytes) landed on top of it. What stays is everything true of this rung wherever it sits:
-/// its name, its DDL, its probe sentinel at its own ordinal, and that a store which stopped here maps to
-/// exactly 136.</para>
+/// its name and its DDL.</para>
 ///
 /// <para>The collector's own behaviour (the two privilege tests, templates collected, the NULL-total rule) is
 /// <c>Lite.Tests.PgDatabaseSizeStatsCollectorDefinitionTests</c>; the ingestor's memory arithmetic and the
 /// three-step fallback are <see cref="PgCpuCapacityHeadroomTests"/>. This file is the RUNG: the ladder, the DDL,
-/// the probe, the catalog/dispatch/schedule wiring, the "nothing reads them yet" exit criterion, and the live
+/// the catalog/dispatch/schedule wiring, the "nothing reads them yet" exit criterion, and the live
 /// round trip.</para>
 /// </summary>
 [Trait("Stage", "Guard")]
 public sealed class PgDatabaseSizeStatsAndHostMemoryRungTests
 {
     private const int RungVersion = 136;
-    private const int PreviousVersion = 135;
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument — V137 appended its
-    /// own — so this is a position within the signature rather than its end.</summary>
-    private const int ProbeOrdinal = 111;
-
     private const string SizeTable = "pg_database_size_stats";
     private const string CpuTable = "pg_cpu_utilization";
 
@@ -198,40 +190,6 @@ public sealed class PgDatabaseSizeStatsAndHostMemoryRungTests
         Assert.Equal(CollectorTargetEngine.PostgreSql, PgCpuUtilizationCollector.Instance.TargetEngine);
     }
 
-    /* ---- the probe (three sites) --------------------------------------------------------------------- */
-
-    /// <summary>
-    /// The viewer probe's three sites carry this rung's sentinel, and a store that stopped here maps to it. The
-    /// probe asks the question, the caller reads the answer, the map has the parameter — a sentinel present at
-    /// only some of them shifts every LATER ordinal onto the wrong column. The top-arm claims (last argument,
-    /// returns the build's version) moved to <c>QsCaptureModeRouteKnobToastRungTests</c> with V137.
-    /// </summary>
-    [Fact]
-    public void TheProbeCarriesThisRungsSentinel_AndAFullyMigratedStoreMapsToTheLaddersTop()
-    {
-        Assert.Contains(
-            $"EXISTS (SELECT 1 FROM information_schema.tables  WHERE table_name = '{SizeTable}')",
-            ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* A position within the signature, not its end: `ProbeOrdinal == arity - 1` asserted this rung is the
-           NEWEST sentinel, which stopped being true the moment V137 appended its own. */
-        Assert.True(ProbeOrdinal < arity - 1);
-
-        var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
-
-        var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-    }
 }
 
 /// <summary>

@@ -41,33 +41,16 @@ public sealed partial class ViewerDataService
        projections carry them, so a read-only seat sees which routes send alerts to agents. */
     private const string NotificationRouteAgentColumns = NotificationRouteWriter.AgentColumns;
 
-    /* The columns both projections share, so the V229 variants below differ only by the one appended column. */
+    /* The two projections, which differ only in the webhook destinations. */
     private const string NotificationRoutesAdminColumns =
         "route_id, metric_match, " + NotificationRouteDestinationColumns + ", enabled, modified_at, configured_channels, scope_server_id, scope_tag_id, "
-        + NotificationRouteAgentColumns + ", send_resolutions, fallback_route_id";
+        + NotificationRouteAgentColumns + ", send_resolutions, fallback_route_id, severities, report_notice, action_approval, approval_single_person, slack_bot_channel";
 
     private const string NotificationRoutesNoSecretColumns =
         "route_id, metric_match, smtp_recipients, enabled, modified_at, configured_channels, scope_server_id, scope_tag_id, "
-        + NotificationRouteAgentColumns + ", send_resolutions, fallback_route_id";
+        + NotificationRouteAgentColumns + ", send_resolutions, fallback_route_id, severities, report_notice, action_approval, approval_single_person, slack_bot_channel";
 
-    /// <summary>The store version that added <c>config_notification_routes.severities</c> (V229, #6928). A store below it has no column, so
-    /// the list reads the statements without it and every route shows as Both.</summary>
-    internal const int RouteSeveritiesStoreSchemaVersion = 229;
-
-    /// <summary>The store version that added <c>config_notification_routes.report_notice</c> (V233, #6979). A store below it has no column,
-    /// so the list reads the statements without it and every route shows as Off.</summary>
-    internal const int RouteReportNoticeStoreSchemaVersion = 233;
-
-    /// <summary>The store version that added <c>config_notification_routes.action_approval</c> and <c>approval_single_person</c> (V238, #7109).
-    /// A store below it has neither column, so the list reads the statements without them and every route shows the defaults.</summary>
-    internal const int RouteActionApprovalStoreSchemaVersion = 238;
-
-    /// <summary>The store version that added <c>config_notification_routes.slack_bot_channel</c> (V252, #7656). A store below it has no column,
-    /// so the list reads the statements without it and every route shows no bot channel.</summary>
-    internal const int RouteSlackBotChannelStoreSchemaVersion = 252;
-
-    /// <summary>The full row, for an <c>admin</c> seat, with the two scope columns (V181, #5750), for a store below V229 (no
-    /// <c>severities</c> column). Ordered by <c>route_id</c>; the window re-sorts the grid newest first. The resolver's order is the
+    /// <summary>The full row, for an <c>admin</c> seat, with the two scope columns (V181, #5750). Ordered by <c>route_id</c>; the window re-sorts the grid newest first. The resolver's order is the
     /// scope tier, then the metric level, then the route id, so the id order is no longer the order routes are consulted in.</summary>
     public const string NotificationRoutesSelectSql =
         "SELECT " + NotificationRoutesAdminColumns + " FROM config_notification_routes ORDER BY route_id";
@@ -77,38 +60,6 @@ public sealed partial class ViewerDataService
     /// not a secret, on the parent either), and <c>configured_channels</c> carries presence.</summary>
     public const string NotificationRoutesSelectNoSecretSql =
         "SELECT " + NotificationRoutesNoSecretColumns + " FROM config_notification_routes ORDER BY route_id";
-
-    /// <summary>The full row with the severity filter as the last column (V229, #6928), for a store that has it.</summary>
-    public const string NotificationRoutesSelectWithSeveritiesSql =
-        "SELECT " + NotificationRoutesAdminColumns + ", severities FROM config_notification_routes ORDER BY route_id";
-
-    /// <summary>The secret-free projection with the severity filter as the last column (V229, #6928). The column is not a secret.</summary>
-    public const string NotificationRoutesSelectNoSecretWithSeveritiesSql =
-        "SELECT " + NotificationRoutesNoSecretColumns + ", severities FROM config_notification_routes ORDER BY route_id";
-
-    /// <summary>The full row with the severity filter and the report notice setting as the last two columns (V233, #6979).</summary>
-    public const string NotificationRoutesSelectWithReportNoticeSql =
-        "SELECT " + NotificationRoutesAdminColumns + ", severities, report_notice FROM config_notification_routes ORDER BY route_id";
-
-    /// <summary>The secret-free projection with the severity filter and the report notice setting as the last two columns (V233, #6979). Neither is a secret.</summary>
-    public const string NotificationRoutesSelectNoSecretWithReportNoticeSql =
-        "SELECT " + NotificationRoutesNoSecretColumns + ", severities, report_notice FROM config_notification_routes ORDER BY route_id";
-
-    /// <summary>The full row with the severity filter, the report notice setting and the two approval columns last (V238, #7109).</summary>
-    public const string NotificationRoutesSelectWithActionApprovalSql =
-        "SELECT " + NotificationRoutesAdminColumns + ", severities, report_notice, action_approval, approval_single_person FROM config_notification_routes ORDER BY route_id";
-
-    /// <summary>The secret-free projection with the two approval columns last (V238, #7109). Neither is a secret.</summary>
-    public const string NotificationRoutesSelectNoSecretWithActionApprovalSql =
-        "SELECT " + NotificationRoutesNoSecretColumns + ", severities, report_notice, action_approval, approval_single_person FROM config_notification_routes ORDER BY route_id";
-
-    /// <summary>The full row with the bot channel id last (V252, #7656).</summary>
-    public const string NotificationRoutesSelectWithSlackBotChannelSql =
-        "SELECT " + NotificationRoutesAdminColumns + ", severities, report_notice, action_approval, approval_single_person, slack_bot_channel FROM config_notification_routes ORDER BY route_id";
-
-    /// <summary>The secret-free projection with the bot channel id last (V252, #7656). A channel id is not a secret.</summary>
-    public const string NotificationRoutesSelectNoSecretWithSlackBotChannelSql =
-        "SELECT " + NotificationRoutesNoSecretColumns + ", severities, report_notice, action_approval, approval_single_person, slack_bot_channel FROM config_notification_routes ORDER BY route_id";
 
     /// <summary>Inserts one route (#6231: the one copy is <see cref="NotificationRouteWriter.InsertSql"/>, which the MCP tools share).</summary>
     public const string NotificationRouteInsertSql = NotificationRouteWriter.InsertSql;
@@ -122,35 +73,18 @@ public sealed partial class ViewerDataService
 
     public const string NotificationRouteDeleteSql = NotificationRouteWriter.DeleteSql;
 
-    /// <summary>Which of the newer route columns the list reads (V229 severities, V233 report notice, V238 approval, V252 bot
-    /// channel; #6928, #6979, #7109, #7656). A probe that cannot tell (null: timed out) reads as "all present", as the People
-    /// and Proposals reads do (#7208). The connect gate refuses a store below V238, so a null probe is a current store. The
-    /// older statement would show every stored severity filter, report notice, approval setting and bot channel as its
-    /// default, and the next save would write those defaults over the real ones.</summary>
-    internal static (bool Severities, bool ReportNotice, bool Approval, bool SlackBotChannel) RouteColumnsPresent(int? version) =>
-        version is not int known
-            ? (true, true, true, true)
-            : (known >= RouteSeveritiesStoreSchemaVersion, known >= RouteReportNoticeStoreSchemaVersion, known >= RouteActionApprovalStoreSchemaVersion,
-               known >= RouteSlackBotChannelStoreSchemaVersion);
-
     /// <summary>Every route, in resolution order. A read-only seat gets the secret-free projection.</summary>
     public async Task<IReadOnlyList<NotificationRouteRow>> GetNotificationRoutesAsync(CancellationToken cancellationToken = default)
     {
         var rows = new List<NotificationRouteRow>();
-        /* V229 (#6928): a store below it has no severities column, so the list reads the older statements and every route shows as Both. */
-        var version = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-        var (hasSeverities, hasReportNotice, hasApproval, hasSlackBotChannel) = RouteColumnsPresent(version);
-        var sql = IsReadOnly
-            ? (hasSlackBotChannel ? NotificationRoutesSelectNoSecretWithSlackBotChannelSql : hasApproval ? NotificationRoutesSelectNoSecretWithActionApprovalSql : hasReportNotice ? NotificationRoutesSelectNoSecretWithReportNoticeSql : hasSeverities ? NotificationRoutesSelectNoSecretWithSeveritiesSql : NotificationRoutesSelectNoSecretSql)
-            : (hasSlackBotChannel ? NotificationRoutesSelectWithSlackBotChannelSql : hasApproval ? NotificationRoutesSelectWithActionApprovalSql : hasReportNotice ? NotificationRoutesSelectWithReportNoticeSql : hasSeverities ? NotificationRoutesSelectWithSeveritiesSql : NotificationRoutesSelectSql);
-        await using var command = _dataSource.CreateCommand(sql);
+        await using var command = _dataSource.CreateCommand(IsReadOnly ? NotificationRoutesSelectNoSecretSql : NotificationRoutesSelectSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         while (await reader.ReadAsync(cancellationToken))
         {
             rows.Add(IsReadOnly
-                ? ReadRouteRowNoSecret(reader, hasSeverities, hasReportNotice, hasApproval, hasSlackBotChannel)
-                : ReadRouteRow(reader, hasSeverities, hasReportNotice, hasApproval, hasSlackBotChannel));
+                ? ReadRouteRowNoSecret(reader)
+                : ReadRouteRow(reader));
         }
 
         foreach (var row in rows.Where(r => r.FallbackRouteId.HasValue))
@@ -370,7 +304,7 @@ public sealed partial class ViewerDataService
         }
     }
 
-    private static NotificationRouteRow ReadRouteRow(NpgsqlDataReader reader, bool hasSeverities, bool hasReportNotice, bool hasApproval = false, bool hasSlackBotChannel = false) => new()
+    private static NotificationRouteRow ReadRouteRow(NpgsqlDataReader reader) => new()
     {
         RouteId = reader.GetInt32(0),
         MetricMatch = reader.GetString(1),
@@ -391,16 +325,16 @@ public sealed partial class ViewerDataService
         AgentExpiryMinutes = reader.GetInt32(16),
         SendResolutions = reader.IsDBNull(17) ? null : reader.GetBoolean(17),
         FallbackRouteId = reader.IsDBNull(18) ? null : reader.GetInt32(18),
-        Severities = hasSeverities ? NotificationRouteKinds.NormalizeSeverities(reader.GetString(19)) : NotificationRouteKinds.SeveritiesBoth,
-        ReportNotice = hasReportNotice ? NotificationRouteKinds.NormalizeReportNotice(reader.GetString(20)) : NotificationRouteKinds.ReportNoticeOff,
-        ActionApproval = hasApproval ? NotificationRouteKinds.NormalizeActionApproval(reader.GetString(21)) : NotificationRouteKinds.ActionApprovalRequired,
-        ApprovalSinglePerson = hasApproval && reader.GetBoolean(22),
-        SlackBotChannel = hasSlackBotChannel ? reader.GetString(23) : "",
+        Severities = NotificationRouteKinds.NormalizeSeverities(reader.GetString(19)),
+        ReportNotice = NotificationRouteKinds.NormalizeReportNotice(reader.GetString(20)),
+        ActionApproval = NotificationRouteKinds.NormalizeActionApproval(reader.GetString(21)),
+        ApprovalSinglePerson = reader.GetBoolean(22),
+        SlackBotChannel = reader.GetString(23),
     };
 
     /// <summary>The secret-free reader: the four carved destinations stay empty (the seat cannot author them
     /// anyway) and every later column shifts ordinal, the <c>ReadNotificationRowNoSecret</c> idiom.</summary>
-    private static NotificationRouteRow ReadRouteRowNoSecret(NpgsqlDataReader reader, bool hasSeverities, bool hasReportNotice, bool hasApproval = false, bool hasSlackBotChannel = false) => new()
+    private static NotificationRouteRow ReadRouteRowNoSecret(NpgsqlDataReader reader) => new()
     {
         RouteId = reader.GetInt32(0),
         MetricMatch = reader.GetString(1),
@@ -421,11 +355,11 @@ public sealed partial class ViewerDataService
         AgentExpiryMinutes = reader.GetInt32(12),
         SendResolutions = reader.IsDBNull(13) ? null : reader.GetBoolean(13),
         FallbackRouteId = reader.IsDBNull(14) ? null : reader.GetInt32(14),
-        Severities = hasSeverities ? NotificationRouteKinds.NormalizeSeverities(reader.GetString(15)) : NotificationRouteKinds.SeveritiesBoth,
-        ReportNotice = hasReportNotice ? NotificationRouteKinds.NormalizeReportNotice(reader.GetString(16)) : NotificationRouteKinds.ReportNoticeOff,
-        ActionApproval = hasApproval ? NotificationRouteKinds.NormalizeActionApproval(reader.GetString(17)) : NotificationRouteKinds.ActionApprovalRequired,
-        ApprovalSinglePerson = hasApproval && reader.GetBoolean(18),
-        SlackBotChannel = hasSlackBotChannel ? reader.GetString(19) : "",
+        Severities = NotificationRouteKinds.NormalizeSeverities(reader.GetString(15)),
+        ReportNotice = NotificationRouteKinds.NormalizeReportNotice(reader.GetString(16)),
+        ActionApproval = NotificationRouteKinds.NormalizeActionApproval(reader.GetString(17)),
+        ApprovalSinglePerson = reader.GetBoolean(18),
+        SlackBotChannel = reader.GetString(19),
     };
 }
 

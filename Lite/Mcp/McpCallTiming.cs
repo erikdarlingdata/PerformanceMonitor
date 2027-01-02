@@ -17,6 +17,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
 
@@ -33,7 +34,7 @@ internal sealed record McpCallTimingLive(McpCallTimingRecorder Recorder);
 /// <paramref name="SlowRowsUnwritten"/> counts the <paramref name="SlowCalls"/> with no <c>mcp_slow_calls</c> row (#9544).
 /// </summary>
 public sealed record McpToolFigures(
-    string Tool, long Count, long TotalMs, long MaxMs, long P50Ms, long P95Ms, long P99Ms, long SlowCalls, long Errors, long SlowRowsUnwritten);
+    string Tool, long Count, long TotalMs, long MaxMs, long P50Ms, long P95Ms, long P99Ms, long SlowCalls, long Errors, long SlowRowsUnwritten, long Refused);
 
 /// <summary>
 /// Times every MCP <c>tools/call</c> (#9423, #9424), the twin of Darling's <c>McpToolLatencyFilter</c> and
@@ -71,6 +72,7 @@ public sealed class McpCallTimingRecorder
 
     internal const string OutcomeOk = "ok";
     internal const string OutcomeError = "error";
+    internal const string OutcomeRefused = "refused";
     internal const string OutcomeException = "exception";
     internal const string OutcomeCancelled = "cancelled";
 
@@ -84,6 +86,7 @@ public sealed class McpCallTimingRecorder
         internal long MaxMs;
         internal long SlowCalls;
         internal long Errors;
+        internal long Refused;
         internal long SlowRowsUnwritten;
         internal readonly long[] Buckets = new long[s_bucketBoundsMs.Length + 1];
     }
@@ -143,7 +146,7 @@ public sealed class McpCallTimingRecorder
                 {
                     var f = kv.Value;
                     return new McpToolFigures(kv.Key, f.Count, f.TotalMs, f.MaxMs,
-                        Percentile(f, 0.50), Percentile(f, 0.95), Percentile(f, 0.99), f.SlowCalls, f.Errors, f.SlowRowsUnwritten);
+                        Percentile(f, 0.50), Percentile(f, 0.95), Percentile(f, 0.99), f.SlowCalls, f.Errors, f.SlowRowsUnwritten, f.Refused);
                 }
             })
             .OrderByDescending(f => f.P95Ms).ThenByDescending(f => f.Count).ThenBy(f => f.Tool, StringComparer.Ordinal)
@@ -231,7 +234,7 @@ public sealed class McpCallTimingRecorder
                 var elapsed = Stopwatch.GetElapsedTime(_startedAt);
                 var totalMs = (long)elapsed.TotalMilliseconds;
                 var slow = elapsed >= _recorder.SlowThreshold;
-                _recorder.Add(_tool, totalMs, slow, outcome != OutcomeOk);
+                _recorder.Add(_tool, totalMs, slow, outcome);
                 if (!slow) return;
                 slowCounted = true;
 
@@ -278,16 +281,23 @@ public sealed class McpCallTimingRecorder
         }
     }
 
-    internal void Add(string tool, long totalMs, bool slow, bool failed)
+    internal void Add(string tool, long totalMs, bool slow, string outcome)
     {
         var f = _figures.GetOrAdd(tool, _ => new Figures());
         lock (f)
         {
+            if (slow) f.SlowCalls++;
+            /* A refused call gives no data, so its time stays out of the tool's figures (#14550). */
+            if (outcome == OutcomeRefused)
+            {
+                f.Refused++;
+                return;
+            }
+
             f.Count++;
             f.TotalMs += totalMs;
             if (totalMs > f.MaxMs) f.MaxMs = totalMs;
-            if (slow) f.SlowCalls++;
-            if (failed) f.Errors++;
+            if (outcome != OutcomeOk) f.Errors++;
             var bucket = Array.FindIndex(s_bucketBoundsMs, bound => totalMs <= bound);
             f.Buckets[bucket < 0 ? s_bucketBoundsMs.Length : bucket]++;
         }
@@ -423,6 +433,7 @@ public sealed class McpCallTimingRecorder
 
     internal static string OutcomeOf(CallToolResult result)
     {
+        if (result.Content is { Count: 1 } content && content[0] is TextContentBlock lone && McpRefusal.IsRefused(lone.Text)) return OutcomeRefused;
         if (result.IsError == true) return OutcomeError;
         foreach (var block in result.Content)
         {

@@ -219,8 +219,4 @@ UPDATE config.config_collector_schedules
 SET    retention_days = {ServerPropertiesRetentionDays}
 WHERE  lower(collector_name) = 'server_properties'
 AND    retention_days = {OldServerPropertiesRetentionDays};";
-
-    /// <summary>The viewer probe's mark for V337: both rollups exist, as an aggregate or a plain view. Neither is ever dropped for good.</summary>
-    public const string ProbeSentinelSql =
-        "to_regclass('collect.cpu_utilization_hourly') IS NOT NULL AND to_regclass('collect.pg_cpu_utilization_hourly') IS NOT NULL";
 }

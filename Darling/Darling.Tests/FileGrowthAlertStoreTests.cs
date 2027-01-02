@@ -45,42 +45,4 @@ public class FileGrowthAlertStoreTests
         Assert.Contains("file_growth_volume_percent", sql, StringComparison.Ordinal);
         Assert.Contains("file_growth_lookback_minutes", sql, StringComparison.Ordinal);
     }
-
-    [Fact]
-    public void TheProbeAsksForTheColumn_AndTheReaderStillFetchesItsOrdinal()
-    {
-        Assert.Contains(
-            "table_name = 'config_alert_settings' AND column_name = 'file_growth_enabled'",
-            ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-
-        /* Demoted at V81 (#2515), and it should have been at V80. This read `mapParameters - 1`, which is
-           the NEWEST sentinel's ordinal — correct only while V79 was the top rung, and from V80 onwards it
-           was quietly asserting a later rung's wiring while reading as though it still guarded this one.
-           Pinned at 54, this rung's own ordinal, which cannot slide. The "and no more than that" half
-           belongs to whichever rung is newest and lives there. */
-    }
-
-    [Fact]
-    public void TheProbeMapsAStoreAtExactly79To79()
-    {
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService)
-            .GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* 54 positional sentinels, then this rung's own, then FALSE for anything a later rung appends. The
-           leading count is FIXED at this rung's ordinal deliberately: deriving it from arity (`arity - 1`)
-           reads identically while this is the top rung, then slides the flag one place right per new rung —
-           the assertion keeps passing while quietly testing a newer arm. V80 has since been appended and
-           this test needed no edit, which is the fixed count doing exactly what it was written for. */
-        var all = Enumerable.Repeat(true, 54).Cast<object>().ToArray();
-        object[] Args(bool ownFlag) => all
-            .Concat(new object[] { ownFlag })
-            .Concat(Enumerable.Repeat((object)false, arity - 55))
-            .ToArray();
-
-        Assert.Equal(79, (int)method.Invoke(null, Args(true))!);
-        Assert.Equal(78, (int)method.Invoke(null, Args(false))!);
-    }
 }

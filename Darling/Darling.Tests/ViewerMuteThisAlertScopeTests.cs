@@ -59,7 +59,7 @@ public sealed class ViewerMuteThisAlertScopeTests
     {
         var listed = StaTestThread.Run(() =>
         {
-            var dialog = new MuteRuleEditDialog(scheduleSupported: false);
+            var dialog = new MuteRuleEditDialog();
             try
             {
                 return ((ComboBox)dialog.FindName("MetricCombo")).Items.Cast<ComboBoxItem>()
@@ -99,7 +99,7 @@ public sealed class ViewerMuteThisAlertScopeTests
         const string metric = "Custom:42";
         var (listed, selected) = StaTestThread.Run(() =>
         {
-            var dialog = new MuteRuleEditDialog(new AlertMuteContext { ServerName = "sql01", MetricName = metric }, scheduleSupported: false);
+            var dialog = new MuteRuleEditDialog(new AlertMuteContext { ServerName = "sql01", MetricName = metric });
             try
             {
                 var combo = (ComboBox)dialog.FindName("MetricCombo");
@@ -122,7 +122,7 @@ public sealed class ViewerMuteThisAlertScopeTests
     private static MuteRule SaveFrom(AlertMuteContext context) =>
         StaTestThread.Run(() =>
         {
-            var dialog = new MuteRuleEditDialog(context, scheduleSupported: false);
+            var dialog = new MuteRuleEditDialog(context);
             try
             {
                 /* The dialog opens on the alert's own type. Checked before Save: a dialog left on "(any)" with no server would ask

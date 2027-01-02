@@ -127,7 +127,7 @@ public sealed class SystemEventsReaderTests : IClassFixture<SharedDuckDbFixture>
 
     [Fact]
     public void MemoryBrokerRow_ShowsEightKbPagesAsMegabytes() =>
-        Assert.Equal(1920.9m, new MemoryBrokerRow(new MemoryBrokerRecord { NewTarget = 245879 }).NewTarget);
+        Assert.Equal(1920.9m, new MemoryBrokerRow(new MemoryBrokerRecord { NewTarget = 245879 }, SystemEventRowFormat.Local).NewTarget);
 
     [Fact]
     public async Task SevereErrors_ProjectColumns_AndResolveDatabaseNameFromSizeStats()
@@ -492,7 +492,7 @@ public sealed class SystemEventsReaderTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal(expected, scheduler.EventTimeLocal);
         Assert.Equal(scheduler.EventTimeLocal, defaultTrace.EventTimeLocal);
 
-        Assert.Equal(string.Empty, new MemoryBrokerRow(new MemoryBrokerRecord { EventTime = null }).EventTimeLocal);
+        Assert.Equal(string.Empty, new MemoryBrokerRow(new MemoryBrokerRecord { EventTime = null }, SystemEventRowFormat.Local).EventTimeLocal);
         Assert.Equal(string.Empty, new DefaultTraceEventRow(
             null, DefaultTraceEventCategory.ErrorLog, "ErrorLog", null, null, null, null, null, null, null, null, 20, 823, "x").EventTimeLocal);
     }

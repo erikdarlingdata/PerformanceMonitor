@@ -99,6 +99,8 @@ public sealed class ViewerReadScopeSetupStatementLiveTests
             return "the read never sent the statement" + (running.IsFaulted ? ": " + running.Exception!.GetBaseException().Message : "");
         }
 
+        /* Npgsql drops a cancel that comes before it has read the answer to BEGIN, and nothing outside it shows when it has. */
+        await Task.Delay(TimeSpan.FromSeconds(1), ct);
         await tab.CancelAsync();
         if (await Task.WhenAny(running, Task.Delay(Bound, ct)) != running)
         {
@@ -187,7 +189,7 @@ public sealed class ViewerReadScopeSetupStatementLiveTests
                     var at = statement is null ? -1 : Encoding.Latin1.GetString(buffer, 0, read).IndexOf(statement, StringComparison.Ordinal);
                     if (at >= 0)
                     {
-                        /* Npgsql sends BEGIN in the same write and acts on a cancel only after its answer, so what comes before the
+                        /* Npgsql sends BEGIN in the same write, so what comes before the
                            statement's own Parse message (a type byte, four length bytes and an empty name) goes through. */
                         await sink.WriteAsync(buffer.AsMemory(0, Math.Max(0, at - 6)));
                         _held.TrySetResult();

@@ -232,6 +232,11 @@ public partial class MainWindow
             connectDown = new Dictionary<int, (DateTime SinceUtc, string? Error, DateTime? NextAttemptUtc)>();
         }
 
+        if (StoreRefused)
+        {
+            return;
+        }
+
         var nowUtc = DateTime.UtcNow;
         var servers = _fleet.All;
 
@@ -405,6 +410,11 @@ public partial class MainWindow
         try
         {
             var bytes = await _dataService.GetStoreSizeBytesAsync();
+            if (StoreRefused)
+            {
+                return;
+            }
+
             DatabaseSizeText.Text = bytes.HasValue
                 ? $"Database: {(_dataService.StoreSizeIsEstimate ? "~" : "")}{FormatBytes(bytes.Value)}{(_dataService.StoreSizeIsEstimate ? " (estimate)" : "")}"
                 : "Database: --";

@@ -208,10 +208,6 @@ FROM config_monitored_servers c
 LEFT JOIN servers s ON s.server_id = c.server_id
 ORDER BY COALESCE(s.display_name, c.name)";
 
-    /// <summary>The store version that added <c>collect.servers.machine_identity</c> (V212, #6285). A store older than this has no
-    /// column to compare, so the sidebar shows no same-machine flag rather than failing the list.</summary>
-    internal const int MachineIdentityStoreSchemaVersion = 212;
-
     /// <summary>
     /// The enabled registrations that last reported the same machine identity as another enabled one (#6351), one row per
     /// registration with the other registrations' names. Computed at read, never stored. NULL never matches. An
@@ -225,8 +221,7 @@ WHERE s.is_enabled
 GROUP BY s.server_id";
 
     /// <summary>
-    /// Fills <see cref="DarlingServer.SameMachineAs"/> on the listed servers (#6351). A store older than V212 has no column, so nothing
-    /// is read and no flag shows; a failed read leaves the list as it was, because a flag is never worth losing the sidebar over.
+    /// Fills <see cref="DarlingServer.SameMachineAs"/> on the listed servers (#6351). A failed read leaves the list as it was, because a flag is never worth losing the sidebar over.
     /// </summary>
     private async Task AttachSameMachineAsync(List<DarlingServer> servers, CancellationToken cancellationToken)
     {
@@ -237,12 +232,6 @@ GROUP BY s.server_id";
 
         try
         {
-            var version = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-            if (version is not int known || known < MachineIdentityStoreSchemaVersion)
-            {
-                return;
-            }
-
             var byId = servers.GroupBy(x => x.ServerId).ToDictionary(g => g.Key, g => g.First());
             await using var command = _dataSource.CreateCommand(SameMachineSql);
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
@@ -266,8 +255,7 @@ GROUP BY s.server_id";
         "SELECT server_id FROM config_monitored_servers WHERE azure_resource_id IS NOT NULL";
 
     /// <summary>
-    /// Fills <see cref="DarlingServer.HasAzureResourceId"/> (#12299). A store older than V390 has no column, so nothing is read and every Azure
-    /// server reads as having none. A failed read leaves the list as it was, because a flag is never worth losing the sidebar over.
+    /// Fills <see cref="DarlingServer.HasAzureResourceId"/> (#12299). A failed read leaves the list as it was, because a flag is never worth losing the sidebar over.
     /// </summary>
     private async Task AttachAzureResourceIdAsync(List<DarlingServer> servers, CancellationToken cancellationToken)
     {
@@ -278,12 +266,6 @@ GROUP BY s.server_id";
 
         try
         {
-            var version = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-            if (version is not int known || known < PgAzureResourceId.Version)
-            {
-                return;
-            }
-
             var withId = new HashSet<int>();
             await using var command = _dataSource.CreateCommand(AzureResourceIdServersSql);
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
@@ -340,7 +322,7 @@ GROUP BY s.server_id";
     internal const string GoogleResourceNameServersSql =
         "SELECT server_id FROM config_monitored_servers WHERE google_resource_name IS NOT NULL";
 
-    /// <summary>Fills <see cref="DarlingServer.HasGoogleResourceName"/> (#13213). A store older than the column and a failed read leave it false.</summary>
+    /// <summary>Fills <see cref="DarlingServer.HasGoogleResourceName"/> (#13213). A failed read leaves it false.</summary>
     private async Task AttachGoogleResourceNameAsync(List<DarlingServer> servers, CancellationToken cancellationToken)
     {
         if (!servers.Any(x => x.IsGooglePostgres || x.IsCloudSql))
@@ -350,12 +332,6 @@ GROUP BY s.server_id";
 
         try
         {
-            var version = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-            if (version is not int known || known < PgGoogleResourceName.Version)
-            {
-                return;
-            }
-
             var withName = new HashSet<int>();
             await using var command = _dataSource.CreateCommand(GoogleResourceNameServersSql);
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
@@ -376,23 +352,11 @@ GROUP BY s.server_id";
         }
     }
 
-    /// <summary>The store version that added <c>collect.servers.is_aws_rds</c> (V225, #6894). An older store has no column, so no server
-    /// reads as Amazon RDS and the Agent surfaces keep their old text.</summary>
-    internal const int AwsRdsStoreSchemaVersion = 225;
-
-    /// <summary>The store version that added <c>collect.servers.is_aws_rds_web_or_express</c> (V226, #6893). A store at V225 has only the RDS
-    /// fact, so no server reads as the Web or Express edition there.</summary>
-    internal const int AwsRdsWebOrExpressStoreSchemaVersion = 226;
-
-    /// <summary>The servers the service stamped as Amazon RDS (#6894). NULL and false match nothing.</summary>
-    internal const string AwsRdsServersSql = "SELECT server_id FROM servers WHERE is_aws_rds";
-
-    /// <summary>The same read with the Web or Express fact (V226, #6893), for a store that has the column. NULL and false match nothing in either column.</summary>
+    /// <summary>The servers the service stamped as Amazon RDS (#6894), with the Web or Express fact (#6893). NULL and false match nothing in either column.</summary>
     internal const string AwsRdsKindServersSql = "SELECT server_id, is_aws_rds_web_or_express FROM servers WHERE is_aws_rds";
 
     /// <summary>
-    /// Fills <see cref="DarlingServer.AwsRdsKind"/> on the listed servers (#6894, #6893). A store older than V225 has no
-    /// column and a failed read leaves every server <see cref="AwsRdsKind.None"/>: the note is a diagnostic and never
+    /// Fills <see cref="DarlingServer.AwsRdsKind"/> on the listed servers (#6894, #6893). A failed read leaves every server <see cref="AwsRdsKind.None"/>: the note is a diagnostic and never
     /// worth losing the sidebar over.
     /// </summary>
     private async Task AttachAwsRdsAsync(List<DarlingServer> servers, CancellationToken cancellationToken)
@@ -404,22 +368,15 @@ GROUP BY s.server_id";
 
         try
         {
-            var version = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-            if (version is not int known || known < AwsRdsStoreSchemaVersion)
-            {
-                return;
-            }
-
             var byId = servers.GroupBy(x => x.ServerId).ToDictionary(g => g.Key, g => g.ToList());
-            var readsWebOrExpress = known >= AwsRdsWebOrExpressStoreSchemaVersion;
-            await using var command = _dataSource.CreateCommand(readsWebOrExpress ? AwsRdsKindServersSql : AwsRdsServersSql);
+            await using var command = _dataSource.CreateCommand(AwsRdsKindServersSql);
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
             while (await reader.ReadAsync(cancellationToken))
             {
                 if (byId.TryGetValue(reader.GetInt32(0), out var matches))
                 {
-                    var kind = CollectorEngineCapability.AwsRdsKindOf(isAwsRds: true, readsWebOrExpress && !reader.IsDBNull(1) && reader.GetBoolean(1));
+                    var kind = CollectorEngineCapability.AwsRdsKindOf(isAwsRds: true, !reader.IsDBNull(1) && reader.GetBoolean(1));
                     foreach (var server in matches)
                     {
                         server.AwsRdsKind = kind;
@@ -433,7 +390,7 @@ GROUP BY s.server_id";
         }
     }
 
-    /// <summary>Fills <see cref="DarlingServer.IsCloudSql"/> on the listed servers (#13192). A store without the column and a failed read leave it false.</summary>
+    /// <summary>Fills <see cref="DarlingServer.IsCloudSql"/> on the listed servers (#13192). A failed read leaves it false.</summary>
     private async Task AttachCloudSqlAsync(List<DarlingServer> servers, CancellationToken cancellationToken)
     {
         if (servers.Count == 0)
@@ -443,12 +400,6 @@ GROUP BY s.server_id";
 
         try
         {
-            var version = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-            if (version is not int known || known < CloudSqlServerColumn.Version)
-            {
-                return;
-            }
-
             var cloudSql = new HashSet<int>();
             await using var command = _dataSource.CreateCommand("SELECT server_id FROM servers WHERE is_cloud_sql");
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;

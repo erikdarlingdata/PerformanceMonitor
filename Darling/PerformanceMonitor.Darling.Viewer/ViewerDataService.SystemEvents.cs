@@ -29,7 +29,7 @@ namespace PerformanceMonitor.Darling.Viewer;
  * No persisted parsed tables — the raw table + the parser are the whole pipeline. The XML shred is
  * CPU-bound, so it runs off the UI thread (Task.Run), mirroring the deadlock-graph parse.
  *
- * The row view-models below are flat projections of the Common records (all shredded columns preserved,
+ * The row view-models (the eight both apps share are in Common's SystemEventRows.cs) are flat projections of the Common records (all shredded columns preserved,
  * so the grids faithfully match sp_HealthParser's per-category table shape) plus an EventTimeLocal
  * display string — the machine-local render of the event's naive-UTC XE @timestamp, via the same
  * ViewerTimeHelper.FormatForDisplay the deadlock / blocked-process grids use (a Default Trace row is a
@@ -56,28 +56,6 @@ internal static class SystemEventRowFormat
         utc is { } t ? ViewerTimeHelper.FormatForDisplay(t, "yyyy-MM-dd HH:mm:ss") : "";
 }
 
-/// <summary>One system_health snapshot row (system_health Entries sub-tab), the web table's columns.</summary>
-public sealed class SystemHealthEntryRow(SystemHealthRecord record)
-{
-    public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
-    public DateTime? EventTime => record.EventTime;
-    public long? SqlCpuUtilization => record.SqlCpuUtilization;
-    public long? SystemCpuUtilization => record.SystemCpuUtilization;
-    public long? NonYieldingTasksReported => record.NonYieldingTasksReported;
-    public long? LatchWarnings => record.LatchWarnings;
-    public long? SpinlockBackoffs => record.SpinlockBackoffs;
-    public string? SickSpinlockType => record.SickSpinlockType;
-    public long? BadPagesDetected => record.BadPagesDetected;
-    public long? BadPagesFixed => record.BadPagesFixed;
-    public long? IsAccessViolationOccurred => record.IsAccessViolationOccurred;
-    public long? TotalDumpRequests => record.TotalDumpRequests;
-    public long? PageFaults => record.PageFaults;
-
-    /// <summary>The grid's rows from the charts' oldest-first read, newest first.</summary>
-    public static List<SystemHealthEntryRow> NewestFirst(IEnumerable<SystemHealthRecord> records) =>
-        records.OrderByDescending(r => r.EventTime).Select(r => new SystemHealthEntryRow(r)).ToList();
-}
-
 /// <summary>One row of the Scheduler Issues sub-tab: a scheduler problem event, or a utilization sample with SQL CPU pinned,
 /// other-process CPU high, or memory utilization low.</summary>
 public sealed class SchedulerIssueRow(SchedulerIssueRecord record)
@@ -94,163 +72,6 @@ public sealed class SchedulerIssueRow(SchedulerIssueRecord record)
     public string Problem => record.ProblemLabel;
     public int? NodeId => record.NodeId;
     public string? Scheduler => record.Scheduler;
-}
-
-/// <summary>
-/// One severe-error row (Severe Errors sub-tab), mirroring <c>*_SevereErrors</c>. <see cref="DatabaseName"/> is the name the database_id carried
-/// at the error's time, from the store's collected history (<see cref="DatabaseNameHistory"/>, #5373).
-/// </summary>
-public sealed class SevereErrorRow(SevereErrorRecord record, string databaseName)
-{
-    public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
-    /// <summary>Raw naive-UTC event time (the XE @timestamp): the instant <see cref="EventTimeLocal"/> is formatted from. The Event Time column sorts by it, so the grid orders by time and not by that text.</summary>
-    public DateTime? EventTime => record.EventTime;
-    public int? ErrorNumber => record.ErrorNumber;
-    public int? Severity => record.Severity;
-    public int? State => record.State;
-    public int? DatabaseId => record.DatabaseId;
-    public string DatabaseName => databaseName;
-    public string? Message => record.Message;
-}
-
-/// <summary>One RESOURCE_MEMPHYSICAL_LOW memory-conditions snapshot (Memory Conditions sub-tab). Mirrors <c>*_MemoryConditions</c>.</summary>
-public sealed class MemoryConditionsRow(MemoryConditionsRecord record)
-{
-    public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
-    /// <summary>Raw naive-UTC event time (the XE @timestamp): the instant <see cref="EventTimeLocal"/> is formatted from. The Event Time column sorts by it, so the grid orders by time and not by that text.</summary>
-    public DateTime? EventTime => record.EventTime;
-    public string? LastNotification => record.LastNotification;
-    public long? OutOfMemoryExceptions => record.OutOfMemoryExceptions;
-    public bool? IsAnyPoolOutOfMemory => record.IsAnyPoolOutOfMemory;
-    public long? ProcessOutOfMemoryPeriod => record.ProcessOutOfMemoryPeriod;
-    public string? Name => record.Name;
-    public decimal? AvailablePhysicalMemoryGb => record.AvailablePhysicalMemoryGb;
-    public decimal? AvailableVirtualMemoryGb => record.AvailableVirtualMemoryGb;
-    public decimal? AvailablePagingFileGb => record.AvailablePagingFileGb;
-    public decimal? WorkingSetGb => record.WorkingSetGb;
-    public long? PercentOfCommittedMemoryInWs => record.PercentOfCommittedMemoryInWs;
-    public long? PageFaults => record.PageFaults;
-    public long? SystemPhysicalMemoryHigh => record.SystemPhysicalMemoryHigh;
-    public long? SystemPhysicalMemoryLow => record.SystemPhysicalMemoryLow;
-    public long? ProcessPhysicalMemoryLow => record.ProcessPhysicalMemoryLow;
-    public long? ProcessVirtualMemoryLow => record.ProcessVirtualMemoryLow;
-    public decimal? VmReservedGb => record.VmReservedGb;
-    public decimal? VmCommittedGb => record.VmCommittedGb;
-    public long? LockedPagesAllocated => record.LockedPagesAllocated;
-    public long? LargePagesAllocated => record.LargePagesAllocated;
-    public decimal? EmergencyMemoryGb => record.EmergencyMemoryGb;
-    public decimal? EmergencyMemoryInUseGb => record.EmergencyMemoryInUseGb;
-    public decimal? TargetCommittedGb => record.TargetCommittedGb;
-    public decimal? CurrentCommittedGb => record.CurrentCommittedGb;
-    public long? PagesAllocated => record.PagesAllocated;
-    public long? PagesReserved => record.PagesReserved;
-    public long? PagesFree => record.PagesFree;
-    public long? PagesInUse => record.PagesInUse;
-    public long? PageAllocPotential => record.PageAllocPotential;
-    public long? NumaGrowthPhase => record.NumaGrowthPhase;
-    public long? LastOomFactor => record.LastOomFactor;
-    public long? LastOsError => record.LastOsError;
-}
-
-/// <summary>One SHRINK memory-broker ratio change (Memory Broker sub-tab). Mirrors <c>*_MemoryBroker</c>.</summary>
-public sealed class MemoryBrokerRow(MemoryBrokerRecord record)
-{
-    public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
-    /// <summary>Raw naive-UTC event time (the XE @timestamp): the instant <see cref="EventTimeLocal"/> is formatted from. The Event Time column sorts by it, so the grid orders by time and not by that text.</summary>
-    public DateTime? EventTime => record.EventTime;
-    public long? BrokerId => record.BrokerId;
-    public long? PoolMetadataId => record.PoolMetadataId;
-    public long? DeltaTime => record.DeltaTime;
-    public long? MemoryRatio => record.MemoryRatio;
-    public decimal? NewTarget => MemoryBrokerRecord.PagesToMb(record.NewTarget);
-    public decimal? Overall => MemoryBrokerRecord.PagesToMb(record.Overall);
-    public long? Rate => record.Rate;
-    public decimal? CurrentlyPredicated => MemoryBrokerRecord.PagesToMb(record.CurrentlyPredicated);
-    public decimal? CurrentlyAllocated => MemoryBrokerRecord.PagesToMb(record.CurrentlyAllocated);
-    public decimal? PreviouslyAllocated => MemoryBrokerRecord.PagesToMb(record.PreviouslyAllocated);
-    public string? Broker => record.Broker;
-    public string? Notification => record.Notification;
-}
-
-/// <summary>One memory-node OOM row (Memory Node OOM sub-tab). Mirrors <c>*_MemoryNodeOOM</c> (never gated — every OOM shows).</summary>
-public sealed class MemoryNodeOomRow(MemoryNodeOomRecord record)
-{
-    public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
-    /// <summary>Raw naive-UTC event time (the XE @timestamp): the instant <see cref="EventTimeLocal"/> is formatted from. The Event Time column sorts by it, so the grid orders by time and not by that text.</summary>
-    public DateTime? EventTime => record.EventTime;
-    public long? NodeId => record.NodeId;
-    public long? MemoryNodeId => record.MemoryNodeId;
-    public long? MemoryUtilizationPct => record.MemoryUtilizationPct;
-    public long? TotalPhysicalMemoryKb => record.TotalPhysicalMemoryKb;
-    public long? AvailablePhysicalMemoryKb => record.AvailablePhysicalMemoryKb;
-    public long? TotalPageFileKb => record.TotalPageFileKb;
-    public long? AvailablePageFileKb => record.AvailablePageFileKb;
-    public long? TotalVirtualAddressSpaceKb => record.TotalVirtualAddressSpaceKb;
-    public long? AvailableVirtualAddressSpaceKb => record.AvailableVirtualAddressSpaceKb;
-    public long? TargetKb => record.TargetKb;
-    public long? ReservedKb => record.ReservedKb;
-    public long? CommittedKb => record.CommittedKb;
-    public decimal? SharedCommittedKb => record.SharedCommittedKb;
-    public long? AweKb => record.AweKb;
-    public long? PagesKb => record.PagesKb;
-    public string? FailureType => record.FailureType;
-    public long? FailureValue => record.FailureValue;
-    public long? Resources => record.Resources;
-    public string? FactorText => record.FactorText;
-    public long? FactorValue => record.FactorValue;
-    public long? LastError => record.LastError;
-    public long? PoolMetadataId => record.PoolMetadataId;
-    public string? IsProcessInJob => record.IsProcessInJob;
-    public string? IsSystemPhysicalMemoryHigh => record.IsSystemPhysicalMemoryHigh;
-    public string? IsSystemPhysicalMemoryLow => record.IsSystemPhysicalMemoryLow;
-    public string? IsProcessPhysicalMemoryLow => record.IsProcessPhysicalMemoryLow;
-    public string? IsProcessVirtualMemoryLow => record.IsProcessVirtualMemoryLow;
-}
-
-/// <summary>One significant-wait row (Significant Waits sub-tab). Mirrors <c>*_SignificantWaits</c>.</summary>
-public sealed class SignificantWaitRow(SignificantWaitRecord record)
-{
-    public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
-    /// <summary>Raw naive-UTC event time (the XE @timestamp): the instant <see cref="EventTimeLocal"/> is formatted from. The Event Time column sorts by it, so the grid orders by time and not by that text.</summary>
-    public DateTime? EventTime => record.EventTime;
-    public string? WaitType => record.WaitType;
-    public long? DurationMs => record.DurationMs;
-    public long? SignalDurationMs => record.SignalDurationMs;
-    public string? WaitResource => record.WaitResource;
-    public int? SessionId => record.SessionId;
-    public string? QueryText => record.QueryText;
-}
-
-/// <summary>One CPU-task-details row (CPU Tasks sub-tab). Mirrors <c>*_CPUTasks</c> (QUERY_PROCESSING component).</summary>
-public sealed class CpuTasksRow(CpuTasksRecord record)
-{
-    public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
-    /// <summary>Raw naive-UTC event time (the XE @timestamp): the instant <see cref="EventTimeLocal"/> is formatted from. The Event Time column sorts by it, so the grid orders by time and not by that text.</summary>
-    public DateTime? EventTime => record.EventTime;
-    public string? State => record.State;
-    public long? MaxWorkers => record.MaxWorkers;
-    public long? WorkersCreated => record.WorkersCreated;
-    public long? WorkersIdle => record.WorkersIdle;
-    public long? TasksCompletedWithinInterval => record.TasksCompletedWithinInterval;
-    public long? PendingTasks => record.PendingTasks;
-    public long? OldestPendingTaskWaitingTime => record.OldestPendingTaskWaitingTime;
-    public bool? HasUnresolvableDeadlockOccurred => record.HasUnresolvableDeadlockOccurred;
-    public bool? HasDeadlockedSchedulersOccurred => record.HasDeadlockedSchedulersOccurred;
-    public bool? DidBlockingOccur => record.DidBlockingOccur;
-}
-
-/// <summary>One potential-IO-issue row (I/O Issues sub-tab). Mirrors <c>*_IOIssues</c> (IO_SUBSYSTEM component).</summary>
-public sealed class IoIssuesRow(IoIssuesRecord record)
-{
-    public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
-    /// <summary>Raw naive-UTC event time (the XE @timestamp): the instant <see cref="EventTimeLocal"/> is formatted from. The Event Time column sorts by it, so the grid orders by time and not by that text.</summary>
-    public DateTime? EventTime => record.EventTime;
-    public string? State => record.State;
-    public long? IoLatchTimeouts => record.IoLatchTimeouts;
-    public long? IntervalLongIos => record.IntervalLongIos;
-    public long? TotalLongIos => record.TotalLongIos;
-    public long? LongestPendingRequestsDurationMs => record.LongestPendingRequestsDurationMs;
-    public string? LongestPendingRequestsFilePath => record.LongestPendingRequestsFilePath;
 }
 
 /// <summary>
@@ -431,7 +252,7 @@ public sealed partial class ViewerDataService
         foreach (var record in records)
         {
             if (filter == null || names.IsIn(record.DatabaseId, record.EventTime, filter))
-                rows.Add(new SevereErrorRow(record, names.Resolve(record.DatabaseId, record.EventTime)));
+                rows.Add(new SevereErrorRow(record, names.Resolve(record.DatabaseId, record.EventTime), SystemEventRowFormat.Local));
         }
         return rows;
     }
@@ -453,7 +274,7 @@ public sealed partial class ViewerDataService
                 // Only the RESOURCE component yields a record; other sp_server_diagnostics components parse to null.
                 var record = SystemHealthParser.ParseMemoryConditions(xml);
                 if (record != null && SystemEventSignificance.IsSignificant(record))
-                    rows.Add(new MemoryConditionsRow(record));
+                    rows.Add(new MemoryConditionsRow(record, SystemEventRowFormat.Local));
             }
             return rows;
         }, cancellationToken);
@@ -469,7 +290,7 @@ public sealed partial class ViewerDataService
             serverId, startUtc, endUtc, SystemHealthParser.MemoryBrokerEvent, cancellationToken);
 
         return await Task.Run(
-            () => SystemEventSignificance.SignificantBrokerRecords(xmls).Select(r => new MemoryBrokerRow(r)).ToList(),
+            () => SystemEventSignificance.SignificantBrokerRecords(xmls).Select(r => new MemoryBrokerRow(r, SystemEventRowFormat.Local)).ToList(),
             cancellationToken);
     }
 
@@ -489,7 +310,7 @@ public sealed partial class ViewerDataService
             {
                 var record = SystemHealthParser.ParseMemoryNodeOom(xml);
                 if (record != null && SystemEventSignificance.IsSignificant(record))
-                    rows.Add(new MemoryNodeOomRow(record));
+                    rows.Add(new MemoryNodeOomRow(record, SystemEventRowFormat.Local));
             }
             return rows;
         }, cancellationToken);
@@ -514,7 +335,7 @@ public sealed partial class ViewerDataService
             {
                 var record = SystemHealthParser.ParseSignificantWait(xml);
                 if (record != null && SystemEventSignificance.IsSignificant(record))
-                    rows.Add(new SignificantWaitRow(record));
+                    rows.Add(new SignificantWaitRow(record, SystemEventRowFormat.Local));
             }
             return rows;
         }, cancellationToken);
@@ -540,7 +361,7 @@ public sealed partial class ViewerDataService
                 // Only the QUERY_PROCESSING component yields a record; other sp_server_diagnostics components parse to null.
                 var record = SystemHealthParser.ParseCpuTasks(xml);
                 if (record != null && SystemEventSignificance.IsSignificant(record))
-                    rows.Add(new CpuTasksRow(record));
+                    rows.Add(new CpuTasksRow(record, SystemEventRowFormat.Local));
             }
             return rows;
         }, cancellationToken);
@@ -567,7 +388,7 @@ public sealed partial class ViewerDataService
                 foreach (var record in SystemHealthParser.ParseIoIssues(xml))
                 {
                     if (SystemEventSignificance.IsSignificant(record))
-                        rows.Add(new IoIssuesRow(record));
+                        rows.Add(new IoIssuesRow(record, SystemEventRowFormat.Local));
                 }
             }
             return rows;

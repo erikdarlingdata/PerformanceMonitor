@@ -35,11 +35,6 @@ namespace Darling.Tests;
 public sealed class ReadLatencyFlushLiveTests
 {
     private const int RungVersion = 148;
-    private const int PreviousVersion = 147;
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe \u2014 the newest, so the last argument.</summary>
-    private const int ProbeOrdinal = 123;
-
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     /// <summary>
@@ -50,34 +45,6 @@ public sealed class ReadLatencyFlushLiveTests
     public void TheRungIsRegistered_AndTheLadderIsDenseAboveTheHistoricalGap()
     {
         Assert.Equal("read-latency", PgMigrations.Scripts.Single(s => s.Version == RungVersion).Name);
-    }
-
-    /// <summary>
-    /// The viewer probe's sentinel carries this rung, and the map treats it as the TOP arm: a missing top arm
-    /// maps a fully-migrated store one rung short, permanently, because <see cref="ViewerDataService.RequiredStoreSchemaVersion"/>
-    /// is <see cref="StorageVersion.SchemaVersion"/>.
-    /// </summary>
-    [Fact]
-    public void TheProbeCarriesThisRungsSentinel_AndTheArmSitsBelowTheCurrentTop()
-    {
-        Assert.Contains(
-            "table_name = 'read_latency'",
-            ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-        Assert.Equal("hasReadLatency", method.GetParameters()[ProbeOrdinal].Name);
-
-        /* Every rung above this one (V149's hasHotLivenessTouch, V150's
-           hasCollectionLogWatermarkAndJobHistoryIndexes) must also be false, or the map finds a newer arm
-           first and this assertion is checking the wrong rung's fallthrough. */
-        var all = Enumerable.Repeat((object)true, arity).ToArray();
-        var behind = (object[])all.Clone();
-        for (var i = ProbeOrdinal; i < arity; i++)
-        {
-            behind[i] = false;
-        }
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
     [Fact]
@@ -531,7 +498,7 @@ VALUES ($1, 'mcp', 'get_wait_stats', 'ok', 'none', 4, 400, 200, ARRAY[4,0,0,0,0,
 
     /// <summary>
     /// #5506 part 3: <see cref="DarlingReadLatencyReader.GetSummaryAsync"/>'s SQL keeps the rows that are not a read running
-    /// (queue_wait, busy, cache_hit, cancelled) out of the run count, the run histogram, total, max, max_in_flight and
+    /// (queue_wait, busy, cache_hit, cancelled, refused) out of the run count, the run histogram, total, max, max_in_flight and
     /// wait_total_ms, and counts them in their own columns, with the queue wait's own histogram; and
     /// <see cref="DarlingMcpReadLatencyTools.GetReadLatency"/> projects them. A route with only such rows still answers, with
     /// a run count of zero.
@@ -561,6 +528,7 @@ VALUES ($1, 'mcp', 'get_wait_stats', 'ok', 'none', 4, 400, 200, ARRAY[4,0,0,0,0,
         accumulator.Record(ReadSurface.Mcp, route, ReadOutcome.QueueWait, 2_500, band, 9, 500, "client-a/1.0");
         accumulator.Record(ReadSurface.Mcp, route, ReadOutcome.Busy, 45_000, band, 9, 500, "client-a/1.0");
         accumulator.Record(ReadSurface.Mcp, route, ReadOutcome.Cancelled, 60_000, band, 9, 500, "client-a/1.0");
+        accumulator.Record(ReadSurface.Mcp, route, ReadOutcome.Refused, 80_000, band, 9, 500, "client-a/1.0");
         /* A cache hit is stored as the text cache_hit; Limit stands in for it here and is relabelled below. */
         accumulator.Record(ReadSurface.Mcp, route, ReadOutcome.Limit, 70_000, band, 9, 500, "client-a/1.0");
         accumulator.Record(ReadSurface.Mcp, route, ReadOutcome.Limit, 70_000, band, 9, 500, "client-a/1.0");
@@ -598,6 +566,7 @@ VALUES ($1, 'mcp', 'get_wait_stats', 'ok', 'none', 4, 400, 200, ARRAY[4,0,0,0,0,
         Assert.Equal(1, row.GetProperty("rejected").GetInt64());
         Assert.Equal(2, row.GetProperty("cache_hits").GetInt64());
         Assert.Equal(1, row.GetProperty("cancelled").GetInt64());
+        Assert.Equal(1, row.GetProperty("refused").GetInt64());
 
         /* The empty answer carries the live admission object too, under hints. */
         var admission = new ReadAdmission(TimeProvider.System, ReadAdmission.DefaultWaitCap, logger: null);

@@ -39,9 +39,6 @@ public static class QueryHeatmapHourly
     /// <summary>The table that says which (server, hour) the cell table holds and what each build counted.</summary>
     public const string BuiltTable = "collect.query_heatmap_hourly_built";
 
-    /// <summary>The probe's mark that the rung ran: the built table, which is never dropped.</summary>
-    public const string ProbeSentinelSql = "to_regclass('" + BuiltTable + "') IS NOT NULL";
-
     /// <summary>An hour is closed once it has ended and this has passed.</summary>
     public static readonly TimeSpan Grace = QueryStatsHostHourly.Grace;
 

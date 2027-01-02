@@ -412,15 +412,6 @@ public sealed class IncidentOccurrenceAccumulatorTests
     }
 
     [Fact]
-    public void ViewerSchemaGate_KnowsV61_SoAFullyMigratedStoreIsNotRefused()
-    {
-        /* The trap a StorageVersion bump sets: a probe that cannot SEE the newest migration maps every
-           healthy store below RequiredStoreSchemaVersion and the connect-time gate refuses it permanently. */
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-        Assert.Contains("table_name = 'incident_occurrences'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheCounterTable_IsNotFoldedIntoTheWatermarkTable()
     {
         /* Two independent reasons, one pin. The key is wrong (watermarks are per (server, metric), these are

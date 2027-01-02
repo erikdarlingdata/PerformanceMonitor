@@ -118,25 +118,6 @@ public partial class AlertsHistoryTab : UserControl
         }
 
         _staleDataTimer.Start();
-        _ = GateKnownPatternsButtonAsync(dataService);
-    }
-
-    /// <summary>#6334: a store older than the known-pattern table (V214) has nothing for the editor to read or write, so the button is
-    /// disabled with the same "needs a newer store" wording the editor window shows. An unanswered probe leaves it enabled.</summary>
-    private async Task GateKnownPatternsButtonAsync(ViewerDataService dataService)
-    {
-        try
-        {
-            if (!await dataService.KnownPatternsSupportedAsync())
-            {
-                KnownPatternsButton.IsEnabled = false;
-                KnownPatternsButton.ToolTip = ViewerDataService.KnownPatternsNeedNewerStoreMessage;
-            }
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            ViewerLogger.Error("AlertsHistoryTab", "Known patterns store probe failed", ex);
-        }
     }
 
     /* #8549: the first open's clock (see ViewerFirstOpen): the shell starts it when the tab becomes visible and the tab's first load runs on it. */
@@ -704,14 +685,13 @@ public partial class AlertsHistoryTab : UserControl
             return;
         }
 
-        var recurrence = await _dataService.SupportsMuteRecurrenceAsync();
         var owner = Window.GetWindow(this);
         if (owner.IsGone())
         {
             return;
         }
 
-        var dialog = new MuteRuleEditDialog(context, recurrence) { Owner = owner };
+        var dialog = new MuteRuleEditDialog(context) { Owner = owner };
         dialog.Save = () =>
         {
             ScopeToRowServer(dialog.Rule, context);

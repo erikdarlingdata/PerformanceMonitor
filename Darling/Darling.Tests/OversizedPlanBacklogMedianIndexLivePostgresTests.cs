@@ -75,10 +75,10 @@ FROM collect.oversized_plan_backlog
 GROUP BY collector_name
 ORDER BY collector_name;";
 
-    /// <summary>A store the ladder migrated has both indexes on their two columns, the first is the probe's sentinel for the rung, and
+    /// <summary>A store the ladder migrated has both indexes on their two columns, and
     /// running the rung again is harmless.</summary>
     [Fact]
-    public async Task AMigratedStore_HasTheTwoMedianIndexes_AndTheProbeNamesTheirRung()
+    public async Task AMigratedStore_HasTheTwoMedianIndexes()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
@@ -89,14 +89,12 @@ ORDER BY collector_name;";
 
         Assert.Equal(new[] { "server_id", "observed_bytes" }, await KeyColumnsAsync(connection, ServerIndex, ct));
         Assert.Equal(new[] { "collector_name", "observed_bytes" }, await KeyColumnsAsync(connection, CollectorIndex, ct));
-        // Newer rungs move the probe past this one: drop their sentinels so the probe names this rung.
+        // What the newer rungs added goes first.
         await RungRewindArtifacts.DropSentinelsAboveAsync(connection, RungVersion, ct);
-        Assert.Equal(RungVersion, await ProbedVersionAsync(connection, ct));
 
         await RungRewindArtifacts.DropSentinelsAboveAsync(connection, RungVersion - 1, ct);
         Assert.Null(await KeyColumnsAsync(connection, ServerIndex, ct));
         Assert.Null(await KeyColumnsAsync(connection, CollectorIndex, ct));
-        Assert.Equal(RungVersion - 1, await ProbedVersionAsync(connection, ct));
 
         var rung = PgMigrations.Scripts.Single(m => m.Version == RungVersion).Sql;
         for (var run = 0; run < 2; run++)
@@ -107,7 +105,6 @@ ORDER BY collector_name;";
 
         Assert.NotNull(await KeyColumnsAsync(connection, ServerIndex, ct));
         Assert.NotNull(await KeyColumnsAsync(connection, CollectorIndex, ct));
-        Assert.Equal(RungVersion, await ProbedVersionAsync(connection, ct));
     }
 
     /// <summary>The medians the reads return are the aggregate's discrete percentile, group for group, whether the read covers the fleet or one
@@ -343,22 +340,5 @@ AND   c.relname = $1;", connection);
             await connection.DisposeAsync();
             throw;
         }
-    }
-
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var map = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var sentinels = new object[map.GetParameters().Length];
-
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-        Assert.Equal(sentinels.Length, reader.FieldCount);
-        for (var i = 0; i < sentinels.Length; i++)
-        {
-            sentinels[i] = reader.GetBoolean(i);
-        }
-
-        return (int)map.Invoke(null, sentinels)!;
     }
 }

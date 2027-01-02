@@ -30,7 +30,7 @@ namespace Darling.Tests;
 /// are levels. Until this rung the collector differenced every counter it read, so <c>Total Server Memory (KB)</c>
 /// was delta'd like <c>Batch Requests/sec</c> and a FALLING level presented to the shared calculator as a counter
 /// reset (#3540 A7: "a falling gauge = fake counter reset"); the viewers classified by a name-suffix proxy (#3702)
-/// because the row could not tell them. The rung, the passthrough refresh, the viewer probe's top arm, the
+/// because the row could not tell them. The rung, the passthrough refresh, the
 /// Darling readers that now select the type, and the MCP payloads that publish it.
 ///
 /// <para>The "I am the top rung" claims this class carried moved to <c>PgNumbackendsAndSampledMsRungTests</c>
@@ -46,13 +46,6 @@ namespace Darling.Tests;
 public sealed class PerfmonCounterTypeRungTests
 {
     private const int RungVersion = 132;
-    private const int PreviousVersion = 131;
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument — V133 appended
-    /// its own — so the invariant that outlives the handoff is that the ordinal is FIXED: a later rung
-    /// appends after it and never shifts it.</summary>
-    private const int ProbeOrdinal = 107;
-
     private const string Table = "perfmon_stats";
     private const string Column = "cntr_type";
 
@@ -118,41 +111,6 @@ public sealed class PerfmonCounterTypeRungTests
            census figure rather than as "unchanged from before", which is the claim the line makes. */
         Assert.Equal(78, TimescaleSupport.HypertableCount);
         Assert.Equal(7, PerfmonStatsCollector.Instance.PayloadColumns.Count);
-    }
-
-    /* ---- the probe (three sites, one rung behind the top) -------------------------------------------- */
-
-    /// <summary>
-    /// The viewer probe carries this rung's sentinel, and the map has an arm for it one rung behind the top,
-    /// which maps a store that stopped here to this rung and a store without the sentinel one rung short.
-    /// </summary>
-    [Fact]
-    public void TheProbeCarriesThisRungsSentinel_AndAFullyMigratedStoreMapsToTheLaddersTop()
-    {
-        Assert.Contains(
-            $"table_name = '{Table}'\n                                                     AND   column_name = '{Column}'",
-            ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* This rung's sentinel sits strictly BELOW the last argument now that V133 has appended its own; the
-           "is the last argument" claim moved to PgNumbackendsAndSampledMsRungTests with the top. */
-        Assert.True(ProbeOrdinal < arity - 1, "V132's sentinel is expected to sit below the top rung's now that V133 has landed");
-
-        /* Every sentinel true = a fully-migrated store, which must map to exactly the ladder's top. Stated
-           against StorageVersion rather than this rung's number, so it survives every later rung. */
-        var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
-
-        var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
     /* ---- the readers ----------------------------------------------------------------------------------- */

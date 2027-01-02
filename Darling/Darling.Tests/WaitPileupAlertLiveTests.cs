@@ -138,7 +138,7 @@ public sealed class WaitPileupAlertLiveTests
     }
 
     [Fact]
-    public async Task AStoreUpgradedFromV341_GainsTheSettingsOffAtTheDefaults_KeepsItsOtherSettings_AndTheProbeNamesTheRung()
+    public async Task AStoreUpgradedFromV341_GainsTheSettingsOffAtTheDefaults_KeepsItsOtherSettings()
     {
         var baseConnectionString = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
@@ -168,16 +168,11 @@ public sealed class WaitPileupAlertLiveTests
                 Assert.Equal(0L, await check.ExecuteScalarAsync(ct));
             }
 
-            await using (var older = new ViewerDataService(scratch.ConnectionString))
-            {
-                Assert.Equal(341, await older.GetStoreSchemaVersionAsync(ct));
-            }
-
             var applied = await PgMigrations.MigrateAsync(connection, ct);
             Assert.Equal(PgMigrations.Scripts.Count(m => m.Version >= WaitPileupAlertSettings.Version), applied);
 
             await using var viewer = new ViewerDataService(scratch.ConnectionString);
-            Assert.Equal(PgMigrations.Scripts[^1].Version, await viewer.GetStoreSchemaVersionAsync(ct));
+            Assert.Equal(PgMigrations.Scripts[^1].Version, (await viewer.ReadStoreVersionAsync(ct)).Version);
             var row = await viewer.GetAlertSettingsAsync(ct);
             Assert.NotNull(row);
             Assert.False(row.WaitPileupEnabled);

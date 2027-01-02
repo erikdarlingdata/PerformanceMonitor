@@ -27,9 +27,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class QueryStoreComposeStampTests
 {
-    /// <summary>The probe ordinal of this rung's sentinel in the viewer's version probe.</summary>
-    internal const int ProbeOrdinal = 148;
-
     /* ---- the column map ------------------------------------------------------------------------------- */
 
     /// <summary>#5871: <see cref="QueryStoreComposeStamp.FailuresRungVersion"/> is read by no code, so a renumber at merge could miss it and still

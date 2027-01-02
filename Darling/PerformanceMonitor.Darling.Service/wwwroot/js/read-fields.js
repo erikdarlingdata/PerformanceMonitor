@@ -1057,6 +1057,7 @@ export const READ_FIELDS = {
         { key: "rejected", label: "Busy", format: "int" },
         { key: "cache_hits", label: "Cache hits", format: "int" },
         { key: "cancelled", label: "Cancelled", format: "int" },
+        { key: "refused", label: "Refused", format: "int" },
         { key: "distinct_callers", label: "Callers", format: "int" },
         { key: "mean_reply_bytes", label: "Mean reply (bytes)", format: "int" },
       ],

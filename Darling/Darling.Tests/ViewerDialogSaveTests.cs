@@ -237,7 +237,7 @@ public sealed class ViewerDialogSaveTests
                 ((TextBox)route.FindName("SmtpRecipientsBox")).Text = "a@example.invalid";
                 return (route, "ValidationText");
             case "mute rule":
-                var mute = new MuteRuleEditDialog(scheduleSupported: false) { Save = save };
+                var mute = new MuteRuleEditDialog() { Save = save };
                 ((TextBox)mute.FindName("ServerNameBox")).Text = "sql01";
                 return (mute, "StatusText");
             case "name":

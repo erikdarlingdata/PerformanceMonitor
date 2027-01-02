@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Linq;
-using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -60,7 +59,6 @@ public sealed class ResourceGovernorGrantPercentRungTests
         {
             /* Fresh: the generated table already carries the column (from the collector's payload) and the rung's ALTER no-ops. */
             await PgMigrations.MigrateAsync(connection, ct);
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             var freshColumns = await ColumnOrderAsync(connection, ct);
             Assert.Equal("request_max_memory_grant_percent", freshColumns[^1]);
             Assert.Equal("sample_interval_seconds", freshColumns[^2]);
@@ -75,18 +73,16 @@ public sealed class ResourceGovernorGrantPercentRungTests
             Assert.Equal(DBNull.Value, await CapAsync(connection, 3, ct));
             await ExecAsync(connection, "DELETE FROM collect.resource_governor_stats WHERE server_id = " + TestServerId, ct);
 
-            /* Upgraded: a store at V348 holds a row with no such column, and the probe says so. The rung adds the column over the existing row. */
+            /* Upgraded: a store at V348 holds a row with no such column. The rung adds the column over the existing row. */
             await RungRewindArtifacts.DropSentinelsAboveAsync(connection, 348, ct);
             await ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version >= 349", ct);
             Assert.DoesNotContain("request_max_memory_grant_percent", await ColumnOrderAsync(connection, ct));
-            Assert.Equal(348, await ProbedVersionAsync(connection, ct));
             await ExecAsync(connection,
                 "INSERT INTO collect.resource_governor_stats (collection_id, collection_time, server_id, server_name, group_id, group_name, pool_id, total_cpu_usage_ms, "
                 + "total_request_count, delta_cpu_usage_ms, delta_request_count, delta_pool_cpu_usage_ms, sample_interval_seconds) VALUES ("
                 + CollectionIdGenerator.Next() + ", timestamp '2026-12-08 10:00:00', " + TestServerId + ", 'grant-test', 2, 'default', 2, 1000, 10, 100, 1, 100, 300)", ct);
 
             await PgMigrations.MigrateAsync(connection, ct);
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(freshColumns, await ColumnOrderAsync(connection, ct));
             Assert.Equal(DBNull.Value, await CapAsync(connection, 2, ct));
 
@@ -167,24 +163,6 @@ public sealed class ResourceGovernorGrantPercentRungTests
         await using var reader = await command.ExecuteReaderAsync(ct);
         Assert.True(await reader.ReadAsync(ct), "request_max_memory_grant_percent is missing");
         return (reader.GetString(0), reader.GetString(1), reader.IsDBNull(2));
-    }
-
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-
-        var sentinels = new object[arity];
-        for (var i = 0; i < arity; i++)
-        {
-            sentinels[i] = reader.GetBoolean(i);
-        }
-
-        return (int)method.Invoke(null, sentinels)!;
     }
 
     private static async Task<string[]> ColumnOrderAsync(NpgsqlConnection connection, CancellationToken ct)

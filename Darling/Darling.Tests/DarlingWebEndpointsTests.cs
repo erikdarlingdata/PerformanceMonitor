@@ -474,6 +474,8 @@ public sealed class DarlingWebEndpointsTests
         Assert.Equal(ReadOutcome.Ok, DarlingWebEndpoints.ToolResultOutcome(withRows, none));
 
         Expect(ReadOutcome.Error, "tool_error", DarlingWebEndpoints.WebReadVerdict(caught, null, none));
+        /* #14550: a refused web read gets the word the MCP surface records, whatever fallback was noted. */
+        Expect(ReadOutcome.Refused, null, DarlingWebEndpoints.WebReadVerdict(DarlingReadWindow.ValidateHoursBack(987_654)!, ReadFallback.LedgerUncovered, none));
 
         /* A fallback the read noted replaces an ok and nothing bigger. */
         Expect(ReadOutcome.FallbackRaw, null, DarlingWebEndpoints.WebReadVerdict(withRows, ReadFallback.LedgerUncovered, none));

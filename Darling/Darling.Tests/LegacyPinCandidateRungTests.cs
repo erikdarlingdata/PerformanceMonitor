@@ -8,7 +8,6 @@
 
 using System;
 using System.Linq;
-using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -22,14 +21,11 @@ namespace Darling.Tests;
 
 /// <summary>
 /// Pins the rung that records which old-format saved passwords were in the store at the upgrade (V167, #5456): its place
-/// in a dense ladder (V168's and V169's rungs sit above it), its owner-only table, the gate on its capture statement, and the schema-version probe's
-/// sentinel. The live fact mints its own scratch store.
+/// in a dense ladder (V168's and V169's rungs sit above it), its owner-only table, and the gate on its capture statement. The live fact mints its own scratch store.
 /// </summary>
 [Collection("live-postgres")]
 public sealed class LegacyPinCandidateRungTests
 {
-    private const int ProbeOrdinal = 142;
-
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private static PgMigrations.Migration Rung => PgMigrations.Scripts.Single(m => m.Name == "legacy-pin-candidates");
@@ -67,32 +63,6 @@ public sealed class LegacyPinCandidateRungTests
         Assert.Contains("'server'::text AS slot", capture, StringComparison.Ordinal);
         Assert.Contains("'remediation'::text", capture, StringComparison.Ordinal);
         Assert.Contains("SELECT 0, 'smtp'::text", capture, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheProbeCarriesTheTable_AtItsOwnOrdinal()
-    {
-        var probe = ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal);
-        var arm = "to_regclass('config.legacy_secret_pin_candidate') IS NOT NULL";
-        Assert.Contains(arm, probe, StringComparison.Ordinal);
-        Assert.True(probe.IndexOf("to_regclass('collect.plan_regression_daily_built')", StringComparison.Ordinal) > probe.IndexOf(arm, StringComparison.Ordinal),
-            "a newer rung's arm follows this one in the probe, so this one reads at the ordinal before it");
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var parameters = method.GetParameters();
-        Assert.Equal("hasLegacyPinCandidates", parameters[ProbeOrdinal].Name);
-        Assert.Equal("hasPagerDutyAutoResolve", parameters[ProbeOrdinal - 1].Name);
-
-        var all = Enumerable.Repeat((object)true, parameters.Length).ToArray();
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        /* A store that stopped at this rung answers this rung; the same store without its sentinel answers the one before. */
-        var atThisRung = Enumerable.Range(0, parameters.Length).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(Rung.Version, (int)method.Invoke(null, atThisRung)!);
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(Rung.Version - 1, (int)method.Invoke(null, behind)!);
     }
 
     [Fact]

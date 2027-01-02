@@ -71,7 +71,7 @@ public sealed class ViewerApplicationNameLiveTests
             await using var service = new ViewerDataService(pooledConnectionString);
 
             /* One real read through the product's own store call, not a bare Open. */
-            await service.GetStoreSchemaVersionAsync(ct);
+            await service.ReadStoreVersionAsync(ct);
 
             await using var probe = new NpgsqlConnection(scratch.ConnectionString);
             await probe.OpenAsync(ct);
@@ -127,7 +127,7 @@ public sealed class ViewerApplicationNameLiveTests
 
             await using var service = new ViewerDataService(operatorConnectionString);
 
-            await service.GetStoreSchemaVersionAsync(ct);
+            await service.ReadStoreVersionAsync(ct);
 
             await using var probe = new NpgsqlConnection(scratch.ConnectionString);
             await probe.OpenAsync(ct);

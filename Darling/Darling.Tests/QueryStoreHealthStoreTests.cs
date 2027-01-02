@@ -33,29 +33,6 @@ public sealed class QueryStoreHealthStoreTests
         Assert.Equal("query-store-health", PgMigrations.Scripts.Single(s => s.Version == 76).Name);
     }
 
-    /* ---------------- the viewer probe ---------------- */
-
-    [Fact]
-    public void TheProbeMapsAFullyMigratedStoreTo76()
-    {
-        /* #2312: no longer the top (that claim lives in ActivityDrivenPlanFetchStoreTests) — this fact
-           keeps pinning that a store at exactly 76 maps to 76 and one at 75 maps to 75, forever. */
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        /* 51 positional sentinels then the V76 one by name — the map takes 52 parameters. Present => 76,
-           newest-first; absent => the previous arm still answers 75 rather than falling through. */
-        var all = Enumerable.Repeat(true, 51).Cast<object>().ToArray();
-
-        Assert.Equal(76, InvokeMap(all, hasQueryStoreHealth: true));
-        Assert.Equal(75, InvokeMap(all, hasQueryStoreHealth: false));
-    }
-
-    [Fact]
-    public void TheProbeAsksForTheTable()
-    {
-        Assert.Contains("table_name = 'query_store_health'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-    }
-
     /* ---------------- the definition ---------------- */
 
     /// <summary>
@@ -193,23 +170,4 @@ public sealed class QueryStoreHealthStoreTests
             IsAzureSqlDb = isAzure,
         },
     };
-
-    private static int InvokeMap(object[] leading, bool hasQueryStoreHealth)
-    {
-        var method = typeof(ViewerDataService)
-            .GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-
-        /* #2312 appended hasQueryStoreTextHash after this rung's parameter — pass it FALSE so these
-           facts keep exercising the V76/V75 arms rather than the newer one. */
-        /* Parameters appended by LATER rungs are padded FALSE, so this fact keeps exercising its own
-           arm rather than a newer one. Derived from the method's arity rather than listed by hand, so
-           a future rung does not have to edit this file -- #2357 (V78) was the fourth that would have. */
-        var args = leading.Concat(new object[] { hasQueryStoreHealth }).ToArray();
-        args = args
-            .Concat(Enumerable.Repeat((object)false, method.GetParameters().Length - args.Length))
-            .ToArray();
-        Assert.Equal(method.GetParameters().Length, args.Length);
-
-        return (int)method.Invoke(null, args)!;
-    }
 }

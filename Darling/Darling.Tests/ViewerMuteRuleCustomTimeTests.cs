@@ -27,7 +27,7 @@ public sealed class ViewerMuteRuleCustomTimeTests
     private static string Local(DateTime moment) => moment.ToLocalTime().ToString("g", CultureInfo.CurrentCulture);
 
     [Fact]
-    public void ATypedWindow_IsStoredInUtc_AndTheDialogFitsTheScreen() => WithDialog(new MuteRule { ServerName = "sql01" }, true, (dialog, save) =>
+    public void ATypedWindow_IsStoredInUtc_AndTheDialogFitsTheScreen() => WithDialog(new MuteRule { ServerName = "sql01" }, (dialog, save) =>
     {
         Assert.False(Box(dialog, "ExpirationCustomBox").IsVisible);
         Choose(dialog, "Expiration");
@@ -45,7 +45,7 @@ public sealed class ViewerMuteRuleCustomTimeTests
     });
 
     [Fact]
-    public void AnUnusableTime_RefusesTheSave_AndASoundOneThenSaves() => WithDialog(new MuteRule { ServerName = "sql01" }, false, (dialog, save) =>
+    public void AnUnusableTime_RefusesTheSave_AndASoundOneThenSaves() => WithDialog(new MuteRule { ServerName = "sql01" }, (dialog, save) =>
     {
         Choose(dialog, "Expiration");
         var expiry = Box(dialog, "ExpirationCustomBox");
@@ -71,7 +71,7 @@ public sealed class ViewerMuteRuleCustomTimeTests
     {
         var starts = Saturday.ToUniversalTime().AddTicks(1234560);
         var expires = starts.AddHours(5);
-        WithDialog(new MuteRule { ServerName = "sql01", StartsAtUtc = starts, ExpiresAtUtc = expires }, false, (dialog, save) =>
+        WithDialog(new MuteRule { ServerName = "sql01", StartsAtUtc = starts, ExpiresAtUtc = expires }, (dialog, save) =>
         {
             Assert.Null(save());
             Assert.Equal((starts, expires), (dialog.Rule.StartsAtUtc, dialog.Rule.ExpiresAtUtc));
@@ -86,7 +86,7 @@ public sealed class ViewerMuteRuleCustomTimeTests
     }
 
     [Fact]
-    public void ARepeatSchedule_ClearsAnUntouchedExpiry_AndAnExpiryBeforeItsFirstWindowIsRefused() => WithDialog(null, true, (dialog, save) =>
+    public void ARepeatSchedule_ClearsAnUntouchedExpiry_AndAnExpiryBeforeItsFirstWindowIsRefused() => WithDialog(null, (dialog, save) =>
     {
         const int oneHour = 0, sevenDays = 2, never = 3;
         var expiry = (ComboBox)dialog.FindName("ExpirationCombo");
@@ -128,12 +128,12 @@ public sealed class ViewerMuteRuleCustomTimeTests
         ((ComboBox)dialog.FindName(field + "Combo")).SelectedItem = dialog.FindName(field + "Custom");
 
     /// <summary>Runs <paramref name="body"/> on a shown dialog. Its save answers the refusal on screen, or null when the rule reached the store.</summary>
-    private static void WithDialog(MuteRule? rule, bool schedule, Action<MuteRuleEditDialog, Func<string?>> body) => StaTestThread.Run(() =>
+    private static void WithDialog(MuteRule? rule, Action<MuteRuleEditDialog, Func<string?>> body) => StaTestThread.Run(() =>
     {
         var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         var theme = new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml") };
         app.Resources.MergedDictionaries.Add(theme);
-        var dialog = new MuteRuleEditDialog(rule, schedule);
+        var dialog = new MuteRuleEditDialog(rule);
         try
         {
             var saved = false;

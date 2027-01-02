@@ -70,7 +70,7 @@ public sealed class StoreSelfMetricsTests
     }
 
     [Fact]
-    public void V56_JobTelemetryColumns_MigrationAndSweepAgree_AndTheProbeKnowsTheRung()
+    public void V56_JobTelemetryColumns_MigrationAndSweepAgree()
     {
         /* #2136: every column the background-job sweep arm writes must exist in the V56 migration, or the
            first hourly run after an upgrade fails on a column fresh code writes and the store lacks —
@@ -92,18 +92,6 @@ public sealed class StoreSelfMetricsTests
         Assert.Contains("FROM timescaledb_information.job_stats", StoreSelfMetrics.BackgroundJobInsertSql, StringComparison.Ordinal);
         Assert.Contains("JOIN timescaledb_information.jobs", StoreSelfMetrics.BackgroundJobInsertSql, StringComparison.Ordinal);
         Assert.Contains("'background_job'", StoreSelfMetrics.BackgroundJobInsertSql, StringComparison.Ordinal);
-
-        /* The probe sentinel + arm: a fully-migrated V56 store maps to exactly the required version
-           (the connect-time-gate trap), and a V55 store without the columns caps at 55. */
-        Assert.Contains("column_name = 'last_run_duration_ms'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-        Assert.Equal(56, ViewerDataService.MapProbedSchemaVersion(
-            true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true, true, hasJobMetricsColumns: true));
-        Assert.Equal(55, ViewerDataService.MapProbedSchemaVersion(
-            true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true, true, hasJobMetricsColumns: false));
     }
 
     [Fact]
@@ -116,18 +104,6 @@ public sealed class StoreSelfMetricsTests
         Assert.Contains(
             "ADD COLUMN IF NOT EXISTS store_job_cadence_warn_percent integer NOT NULL DEFAULT 25",
             v57.Sql, StringComparison.Ordinal);
-
-        /* The probe sentinel + arm: a fully-migrated V57 store maps to exactly the required version,
-           and a V56 store without the knob caps at 56. */
-        Assert.Contains("column_name = 'store_job_cadence_warn_percent'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-        Assert.Equal(57, ViewerDataService.MapProbedSchemaVersion(
-            true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true, true, hasJobMetricsColumns: true, hasJobCadenceKnob: true));
-        Assert.Equal(56, ViewerDataService.MapProbedSchemaVersion(
-            true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true, true, hasJobMetricsColumns: true, hasJobCadenceKnob: false));
     }
 
     [Fact]
@@ -138,32 +114,6 @@ public sealed class StoreSelfMetricsTests
            the self-metrics table into a hypertable (recursing the machinery onto its own measurement) and
            hand its retention to the policy path instead of the sweep's own 400-day DELETE. */
         Assert.DoesNotContain(TimescaleSupport.HypertableTables, schema => schema.TargetTable == "store_metrics");
-    }
-
-    [Fact]
-    public void ViewerSchemaGate_KnowsV53_SoAFullyMigratedStoreIsNotRefused()
-    {
-        /* The trap a StorageVersion bump sets: a probe that cannot SEE the newest migration maps every
-           healthy store below RequiredStoreSchemaVersion and the connect-time gate refuses it permanently.
-           Invariant form, no literal to go stale: the gate always requires exactly the build's version. */
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-        Assert.Contains("table_name = 'store_metrics'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-
-        /* The V53 arm: store_metrics present (and everything below it, but NOT V54's gz column —
-           hasPlanDimGzip defaults false) maps to exactly 53, the mid-ladder rung this feature added. */
-        Assert.Equal(53, ViewerDataService.MapProbedSchemaVersion(
-            hasConfigControlPlane: true, hasAlertDeliveryOverride: true, hasAnalysisState: true,
-            hasAlertTuningKnobs: true, hasDefaultTraceEvents: true, hasIndexObjectStatsLatestIndex: true,
-            hasCollectionLogHypertableOrPlainPg: true, hasJobHistory: true, hasAgentStatus: true,
-            hasGenericWebhook: true, hasDeadlocksDatabaseName: true, hasQueryStoreReplicaRole: true,
-            hasLongQueryCompletions: true, hasWebDashboardConfig: true, hasCustomViews: true,
-            hasServerTags: true, hasConnectionRefireKnobs: true, hasAgCollectors: true,
-            hasAgAlertKnobs: true, hasAgLatencyColumns: true, hasAgDisconnectRefire: true,
-            hasPayloadDimensions: true, hasDimFloorIndexes: true, hasBlockingWaitThreshold: true,
-            hasQueryStoreIntervalIdentity: true, hasPagerDutyWebhook: true, hasPagerDutyProxy: true,
-            hasCollectorState: true, hasPlanCorrection: true, hasPvsStats: true,
-            hasPvsPressureKnobs: true, hasDatabaseStateAlert: true, hasServerTagColour: true,
-            hasQueryStatsHostObject: true, hasFindingDrillDown: true, hasStoreMetrics: true));
     }
 
     [Fact]

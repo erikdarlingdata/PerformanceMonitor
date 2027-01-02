@@ -8,7 +8,6 @@
 
 using System;
 using System.Linq;
-using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -24,15 +23,12 @@ namespace Darling.Tests;
 
 /// <summary>
 /// Pins the rung that adds the Query Store watermark side tables (V178, #5684): its place in the ladder below V179 (#5640) and V180 (#5654), the shape of its
-/// script (guarded creates, the one coverage insert, nothing moved or dropped), the schema-version probe's sentinel and its mapping arm.
-/// V176 (#5638) and V177 (#5641) are on dev below this rung, so V176-V180 are contiguous and the dense-ladder pins hold. The probe
-/// ordinal below counts the probe's columns; it moves up by one for each rung that lands below this one.
+/// script (guarded creates, the one coverage insert, nothing moved or dropped).
+/// V176 (#5638) and V177 (#5641) are on dev below this rung, so V176-V180 are contiguous and the dense-ladder pins hold.
 /// </summary>
 public sealed class QueryStoreWatermarksRungTests
 {
     public const string RungName = "query-store-watermarks";
-
-    private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private static PgMigrations.Migration Rung => PgMigrations.Scripts.Single(m => m.Name == RungName);
 
@@ -82,67 +78,5 @@ public sealed class QueryStoreWatermarksRungTests
         {
             Assert.DoesNotMatch(@"(?m)^\s*" + verb + @"\b", sql);
         }
-    }
-
-    [Fact]
-    public async Task OnAFreshStore_TheProbeMapsToTheNewestRung_AndWithoutTheTableToTheOneBelow()
-    {
-        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the watermark rung's live probe pin (it mints its own scratch database).");
-        var ct = TestContext.Current.CancellationToken;
-
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
-        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
-        await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var bodySucceeded = false;
-        try
-        {
-            Assert.Equal(StorageVersion.SchemaVersion, Convert.ToInt32(await ScalarAsync(connection, "SELECT MAX(version) FROM darling_schema_version", ct)));
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
-
-            /* Every sentinel above this rung's is removed; this rung's table is the newest sentinel left. */
-            await RungRewindArtifacts.DropSentinelsAboveAsync(connection, QueryStoreWatermarks.RungVersion, ct);
-            Assert.Equal(QueryStoreWatermarks.RungVersion, await ProbedVersionAsync(connection, ct));
-
-            await ExecAsync(connection, "DROP TABLE collect.query_store_watermarks, collect.query_store_watermarks_coverage", ct);
-            Assert.Equal(177, await ProbedVersionAsync(connection, ct));
-
-            bodySucceeded = true;
-        }
-        finally
-        {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
-        }
-    }
-
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-
-        var sentinels = new object[arity];
-        for (var i = 0; i < arity; i++)
-        {
-            sentinels[i] = reader.GetBoolean(i);
-        }
-
-        return (int)method.Invoke(null, sentinels)!;
-    }
-
-    private static async Task<object?> ScalarAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
-    {
-        await using var command = new NpgsqlCommand(sql, connection);
-        return await command.ExecuteScalarAsync(ct);
-    }
-
-    private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
-    {
-        await using var command = new NpgsqlCommand(sql, connection);
-        await command.ExecuteNonQueryAsync(ct);
     }
 }

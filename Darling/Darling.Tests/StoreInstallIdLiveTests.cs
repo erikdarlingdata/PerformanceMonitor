@@ -96,9 +96,9 @@ public sealed class StoreInstallIdLiveTests : IClassFixture<InstallIdScratchStor
         }
     }
 
-    private static string RungSql => PgMigrations.Scripts.Single(m => m.Name == InstallIdRungTests.RungName).Sql;
+    private static string RungSql => PgMigrations.Scripts.Single(m => m.Name == "install-id").Sql;
 
-    private static string TableOidRungSql => PgMigrations.Scripts.Single(m => m.Name == InstallIdTableOidRungTests.RungName).Sql;
+    private static string TableOidRungSql => PgMigrations.Scripts.Single(m => m.Name == "install-id-table-oid").Sql;
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct, params object[] parameters)
     {

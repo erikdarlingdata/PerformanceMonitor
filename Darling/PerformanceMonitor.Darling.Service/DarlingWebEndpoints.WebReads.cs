@@ -1184,7 +1184,7 @@ public static partial class DarlingWebEndpoints
 
     /// <summary>
     /// #5644: the refusal envelope for an out-of-range <c>/api/fleet</c> window (<paramref name="hours"/> outside 1..168) or a negative
-    /// <paramref name="worstCount"/>, else null. Same sentences as <see cref="McpHelpers.ValidateHoursBack(int)"/>, with the window
+    /// <paramref name="worstCount"/>, else null. Same sentences as <see cref="McpHelpers.ValidateHoursBack(int, string)"/>, with the window
     /// parameter named as the caller sent it (<see cref="NameWindowParameterTheCallerSent"/>).
     /// </summary>
     internal static string? FleetParamRefusal(int hours, int worstCount, Func<string, string?> lookup)

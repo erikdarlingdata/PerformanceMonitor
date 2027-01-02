@@ -160,7 +160,7 @@ public partial class ServerTab : UserControl
     private async System.Threading.Tasks.Task LoadSystemHealthEntriesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var data = await Task.Run(() => _dataService.GetSystemHealthAsync(_serverId, hoursBack, fromDate, toDate));
-        var rows = SystemHealthEntryRow.NewestFirst(data);
+        var rows = SystemHealthEntryRow.NewestFirst(data, SystemEventRowFormat.Local);
         ShowSystemHealthEntries(rows);
         await ShowPanelNoteAsync(SystemHealthEntriesNoDataMessage, SystemHealthEntriesWindowTruncatedBanner,
             () => RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, SystemHealthEntriesWindowTruncatedBanner, hoursBack, fromDate, toDate, rows.Count),

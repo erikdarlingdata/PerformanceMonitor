@@ -82,43 +82,6 @@ public class CollectionLogFanoutRollupStoreTests
         Assert.Contains("FROM v_collection_log", DarlingDataReader.CollectionHealthSql, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void TheProbeAsksForTheColumn_AndTheReaderStillFetchesItsOrdinal()
-    {
-        Assert.Contains(
-            "table_name = 'collection_log' AND column_name = 'slowest_item_ms'",
-            ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-
-        /* Demoted at V81 (#2515): this used to read `mapParameters - 1`, which is the NEWEST sentinel's
-           ordinal, so once a rung was appended it silently started testing that rung's wiring instead of
-           this one's. Pinned at 55 — this rung's own ordinal — which cannot slide. The "and no more than
-           that" half is the top rung's to assert, and it moved to TempDbCeilingStoreTests with it. */
-    }
-
-    [Fact]
-    public void TheProbeMapsAStoreAtExactly80To80()
-    {
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService)
-            .GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* 55 positional sentinels, then this rung's own, then FALSE for anything a later rung appends. The
-           leading count is FIXED at this rung's ordinal deliberately — see the note on V79's twin: deriving
-           it from arity reads identically while this is the top rung, then slides one place right per new
-           rung, and the assertion keeps passing while quietly testing a newer arm. V81 has since been
-           appended and this test needed no edit, which is the fixed count doing exactly what it is for. */
-        var all = Enumerable.Repeat(true, 55).Cast<object>().ToArray();
-        object[] Args(bool ownFlag) => all
-            .Concat(new object[] { ownFlag })
-            .Concat(Enumerable.Repeat((object)false, arity - 56))
-            .ToArray();
-
-        Assert.Equal(80, (int)method.Invoke(null, Args(true))!);
-        Assert.Equal(79, (int)method.Invoke(null, Args(false))!);
-    }
-
     /// <summary>
     /// THE ARITHMETIC — the reason this rung exists rather than a note saying the existing columns are
     /// enough. Two fan-outs that any run-level statistic reports identically, separated by the rollup.

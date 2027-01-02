@@ -342,11 +342,11 @@ FROM generate_series(1, $3) AS n;";
     }
 
     /// <summary>
-    /// A store the ladder migrated has the index: on the server alone, partial, so only a pending row is in it. It is the probe's
-    /// sentinel for its rung: with it the probe names the rung, without it the rung below, and running the rung again makes it again.
+    /// A store the ladder migrated has the index: on the server alone, partial, so only a pending row is in it.
+    /// Running the rung again makes it again.
     /// </summary>
     [Fact]
-    public async Task AMigratedStore_HasThePendingIndex_AndTheProbeNamesItsRung()
+    public async Task AMigratedStore_HasThePendingIndex()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -366,11 +366,9 @@ FROM generate_series(1, $3) AS n;";
         Assert.Equal("oversized-plan-backlog-pending-index", PgMigrations.Scripts.Single(m => m.Version == RungVersion).Name);
 
         await RungRewindArtifacts.DropSentinelsAboveAsync(connection, RungVersion, ct);
-        Assert.Equal(RungVersion, await ProbedVersionAsync(connection, ct));
 
         await RungRewindArtifacts.DropSentinelsAboveAsync(connection, RungVersion - 1, ct);
         Assert.Null(await ReadIndexAsync(connection, ct));
-        Assert.Equal(RungVersion - 1, await ProbedVersionAsync(connection, ct));
 
         var rung = PgMigrations.Scripts.Single(m => m.Version == RungVersion).Sql;
         for (var run = 0; run < 2; run++)
@@ -380,7 +378,6 @@ FROM generate_series(1, $3) AS n;";
         }
 
         Assert.NotNull(await ReadIndexAsync(connection, ct));
-        Assert.Equal(RungVersion, await ProbedVersionAsync(connection, ct));
     }
 
     private sealed record IndexShape(bool IsValid, bool IsUnique, bool IsPartial, string[] KeyColumns, int Columns);
@@ -418,24 +415,6 @@ AND   c.relname = $1;";
         }
 
         return new IndexShape(reader.GetBoolean(0), reader.GetBoolean(1), reader.GetBoolean(2), reader.GetFieldValue<string[]>(3), reader.GetInt32(4));
-    }
-
-    /// <summary>The schema version the viewer's probe reads from this store.</summary>
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var map = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var sentinels = new object[map.GetParameters().Length];
-
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-        Assert.Equal(sentinels.Length, reader.FieldCount);
-        for (var i = 0; i < sentinels.Length; i++)
-        {
-            sentinels[i] = reader.GetBoolean(i);
-        }
-
-        return (int)map.Invoke(null, sentinels)!;
     }
 
     /// <summary>

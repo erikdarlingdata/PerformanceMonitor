@@ -24,13 +24,6 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// </summary>
 public sealed partial class ViewerDataService
 {
-    /// <summary>The first store schema version that has the known-pattern table and its functions.</summary>
-    public const int KnownPatternsStoreSchemaVersion = 214;
-
-    /// <summary>What the editor says on a store older than <see cref="KnownPatternsStoreSchemaVersion"/>.</summary>
-    public const string KnownPatternsNeedNewerStoreMessage =
-        "Known patterns need a newer store (schema v214 or later). Update or restart the Darling service so it migrates the store, then reopen the viewer.";
-
     public const string KnownPatternsSelectSql =
         "SELECT id, server_id, metric_name, time_of_day, time_zone, window_minutes, note, created_by, created_at_utc, expires_at_utc, updated_by, updated_at_utc " +
         "FROM config.config_known_patterns ORDER BY id";
@@ -40,19 +33,6 @@ public sealed partial class ViewerDataService
     public const string KnownPatternUpdateSql = "SELECT config.update_known_pattern($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
 
     public const string KnownPatternDeleteSql = "SELECT config.delete_known_pattern($1)";
-
-    /// <summary>True when a store probed at <paramref name="probedVersion"/> has the known-pattern table. An unanswered probe
-    /// (null) fails open, as every other gate on the probe does: a healthy store is never hidden from the editor by a probe hiccup,
-    /// and a write that reaches a store without the table is translated to the schema-skew message.</summary>
-    public static bool KnownPatternsAvailable(int? probedVersion) =>
-        probedVersion is not int version || version >= KnownPatternsStoreSchemaVersion;
-
-    /// <summary>Whether this store has the known-pattern table, from the probed schema version (cached per instance).</summary>
-    public async Task<bool> KnownPatternsSupportedAsync(CancellationToken cancellationToken = default)
-    {
-        var storeVersion = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-        return KnownPatternsAvailable(storeVersion);
-    }
 
     /// <summary>The machine's time zone as an IANA id, the form the entries store (a Windows id is converted). UTC when the
     /// machine's zone has no IANA name.</summary>

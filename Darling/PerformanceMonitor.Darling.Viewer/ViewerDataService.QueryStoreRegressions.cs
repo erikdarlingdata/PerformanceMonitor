@@ -289,16 +289,12 @@ public sealed partial class ViewerDataService
             : (await CurrentDatabaseScope.NarrowAsync(_dataSource, serverId, DatabaseFilter.All, windowStartUtc: baselineStartUtc, asOfUtc: literalEndUtc, logger: ViewerStoreLogger.Instance, cancellationToken: cancellationToken)).ExcludedNames;
 
         /* #5809: the interval table where the Queries grid's own gate allows, raw otherwise. */
-        var schemaVersion = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-        if (schemaVersion is int version && version >= QueryStoreIntervalWideMinSchemaVersion)
+        var table = await TryReadFromTableAsync(
+            serverId, startUtc, endUtc, literalEndUtc, databaseNames, baselineStartUtc, excludedDatabases, dataStartUtc, cancellationToken);
+        if (table is { } t)
         {
-            var table = await TryReadFromTableAsync(
-                serverId, startUtc, endUtc, literalEndUtc, databaseNames, baselineStartUtc, excludedDatabases, dataStartUtc, cancellationToken);
-            if (table is { } t)
-            {
-                return new ViewerQueryStoreRegressionsRead(t.Rows, DatabasesLeftOut.Distinct(excludedDatabases), "interval_table",
-                    t.BelowRawFloor ? t.CostStart : null, t.BelowRawFloor ? t.FailureStart : null, t.AfterEnd);
-            }
+            return new ViewerQueryStoreRegressionsRead(t.Rows, DatabasesLeftOut.Distinct(excludedDatabases), "interval_table",
+                t.BelowRawFloor ? t.CostStart : null, t.BelowRawFloor ? t.FailureStart : null, t.AfterEnd);
         }
 
         /* #5506: raw too reads the baseline's closed days from the daily totals, so it runs in the same kind of snapshot

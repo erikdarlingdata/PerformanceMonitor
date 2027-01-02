@@ -54,47 +54,6 @@ public class ComposeStatementTimeoutStoreTests
     }
 
     /// <summary>
-    /// The probe SQL must ASK for the column: a probe that cannot SEE it maps every fully-migrated store below the required
-    /// version. The map itself is pinned by <c>MigrationProbeLadderTests</c>.
-    /// </summary>
-    [Fact]
-    public void TheProbeAsksForTheColumn()
-    {
-        Assert.Contains(
-            "table_name = 'config_service' AND column_name = 'compose_statement_timeout_seconds'",
-            ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A fully migrated store maps to exactly 78, and the previous arm still answers 77 rather than falling
-    /// through — the invariant that keeps the version banner from reporting a mismatch on a current store.
-    /// </summary>
-    [Fact]
-    public void TheProbeMapsAStoreAtExactly78To78()
-    {
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService)
-            .GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* Every parameter appended by a LATER rung is padded FALSE, derived from arity so a future rung does
-           not have to edit this file -- the lesson from #2357, where four older rung tests broke at once.
-
-           The LEADING count is fixed at this rung's own ordinal and must NOT be derived from arity: padding
-           that side instead would slide ownFlag one position right per new rung, so the assertion would drift
-           onto a newer arm while still passing. It read correctly with exactly one rung above it, which is
-           the only reason V79 did not catch it here too. */
-        object[] Args(bool ownFlag) => Enumerable.Repeat(true, 53).Cast<object>()
-            .Concat(new object[] { ownFlag })
-            .Concat(Enumerable.Repeat((object)false, arity - 54))
-            .ToArray();
-
-        Assert.Equal(78, (int)method.Invoke(null, Args(true))!);
-        Assert.Equal(77, (int)method.Invoke(null, Args(false))!);
-    }
-
-    /// <summary>
     /// <b>The backstop must survive configuration.</b> A LIMIT bounds OUTPUT; a group-by scans and sorts before
     /// it. Something has to bound WORK, so the knob is clamped rather than trusted — zero or negative would
     /// remove the ceiling entirely, which is the one outcome the whole design leans on not happening.

@@ -443,8 +443,6 @@ public sealed partial class ViewerDataService
     {
         cancellationToken = ViewerReadScope.Effective(cancellationToken);
         if (QueryStoreIntervalWide.StartIsOlderThanRaw(startUtc)
-            && (_cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken)) is int version
-            && version >= QueryStoreIntervalWideMinSchemaVersion
             && await TryGetQueryStoreHistoryFromTableAsync(serverId, databaseName, queryId, startUtc, endUtc, cancellationToken) is { } tableRows)
         {
             return tableRows;

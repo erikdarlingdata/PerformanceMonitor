@@ -19,7 +19,7 @@ namespace Darling.Tests;
 /// plan map's <c>digest</c> goes nullable (the content-less marker for plans whose XML the engine cannot
 /// persist), <c>query_store_text</c> gains <c>query_hash</c> (the Query Store reset detector), and the
 /// retired <c>planwm:</c>/<c>textwm:</c> watermark state rows are deleted wholesale. These facts pin the
-/// rung's place on the ladder, the viewer probe's newest-first arm, and the migration SQL's load-bearing
+/// rung's place on the ladder and the migration SQL's load-bearing
 /// strokes. The fetch behavior itself is pinned in <c>QueryStorePlanFetchTests</c> and exercised live in
 /// the gated Postgres suites.
 /// </summary>
@@ -48,47 +48,5 @@ public sealed class ActivityDrivenPlanFetchStoreTests
         Assert.Contains("DELETE FROM collector_state WHERE collector_name = 'query_store_text' AND state_key LIKE 'textwm:%'", sql, StringComparison.Ordinal);
     }
 
-    /* ---------------- the viewer probe ---------------- */
-
-    [Fact]
-    public void TheProbeMapsAStoreAtExactly77To77()
-    {
-        /* #2357 added V78, so this rung is no longer the top — the "I am the top" claim moves to the newest
-           rung's own test (ComposeStatementTimeoutStoreTests). What stays true forever is the arm itself: a
-           store migrated to EXACTLY 77 must answer 77 rather than falling through to 76. */
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        /* 52 positional sentinels, then this rung's own by name. Anything a LATER rung appends is padded
-           by InvokeMap from the method's arity, so this count stays fixed as the ladder grows. */
-        var all = Enumerable.Repeat(true, 52).Cast<object>().ToArray();
-
-        Assert.Equal(77, InvokeMap(all, hasQueryStoreTextHash: true));
-        Assert.Equal(76, InvokeMap(all, hasQueryStoreTextHash: false));
-    }
-
-    [Fact]
-    public void TheProbeAsksForTheColumn()
-    {
-        Assert.Contains(
-            "table_name = 'query_store_text' AND column_name = 'query_hash'",
-            ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-    }
-
     /* ---------------- helpers ---------------- */
-
-    private static int InvokeMap(object[] leading, bool hasQueryStoreTextHash)
-    {
-        var method = typeof(ViewerDataService)
-            .GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-
-        /* Parameters appended by LATER rungs are padded FALSE, so this fact keeps exercising its own arm
-           rather than a newer one. Derived from the method's arity rather than named by hand: listing them
-           made every new rung break this file, which is exactly what V79 (#2349) did. */
-        var args = leading.Concat(new object[] { hasQueryStoreTextHash }).ToArray();
-        args = args
-            .Concat(Enumerable.Repeat((object)false, method.GetParameters().Length - args.Length))
-            .ToArray();
-
-        return (int)method.Invoke(null, args)!;
-    }
 }

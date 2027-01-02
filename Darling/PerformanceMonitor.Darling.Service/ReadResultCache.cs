@@ -98,11 +98,11 @@ internal sealed class ReadResultCache : IDisposable
 
     /// <summary>
     /// The outcome a joined caller records. It ran no read, so it never records the shared read's outcome (the starter does):
-    /// <c>cancelled</c> when this caller left or the answer is a cancellation, <c>busy</c> for the busy refusal, else <c>cache_hit</c>.
+    /// <c>cancelled</c> when this caller left or the answer is a cancellation, <c>busy</c> for the busy refusal, <c>refused</c> for a refused call, else <c>cache_hit</c>.
     /// </summary>
     internal static ReadOutcome JoinedOutcome(ReadOutcome? received, CancellationToken callerToken) =>
         callerToken.IsCancellationRequested || received == ReadOutcome.Cancelled ? ReadOutcome.Cancelled
-        : received == ReadOutcome.Busy ? ReadOutcome.Busy
+        : received is ReadOutcome.Busy or ReadOutcome.Refused ? received.Value
         : ReadOutcome.CacheHit;
 
     /// <summary>The TTL of a band: <c>none</c> and <c>1h</c> 15 s, <c>24h</c> 30 s, <c>7d</c> 60 s, <c>7d+</c> 120 s.</summary>

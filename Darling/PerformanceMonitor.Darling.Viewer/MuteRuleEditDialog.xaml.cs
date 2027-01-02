@@ -43,13 +43,10 @@ public partial class MuteRuleEditDialog : Window
     /// <summary>The schedule fields, Monday first, one box per day. Each box's tag is its <see cref="DayOfWeek"/>.</summary>
     private readonly List<CheckBox> _dayBoxes = new();
 
-    /// <summary>Whether the store keeps a recurring schedule (V231, #7040). False hides the fields, and the rule is saved with none.</summary>
-    private readonly bool _scheduleSupported;
-
     /// <summary>The rule being edited, as stored: a pattern it already holds stays savable (#12952).</summary>
     private readonly MuteRule? _stored;
 
-    public MuteRuleEditDialog(MuteRule? existingRule = null, bool scheduleSupported = true)
+    public MuteRuleEditDialog(MuteRule? existingRule = null)
     {
         InitializeComponent();
         _saver = new DialogSave(this, SaveButton, StatusText);
@@ -61,7 +58,6 @@ public partial class MuteRuleEditDialog : Window
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
         SizeChanged += (_, _) => WindowWorkArea.Clamp(this);
         AppendCensusMetrics();
-        _scheduleSupported = scheduleSupported;
         BuildScheduleSection();
 
         if (existingRule != null)
@@ -118,7 +114,7 @@ public partial class MuteRuleEditDialog : Window
     }
 
     /// <summary>Creates a dialog pre-populated for muting from an alert context (Lite parity).</summary>
-    public MuteRuleEditDialog(AlertMuteContext context, bool scheduleSupported = true) : this((MuteRule?)null, scheduleSupported)
+    public MuteRuleEditDialog(AlertMuteContext context) : this((MuteRule?)null)
     {
         if (context is null)
         {
@@ -149,12 +145,6 @@ public partial class MuteRuleEditDialog : Window
 
     private void BuildScheduleSection()
     {
-        if (!_scheduleSupported)
-        {
-            ScheduleSection.Visibility = Visibility.Collapsed;
-            return;
-        }
-
         foreach (var day in DisplayDays)
         {
             var box = new CheckBox
@@ -180,7 +170,7 @@ public partial class MuteRuleEditDialog : Window
     {
         ActionBox.SelectedIndex = rule.IsDigestAction ? 1 : 0;
 
-        if (!_scheduleSupported || !rule.RecurStartTime.HasValue || !rule.RecurEndTime.HasValue)
+        if (!rule.RecurStartTime.HasValue || !rule.RecurEndTime.HasValue)
         {
             return;
         }
@@ -436,24 +426,21 @@ public partial class MuteRuleEditDialog : Window
             return;
         }
 
-        if (_scheduleSupported)
+        var scheduleProblem = ApplySchedule(Rule,
+            _dayBoxes.Where(b => b.IsChecked == true).Select(b => (DayOfWeek)b.Tag),
+            RecurStartBox.Text, RecurEndBox.Text, RecurZoneBox.Text);
+        if (scheduleProblem is not null)
         {
-            var scheduleProblem = ApplySchedule(Rule,
-                _dayBoxes.Where(b => b.IsChecked == true).Select(b => (DayOfWeek)b.Tag),
-                RecurStartBox.Text, RecurEndBox.Text, RecurZoneBox.Text);
-            if (scheduleProblem is not null)
-            {
-                MessageBox.Show(scheduleProblem, "Mute Rule", MessageBoxButton.OK, MessageBoxImage.Warning);
-                return;
-            }
+            MessageBox.Show(scheduleProblem, "Mute Rule", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
 
-            if (Rule.ExpiresBeforeAnyWindow(nowUtc, _stored))
-            {
-                ExpirationRefusal.Text = "This comes before the next repeat window opens. Pick a later time, or Never.";
-                ExpirationRefusal.Visibility = Visibility.Visible;
-                ExpirationRefusal.BringIntoView();
-                return;
-            }
+        if (Rule.ExpiresBeforeAnyWindow(nowUtc, _stored))
+        {
+            ExpirationRefusal.Text = "This comes before the next repeat window opens. Pick a later time, or Never.";
+            ExpirationRefusal.Visibility = Visibility.Visible;
+            ExpirationRefusal.BringIntoView();
+            return;
         }
 
         if (Rule.ServerName == null && Rule.MetricName == null && Rule.DatabasePattern == null

@@ -9,7 +9,6 @@
 using System;
 using System.Globalization;
 using System.Linq;
-using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -28,7 +27,7 @@ namespace Darling.Tests;
    rows, so the class is deliberately NOT [Collection("live-postgres")]. */
 
 /// <summary>
-/// Pins the store rung for Level 2 (#5909, Phase B of #5632): its place at the top of the ladder, the probe's sentinel,
+/// Pins the store rung for Level 2 (#5909, Phase B of #5632): its place at the top of the ladder, the
 /// grants in both grant sources (live, as real logins), and on a live store: a route and a request accept level 2 and refuse a level outside
 /// the range, the agent-actions switch reads on on a new and an upgraded store, a change to a threshold override bumps the
 /// config_version beacon, feedback goes with its request, a practice request outlives the request it replays, retention
@@ -48,28 +47,6 @@ public sealed class AgentLevel2StoreRungTests
     {
         Assert.Single(PgMigrations.Scripts, m => m.Name == RungName);
         Assert.Equal(191, Rung.Version);
-    }
-
-    [Fact]
-    public void TheProbeCarriesTheSentinel_AndAStoreBehindItMapsOneRungBack()
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var parameters = method.GetParameters();
-        var ownOrdinal = Array.FindIndex(parameters, p => p.Name == "hasAgentLevel2Store");
-        Assert.True(ownOrdinal >= 0);
-
-        /* A later rung's sentinel (V192 and above) is absent: this rung is then the answer, and one rung back without its own. */
-        var all = Enumerable.Repeat((object)true, parameters.Length).ToArray();
-        for (var later = ownOrdinal + 1; later < parameters.Length; later++)
-        {
-            all[later] = false;
-        }
-
-        Assert.Equal(191, (int)method.Invoke(null, all)!);
-
-        var behind = (object[])all.Clone();
-        behind[ownOrdinal] = false;
-        Assert.Equal(190, (int)method.Invoke(null, behind)!);
     }
 
     /// <summary>A new store: the levels, the switch, the unique override scope, the beacon, the cascades and the practice link.</summary>
