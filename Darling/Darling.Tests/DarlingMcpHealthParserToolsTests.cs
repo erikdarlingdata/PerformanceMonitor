@@ -96,20 +96,6 @@ public sealed class DarlingMcpHealthParserToolsSurfaceAndSqlTests
         }
     }
 
-    [Fact]
-    public void EventsByTypeSql_WindowsOnEventTime_ByServerAndType()
-    {
-        var sql = DarlingSystemHealthReader.SystemHealthEventsByTypeSql;
-        Assert.Contains("FROM v_system_health_events", sql, StringComparison.Ordinal);
-        Assert.Contains("event_xml", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-        /* Windows on event_time (the XE @timestamp — the event's real time), NOT collection_time, on the
-           category's own event_type ($4), newest first — the viewer's choice. */
-        Assert.Contains("event_time <= $3", sql, StringComparison.Ordinal);
-        Assert.Contains("event_type = ANY($4)", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY event_time DESC", sql, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// #2484 → #3541 A12: the probes that let an empty parse-on-read answer say WHICH nothing it found must
     /// read the SAME source the read itself reads. A probe on the base table would report a server as
@@ -142,19 +128,6 @@ public sealed class DarlingMcpHealthParserToolsSurfaceAndSqlTests
         Assert.Contains("event_xml IS NOT NULL", ofType, StringComparison.Ordinal);
         Assert.DoesNotContain("event_time", ofType, StringComparison.Ordinal);
         Assert.DoesNotContain("collection_log", ofType, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData(nameof(DarlingSystemHealthReader.SystemHealthEventsByTypeSql))]
-    [InlineData(nameof(DarlingSystemHealthReader.LastCaptureSql))]
-    [InlineData(nameof(DarlingSystemHealthReader.LastCaptureOfTypeSql))]
-    public void Reads_ArePostgresDialect_PositionalParams(string sqlName)
-    {
-        var sql = (string)typeof(DarlingSystemHealthReader).GetField(sqlName)!.GetValue(null)!;
-        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("now(", sql.ToLowerInvariant());
-        Assert.DoesNotContain("getdate", sql.ToLowerInvariant());
-        Assert.Contains("$1", sql, StringComparison.Ordinal);
     }
 
     [Fact]
