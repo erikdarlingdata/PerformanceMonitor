@@ -67,8 +67,8 @@
                                 CornerRadius="3"
                                 Opacity="0"
                                 IsHitTestVisible="False"/>
-                        <Border BorderThickness="{TemplateBinding BorderThickness}"
-                                Padding="{TemplateBinding Padding}"
+                        <!-- No BorderThickness: the outline lies inside the padding, so a 28 px button has room for its text in every theme. -->
+                        <Border Padding="{TemplateBinding Padding}"
                                 TextElement.Foreground="{TemplateBinding Foreground}">
                             <!-- #3835: a custom template has access keys only when its presenter asks for them. -->
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
