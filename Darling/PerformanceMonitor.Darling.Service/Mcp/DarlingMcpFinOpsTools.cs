@@ -124,7 +124,7 @@ public sealed partial class DarlingMcpFinOpsTools
         NpgsqlDataSource postgres,
         [Description("Which view to read. Valid: " + SetAValid + SetBValid + ".")] string view,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Hours back, default 24. utilization and index_analysis: 24 only. storage_growth: 24, or whole days from 168 to 2160.")] [HoursBackLimit(HoursBackLimitAttribute.None)] int hours_back = 24,
+        [Description("Hours back, default 24. utilization and index_analysis: 24 only. storage_growth: 24, or whole days from 168 to 2160. Every other view: 1-168.")] [HoursBackLimit(HoursBackLimitAttribute.None)] int hours_back = 24,
         [Description("Most rows per list (default 10); each view has its own max. high_impact keeps this many on each of its six measures, so its reply can hold up to six times the limit.")] int limit = DefaultLimit,
         [Description("Database to limit the view to (index_analysis, storage_growth).")] string? database_name = null,
         [Description("Return full script and definition text (index_analysis only; default false).")] bool full_text = false,

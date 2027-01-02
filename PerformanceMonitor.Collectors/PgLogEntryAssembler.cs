@@ -203,10 +203,10 @@ public static class PgLogEntryAssembler
         @"(?<![\w.-])(?:user|(?<db>db))=",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    /* user@db at the start of a user= value, up to its end or a delimiter of the prefix (`user=%u@%d:`, `[user=%u@%d]`). Any other
-       character may belong to a quoted name, and a cut name would be a wrong one. */
+    /* user@db as a whole user= value, with nothing but delimiters of the prefix after it (`user=%u@%d:`, `[user=%u@%d]`). A
+       delimiter followed by more text can belong to a quoted name, and a cut name would be a wrong one. */
     private static readonly Regex s_pairInUserField = new(
-        @"^(?<user>[A-Za-z_][\w$.-]*)@(?<db>[A-Za-z_][\w$.-]*)(?=$|[:;|/\])}>])",
+        @"^(?<user>[A-Za-z_][\w$.-]*)@(?<db>[A-Za-z_][\w$.-]*)(?=[:;|/\])}>]*$)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /* user@db is read only without the fields, or from a user= field with no db= beside it. */
