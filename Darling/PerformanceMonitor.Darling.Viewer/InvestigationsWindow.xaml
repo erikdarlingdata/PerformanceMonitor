@@ -215,7 +215,7 @@
                                 <ComboBoxItem Content="Wrong" Tag="wrong"/>
                             </ComboBox>
                             <TextBlock Text="The verdict should be:" VerticalAlignment="Center" Margin="12,0,6,0"/>
-                            <ComboBox x:Name="FeedbackCorrectedBox" Width="150" SelectedIndex="0" AutomationProperties.Name="Corrected verdict">
+                            <ComboBox x:Name="FeedbackCorrectedBox" Width="180" SelectedIndex="0" AutomationProperties.Name="Corrected verdict">
                                 <ComboBoxItem Content="Keep the report's verdict"/>
                                 <ComboBoxItem Content="Real" Tag="real"/>
                                 <ComboBoxItem Content="False positive" Tag="false_positive"/>
@@ -232,7 +232,7 @@
                             </Grid.ColumnDefinitions>
                             <TextBox Grid.Column="0" x:Name="FeedbackCommentBox" MinHeight="44" MaxHeight="90" TextWrapping="Wrap" AcceptsReturn="True"
                                      VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Feedback comment"/>
-                            <Button Grid.Column="1" Content="Record Fee_dback" Width="110" Height="28" Margin="8,0,0,0" VerticalAlignment="Top" Click="SaveFeedback_Click"/>
+                            <Button Grid.Column="1" Content="Record Fee_dback" Width="130" Height="28" Margin="8,0,0,0" VerticalAlignment="Top" Click="SaveFeedback_Click"/>
                         </Grid>
                         <TextBlock x:Name="FeedbackCommentLimitText" Grid.Row="2" Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     </Grid>
