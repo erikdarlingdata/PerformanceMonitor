@@ -6,9 +6,9 @@
         WindowStartupLocation="CenterOwner"
         Icon="EDD.ico"
         ResizeMode="CanResizeWithGrip"
-        Background="{DynamicResource BackgroundLightBrush}"
+        Background="{DynamicResource BackgroundBrush}"
         Foreground="{DynamicResource ForegroundBrush}">
-    <!-- The custom alert rule manager (#6390 S4), laid out like MuteRulesWindow and dark-styled via the shared ViewerDarkTheme dictionary.
+    <!-- The custom alert rule manager (#6390 S4), laid out like MuteRulesWindow and grid and text styles from the shared ViewerDarkTheme dictionary.
          Reads and writes go through CustomAlertRuleStore (via ViewerDataService), the same store the web dashboard and MCP tools use. -->
     <Window.Resources>
         <ResourceDictionary>
@@ -65,7 +65,7 @@
         </Grid>
 
         <StackPanel x:Name="ActionButtonsPanel" Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Left" Margin="0,12,0,0">
-            <Button x:Name="NewButton" Content="_New..." Width="80" Height="28" Margin="0,0,8,0" Click="NewRule_Click"/>
+            <Button x:Name="NewButton" Content="_New..." Width="80" Height="28" Margin="0,0,8,0" Click="NewRule_Click" Style="{DynamicResource AccentButton}"/>
             <Button x:Name="TemplateButton" Content="New from _Template..." Width="150" Height="28" Margin="0,0,8,0" Click="NewFromTemplate_Click"/>
             <Button x:Name="EditButton" Content="_Edit" Width="70" Height="28" Margin="0,0,8,0" Click="EditRule_Click"/>
             <Button x:Name="PauseButton" Content="_Pause / Resume" Width="120" Height="28" Margin="0,0,8,0" Click="PauseResume_Click"/>

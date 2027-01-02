@@ -6,9 +6,9 @@
         WindowStartupLocation="CenterOwner"
         Icon="EDD.ico"
         ResizeMode="NoResize"
-        Background="{DynamicResource BackgroundLightBrush}"
+        Background="{DynamicResource BackgroundBrush}"
         Foreground="{DynamicResource ForegroundBrush}">
-    <!-- The known-pattern entry form (#6334), built like MuteRuleEditDialog: dark-styled via the shared ViewerDarkTheme dictionary,
+    <!-- The known-pattern entry form (#6334), built like MuteRuleEditDialog: grid and text styles from the shared ViewerDarkTheme dictionary,
          a Save that checks the form and shows the refusal text instead of closing. -->
     <Window.Resources>
         <ResourceDictionary>
@@ -86,7 +86,7 @@
         <TextBlock Grid.Row="8" x:Name="StatusText" Foreground="{DynamicResource WarningTextBrush}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
         <StackPanel Grid.Row="9" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
             <!-- No IsDefault: a multi-line note makes Enter-to-submit a surprise, as in the mute rule dialog (#1828/#1859). -->
-            <Button x:Name="SaveButton" Content="_Save" Width="80" Height="30" Margin="0,0,8,0" Click="Save_Click"/>
+            <Button x:Name="SaveButton" Content="_Save" Width="80" Height="30" Margin="0,0,8,0" Click="Save_Click" Style="{DynamicResource AccentButton}"/>
             <Button Content="_Cancel" Width="80" Height="30" Click="Cancel_Click" IsCancel="True"/>
         </StackPanel>
     </Grid>

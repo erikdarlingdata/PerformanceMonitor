@@ -6,7 +6,7 @@
         WindowStartupLocation="CenterOwner"
         Icon="EDD.ico"
         ResizeMode="CanResizeWithGrip"
-        Background="{DynamicResource BackgroundLightBrush}"
+        Background="{DynamicResource BackgroundBrush}"
         Foreground="{DynamicResource ForegroundBrush}">
     <!-- The Custom Views manager (#6390 S5), KnownPatternsWindow's shape: a grid of the stored views grouped by folder, a toolbar of
          New / Rename / Move to folder / Delete / Import / Export, and a JSON editor with Validate and Save. Every read and write goes
@@ -103,7 +103,7 @@
                          TextChanged="DefinitionBox_TextChanged"/>
                 <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,8,0,0">
                     <Button x:Name="ValidateButton" Content="_Validate" Width="90" Height="28" Margin="0,0,8,0" IsEnabled="False" Click="Validate_Click"/>
-                    <Button x:Name="SaveButton" Content="_Save" Width="90" Height="28" Margin="0,0,12,0" IsEnabled="False" Click="Save_Click"/>
+                    <Button x:Name="SaveButton" Content="_Save" Width="90" Height="28" Margin="0,0,12,0" IsEnabled="False" Click="Save_Click" Style="{DynamicResource AccentButton}"/>
                     <TextBlock x:Name="EditorStatus" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="520"/>
                 </StackPanel>
             </Grid>

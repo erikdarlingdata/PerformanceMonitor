@@ -8,7 +8,7 @@
         Icon="EDD.ico"
         ResizeMode="CanResizeWithGrip"
         Closing="Window_Closing"
-        Background="{DynamicResource BackgroundLightBrush}"
+        Background="{DynamicResource BackgroundBrush}"
         Foreground="{DynamicResource ForegroundBrush}">
     <!-- The Darling viewer's collector-schedule editor: a faithful port of Lite's CollectorScheduleEditorWindow,
          rewired to write the control-plane config.config_collector_schedules the running service honors (scope =
@@ -137,7 +137,7 @@
                     Click="ApplyDefaultToAll_Click" MinWidth="80"
                     ToolTip="Remove every server's custom schedule so they all follow the fleet-wide default"/>
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                <Button x:Name="SaveButton" Content="_Save" Click="SaveButton_Click" Margin="0,0,8,0" MinWidth="80"/>
+                <Button x:Name="SaveButton" Content="_Save" Click="SaveButton_Click" Margin="0,0,8,0" MinWidth="80" Style="{DynamicResource AccentButton}"/>
                 <Button Content="_Cancel" Click="CancelButton_Click" MinWidth="80" IsCancel="True"/>
             </StackPanel>
         </DockPanel>

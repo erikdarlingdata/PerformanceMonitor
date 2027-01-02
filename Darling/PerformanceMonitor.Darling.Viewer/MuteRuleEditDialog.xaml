@@ -8,7 +8,7 @@
         WindowStartupLocation="CenterOwner"
         Icon="EDD.ico"
         ResizeMode="NoResize"
-        Background="{DynamicResource BackgroundLightBrush}"
+        Background="{DynamicResource BackgroundBrush}"
         Foreground="{DynamicResource ForegroundBrush}">
     <!-- Mirrors Lite's MuteRuleDialog (Lite/Windows/MuteRuleDialog.xaml) field-for-field, dark-styled
          via the shared ViewerDarkTheme resource dictionary. -->
@@ -214,7 +214,7 @@
             <!-- No IsDefault: reason, expiration, server, metric and four pattern boxes make this a
                  multi-field entry form, where Enter-to-submit is a surprise (#1828/#1859). Matches the
                  Lite twin, MuteRuleDialog. -->
-            <Button x:Name="SaveButton" Content="_Save" Width="80" Height="30" Margin="0,0,8,0" Click="Save_Click"/>
+            <Button x:Name="SaveButton" Content="_Save" Width="80" Height="30" Margin="0,0,8,0" Click="Save_Click" Style="{DynamicResource AccentButton}"/>
             <Button AutomationProperties.AutomationId="CancelButton" Content="_Cancel" Width="80" Height="30" Click="Cancel_Click" IsCancel="True"/>
         </StackPanel>
     </Grid>

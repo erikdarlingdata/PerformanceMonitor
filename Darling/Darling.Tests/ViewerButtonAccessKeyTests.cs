@@ -34,9 +34,7 @@ namespace Darling.Tests;
 /// directory. There are three PARALLEL theme families — <c>Darling/PerformanceMonitor.Darling.Viewer/Themes/</c>,
 /// <c>Lite/Themes/</c> and the Dashboard's, which moved into
 /// <c>deprecated/dashboard-installer-source.zip</c> in #6973 and left the walk (twenty of the fifty-five
-/// templates went with it) — plus five one-off templates outside any of them, including
-/// <c>ViewerDarkTheme.xaml</c>'s <c>ViewerButton</c>, which is the implicit <c>Button</c> style for every
-/// secondary window and therefore the template the reported <c>_Save</c> and <c>_Close</c> actually hit.
+/// templates went with it) — plus one-off templates outside any of them.
 /// A rule scoped to the three files in the report would have left two thirds of the defect in place and
 /// reported clean, so this sweeps the whole tree and carries no per-family carve-out.</para>
 ///
@@ -196,8 +194,7 @@ public sealed class ViewerButtonAccessKeyTests
             }
         }
 
-        /* Seven theme files: the Viewer's three themes, its ViewerDarkTheme.xaml one-off (the implicit Button
-           style for the secondary windows) and Lite's three. A new theme arrives here as a governed template like any other and need not be listed,
+        /* Six theme files: the Viewer's three themes and Lite's three. A new theme arrives here as a governed template like any other and need not be listed,
            but a listed name missing from the walk catches a walk that stopped seeing a family it already
            has, which a bare count would miss (it passes on a different mix of files). */
         var expectedThemeFiles = new[]
@@ -205,7 +202,6 @@ public sealed class ViewerButtonAccessKeyTests
             "Darling/PerformanceMonitor.Darling.Viewer/Themes/CoolBreezeTheme.xaml",
             "Darling/PerformanceMonitor.Darling.Viewer/Themes/DarkTheme.xaml",
             "Darling/PerformanceMonitor.Darling.Viewer/Themes/LightTheme.xaml",
-            "Darling/PerformanceMonitor.Darling.Viewer/ViewerDarkTheme.xaml",
             "Lite/Themes/CoolBreezeTheme.xaml",
             "Lite/Themes/DarkTheme.xaml",
             "Lite/Themes/LightTheme.xaml",
@@ -216,16 +212,16 @@ public sealed class ViewerButtonAccessKeyTests
             missingThemeFiles.Count == 0,
             $"the walk did not read {string.Join(", ", missingThemeFiles)}; it read "
           + $"{string.Join(", ", themeFilesSeen.OrderBy(f => f, StringComparer.Ordinal))}. The Viewer's three "
-          + "themes, ViewerDarkTheme.xaml and Lite's three themes are the theme files that remain, so the "
+          + "themes and Lite's three themes are the theme files that remain, so the "
           + "walk is missing at least one");
 
         Assert.True(
-            family >= 20,
+            family >= 19,
             $"only {family} button-family ControlTemplates were seen; the element walk is not descending the "
           + "resource dictionaries");
 
         Assert.True(
-            governed >= 10,
+            governed >= 9,
             $"only {governed} TargetType=\"Button\" templates were found, so either the "
           + "templates were consolidated — in which case raise this floor on purpose — or this scan has "
           + "stopped seeing most of them and is reporting clean on the remainder");
@@ -234,7 +230,7 @@ public sealed class ViewerButtonAccessKeyTests
            govern, which is the TabCloseButton shape. Flooring the presenters separately is what says the
            attribute assertion had subjects. */
         Assert.True(
-            presenters >= 9,
+            presenters >= 8,
             $"only {presenters} unsourced ContentPresenters were checked inside button templates; the rule is "
           + "passing because it found almost nothing to judge");
 
