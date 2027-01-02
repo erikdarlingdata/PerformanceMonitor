@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -106,6 +107,51 @@ public sealed class DarlingBlockingReaderRowsLiveTests
             await CopyAsync(connection, "deadlocks", "deadlock_time", "deadlock_id", 2, ct);
             Assert.Equal(304, (await DarlingBlockingReader.GetRecentDeadlocksAsync(postgres, ServerId, Start, End, 2_000, cancellationToken: ct)).Count);
             Assert.Equal(302, (await DarlingBlockingReader.GetRecentDeadlocksAsync(postgres, ServerId, Start, End, 2_000, graphOnly: true, ct)).Count);
+        });
+    }
+
+    /* The reader drops a row outside the page, so only the statement's own rows show that both keys bound the read. */
+    [Fact]
+    public async Task ThePlanFlagStatements_ReadOnlyThePagesKeys()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var found = new List<(string Table, DateTime Time, long Id)>();
+            foreach (var (table, idColumn, sql) in new[]
+            {
+                ("blocked_process_reports", "blocked_report_id", DarlingBlockingReader.BlockedPlanFlagsSql),
+                ("deadlocks", "deadlock_id", DarlingBlockingReader.DeadlockVictimPlanFlagsSql),
+            })
+            {
+                foreach (var (server, minute, id) in new[]
+                {
+                    (ServerId, 30, 2L), (ServerId, 40, 3L),
+                    (ServerId, 31, 2L),         /* the page's id at another time */
+                    (ServerId, 30, 9L),         /* the page's time with another id */
+                    (OtherServerId, 30, 2L),
+                })
+                {
+                    await StoreRowSeed.InsertAsync(connection, table, server, "pm14673-" + server, Start.AddMinutes(minute), ct, (idColumn, id));
+                }
+
+                await using var command = postgres.CreateCommand(sql);
+                command.Parameters.AddWithValue(ServerId);
+                command.Parameters.AddWithValue(new[] { Start.AddMinutes(30), Start.AddMinutes(40) });
+                command.Parameters.AddWithValue(new[] { 2L, 3L });
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    found.Add((table, reader.GetDateTime(0), reader.GetInt64(1)));
+                }
+            }
+
+            Assert.Equal(
+                new[]
+                {
+                    ("blocked_process_reports", Start.AddMinutes(30), 2L), ("blocked_process_reports", Start.AddMinutes(40), 3L),
+                    ("deadlocks", Start.AddMinutes(30), 2L), ("deadlocks", Start.AddMinutes(40), 3L),
+                },
+                found.Order());
         });
     }
 

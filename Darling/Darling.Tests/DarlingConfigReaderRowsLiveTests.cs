@@ -51,35 +51,54 @@ public sealed class DarlingConfigReaderRowsLiveTests
 
             await Setting(ServerId, Newest, "max degree", 8, 4);
             await Setting(ServerId, Older, "max degree", 2, 1);
+            await Setting(ServerId, Newest, "cost threshold", 60, 6);
             await Setting(ServerId, Older, "cost threshold", 50, 5);
             await Setting(OtherServerId, Newest, "others setting", 9, 9);
             await Setting(OtherServerId, OthersNewest, "others setting", 9, 9);
             await Flag(ServerId, Newest, 3226, true);
+            await Flag(ServerId, Newest, 1117, false);
+            await Flag(ServerId, Older, 3226, true);
             await Flag(ServerId, Older, 1117, false);
             await Flag(OtherServerId, Newest, 4199, true);
             await Flag(OtherServerId, OthersNewest, 4199, true);
 
             var settings = await DarlingCurrentConfigReader.GetLatestServerConfigAsync(postgres, ServerId, ct);
             Assert.Equal(Newest, settings.CapturedAt);
-            Assert.Equal(new[] { new DarlingCurrentConfigReader.ServerConfigReadRow("max degree", 8, 4, true, false) }, settings.Rows);
+            Assert.Equal(
+                new[]
+                {
+                    new DarlingCurrentConfigReader.ServerConfigReadRow("cost threshold", 60, 6, true, false),
+                    new DarlingCurrentConfigReader.ServerConfigReadRow("max degree", 8, 4, true, false),
+                },
+                settings.Rows);
 
             var flags = await DarlingCurrentConfigReader.GetLatestTraceFlagsAsync(postgres, ServerId, ct);
             Assert.Equal(Newest, flags.CapturedAt);
-            Assert.Equal(new[] { new DarlingCurrentConfigReader.TraceFlagReadRow(3226, true, true, false) }, flags.Rows);
+            Assert.Equal(
+                new[]
+                {
+                    new DarlingCurrentConfigReader.TraceFlagReadRow(1117, true, false, true),
+                    new DarlingCurrentConfigReader.TraceFlagReadRow(3226, true, true, false),
+                },
+                flags.Rows);
 
             /* The change walk needs each setting's captures together, oldest first. */
             Assert.Equal(
                 new[]
                 {
                     new ConfigChangeDiff.ServerConfigSnapshot(Older, "cost threshold", 50, 5, true, false),
+                    new ConfigChangeDiff.ServerConfigSnapshot(Newest, "cost threshold", 60, 6, true, false),
                     new ConfigChangeDiff.ServerConfigSnapshot(Older, "max degree", 2, 1, true, false),
                     new ConfigChangeDiff.ServerConfigSnapshot(Newest, "max degree", 8, 4, true, false),
                 },
                 await DarlingConfigHistoryReader.GetServerConfigSnapshotsAsync(postgres, ServerId, ct));
+            /* The trace flag walk compares whole captures, so each capture's flags come together. */
             Assert.Equal(
                 new[]
                 {
                     new ConfigChangeDiff.TraceFlagSnapshot(Older, 1117, true, false, true),
+                    new ConfigChangeDiff.TraceFlagSnapshot(Older, 3226, true, true, false),
+                    new ConfigChangeDiff.TraceFlagSnapshot(Newest, 1117, true, false, true),
                     new ConfigChangeDiff.TraceFlagSnapshot(Newest, 3226, true, true, false),
                 },
                 await DarlingConfigHistoryReader.GetTraceFlagSnapshotsAsync(postgres, ServerId, ct));
