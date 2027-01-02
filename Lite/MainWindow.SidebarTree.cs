@@ -75,6 +75,7 @@ public partial class MainWindow
                 .SelectMany(kv => kv.Value.Select(tid => new ServerTagAssignment(kv.Key, tid)))
                 .ToList();
             _fleet.SetTags(_tags, assignments);
+            ServerCountText.Text = _fleet.CountText;
 
             ServerListKeyboard.Rebind(ServerListView, _fleet.Visible);
             ServerListView.SelectedItem = _fleet.ResolveSelection(previousServerId);
@@ -117,7 +118,6 @@ public partial class MainWindow
         var previousServerId = (ServerListView.SelectedItem as FleetServerRow)?.Server.ServerId;
         _fleet.SetSearch(ServerSearchBox.Text);
         ApplyFleetTagsAndRebind(previousServerId);
-        ServerCountText.Text = _fleet.CountText;
     }
 
     /// <summary>A plain <see cref="ListBox"/> selects a header row when it is clicked; we intercept that,
