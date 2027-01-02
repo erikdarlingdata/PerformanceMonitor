@@ -98,11 +98,13 @@ public sealed class AlertServerEndTests
         var readded = new DarlingWorker.ServerLoopState { Config = removed.Config, Runtime = removed.Runtime };
         var servers = new List<DarlingWorker.ServerLoopState> { removed };
         var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var running = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var endsSeen = new List<int>();
         worker.AlertServerOverride = async (server, _) =>
         {
             if (server == removed)
             {
+                running.SetResult();
                 await held.Task;
             }
 
@@ -110,6 +112,7 @@ public sealed class AlertServerEndTests
         };
 
         Assert.True(worker.TryStartAlertEnginePass(new[] { removed }, 1, engine, new DarlingConfig(), null, Ct));
+        await running.Task.WaitAsync(Ct);
         worker.ReconcileServers(servers, Array.Empty<MonitoredServer>());
         Assert.False(worker.TryStartAlertEnginePass(new[] { readded }, 1, engine, new DarlingConfig(), null, Ct));
         held.SetResult();
