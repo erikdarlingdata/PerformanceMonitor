@@ -400,7 +400,7 @@ public static partial class PgTargetAdvice
                 $" One holder identity recurred in {recurring:0} captures: the same application, as the same role, in the same database, parked past the floor again and again is a code path, not one forgotten session (recurrence amplifies the finding; it is not what graded it).");
 
         /* The three chains, named only on the evidence in the set. Each predicate reads the sibling's own verdict. */
-        if (horizonAtBar && factsByKey.TryGetValue(PgTargetFactKeys.XminHold, out var hold) && hold.BaseSeverity > 0
+        if (factsByKey.TryGetValue(PgTargetFactKeys.XminHold, out var hold) && hold.BaseSeverity > 0 && horizonAtBar
             && (int)hold.Metadata.GetValueOrDefault(PgTargetScorer.XminHolderSourceKey) == HolderSourceCode("session"))
             inv.Append(CultureInfo.InvariantCulture,
                 $" PG_XMIN_HOLD fired on this server with a SESSION as the winning holder (xmin age {hold.Metadata.GetValueOrDefault(PgTargetScorer.XminAgeKey):N0}): the parked transaction is the hold by name, and the vacuum family's backlog is its damage.");
