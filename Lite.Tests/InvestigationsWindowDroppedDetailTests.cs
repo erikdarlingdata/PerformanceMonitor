@@ -134,6 +134,53 @@ public sealed class InvestigationsWindowDroppedDetailTests
         Assert.Equal(Visibility.Collapsed, whileOut);
     }
 
+    /// <summary>#14655: while a reset's restore is pending, the empty list and a request no longer in the store say so.</summary>
+    [Fact]
+    public void WithoutRows_WhileTheRestoreIsPending_TheWindowSaysSo()
+    {
+        const string Pending = "pending-restore-canary";
+        var store = new HeldStore();
+        var detailHead = "";
+        var emptyText = "";
+        StaTestThread.Run(async () =>
+        {
+            var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            ResourceDictionary? added = null;
+            if (!app.Resources.Contains("NumericCell"))
+            {
+                added = new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitorLite;component/Themes/DarkTheme.xaml") };
+                app.Resources.MergedDictionaries.Add(added);
+            }
+
+            var window = new InvestigationsWindow(new InvestigationPanelReader(store, () => T0));
+            try
+            {
+                window.StateCombo.SelectedIndex = 1;
+                Assert.True(await PumpUntilAsync(() => window.RequestsGrid.Items.Count == 2), "the list did not reach the grid");
+
+                store.PendingRestore = Pending;
+                store.DetailGate.SetResult();
+                window.RequestsGrid.SelectedItem = window.RequestsGrid.Items[0];
+                await PumpUntilAsync(() => window.DetailHead.Text != "Loading this request...");
+                detailHead = window.DetailHead.Text;
+
+                window.FamilyCombo.SelectedIndex = 1;
+                Assert.True(await PumpUntilAsync(() => window.RequestsGrid.Items.Count == 0), "the empty list did not reach the grid");
+                emptyText = window.NoRequestsMessage.Text;
+            }
+            finally
+            {
+                window.Close();
+                if (added is not null)
+                {
+                    app.Resources.MergedDictionaries.Remove(added);
+                }
+            }
+        });
+
+        Assert.Equal((true, true), (detailHead.Contains(Pending, StringComparison.Ordinal), emptyText.Contains(Pending, StringComparison.Ordinal)));
+    }
+
     /// <summary>Lets the dispatcher run until <paramref name="condition"/> holds, looking at most <paramref name="polls"/> times, 20 ms apart.
     /// The window's reads finish on the dispatcher, so the wait yields to it instead of blocking the STA thread.</summary>
     private static async Task<bool> PumpUntilAsync(Func<bool> condition, int polls = 250)
@@ -161,6 +208,11 @@ public sealed class InvestigationsWindowDroppedDetailTests
         private int _listReads;
         private int _detailReads;
 
+        /// <summary>Set by the test: the reads then find no row, and this is the store's answer about its pending restore.</summary>
+        public string? PendingRestore { get; set; }
+
+        public string? PendingRestoreMessage() => PendingRestore;
+
         public int ListReads => Volatile.Read(ref _listReads);
         public int DetailReads => Volatile.Read(ref _detailReads);
 
@@ -173,7 +225,7 @@ public sealed class InvestigationsWindowDroppedDetailTests
         public Task<IReadOnlyList<InvestigationRequestRow>> ListAsync(string? state, int? serverId, string? family, int limit, CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref _listReads);
-            return Task.FromResult<IReadOnlyList<InvestigationRequestRow>>(new[] { RowA, RowB });
+            return Task.FromResult<IReadOnlyList<InvestigationRequestRow>>(PendingRestore is null ? new[] { RowA, RowB } : Array.Empty<InvestigationRequestRow>());
         }
 
         public async Task<InvestigationReportsRead> ReadReportsAsync(Guid? requestId, int? serverId, DateTime sinceUtc, int limit, int journalLimit, CancellationToken cancellationToken = default)
@@ -181,7 +233,7 @@ public sealed class InvestigationsWindowDroppedDetailTests
             Interlocked.Increment(ref _detailReads);
             DetailAsked.TrySetResult();
             await DetailGate.Task;
-            return new InvestigationReportsRead(new[] { RowA }, Array.Empty<InvestigationReportRow>(), Array.Empty<InvestigationJournalRow>(), null);
+            return new InvestigationReportsRead(PendingRestore is null ? new[] { RowA } : Array.Empty<InvestigationRequestRow>(), Array.Empty<InvestigationReportRow>(), Array.Empty<InvestigationJournalRow>(), null);
         }
 
         public Task<InvestigationOpenResult> OpenOrJoinAsync(InvestigationAlert alert, CancellationToken cancellationToken = default) => throw new NotSupportedException();

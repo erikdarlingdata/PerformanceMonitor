@@ -88,6 +88,29 @@ public sealed class InvestigationFollowUpLiveTests
         });
     }
 
+    /// <summary>#14655: follow-ups open at the route's hourly limit and leave its hourly and daily limits to its alerts.</summary>
+    [Fact]
+    public async Task FollowUps_DoNotUseUpTheRoutesLimits()
+    {
+        await RunAsync(async (store, _, _, ct) =>
+        {
+            var due = DateTime.UtcNow.AddHours(2);
+            foreach (var family in new[] { "blocking", "resources" })
+            {
+                var request = await ClaimedAsync(store, family, ct);
+                Assert.Equal("reported", Root(await SubmitAsync(store, request, At(due), ct)).GetProperty("status").GetString());
+            }
+
+            _now = due.AddMinutes(1);
+            Assert.Equal(2, (await store.SweepAsync(ct)).FollowUps);
+
+            /* The day holds the two reported requests, so a daily limit of three has room for one alert. */
+            var opened = await store.OpenOrJoinAsync(Alert("jobs") with { MaxPerHour = 2, MaxPerDay = 3 }, ct);
+            Assert.Equal(InvestigationOpenOutcome.Opened, opened.Outcome);
+            Assert.Equal((1, 3), (await store.RouteUseAsync(ct))[1]);
+        });
+    }
+
     [Fact]
     public async Task The21stPendingFollowUpOnARoute_IsRefused_AndNothingIsStored()
     {

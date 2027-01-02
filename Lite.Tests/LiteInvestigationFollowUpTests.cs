@@ -164,6 +164,23 @@ public sealed class LiteInvestigationFollowUpTests : IDisposable
         Assert.Contains("follow-up-canary", brief, StringComparison.Ordinal);
     }
 
+    /// <summary>#14655: follow-ups open at the route's hourly limit and leave its hourly and daily limits to its alerts.</summary>
+    [Fact]
+    public async Task FollowUps_DoNotUseUpTheRoutesLimits()
+    {
+        _now = DateTime.UtcNow;
+        var due = _now.AddHours(2);
+        await ReportAsync(7, 1, Iso(due));
+        await ReportAsync(8, 1, Iso(due));
+        _now = due.AddMinutes(1);
+        Assert.Equal(2, (await _store.SweepAsync(Ct)).FollowUps);
+
+        /* The day holds the two reported requests, so a daily limit of three has room for one alert. */
+        var opened = await _store.OpenOrJoinAsync(Alert(9) with { MaxPerHour = 2, MaxPerDay = 3 }, Ct);
+        Assert.Equal(InvestigationOpenOutcome.Opened, opened.Outcome);
+        Assert.Equal((1, 3), (await _store.RouteUseAsync(Ct))[1]);
+    }
+
     [Fact]
     public async Task ARouteHolding20PendingFollowUps_RefusesThe21st_AndStoresNothingFromThatReport()
     {

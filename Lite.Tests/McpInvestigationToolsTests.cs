@@ -255,6 +255,28 @@ public sealed class McpInvestigationToolsTests : IDisposable
     private void Lapse(string id) =>
         Exec($"UPDATE investigation_requests SET lease_until = TIMESTAMP '2000-01-01 00:00:00' WHERE request_id = '{id}'");
 
+    /// <summary>#14655: while a reset's restore is pending the saved requests are not in the tables, so a read without rows says unavailable.</summary>
+    [Fact]
+    public async Task AReadWithoutRows_WhileTheRestoreIsPending_IsUnavailable()
+    {
+        Directory.CreateDirectory(_db.ArchivePath);
+        var marker = Path.Combine(_db.ArchivePath, PreservedTableRestore.RestoreMarkerFileName);
+        File.WriteAllLines(marker, ["pm_preserve_x", "investigation_requests"]);
+        var id = Guid.NewGuid().ToString();
+
+        async Task<string?[]> StatusesAsync() =>
+        [
+            Root(await McpInvestigationTools.ListInvestigationRequests(_servers, _store, cancellationToken: Ct)).GetProperty("status").GetString(),
+            Root(await McpInvestigationTools.GetInvestigationReports(_servers, _store, Composer(), null, id, 24, Ct)).GetProperty("status").GetString(),
+            Root(await McpInvestigationTools.GetInvestigationReports(_servers, _store, Composer(), null, null, 24, Ct)).GetProperty("status").GetString(),
+        ];
+
+        Assert.Equal(["unavailable", "unavailable", "unavailable"], await StatusesAsync());
+
+        File.Delete(marker);
+        Assert.Equal(["empty", "not_found", "empty"], await StatusesAsync());
+    }
+
     /// <summary>#8611: Lite journals its own refusals under invalid and unclaimed (and Darling its no-claim writes under legacy-token), so a claim as any of the three would make the claim's rows read
     /// as a refusal's. Darling refuses both (case-insensitively); so does Lite, and no claim is made.</summary>
     [Theory]
