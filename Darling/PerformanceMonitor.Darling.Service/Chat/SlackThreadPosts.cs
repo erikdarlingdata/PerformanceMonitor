@@ -287,7 +287,7 @@ public static class SlackThreadPosts
 
     /// <summary>PURE: <paramref name="escaped"/> in parts of at most <paramref name="first"/>, then <paramref name="limit"/> characters, cut at a
     /// line break or a space where one is near the end, never inside an entity or a character. A code fence moves whole to the next part, or
-    /// is closed and opened again when it is longer than a part.</summary>
+    /// is closed and opened again when it is longer than a part. Only a character cluster of more than half a part is cut inside.</summary>
     internal static IReadOnlyList<string> SplitEscaped(string escaped, int first, int limit)
     {
         var parts = new List<string>();
@@ -343,10 +343,10 @@ public static class SlackThreadPosts
         }
 
         var cut = WebhookAlertService.SlackCutLength(text, room);
-        var entity = text.LastIndexOf('&', cut - 1, 5);
-        if (entity >= 0 && text.IndexOf(';', entity) >= cut)
+        if (cut <= half)
         {
-            return entity;
+            /* One character cluster fills the rest of the window: it is cut too, between two code points. */
+            return char.IsHighSurrogate(text[room - 1]) && char.IsLowSurrogate(text[room]) ? room - 1 : room;
         }
 
         while (cut > half && text[cut] == '`' && text[cut - 1] == '`')

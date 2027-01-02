@@ -201,16 +201,6 @@ public sealed class SlackThreadPass
             }
 
             var channel = route.SlackBotChannel.Trim();
-            if (_throttle.BlockedUntil(channel, now) is DateTime until)
-            {
-                if (blockedChannels.Add(channel))
-                {
-                    _logger.LogInformation("Slack thread posts to the bot channel of route {RouteId} wait until {Until:O} after a 429", row.RouteId, until);
-                }
-
-                continue;
-            }
-
             var isParent = string.Equals(row.PostKey, SlackThreadPosts.RequestKey, StringComparison.Ordinal);
             var threadRequest = row.RequestId;
             /* A follow-up inherits its parent's thread; a chat request (#7659) the thread of the request it is linked to, the same way. */
@@ -221,6 +211,18 @@ public sealed class SlackThreadPass
                 {
                     threadRequest = parent;
                 }
+            }
+
+            /* A stored thread keeps its channel when the route moves to another, and its replies go there. */
+            var postChannel = (await _threads.FindAsync(threadRequest, cancellationToken))?.ChannelId ?? channel;
+            if (_throttle.BlockedUntil(postChannel, now) is DateTime until)
+            {
+                if (blockedChannels.Add(postChannel))
+                {
+                    _logger.LogInformation("Slack thread posts of route {RouteId} to a rate-limited channel wait until {Until:O} after a 429", row.RouteId, until);
+                }
+
+                continue;
             }
 
             /* The gate: a parent that would open a thread of its own posts only when the request opened at or after the route got its

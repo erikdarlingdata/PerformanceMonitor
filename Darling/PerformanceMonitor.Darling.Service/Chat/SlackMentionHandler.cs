@@ -286,8 +286,8 @@ internal sealed class SlackChatAnswering(ISlackChatStore store, ISlackBotPosts p
     }
 
     /// <summary>Marks the answer once (the mark is written before the send, as every bot post is) and posts it as a reply in the thread, then runs
-    /// <paramref name="answered"/>. False when another pass or service already answered, or when the answer did not go out: its mark is then
-    /// released and, with <paramref name="retry"/>, it is sent after a short wait.</summary>
+    /// <paramref name="answered"/> when Slack took it. False when another pass or service already answered, or when Slack did not take the answer.
+    /// After a 429 or a failed connect the mark is released and, with <paramref name="retry"/>, the answer is sent after a short wait.</summary>
     public async Task<bool> AnswerOnceAsync(SlackChatAnswer answer, CancellationToken cancellationToken, bool retry = true, Func<Task>? answered = null)
     {
         var (sent, retryIn) = await TryAnswerAsync(answer, answered, cancellationToken);
@@ -352,6 +352,12 @@ internal sealed class SlackChatAnswering(ISlackChatStore store, ISlackBotPosts p
 
             await store.ReleaseMarkAsync(answer.OnceKey, cancellationToken);
             return (false, wait);
+        }
+
+        if (!result.Ok)
+        {
+            /* Slack rejected the post, or may have it: the mark stays, so it is not sent again. */
+            return (false, null);
         }
 
         if (answered is not null)
