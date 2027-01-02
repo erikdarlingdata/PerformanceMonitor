@@ -85,6 +85,10 @@ public sealed class CustomAlertEvaluator
     /// sends whatever was left undelivered.</summary>
     private readonly ConcurrentDictionary<(long RuleId, int ServerId), DateTime> _retryAtUtc = new();
 
+    /// <summary>The definition each subject's state was last saved under. In memory only: after a restart an edit made before it
+    /// is not seen, and the open alert waits for data.</summary>
+    private readonly ConcurrentDictionary<(long RuleId, int ServerId), string> _evaluatedDefinitions = new();
+
     private DateTime _cacheRefreshedUtc = DateTime.MinValue;
 
     /// <summary>A parsed, enabled rule plus — for a tag-scoped rule (#3350) — the server-id set its tag currently
@@ -319,6 +323,7 @@ public sealed class CustomAlertEvaluator
             var clearedState = await ApplyValueAsync(
                 row, def, serverId, displayName, now, nextDue, null, state, cancellationToken);
             await _stateStore.SaveAsync(row.Id, serverId, clearedState, cancellationToken);
+            _evaluatedDefinitions[(row.Id, serverId)] = row.DefinitionJson;
             return;
         }
 
@@ -328,14 +333,17 @@ public sealed class CustomAlertEvaluator
             // #3304: remember when this rule's unbroken no-data run began (earliest instant kept) so the
             // fleet-global health check can flag a rule that is armed but has produced no data for too long.
             _noDataSinceUtc.GetOrAdd(row.Id, now);
-            if (state.Persistence.Firing && state.RuleChanged)
+            if (state.Persistence.Firing
+                && _evaluatedDefinitions.TryGetValue((row.Id, serverId), out var evaluated) && evaluated != row.DefinitionJson)
             {
-                /* The open alert was raised by a definition that is gone, and the new one has no data that could clear it. */
+                /* The open alert was raised by a definition that is gone, and the new one has no data that could clear it.
+                   The rule's version cannot tell this: a new name, description or expiry raises it too. */
                 await EndAlertAsync(row.Id, row.Name, serverId, displayName, state.FiredSeverity, TeardownReasonChanged);
                 state = CustomAlertRuleState.Fresh(row.Version);
             }
 
             await _stateStore.SaveAsync(row.Id, serverId, state with { LastEvaluatedAt = now, NextDueAt = nextDue }, cancellationToken);
+            _evaluatedDefinitions[(row.Id, serverId)] = row.DefinitionJson;
             return;
         }
 
@@ -350,7 +358,20 @@ public sealed class CustomAlertEvaluator
                 ? null
                 : ct => ReadExtremeLabelAsync(_viewer, def, storageName, now, rollups, coverage, composedSeconds, _logger, ct, unregistered, serverIds));
 
-        await _stateStore.SaveAsync(row.Id, serverId, newState, cancellationToken);
+        try
+        {
+            await _stateStore.SaveAsync(row.Id, serverId, newState, cancellationToken);
+        }
+        catch (PostgresException ex) when (
+            ex.SqlState == PostgresErrorCodes.ForeignKeyViolation && newState.Persistence.Firing && !state.Persistence.Firing)
+        {
+            /* The rule was deleted during the send. The delete saw no firing state, so its closing row is written here. */
+            await WriteTeardownResolutionAsync(
+                _historyStore, _logger, row.Id, row.Name, serverId, displayName, CustomAlertTeardown.DeletedReasonFor(row.Id));
+            return;
+        }
+
+        _evaluatedDefinitions[(row.Id, serverId)] = row.DefinitionJson;
     }
 
     /// <summary>
@@ -1075,6 +1096,14 @@ public sealed class CustomAlertEvaluator
             if (!liveIds.Contains(id))
             {
                 _provenRules.TryRemove(id, out _);
+            }
+        }
+
+        foreach (var subject in _evaluatedDefinitions.Keys)
+        {
+            if (!liveIds.Contains(subject.RuleId))
+            {
+                _evaluatedDefinitions.TryRemove(subject, out _);
             }
         }
 

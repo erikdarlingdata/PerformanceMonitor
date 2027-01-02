@@ -118,10 +118,7 @@ JOIN custom_alert_rules r ON r.id = s.rule_id";
             persistence = persistence with { ConsecutiveBreaches = 0, ConsecutiveClears = 0 };
         }
 
-        return new CustomAlertRuleState(persistence, currentRuleVersion, firedSeverity, lastEvaluatedAt, nextDueAt)
-        {
-            RuleChanged = storedVersion != currentRuleVersion,
-        };
+        return new CustomAlertRuleState(persistence, currentRuleVersion, firedSeverity, lastEvaluatedAt, nextDueAt);
     }
 
     /// <summary>Upserts one subject's state.</summary>
@@ -233,9 +230,6 @@ public sealed record CustomAlertRuleState(
     DateTime? LastEvaluatedAt,
     DateTime? NextDueAt)
 {
-    /// <summary>The rule was edited after this state was saved, so the definition it has now gave no value yet.</summary>
-    public bool RuleChanged { get; init; }
-
     /// <summary>The state of a (rule, server) never evaluated before, at the rule's current version.</summary>
     public static CustomAlertRuleState Fresh(int ruleVersion) =>
         new(PersistenceState.Initial, ruleVersion, null, null, null);

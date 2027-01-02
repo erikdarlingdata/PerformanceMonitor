@@ -34,7 +34,7 @@ public sealed class TeardownResolutionStore
     public static readonly TimeSpan Window = TimeSpan.FromDays(7);
 
     /* A rule that still exists was not deleted: the delete's transaction is open or was abandoned. A removed source that is back and
-       fires the same alert is closed by its own clear. $1 the oldest row time, $2 the external metric prefix. */
+       fires the same alert is closed by its own clear. The server is compared by key, since its name can change. $1 the oldest row time, $2 the external metric prefix. */
     private const string ListSql = @"
 SELECT l.alert_time, l.server_id, l.server_name, l.metric_name, l.detail_text, l.context_json, d.custom_metric
 FROM config_alert_log AS l
@@ -51,9 +51,9 @@ AND   ((l.context_json IS NULL
             FROM config.external_alert_state AS e
             JOIN config.external_alert_source AS s ON s.source_id = e.source_id
             WHERE e.firing
-            AND   e.server_name = l.server_name
+            AND   e.server_key = l.context_json::jsonb -> '" + ContextMember + @"' ->> 'ServerKey'
             AND   $2 || s.source_name || ':' || e.alert_key || ' Resolved' = l.metric_name)))
-ORDER BY l.alert_time
+ORDER BY l.alert_time DESC
 LIMIT 200";
 
     private const string TakeSql = @"
@@ -75,7 +75,8 @@ AND   context_json IS NOT DISTINCT FROM $5";
         _commandTimeoutSeconds = commandTimeoutSeconds;
     }
 
-    /// <summary>The closing rows whose resolution was not sent yet, oldest first.</summary>
+    /// <summary>The closing rows whose resolution was not sent yet, newest first: a row whose send keeps failing
+    /// stays in the list, and must not hold back a newer one.</summary>
     public async Task<IReadOnlyList<UnsentTeardown>> ListUnsentAsync(
         DateTime nowUtc, string externalMetricPrefix, CancellationToken cancellationToken)
     {

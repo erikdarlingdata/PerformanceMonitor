@@ -557,8 +557,11 @@ public sealed class ExternalAlertDrain
         }
 
         var label = name.Length > 0 ? name : "External (" + row.SourceName + ")";
-        return new Identity("external:" + label, label, 0, stateLabel);
+        return new Identity(UnregisteredKeyPrefix + label, label, 0, stateLabel);
     }
+
+    /// <summary>What the key of a server that is not registered starts with.</summary>
+    internal const string UnregisteredKeyPrefix = "external:";
 
     private static string StateLabelOf(string? serverName) => Clean(serverName, MaxServerLength).ToLowerInvariant();
 
