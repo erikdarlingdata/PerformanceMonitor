@@ -368,7 +368,7 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
 
         Assert.Equal(4, await CountAsync("SELECT COUNT(*) FROM investigation_evidence"));
         Assert.Equal(4, await CountAsync("SELECT COUNT(*) FROM investigation_evidence WHERE substr(request_id::VARCHAR, 8, 1) IN ('1', '2')"));
-        Assert.Equal(200_000, await CountAsync("SELECT SUM(strlen(content)) FROM investigation_evidence"));
+        Assert.Equal(200_000, await CountAsync("SELECT SUM(strlen(content))::BIGINT FROM investigation_evidence"));
         Assert.Equal(2, await CountAsync("SELECT COUNT(*) FROM investigation_requests WHERE evidence_state = 'ready' AND substr(request_id::VARCHAR, 8, 1) IN ('1', '2')"));
         Assert.Equal(2, await CountAsync("SELECT COUNT(*) FROM investigation_requests WHERE evidence_state IS NULL AND substr(request_id::VARCHAR, 8, 1) IN ('3', '4')"));
         Assert.Empty(await EvidenceCandidatesAsync());
