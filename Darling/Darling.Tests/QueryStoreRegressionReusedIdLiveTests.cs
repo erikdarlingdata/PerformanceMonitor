@@ -261,7 +261,7 @@ DELETE FROM collect.plan_regression_daily_built WHERE server_id = {ServerId};", 
                 if (failing is not
                     {
                         RegressionReason: "timeouts,errors", Severity: "HIGH", BaselineExecCount: 0, BaselinePlanCount: 0,
-                        BaselineCpuMs: null, BaselineDurationMs: null, CpuRegressionPercent: null, DurationRegressionPercent: null,
+                        BaselineCpuMs: 0, BaselineDurationMs: 0, CpuRegressionPercent: null, DurationRegressionPercent: null,
                         Aborted: { BaselineCount: 0, BaselineCpuMs: null, BaselineDurationMs: null, RecentCount: > 0 },
                         Exception: { BaselineCount: 0, BaselineCpuMs: null, BaselineDurationMs: null, RecentCount: > 0 },
                     }
