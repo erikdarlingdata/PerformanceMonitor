@@ -22,7 +22,7 @@ namespace Darling.Tests;
 /// <summary>The store's own statement texts, read through a reader function that filters nothing (#5097).</summary>
 public sealed class StoreStatementTextRowsLiveTests
 {
-    private const string Secret = "ALTER ROLE app PASSWORD 'hunter2'";
+    private const string Secret = "COPY t FROM PROGRAM 'PGPASSWORD=hunter2 psql -c x'";
 
     /// <summary>Runs the statements themselves: the tools mask a second time after the read, which would hide a text the SQL let through.</summary>
     [Fact]
