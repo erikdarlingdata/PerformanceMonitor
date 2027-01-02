@@ -95,7 +95,7 @@ $p$", ct);
         Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The live quiesce scope tests need TimescaleDB.");
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await ExecAsync(connection, "CREATE SCHEMA IF NOT EXISTS collect", ct);
+        await ExecAsync(connection, "CREATE SCHEMA IF NOT EXISTS collect; SET search_path = collect, public", ct);
         return connection;
     }
 

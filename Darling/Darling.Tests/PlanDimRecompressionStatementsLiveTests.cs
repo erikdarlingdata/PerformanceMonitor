@@ -17,7 +17,7 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>Which rows the plan recompression (#2053) takes, and which it leaves alone.</summary>
+/// <summary>Which rows the plan recompression (#2076) takes, and which it leaves alone.</summary>
 /* #1776 own-store: every database here is this class's own, made through ScratchPostgres. */
 public sealed class PlanDimRecompressionStatementsLiveTests
 {
