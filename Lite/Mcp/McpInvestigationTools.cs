@@ -265,6 +265,7 @@ public sealed class McpInvestigationTools
     [McpServerTool(Name = "submit_investigation_report"), Description(
         "Returns your report on a request you claimed. Writes only investigation state. status reported, invalid, " +
         "unsupported_format, lease_lost, already_reported or not_found. <<GUIDE>> " +
+        "unavailable: the report has a proposed_note while an earlier database reset's saved-settings restore is pending (it finishes at the next Lite start), so nothing was stored. Send it without proposed_note. " +
         "A report is verdict (real, false_positive, needs_person), root_cause, evidence (the calls you made and the numbers " +
         "they showed) and summary, with an optional proposed_note for a person to approve. " +
         "evidence is a JSON array of at least one {\"tool\":\"...\",\"arguments\":{...},\"key_numbers\":\"...\",\"basis\":\"" + InvestigationReportFields.BasesAlternation + "\"}: " +
@@ -405,6 +406,10 @@ public sealed class McpInvestigationTools
                 _ => InvestigationToolCore.Status("journal_capped",
                     $"The request already holds {InvestigationRules.MaxAgentJournalRows} agent journal rows; the report was refused."),
             };
+        }
+        catch (PendingRestoreException ex)
+        {
+            return McpHelpers.Status("unavailable", ex.Message + " The report was not stored. Send it again without proposed_note.");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
