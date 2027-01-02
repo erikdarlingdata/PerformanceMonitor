@@ -58,15 +58,23 @@ public sealed class InvestigationUnsentMessagesLiveTests
         /// <summary>The value each notice carries: how its request ended.</summary>
         public List<string> Kinds { get; } = [];
 
+        /// <summary>Runs while a notice is being sent.</summary>
+        public Func<Task>? DuringSend { get; set; }
+
         public Task<string?> PostEventAsync(int routeId, string url, string payload, string eventId, CancellationToken cancellationToken) =>
             Task.FromResult<string?>(null);
 
-        public Task<IReadOnlyList<string>> SendNoticeAsync(
+        public async Task<IReadOnlyList<string>> SendNoticeAsync(
             IReadOnlyList<(string Channel, string Destination)> targets, string title, string serverName, string currentValue,
             string detail, CancellationToken cancellationToken)
         {
             Kinds.Add(currentValue);
-            return Task.FromResult<IReadOnlyList<string>>(targets.Select(t => t.Channel).ToList());
+            if (DuringSend is not null)
+            {
+                await DuringSend();
+            }
+
+            return targets.Select(t => t.Channel).ToList();
         }
 
         public Task<bool> RaiseSelfAlertAsync(Guid requestId, string serverName, int serverId, string shortMessage, string detail, CancellationToken cancellationToken) =>
@@ -94,26 +102,47 @@ public sealed class InvestigationUnsentMessagesLiveTests
         });
     }
 
-    /// <summary>A report that comes after the last claim lapsed is an answer, so only the request without one falls back.</summary>
-    [Fact]
-    public async Task ALateReport_KeepsItsRequestFromTheFallback()
+    /// <summary>A report that comes after the last claim lapsed is an answer, so only the request without one falls back. The same holds for a
+    /// report that comes while the notice of an earlier request is being sent.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALateReport_KeepsItsRequestFromTheFallback(bool duringSend)
     {
         await RunAsync(async (store, _, ct) =>
         {
             var sends = new NoticeSends();
             var delivery = new InvestigationEventDelivery(store, () => [HumanRoute], sends, null, NullLogger.Instance, () => _now);
-            var answered = (await store.OpenOrJoinAsync(Alert(T0), ct)).RequestId!.Value;
-            var silent = (await store.OpenOrJoinAsync(Alert(T0, "blocking"), ct)).RequestId!.Value;
-            var lastClaim = Guid.Empty;
+            var requests = new[]
+            {
+                (await store.OpenOrJoinAsync(Alert(T0), ct)).RequestId!.Value,
+                (await store.OpenOrJoinAsync(Alert(T0, "blocking"), ct)).RequestId!.Value,
+            };
+            var lastClaims = new Dictionary<Guid, Guid>();
             for (var cycle = 0; cycle < 3; cycle++)
             {
-                lastClaim = (await store.ClaimAsync(answered, "agent-a", ct)).ClaimId!.Value;
-                Assert.NotNull((await store.ClaimAsync(silent, "agent-b", ct)).ClaimId);
+                foreach (var id in requests)
+                {
+                    lastClaims[id] = (await store.ClaimAsync(id, "agent-a", ct)).ClaimId!.Value;
+                }
+
                 _now = _now.AddMinutes(16);
             }
 
             Assert.Equal(2, (await store.SweepAsync(ct)).Expired);
-            Assert.Equal(InvestigationSubmitOutcome.Reported, await store.SubmitAsync(Report(answered, lastClaim), ct));
+            /* The store lists the requests in the order in which they ended, and the second one gets the report. */
+            var second = (await store.UnclaimedExpiriesAsync(T0, 10, ct))[1].RequestId;
+            async Task ReportAsync() =>
+                Assert.Equal(InvestigationSubmitOutcome.Reported, await store.SubmitAsync(Report(second, lastClaims[second]), ct));
+            if (duringSend)
+            {
+                sends.DuringSend = ReportAsync;
+            }
+            else
+            {
+                await ReportAsync();
+            }
+
             Assert.Equal(1, (await delivery.RunOnceAsync(ct)).Fallbacks);
             Assert.Single(sends.Kinds);
         });

@@ -331,6 +331,10 @@ WHERE r.state = 'reported'
 ORDER BY r.follow_up_at, r.request_id
 LIMIT 50";
 
+    /* #14636: held while a fallback mark is written, so a report is stored before it or after it. $1 the request. */
+    internal const string LockUnreportedSql = @"
+SELECT 1 FROM config.investigation_requests WHERE request_id = $1 AND state <> 'reported' FOR UPDATE";
+
     /* #13646: held while one follow-up opens. OpenFollowUpSql runs after it, so its check sees what a pass that held the lock before wrote:
        two passes never open one twice. $1 the request. */
     internal const string LockFollowUpSql = @"
@@ -1638,20 +1642,30 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
 
     /// <summary>
     /// #6003, D8: writes the request's fallback mark naming <paramref name="target"/> and answers whether THIS call wrote it;
-    /// the caller sends only on true, so a fallback goes out at most once per request.
+    /// the caller sends only on true, so a fallback goes out at most once per request. False too when a report came after
+    /// <see cref="UnclaimedExpiriesAsync"/> listed the request: the sends before this one can take minutes.
     /// </summary>
     public Task<bool> MarkFallbackAsync(InvestigationUnclaimedExpiry expiry, string target, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(expiry);
         return MarkOnceAsync(expiry.RequestId, expiry.RouteId, expiry.ServerId, InvestigationEvents.FallbackSent, target,
-            InvestigationEvents.FallbackOnceKey(expiry.RequestId), cancellationToken);
+            InvestigationEvents.FallbackOnceKey(expiry.RequestId), cancellationToken, unlessReported: true);
     }
 
     private async Task<bool> MarkOnceAsync(Guid requestId, int routeId, int serverId, string journalEvent, string reason,
-        string onceKey, CancellationToken cancellationToken)
+        string onceKey, CancellationToken cancellationToken, bool unlessReported = false)
     {
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        if (unlessReported)
+        {
+            await using var check = Command(connection, transaction, LockUnreportedSql, P(requestId));
+            if (await check.ExecuteScalarAsync(cancellationToken) is null)
+            {
+                return false;
+            }
+        }
+
         var written = await JournalAsync(connection, transaction, Now(), requestId, routeId, serverId, journalEvent, "service",
             reason, null, onceKey, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
