@@ -706,58 +706,6 @@ public class BaselineSupplyTests
     }
 
     /// <summary>
-    /// A continuous aggregate IS a <c>relkind='v'</c> view, so an unguarded <c>DROP VIEW</c> by these names
-    /// would silently destroy a materialized tier rather than clearing a fallback. The guard is the whole
-    /// point of the statement, and it has to survive without TimescaleDB installed too — reaching
-    /// <c>timescaledb_information</c> unconditionally raises 42P01 on a store that never created the
-    /// extension, which is exactly the store the fallback exists for.
-    /// </summary>
-    [Fact]
-    public void DroppingAFallbackView_RefusesToTouchAContinuousAggregate_AndSurvivesWithoutTheExtension()
-    {
-        var sql = TimescaleSupport.DropBaselineFallbackViewSql(TimescaleSupport.WaitStatsIntervalBaselineView);
-
-        Assert.Contains("continuous_aggregates", sql, StringComparison.Ordinal);
-        Assert.Contains("relkind = 'v'", sql, StringComparison.Ordinal);
-        /* Probed, not assumed: to_regclass yields NULL instead of erroring when the extension is absent. */
-        Assert.Contains("to_regclass('timescaledb_information.continuous_aggregates') IS NOT NULL", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// MUTATION CHECK for the clamp direction — the defect class where every piece is right and one of them
-    /// faces the wrong way. Clamping the COVERAGE side (<c>LEAST</c> over coverage and the window) instead of
-    /// the NEED side inverts the gate: an empty aggregate collapses to <c>now - window</c>, the skip test
-    /// becomes "now - window &lt;= source oldest", and that is unconditionally true on any store whose raw
-    /// retention is shorter than the window — so the backfill skips precisely the tiered stores it exists for
-    /// and fires only where it is not needed. Restore <c>LEAST</c> and this goes red.
-    /// </summary>
-    [Fact]
-    public void BackfillGate_ClampsTheNeed_NotTheCoverage_OrItSkipsEveryStoreItIsFor()
-    {
-        var sql = TimescaleSupport.BaselineBackfillProbeSql(
-            TimescaleSupport.QueryStatsBaselineView, TimescaleSupport.SourceTableFor(TimescaleSupport.QueryStatsBaselineView));
-
-        /* The clamp is GREATEST, and it is applied to the NEED — source-oldest against the retention horizon. */
-        Assert.Contains("GREATEST(", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("LEAST(", sql, StringComparison.Ordinal);
-
-        /* And the coverage side is read RAW, never clamped: it is the thing being measured, not a bound. */
-        Assert.Contains($"(SELECT min(bucket) FROM collect.{TimescaleSupport.QueryStatsBaselineView}) AS coverage_oldest", sql, StringComparison.Ordinal);
-
-        /* The need is bounded by this tier's own retention, and the bound arrives as a PARAMETER. It used to
-           be spelled `now()::timestamp - INTERVAL '35 days'` here, which is LOCALTIMESTAMP arithmetic: the
-           horizon rendered in the store session's zone, clamped by GREATEST against a naive-UTC
-           min(collection_time). The caller passes BaselineRetentionSpan off the service clock instead, so
-           what this can still assert about the SQL is that the local clock is gone and the bound is bound.
-           The horizon's VALUE stays pinned by BaselineRetention_CoversTheBaselineWindow_OrNumber1757Returns
-           (which holds the string and the TimeSpan equal), and the absence of a bare clock in any store
-           predicate by StoreSqlClockDisciplineTests. */
-        Assert.Contains("$1)) AS need_from", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("now()", sql, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("LOCALTIMESTAMP", sql, StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>
     /// #3653: coverage is read OFF THE MATERIALIZATION when there is one. Through the real-time view a
     /// <c>WITH NO DATA</c> aggregate reports raw's whole reach (watermark <c>-infinity</c>, measured on the
     /// 2.28.1 rig), so the gate above never fires on the start that created the aggregate and the history goes

@@ -620,8 +620,19 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         Assert.Contains(resetText, await RecommendationsTab.LeftOutNoteAsync(store, kept.ServerId, 24, null, ServerClock.Utc), StringComparison.Ordinal);
         Assert.Null(await RecommendationsTab.LeftOutNoteAsync(store, kept.ServerId, 24, now.AddHours(-1), ServerClock.Utc));
 
-        /* This reset leaves nothing out, and the other server lost nothing in either. */
+        /* The second reset leaves out a newer finding, so the later time replaces the first. */
+        var newest = Finding(server, "newest", now.AddMinutes(-30));
+        newest.StoryText = new string('n', 200_000);
+        await store.InsertFindingsAsync([newest], new AnalysisContext());
         await ResetAtOneMegabyteAsync();
+        Assert.Equal(0, await CountAsync("SELECT COUNT(*) FROM analysis_findings WHERE story_path_hash = 'kept'"));
+        var later = await FindingsAnswerAsync(manager, hoursBack: 4, storyPathHash: "kept");
+        Assert.Equal("unavailable", later.GetProperty("status").GetString());
+        Assert.Contains(resetText, later.GetProperty("message").GetString(), StringComparison.Ordinal);
+
+        /* The third leaves nothing out and keeps that time. The other server lost nothing in any of them. */
+        await ResetAtOneMegabyteAsync();
+        Assert.Equal("unavailable", (await FindingsAnswerAsync(manager, hoursBack: 4, storyPathHash: "kept")).GetProperty("status").GetString());
         Assert.Contains(resetText, (await FindingsAnswerAsync(manager)).GetProperty("reset_note").GetString(), StringComparison.Ordinal);
         Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM collector_state"));
     }

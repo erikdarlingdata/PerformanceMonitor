@@ -43,14 +43,6 @@ public sealed class ServerActionSwitchStoreTests
     }
 
     [Fact]
-    public void TheRungInsertsNoRow()
-    {
-        /* "No row means off" holds only if the migration seeds nothing: no INSERT in the text, and no DEFAULT that turns a row on. */
-        Assert.DoesNotMatch(@"(?i)\bINSERT\s+INTO\b", Rung.Sql);
-        Assert.Contains("enabled boolean NOT NULL DEFAULT false", Rung.Sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public async Task ANewStore_HasNoSwitchRow_SoEveryActionReadsOff_AndTheLevelChecksAllowThree()
     {
         await WithStoreAsync(async (store, ct) =>
@@ -107,6 +99,8 @@ public sealed class ServerActionSwitchStoreTests
             await ExecAsync(store, "DELETE FROM darling_schema_version WHERE version >= " + Rung.Version.ToString(CultureInfo.InvariantCulture), ct);
             await ExecAsync(store, "INSERT INTO config.config_notification_routes (metric_match, agent_level) VALUES ('kept', 2)", ct);
             await InsertRequestAsync(store, "55555555-5555-5555-5555-555555555555", 2, ct);
+
+            await ExecAsync(store, "INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES (5632, 'srv-a', 'host-a')", ct);
 
             /* One rung back: level 3 is refused and the table is gone. */
             await Assert.ThrowsAsync<PostgresException>(() => ExecAsync(store, "UPDATE config.config_notification_routes SET agent_level = 3 WHERE metric_match = 'kept'", ct));

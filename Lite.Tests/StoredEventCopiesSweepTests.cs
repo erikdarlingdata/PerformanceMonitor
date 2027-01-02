@@ -26,9 +26,9 @@ public class StoredEventCopiesSweepTests
     private static readonly Dictionary<(string File, string View), int> Allowed = new()
     {
         /* StoredEventCopies itself: the one place that reads the views. */
-        [("StoredEventCopies.cs", "v_blocked_process_reports")] = 1,
-        [("StoredEventCopies.cs", "v_long_query_completions")] = 1,
-        [("StoredEventCopies.cs", "v_system_health_events")] = 2,
+        [("StoredEventCopies.cs", "v_blocked_process_reports")] = 3,
+        [("StoredEventCopies.cs", "v_long_query_completions")] = 2,
+        [("StoredEventCopies.cs", "v_system_health_events")] = 3,
         [("StoredEventCopies.cs", "v_deadlocks")] = 2,
 
         /* The deadlock reads that do not return rows, which count or take a MAX over the plain union (no helper): the
@@ -117,7 +117,7 @@ public class StoredEventCopiesSweepTests
     [Fact]
     public void NoCallPutsACollectionTimeLowerBoundInItsWhere()
     {
-        var call = new Regex(@"\bStoredEventCopies\.(BlockedProcessReports|LongQueryCompletions|SystemHealthEvents|Deadlocks)\(",
+        var call = new Regex(@"\bStoredEventCopies\.(BlockedProcessReports(?:WithXml)?|NewestBlockedProcessReports|(?:Newest)?LongQueryCompletions|(?:Rare)?SystemHealthEvents|Deadlocks)\(",
             RegexOptions.CultureInvariant);
         var lowerBound = new Regex(@"\bcollection_time\s*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
@@ -152,7 +152,7 @@ public class StoredEventCopiesSweepTests
             }
         }
 
-        Assert.Equal(4, methods.Count);
+        Assert.Equal(8, methods.Count);
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
     }
 

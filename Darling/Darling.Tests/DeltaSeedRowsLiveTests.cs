@@ -53,6 +53,15 @@ public sealed class DeltaSeedRowsLiveTests
         new("memory_grant_stats",
             [("memory_grants_timeouts", "timeout_error_count"), ("memory_grants_forced", "forced_grant_count")],
             [("2_1", [("pool_id", 2), ("resource_semaphore_id", (short)1)]), ("1_0", [("pool_id", 1), ("resource_semaphore_id", (short)0)])]),
+        new("latch_stats",
+            [("latch_stats_waiting_requests", "waiting_requests_count"), ("latch_stats_wait_time", "wait_time_ms"), ("latch_stats_max_wait", "max_wait_time_ms")],
+            [("BUFFER", [("latch_class", "BUFFER")]), ("LOG_MANAGER", [("latch_class", "LOG_MANAGER")])]),
+        new("spinlock_stats",
+            [
+                ("spinlock_stats_collisions", "collisions"), ("spinlock_stats_spins", "spins"),
+                ("spinlock_stats_sleep_time", "sleep_time"), ("spinlock_stats_backoffs", "backoffs"),
+            ],
+            [("LOCK_HASH", [("spinlock_name", "LOCK_HASH")]), ("SOS_CACHESTORE", [("spinlock_name", "SOS_CACHESTORE")])]),
         new("procedure_stats",
             [
                 ("proc_stats_exec", "execution_count"), ("proc_stats_worker", "total_worker_time"), ("proc_stats_elapsed", "total_elapsed_time"),

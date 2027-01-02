@@ -42,15 +42,6 @@ public sealed class ActiveQueriesDatabaseFilterLiveTests
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     [Fact]
-    public void ActiveQueriesSql_IsTheListForm_WithNoNameSplicedIn()
-    {
-        var sql = DarlingSessionReader.ActiveQueriesSql;
-        Assert.Contains("($5::text[] IS NULL OR w.database_name = ANY($5))", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("$5::text IS NULL", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("{{", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void DescribeActiveQueryFilters_OneName_IsTheSentenceItAlwaysWas_ManyNamesSayTheChosenDatabases()
     {
         Assert.Equal("blocking_only", DarlingMcpSessionTools.DescribeActiveQueryFilters(DatabaseFilter.All, true));

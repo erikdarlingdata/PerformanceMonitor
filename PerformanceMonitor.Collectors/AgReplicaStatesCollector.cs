@@ -57,7 +57,7 @@ public sealed class AgReplicaStatesCollector : CollectorDefinitionBase<AgReplica
     private const string QueryText = @"
 SET NOCOUNT ON;
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
-
+" + AlwaysOnGate.ReturnWhenOff + @"
 /* An unparameterised batch runs at session scope, so a #temp table left on this connection is dropped first (#12725). */
 DROP TABLE IF EXISTS #pm_ag_replica_states;
 DROP TABLE IF EXISTS #pm_ag_group_states;

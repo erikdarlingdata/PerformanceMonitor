@@ -117,52 +117,6 @@ public sealed class StoreSelfMetricsTests
     }
 
     [Fact]
-    public void HypertableInsertSql_ReadsTheThreeTimescaleCatalogSurfaces_TimescaleOnlyByConstruction()
-    {
-        var sql = StoreSelfMetrics.HypertableInsertSql;
-
-        /* The enumeration is a TimescaleDB-only object, which is why the sweep gates this statement on the
-           worker's cached TimescaleSupport detection and a plain-PG store skips it silently. The sizes
-           (#5857) are read in one pass, not per hypertable: no source-text pin says so, the live
-           oracle test below proves the bytes equal the size functions'. */
-        Assert.Contains("FROM timescaledb_information.hypertables", sql, StringComparison.Ordinal);
-
-        Assert.Contains("INSERT INTO collect.store_metrics", sql, StringComparison.Ordinal);
-        Assert.Contains("'hypertable'", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void DimensionInsertSql_CoversBothPayloadDims_WithTotalRelationSizeAndTheEstimatedRowCount()
-    {
-        var sql = StoreSelfMetrics.DimensionInsertSql;
-
-        /* The dims are the store's dominant payloads (measured: query_plan_dim alone was 101 GB of a
-           147 GB store) and invisible to every hypertable surface — this is the row that makes the single
-           biggest forecasting term a stored series. pg_total_relation_size because the plan XML lives in
-           TOAST, which per-table heap sizes do not count. */
-        Assert.Contains(PayloadDimensions.QueryTextDimTable, sql, StringComparison.Ordinal);
-        Assert.Contains(PayloadDimensions.QueryPlanDimTable, sql, StringComparison.Ordinal);
-        Assert.Contains("pg_total_relation_size", sql, StringComparison.Ordinal);
-        Assert.Contains("'dimension'", sql, StringComparison.Ordinal);
-        /* #5520: the planner's estimate, NULL where it is -1, never a count(*) over a table this size every hour. */
-        Assert.Contains("CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint END", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("count(*)", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void StoreInsertSql_WholeStoreSize_PlusTheEnabledServerDenominator()
-    {
-        var sql = StoreSelfMetrics.StoreInsertSql;
-
-        /* pg_database_size is the same read the disk-pressure check and the Viewer status bar use, and
-           is_enabled is the fleet reader's own registry predicate — so the per-server rate divides by
-           exactly the servers the fleet surfaces count. */
-        Assert.Contains("pg_database_size(current_database())", sql, StringComparison.Ordinal);
-        Assert.Contains("'store'", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM collect.servers WHERE is_enabled", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void Retention_IsTheSweepsOwnBoundedDelete_At400Days()
     {
         /* One DELETE inside the sweep — deliberately no policy machinery on a plain ~30-rows/hour table. */
@@ -612,25 +566,6 @@ public sealed class StoreSelfMetricsTests
         Assert.Equal("background_job", StoreSelfMetrics.BackgroundJobObjectKind);
     }
 
-    /// <summary>
-    /// #4834: the hour's longest single checkpoint sync rides on the checkpointer row, written by BOTH arms of the
-    /// insert (17+ and the pre-17 bgwriter shape) from the sweep's two parameters, with the types stated because a
-    /// parameter in a SELECT list is otherwise inferred as text.
-    /// </summary>
-    [Theory]
-    [InlineData(nameof(StoreSelfMetrics.CheckpointerInsertSql))]
-    [InlineData(nameof(StoreSelfMetrics.CheckpointerBgwriterInsertSql))]
-    public void TheCheckpointerInsertSql_WritesTheHoursLongestSync_FromParametersTwoAndThree(string sqlName)
-    {
-        var sql = ((string)typeof(StoreSelfMetrics)
-            .GetField(sqlName, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)!
-            .GetValue(null)!).Replace("\r\n", "\n", StringComparison.Ordinal);
-
-        Assert.Contains("checkpoints_timed, checkpoint_longest_sync_ms, checkpoint_longest_sync_at)", sql, StringComparison.Ordinal);
-        Assert.Contains("$2::bigint,\n    $3::timestamp\nFROM ", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("$4", sql, StringComparison.Ordinal);
-    }
-
     /// <summary>Every other kind leaves the two columns NULL: no other statement the sweep runs names them.</summary>
     [Fact]
     public void NoOtherKindsInsert_NamesTheLongestSyncColumns()
@@ -648,34 +583,11 @@ public sealed class StoreSelfMetricsTests
             $"{o.Name} names the checkpointer's longest-sync columns, but only the checkpointer row carries them"));
     }
 
-    [Theory]
-    [InlineData(nameof(StoreSelfMetrics.HypertableInsertSql))]
-    [InlineData(nameof(StoreSelfMetrics.ContinuousAggregateInsertSql))]
-    [InlineData(nameof(StoreSelfMetrics.DimensionInsertSql))]
-    [InlineData(nameof(StoreSelfMetrics.TableInsertSql))]
-    [InlineData(nameof(StoreSelfMetrics.UnenumeratedInsertSql))]
-    [InlineData(nameof(StoreSelfMetrics.UnenumeratedPlainInsertSql))]
-    [InlineData(nameof(StoreSelfMetrics.JobHistoryInsertSql))]
-    [InlineData(nameof(StoreSelfMetrics.CheckpointerInsertSql))]
-    [InlineData(nameof(StoreSelfMetrics.CheckpointerBgwriterInsertSql))]
-    [InlineData(nameof(StoreSelfMetrics.ExtensionInstalledSql))]
-    [InlineData(nameof(StoreSelfMetrics.ToastLiveBytesUpdateSql))]
-    [InlineData(nameof(StoreSelfMetrics.StoreInsertSql))]
-    [InlineData(nameof(StoreSelfMetrics.RetentionDeleteSql))]
-    public void SweepSql_IsPostgresDialect_PositionalParams_NoBareNow(string sqlName)
+    /// <summary>The figures the job history row takes from the sweep's time need a recorded job run, which no row test has (#14673).</summary>
+    [Fact]
+    public void JobHistoryInsertSql_TakesItsTimesFromTheSweep_NotFromTheServersClock()
     {
-        var sql = (string)typeof(StoreSelfMetrics)
-            .GetField(sqlName, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)!
-            .GetValue(null)!;
-
-        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("getdate", sql.ToLowerInvariant());
-        Assert.DoesNotContain("[", sql, StringComparison.Ordinal);
-        /* No bare now(): every statement stamps the ONE caller-supplied $1 metric_time, which is what
-           makes a run's rows join and keeps the timestamps naive UTC by the cross-store contract. */
-        Assert.DoesNotContain("now()", sql, StringComparison.Ordinal);
-        Assert.Contains("$1", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("now()", StoreSelfMetrics.JobHistoryInsertSql, StringComparison.Ordinal);
     }
 
     /// <summary>

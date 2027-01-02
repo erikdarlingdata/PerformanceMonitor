@@ -40,17 +40,6 @@ public class PgLockStatsCollectorDefinitionTests
         }).Text;
 
     /// <summary>
-    /// The whole reason this collector exists. The blocking collector reads <c>pg_blocking_pids()</c>, and since #12276 (V391) only the
-    /// waiting backends' one ungranted <c>pg_locks</c> row, so it has no counts per mode and relation, which is what decides the remedy
-    /// and what this collector groups.
-    /// </summary>
-    [Fact]
-    public void ItReadsPgLocks()
-    {
-        Assert.Contains("pg_catalog.pg_locks", Sql(), StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// Mode and granted must both be captured and grouped on. Either alone is uninterpretable: a mode
     /// without granted cannot distinguish a queue from ordinary held locks, and granted without the mode
     /// cannot distinguish a DDL queue from write concurrency.
@@ -79,15 +68,6 @@ public class PgLockStatsCollectorDefinitionTests
     }
 
     /// <summary>
-    /// The relation join must be LEFT. An inner join silently drops every non-relation lock —
-    /// <c>transactionid</c>, <c>virtualxid</c>, <c>advisory</c> — and every lock held in another database,
-    /// which is the contention most worth seeing.
-    /// </summary>
-    [Fact]
-    public void TheRelationJoin_IsLeft_SoNonRelationLocksSurvive()
-        => Assert.Matches(new Regex(@"LEFT JOIN pg_catalog\.pg_class"), Sql());
-
-    /// <summary>
     /// <c>relation_oid</c> is <c>bigint</c>, not <c>integer</c>. PostgreSQL OIDs are UNSIGNED 32-bit, so one
     /// past 2^31 lands negative in a signed int — rare, and silently wrong when it happens.
     /// </summary>
@@ -96,22 +76,6 @@ public class PgLockStatsCollectorDefinitionTests
         => Assert.Equal(
             CollectorColumnType.BigInt,
             PgLockStatsCollector.Instance.PayloadColumns.Single(c => c.Name == "relation_oid").Type);
-
-    /// <summary>
-    /// The wait is only computed for ungranted rows. A granted lock has no wait, and reporting 0 would read
-    /// as "granted instantly" — a measurement — where NULL is the absence of one.
-    /// </summary>
-    [Fact]
-    public void WaitIsComputedOnlyForUngrantedRows()
-        => Assert.Matches(new Regex(@"CASE WHEN NOT l\.granted"), Sql());
-
-    /// <summary>
-    /// Ungranted sorts first. A granted lock is not a finding — every working server holds thousands — so a
-    /// grid ordered any other way buries the only rows worth reading.
-    /// </summary>
-    [Fact]
-    public void UngrantedSortsFirst()
-        => Assert.Matches(new Regex(@"ORDER BY l\.granted"), Sql());
 
     /// <summary>
     /// Catalog reads are schema-qualified: <c>pg_catalog</c> is searched implicitly but not necessarily

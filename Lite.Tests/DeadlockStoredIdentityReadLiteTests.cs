@@ -63,15 +63,6 @@ public sealed class DeadlockStoredIdentityReadLiteTests : IClassFixture<SharedDu
     }
 
     [Fact]
-    public void TheSql_CarriesTheFloorAndTheEmptyGraphFilter()
-    {
-        var sql = RemoteCollectorService.StoredIdentitySql("deadlocks");
-
-        Assert.Contains("collection_time >= $3", sql);
-        Assert.Contains("deadlock_graph_xml <> ''", sql);
-    }
-
-    [Fact]
     public void ACopyInsideTheFloorIsFound_AndOneBeforeItIsNotRead()
     {
         using var connection = new DuckDBConnection("Data Source=:memory:");

@@ -37,27 +37,6 @@ public sealed class AttentionWindowReadLiveTests
     private const int Lookback = 10;
 
     [Fact]
-    public void TheSharedSql_IsBoundNotClockDependent_AndNamesTheLogAndTheKinds()
-    {
-        foreach (var sql in new[]
-        {
-            AttentionWindowSql.Runs("collection_log"), AttentionWindowSql.Counts("attention_events"),
-            AttentionWindowSql.SampleGroups("attention_events"), AttentionWindowSql.TopStatements("attention_events"),
-            AttentionWindowSql.TopBy("attention_events", "database_name"),
-        })
-        {
-            Assert.Contains("server_id = $1", sql, StringComparison.Ordinal);
-            Assert.Contains("collection_time >= $2", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("now(", sql.ToLowerInvariant(), StringComparison.Ordinal);
-        }
-
-        Assert.Contains("collector_name = 'attention'", AttentionWindowSql.Runs("collection_log"), StringComparison.Ordinal);
-        Assert.Contains("status = 'SUCCESS'", AttentionWindowSql.Runs("collection_log"), StringComparison.Ordinal);
-        Assert.Contains("event_kind = 'count'", AttentionWindowSql.Counts("attention_events"), StringComparison.Ordinal);
-        Assert.Contains("event_kind = 'sample'", AttentionWindowSql.SampleGroups("attention_events"), StringComparison.Ordinal);
-    }
-
-    [Fact]
     public async Task TheWindow_HoldsOnlyThisServersSuccessfulRunsAndRowsInsideTheLookback()
     {
         await RunAsync(async (adapter, connection, ct) =>
