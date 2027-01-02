@@ -230,9 +230,11 @@ public static class ReportFailureAlert
             : incident with
             {
                 DetailFields = MuteFields(group).Select(f => new AlertIncidentField(f.Label, f.Value)).ToList(),
-                MuteEvents = new[] { new AlertMuteEvent(group.DatabaseName, new[] { group.ReportPath }) },
+                MuteEvents = new[] { MuteEventOf(group) },
             };
     }
+
+    private static AlertMuteEvent MuteEventOf(ReportGroup group) => new(group.DatabaseName, new[] { group.ReportPath });
 
     /// <summary>The lines a mute form reads. A rule matches a part of the path, so a cut one carries no ellipsis.</summary>
     private static List<(string Label, string Value)> MuteFields(ReportGroup group)
@@ -314,6 +316,7 @@ public static class ReportFailureAlert
         }
 
         AlertIncidentRenderer.Apply(context, shown.Select(g => Incident(serverName, g)).Where(i => i is not null).Select(i => i!).ToList());
+        context.MuteEventsOutsideIncidents = shown.Where(g => !g.IsKnown).Concat(groups.Skip(MaxShownReports)).Select(MuteEventOf).ToList();
         return context;
     }
 
