@@ -100,8 +100,8 @@ into the decisions above, because the corrections are the useful part.
    *with its unit* — the value comes back `'8kB'` on stage Aurora 17.7 and `'4kB'` on 16.11 (both instances
    are set well above the 1 kB default). The cast raises an invalid-input-syntax error, which fails the
    **whole collection**, every cycle, not just the one column. Fixed with
-   `pg_size_bytes(current_setting(...))`, which parses every unit form. Pinned by
-   `ReadsTheQuerySizeGucThroughPgSizeBytes_NotAnIntCast`.
+   `pg_size_bytes(current_setting(...))`, which parses every unit form. Tested by
+   `PgBlockingRowsLiveTests`.
 
 2. **The reader's chain query needed `WITH RECURSIVE`, not `WITH`.** PostgreSQL scopes `RECURSIVE` to the
    entire `WITH` clause, not to the CTE that self-references, so the query failed with

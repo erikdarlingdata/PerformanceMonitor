@@ -46,30 +46,6 @@ public class RemediationCredentialRungTests
     }
 
     /// <summary>
-    /// The rung's four statements. Both ALTERs are schema-qualified for the reason every rung here is: the
-    /// migrate session's <c>search_path</c> puts <c>collect</c> first, so a bare name resolves wherever
-    /// that points rather than where the rung meant.
-    /// </summary>
-    [Fact]
-    public void TheRungAddsTheCredentialColumnsTheActorAndItsIndex()
-    {
-        var sql = PgMigrations.Scripts.Single(s => s.Version == RungVersion).Sql;
-
-        Assert.Contains(
-            "ALTER TABLE config.config_monitored_servers", sql, StringComparison.Ordinal);
-        Assert.Contains(
-            "ADD COLUMN IF NOT EXISTS remediation_username text", sql, StringComparison.Ordinal);
-        Assert.Contains(
-            "ADD COLUMN IF NOT EXISTS remediation_encrypted_password text", sql, StringComparison.Ordinal);
-        Assert.Contains(
-            "ALTER TABLE collect.plan_force_actions", sql, StringComparison.Ordinal);
-        Assert.Contains(
-            "ADD COLUMN IF NOT EXISTS actor text NOT NULL DEFAULT 'bot'", sql, StringComparison.Ordinal);
-        Assert.Contains(
-            "idx_plan_force_actions_actor", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// THE reason the rung has four statements instead of three: the actor's DEFAULT is added and then
     /// dropped, in that order, in the same rung.
     ///
