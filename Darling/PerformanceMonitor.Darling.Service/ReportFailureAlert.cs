@@ -71,14 +71,13 @@ public static class ReportFailureAlert
     public static string Display(string? text, int maxLength = DisplayMaxLength)
     {
         var folded = Fold(text);
-        if (folded.Length <= maxLength)
-        {
-            return folded;
-        }
-
-        var cut = maxLength > 0 && char.IsHighSurrogate(folded[maxLength - 1]) ? maxLength - 1 : maxLength;
-        return folded[..cut] + "...";
+        return folded.Length <= maxLength ? folded : Cut(folded, maxLength) + "...";
     }
+
+    /// <summary>The start of <paramref name="folded"/>, never cut between the halves of a surrogate pair.</summary>
+    private static string Cut(string folded, int maxLength) =>
+        folded.Length <= maxLength ? folded
+        : folded[..(maxLength > 0 && char.IsHighSurrogate(folded[maxLength - 1]) ? maxLength - 1 : maxLength)];
 
     /// <summary>
     /// A value the report server wrote with its control characters (line breaks included) turned into spaces and its ends trimmed, whole:
@@ -313,6 +312,13 @@ public static class ReportFailureAlert
         };
 
         item.Fields.Add(("Report", Display(group.ReportPath)));
+        /* A mute form reads these two. A rule matches a part of the path, so a cut one carries no ellipsis. */
+        if (!string.IsNullOrWhiteSpace(group.DatabaseName))
+        {
+            item.Fields.Add(("Database", Cut(Fold(group.DatabaseName), DisplayMaxLength)));
+        }
+
+        item.Fields.Add(("Query", Cut(Fold(group.ReportPath), DisplayMaxLength)));
         item.Fields.Add(("Status", string.Join(", ", group.Statuses.Select(s =>
             group.Statuses.Count == 1 ? Display(s.Status, 60) : string.Create(CultureInfo.InvariantCulture, $"{Display(s.Status, 60)} {s.Count}")))));
         item.Fields.Add(("Failures", group.Failures.Count == 1

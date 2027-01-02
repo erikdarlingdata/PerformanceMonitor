@@ -217,6 +217,36 @@ public sealed class ReportFailureAlertTests
             ReportFailureAlert.CleanParameters(Raw, identity));
     }
 
+    /// <summary>A rule made from the history row matches the row's report, also when the row cuts its path, and no other one.</summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(300)]
+    public void ARuleMadeFromTheRow_MutesThatReportOnly(int nameLength)
+    {
+        var path = "/Sales/" + new string('d', nameLength);
+        ReportFailureAlert.ReportGroup Group(string itemPath, string database = Catalog) =>
+            Assert.Single(ReportFailureAlert.GroupByReport(new[] { Failure(itemPath, database: database) }));
+        bool IsMuted(MuteRule r, ReportFailureAlert.ReportGroup g) => r.Matches(ReportFailureAlert.MuteContext(Name, null, g));
+
+        var row = AlertContextBuilders.ContextToDetailText(
+            ReportFailureAlert.BuildContext(Name, new[] { Group(path) }, SensitiveStatements.Text));
+        var form = new AlertMuteContext { ServerName = Name, MetricName = ReportFailureAlert.Metric };
+        form.PopulateFromDetailText(row, ReportFailureAlert.Metric);
+
+        Assert.Equal(Catalog, form.DatabaseName);
+        Assert.False(string.IsNullOrEmpty(form.QueryText));
+        var rule = new MuteRule
+        {
+            ServerName = Name,
+            MetricName = ReportFailureAlert.Metric,
+            DatabasePattern = form.DatabaseName,
+            QueryTextPattern = form.SeedQueryTextPattern(text => text),
+        };
+        Assert.True(IsMuted(rule, Group(path)));
+        Assert.False(IsMuted(rule, Group("/HR/Headcount")));
+        Assert.False(IsMuted(rule, Group(path, "OtherCatalog")));
+    }
+
     [Fact]
     public void ThePathUserAndInstance_AreCutAndFoldedInEveryAlertText_ButTheIncidentKeepsTheStoredPath()
     {

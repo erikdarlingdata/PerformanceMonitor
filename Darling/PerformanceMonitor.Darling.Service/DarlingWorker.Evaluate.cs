@@ -1231,7 +1231,8 @@ public sealed partial class DarlingWorker
             var patterns = await CountPgDeadlockPatternsAsync(key, runtime.ServerId, rows, now, cancellationToken);
             readClock.Restart();
             await _pgDeadlockAlert.ApplyAsync(
-                snapshot, runtime.ServerId, rows, patterns, counter, risesOfHour, threshold, rateTiers,
+                snapshot, runtime.ServerId, rows, patterns, counter, risesOfHour,
+                () => ReadPgDeadlockRisesAsync(runtime, key, windowStart, now, cancellationToken), threshold, rateTiers,
                 TimeSpan.FromMinutes(Math.Max(1, _alertCooldownMinutes)), now, stateStore, stateStore.ReplaceUnannouncedPairsAsync,
                 readClock.Restart, cancellationToken);
         }
@@ -1318,6 +1319,24 @@ public sealed partial class DarlingWorker
                 runtime.Config.DisplayName, counterClock.ElapsedMilliseconds, ex.Message);
             _readFailures.RecordReadFailure(key, "PostgreSQL deadlock counter read", counterClock.ElapsedMilliseconds);
             return (false, null, null);
+        }
+    }
+
+    /// <summary>The counter's rises in the window of the reports an alert is about to send, or none when the read failed.</summary>
+    private async Task<IReadOnlyList<DarlingPgDeadlockReader.CounterRise>> ReadPgDeadlockRisesAsync(
+        ServerRuntime runtime, string key, DateTime windowStart, DateTime now, CancellationToken cancellationToken)
+    {
+        var risesClock = Stopwatch.StartNew();
+        try
+        {
+            return await DarlingPgDeadlockReader.GetCounterRisesAsync(_postgres!, runtime.ServerId, windowStart, now, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "[{Server}] PostgreSQL deadlock database read failed after {ElapsedMs} ms, sending the alert without the database: {Message}",
+                runtime.Config.DisplayName, risesClock.ElapsedMilliseconds, ex.Message);
+            _readFailures.RecordReadFailure(key, "PostgreSQL deadlock database read", risesClock.ElapsedMilliseconds);
+            return [];
         }
     }
 
@@ -1598,15 +1617,17 @@ public sealed partial class DarlingWorker
     /// with its report count and the victim statement of its newest report that has one, which a mute form reads (#14637). Held rows
     /// carry it too, for the daily digest. Null when there are no rows.
     /// <para>The clear and the Viewer's toast are judged against this text, so a victim it leaves out is counted in an item that
-    /// starts with "+", which no rule for one statement covers.</para>
+    /// starts with "+", which no rule for one statement covers. Each item names <paramref name="database"/> when it is known.</para>
     /// </summary>
     internal static string? BuildPgDeadlockDetailText(
-        IReadOnlyList<DarlingPgDeadlockReader.PgDeadlockRow> rows, PgDeadlockPatterns patterns)
+        IReadOnlyList<DarlingPgDeadlockReader.PgDeadlockRow> rows, PgDeadlockPatterns patterns, string? database = null)
     {
         if (rows.Count == 0)
         {
             return null;
         }
+
+        var databaseLine = database is null ? string.Empty : "\n  Database: " + database;
 
         var groups = rows
             .Select(r => (Key: patterns.KeyOf(r), Row: r))
@@ -1623,6 +1644,7 @@ public sealed partial class DarlingWorker
             string.Create(CultureInfo.InvariantCulture,
                 $"Statement pair ({g.Count} {(g.Count == 1 ? "report" : "reports")}): {PgDeadlockPairText(g.Key)}")
             + (patterns.NewKeys.Contains(g.Key.Value) ? " (new in 30 days)" : string.Empty)
+            + databaseLine
             + (g.Victim is null ? string.Empty : "\n  Victim SQL: " + AlertContextBuilders.TruncateStatement(g.Victim)));
         var text = string.Join("\n\n", items);
         var otherVictims = shown.Exists(g => g.Victim is not null)
@@ -1631,11 +1653,11 @@ public sealed partial class DarlingWorker
         if (otherVictims > 0)
         {
             text += string.Create(CultureInfo.InvariantCulture,
-                $"\n\n+{otherVictims} {(otherVictims == 1 ? "report" : "reports")} with another victim statement, or none");
+                $"\n\n+{otherVictims} {(otherVictims == 1 ? "report" : "reports")} with another victim statement, or none") + databaseLine;
         }
 
         return groups.Count > 3
-            ? text + string.Create(CultureInfo.InvariantCulture, $"\n\n+{groups.Count - 3} more statement pairs")
+            ? text + string.Create(CultureInfo.InvariantCulture, $"\n\n+{groups.Count - 3} more statement pairs") + databaseLine
             : text;
     }
 
@@ -3082,7 +3104,7 @@ public sealed partial class DarlingWorker
     /// distinct deadlock (rows are deduplicated by <c>deadlock_hash</c>, see <see cref="DarlingPgDeadlockReader.GetDeadlocksAsync"/>),
     /// falling back to pid plus participant count when the victim's statement text was not resolvable.
     /// </summary>
-    internal static AlertIncident BuildPgDeadlockIncident(DarlingPgDeadlockReader.PgDeadlockRow row) =>
+    internal static AlertIncident BuildPgDeadlockIncident(DarlingPgDeadlockReader.PgDeadlockRow row, string? database = null) =>
         new(
             row.DeadlockHash,
             new[]
@@ -3097,14 +3119,29 @@ public sealed partial class DarlingWorker
                     ? $"victim pid {row.VictimPid}, {row.ParticipantCount} {(row.ParticipantCount == 1 ? "participant" : "participants")}"
                     : AlertContextBuilders.TruncateText(row.VictimStatement!),
             },
-            /* A per-event row is built from the incident alone, and its mute form reads this line (#14637). */
-            DetailFields: string.IsNullOrWhiteSpace(row.VictimStatement)
-                ? null
-                : new[] { new AlertIncidentField("Victim SQL", AlertContextBuilders.TruncateStatement(row.VictimStatement)) },
-            MuteEvents: new[] { PgDeadlockMuteEvent(row) });
+            DetailFields: PgDeadlockDetailFields(row, database),
+            MuteEvents: new[] { PgDeadlockMuteEvent(row, database) });
+
+    /* A per-event row is built from the incident alone, and its mute form reads these lines (#14637). */
+    private static List<AlertIncidentField>? PgDeadlockDetailFields(DarlingPgDeadlockReader.PgDeadlockRow row, string? database)
+    {
+        var fields = new List<AlertIncidentField>();
+        if (database is not null)
+        {
+            fields.Add(new AlertIncidentField("Database", database));
+        }
+
+        if (!string.IsNullOrWhiteSpace(row.VictimStatement))
+        {
+            fields.Add(new AlertIncidentField("Victim SQL", AlertContextBuilders.TruncateStatement(row.VictimStatement)));
+        }
+
+        return fields.Count > 0 ? fields : null;
+    }
 
     /// <summary>What the mute rules are asked about one deadlock report (#12626).</summary>
-    internal static AlertMuteEvent PgDeadlockMuteEvent(DarlingPgDeadlockReader.PgDeadlockRow row) => new(Queries: new[] { row.VictimStatement });
+    internal static AlertMuteEvent PgDeadlockMuteEvent(DarlingPgDeadlockReader.PgDeadlockRow row, string? database) =>
+        new(database, new[] { row.VictimStatement });
 
     /// <summary>
     /// Worst sample first per root blocker for <see cref="EvaluatePgBlockingAsync"/> (#2714). The reader usually returns
