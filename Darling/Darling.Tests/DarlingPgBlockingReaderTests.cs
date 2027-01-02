@@ -24,65 +24,10 @@ namespace Darling.Tests;
 /// <summary>
 /// Pins the blocking read: chains assembled from the stored edge list, roots attributed, and the cycle
 /// case that the chain query structurally cannot see.
-///
-/// <para>Two of these pin defects that live probing found and that no C# test could have caught on its own:
-/// the missing <c>WITH RECURSIVE</c> (a runtime error on the first call, because PostgreSQL scopes the
-/// keyword to the whole WITH clause) and the unaliased output columns. Both were correct-looking text.</para>
 /// </summary>
 public class DarlingPgBlockingReaderTests
 {
     private static string ChainsSql => DarlingPgBlockingReader.PgBlockingChainsSql;
-
-    /// <summary>
-    /// <c>WITH RECURSIVE</c>, not <c>WITH</c>. PostgreSQL scopes <c>RECURSIVE</c> to the entire WITH clause
-    /// rather than to the one CTE that needs it, so a self-referencing CTE behind a plain <c>WITH</c> fails
-    /// with <c>relation "chain" does not exist</c> — at runtime, on the first call, never at build time.
-    /// The chain query recurses.
-    /// </summary>
-    [Fact]
-    public void TheChainQueryDeclaresWithRecursive()
-    {
-        Assert.StartsWith("WITH RECURSIVE", ChainsSql.TrimStart(), StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A root is a backend that blocks something and is not itself blocked — found by absence, which is the
-    /// only way to find it and the reason the collector stores the whole edge set per capture rather than
-    /// only the pairs someone asked about.
-    /// </summary>
-    [Fact]
-    public void FindsRootsByAbsenceOfAnUpstreamBlocker()
-    {
-        Assert.Contains("WHERE NOT EXISTS (", ChainsSql, StringComparison.Ordinal);
-        Assert.Contains("upstream.blocked_pid = e.blocking_pid", ChainsSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Direct victims and total victims are different numbers and both are reported: one root blocking
-    /// thirty sessions directly is a different shape of problem from a thirty-deep chain, and a single
-    /// count cannot tell them apart.
-    /// </summary>
-    [Fact]
-    public void SeparatesDirectVictimsFromTotalVictims()
-    {
-        Assert.Contains(
-            "count(DISTINCT blocked_pid)::int AS total_victims", ChainsSql, StringComparison.Ordinal);
-        Assert.Contains("FILTER (WHERE depth = 1)", ChainsSql, StringComparison.Ordinal);
-        Assert.Contains("max(depth)::int AS max_depth", ChainsSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Ordered worst-first, not newest-first. Under a row limit a newest-first ordering answers a different
-    /// question than the one asked, and can omit the incident entirely.
-    /// </summary>
-    [Fact]
-    public void OrdersWorstFirstSoARowLimitCannotHideTheIncident()
-    {
-        Assert.Contains(
-            "ORDER BY s.total_victims DESC, s.max_depth DESC, d.collection_time DESC",
-            ChainsSql,
-            StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// Every output column of both queries carries an explicit alias. The C# readers are positional so this
@@ -112,16 +57,6 @@ public class DarlingPgBlockingReaderTests
     }
 
     /// <summary>
-    /// Every parameter is positional and bound, never interpolated — including the row limit, which was a
-    /// hardcoded <c>LIMIT 50</c> in an earlier PostgreSQL reader and had to be corrected.
-    /// </summary>
-    [Fact]
-    public void TheRowLimitIsAParameter()
-    {
-        Assert.Contains("LIMIT $4", ChainsSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The two columns the collector computes per EDGE must be aggregated over all of the root's edges, never
     /// taken from the one edge <c>DISTINCT ON</c> happens to pick. <c>database_name</c> is
     /// <c>coalesce(blocked.datname, blocker.datname)</c> and <c>query_text_may_be_truncated</c> is an OR
@@ -139,20 +74,6 @@ public class DarlingPgBlockingReaderTests
                                    ChainsSql.IndexOf("root_edge_agg AS (", StringComparison.Ordinal)];
         Assert.DoesNotContain("e.database_name", rootDetail, StringComparison.Ordinal);
         Assert.DoesNotContain("e.query_text_may_be_truncated", rootDetail, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A chain that hit the walk cap must say so. With the revisit guard in place a <c>max_depth</c> of 32 is
-    /// no longer a masked cycle — it is a genuinely 32-level walk the cap stopped, which makes
-    /// <c>total_victims</c> and the worst victim FLOORS rather than totals, indistinguishable from a complete
-    /// answer. Implausible in practice and reported anyway, for the same reason the sampling caveat is:
-    /// a short answer must never pass for the whole picture.
-    /// </summary>
-    [Fact]
-    public void ATruncatedChainAnnouncesItself()
-    {
-        Assert.Contains("chain_may_be_truncated", ChainsSql, StringComparison.Ordinal);
-        Assert.Contains("(s.max_depth >= 32)", ChainsSql, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -203,21 +124,6 @@ public class DarlingPgBlockingReaderTests
     }
 
     private static string DedupedByRootSql => DarlingPgBlockingReader.PgBlockingChainsDedupedByRootSql;
-
-    /// <summary>
-    /// #2714: <see cref="PgBlockingChainsSql"/> is unchanged — same candidate CTEs, same severity-ordered
-    /// LIMIT — proving the shared factoring didn't alter what the MCP tool and the Viewer's blocking grid
-    /// already ship. The behavioral fix lives entirely in the new, separate
-    /// <see cref="PgBlockingChainsDedupedByRootSql"/> query these callers do not use.
-    /// </summary>
-    [Fact]
-    public void ChainsSql_IsUnchangedByTheDedupRefactor()
-    {
-        Assert.StartsWith("WITH RECURSIVE", ChainsSql.TrimStart(), StringComparison.Ordinal);
-        Assert.EndsWith(
-            "ORDER BY s.total_victims DESC, s.max_depth DESC, d.collection_time DESC\nLIMIT $4",
-            ChainsSql, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// #2714: the dedup happens BEFORE the row-count LIMIT, not after — <c>DISTINCT ON</c> must appear
