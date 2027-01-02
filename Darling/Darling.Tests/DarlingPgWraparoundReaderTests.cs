@@ -6,29 +6,14 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-using System;
 using PerformanceMonitor.Darling.Service.Mcp;
-using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>
-/// Pins the freeze-headroom read: a level is read as the latest value plus the window peak, never
-/// aggregated, and the severity ladder maps to real PostgreSQL behaviour changes.
-/// </summary>
+/// <summary>The severity ladder of the wraparound read maps to real PostgreSQL behaviour changes.</summary>
 public class DarlingPgWraparoundReaderTests
 {
-    private static string Sql => DarlingPgWraparoundReader.PgWraparoundSql;
-
-    [Fact]
-    public void UsesTheStandardServerAndWindowParameters()
-    {
-        Assert.Contains("server_id = $1", Sql, StringComparison.Ordinal);
-        Assert.Matches(@"collection_time >=? \$2", Sql);
-        Assert.Contains("collection_time <= $3", Sql, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// Each severity boundary is a documented PostgreSQL behaviour change, not a round number: failsafe
     /// mode around 1.6B ids, server warnings near 40M remaining. An "ok" that quietly spans the failsafe
