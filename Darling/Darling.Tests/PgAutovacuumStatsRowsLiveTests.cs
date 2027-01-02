@@ -97,6 +97,10 @@ public sealed class PgAutovacuumStatsRowsLiveTests
         Assert.Equal(new DateTime(2026, 3, 4, 3, 0, 0), dead.LastAnalyze);
         Assert.Equal(new DateTime(2026, 3, 4, 4, 0, 0), dead.LastAutoanalyze);
 
+        /* The store's columns take no value of kind Utc, which a time left unconverted has. */
+        Assert.All([dead.LastVacuum, dead.LastAutovacuum, dead.LastAnalyze, dead.LastAutoanalyze],
+            time => Assert.Equal(DateTimeKind.Unspecified, time!.Value.Kind));
+
         /* The statement for PostgreSQL 12, which has no insert counter, runs on this server too. */
         var older = await CollectAsync(connection, 12, ct);
         Assert.Equal(["only_changed", "only_dead", "switched_off"],
