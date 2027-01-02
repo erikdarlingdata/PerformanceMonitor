@@ -58,7 +58,7 @@ public sealed class AlertHoldDeliveryTests
         var (deliverer, history) = Build(endpoint, smtp);
         var ct = TestContext.Current.CancellationToken;
 
-        var held = await deliverer.DeliverAndReportAsync(Outcome(hold: new AlertHold(Reason)), ct);
+        var held = await deliverer.DeliverAndReportAsync(Outcome(hold: new AlertHold(Reason)) with { Subject = "Sales" }, ct);
 
         Assert.NotNull(held);
         Assert.False(held!.Sent);
@@ -73,6 +73,7 @@ public sealed class AlertHoldDeliveryTests
         Assert.NotNull(routing);
         Assert.Equal("digest", routing!.Route);
         Assert.Equal(Reason, routing.Reason);
+        Assert.Equal("Sales", AlertResolutionRecords.ReadFiredSubject(row.ContextJson));
 
         // The held fire did not stamp the cooldown: the same alert, not held, goes straight out on both channels.
         var page = await deliverer.DeliverAndReportAsync(Outcome(), ct);

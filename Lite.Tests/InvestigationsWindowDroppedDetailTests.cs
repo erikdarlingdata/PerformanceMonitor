@@ -88,6 +88,52 @@ public sealed class InvestigationsWindowDroppedDetailTests
         Assert.Equal(Cleared, headAfterAnswer);
     }
 
+    /// <summary>#14654: while the next picked request is read, the pane holds nothing of the one before.</summary>
+    [Fact]
+    public void AnotherPick_EmptiesThePane_WhileItsDetailIsRead()
+    {
+        var store = new HeldStore();
+        var shown = Visibility.Collapsed;
+        var whileOut = Visibility.Visible;
+        StaTestThread.Run(async () =>
+        {
+            var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            ResourceDictionary? added = null;
+            if (!app.Resources.Contains("NumericCell"))
+            {
+                added = new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitorLite;component/Themes/DarkTheme.xaml") };
+                app.Resources.MergedDictionaries.Add(added);
+            }
+
+            var window = new InvestigationsWindow(new InvestigationPanelReader(store, () => T0));
+            try
+            {
+                window.StateCombo.SelectedIndex = 1;
+                Assert.True(await PumpUntilAsync(() => window.RequestsGrid.Items.Count == 2), "the list did not reach the grid");
+                store.DetailGate.SetResult();
+                window.RequestsGrid.SelectedItem = window.RequestsGrid.Items[0];
+                await PumpUntilAsync(() => window.NoReportsText.Visibility == Visibility.Visible);
+                shown = window.NoReportsText.Visibility;
+
+                store.DetailGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                window.RequestsGrid.SelectedItem = window.RequestsGrid.Items[1];
+                whileOut = window.NoReportsText.Visibility;
+            }
+            finally
+            {
+                store.DetailGate.TrySetResult();
+                window.Close();
+                if (added is not null)
+                {
+                    app.Resources.MergedDictionaries.Remove(added);
+                }
+            }
+        });
+
+        Assert.Equal(Visibility.Visible, shown);
+        Assert.Equal(Visibility.Collapsed, whileOut);
+    }
+
     /// <summary>Lets the dispatcher run until <paramref name="condition"/> holds, looking at most <paramref name="polls"/> times, 20 ms apart.
     /// The window's reads finish on the dispatcher, so the wait yields to it instead of blocking the STA thread.</summary>
     private static async Task<bool> PumpUntilAsync(Func<bool> condition, int polls = 250)
@@ -122,7 +168,7 @@ public sealed class InvestigationsWindowDroppedDetailTests
         public TaskCompletionSource DetailAsked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         /// <summary>Set by the test to let the held detail read answer.</summary>
-        public TaskCompletionSource DetailGate { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource DetailGate { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task<IReadOnlyList<InvestigationRequestRow>> ListAsync(string? state, int? serverId, string? family, int limit, CancellationToken cancellationToken = default)
         {

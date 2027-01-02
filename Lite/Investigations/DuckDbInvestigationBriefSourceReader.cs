@@ -188,7 +188,7 @@ FROM (
                      CASE WHEN m.reason IS NOT NULL THEN 'reason: ' || m.reason END) AS text,
            m.query_text_pattern AS pattern
     FROM config_mute_rules AS m
-    WHERE CASE WHEN m.server_id IS NOT NULL THEN m.server_id = $1 ELSE (m.server_name IS NULL OR m.server_name = $2) END
+    WHERE CASE WHEN m.server_id IS NOT NULL THEN m.server_id = $1 ELSE (m.server_name IS NULL OR lower(m.server_name) = lower($2)) END
       AND m.created_at_utc >= $3
     UNION ALL
     SELECT am.muted_date, 'analysis_mute',

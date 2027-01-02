@@ -192,6 +192,28 @@ public sealed class MuteRulesBehaviourTests
     }
 
     [Fact]
+    public void AnEditThatTakesTheLastFilterAway_AsksBeforeItIsSent()
+    {
+        if (!TryRun("editRefusals", out var r)) return;
+
+        Assert.Equal([0, 1], r.GetProperty("emptied").EnumerateArray().Select(n => n.GetInt32()));
+        Assert.Equal(1, r.GetProperty("keptFilterSent").GetInt32());
+    }
+
+    [Fact]
+    public void AnEdit_SendsTheRuleItOpened_AndStaysOpenWhenThatRuleChanged()
+    {
+        if (!TryRun("editRefusals", out var r)) return;
+
+        var body = r.GetProperty("body");
+        Assert.Equal("now quiet", body.GetProperty("reason").GetString());
+        Assert.True(body.TryGetProperty("opened", out var opened), "the save does not carry the opened rule");
+        Assert.True(JsonElement.DeepEquals(r.GetProperty("original"), opened));
+        Assert.True(r.GetProperty("stillOpen").GetBoolean());
+        Assert.Equal("changed", r.GetProperty("alert").GetString());
+    }
+
+    [Fact]
     public void EachServerResponse_IsInterpretedForThePage()
     {
         if (!TryRun("writes", out var r)) return;

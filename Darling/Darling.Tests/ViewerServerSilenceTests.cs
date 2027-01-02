@@ -133,6 +133,54 @@ public sealed class ViewerServerSilenceTests
         Assert.Null(created.MetricName);
     }
 
+    /// <summary>#14648: the other server stays silent until the removed rule's end, unless another silence lasts at least as
+    /// long. That one is its own rule, or the replacement for a second rule without an id.</summary>
+    [Theory]
+    [InlineData(true, 2029, true)]
+    [InlineData(true, 2030, false)]
+    [InlineData(true, null, false)]
+    [InlineData(false, 2029, true)]
+    [InlineData(false, null, false)]
+    public void PlanUnsilence_AnotherSilenceStandsInOnlyWhenItLastsAsLong(bool ownId, int? endYear, bool replaced)
+    {
+        var another = Legacy("host1");
+        another.Id = "another";
+        another.ServerId = ownId ? 8 : null;
+        another.ExpiresAtUtc = endYear is { } year ? new DateTime(year, 1, 1, 0, 0, 0, DateTimeKind.Utc) : null;
+        var removed = Legacy("host1");
+
+        var plan = ViewerDataService.PlanUnsilence(new[] { another, removed }, 7, "host1", TwoSameNamed,
+            new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+
+        Assert.Contains("legacy", plan.DeleteRuleIds);
+        /* One replacement for the other server at most, and it is the longer of two legacy rules. */
+        var created = plan.CreateRules.Where(c => c.ServerId == 8).ToList();
+        Assert.Equal(replaced || !ownId ? 1 : 0, created.Count);
+        Assert.Equal(replaced, created.Any(c => c.ExpiresAtUtc == removed.ExpiresAtUtc));
+    }
+
+    /// <summary>#14648: two rules without an id give the other server one replacement, and an enabled rule outranks a disabled one.</summary>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public void PlanUnsilence_TwoLegacyRulesOneDisabled_GiveOneReplacement(bool firstEnabled, bool secondEnabled)
+    {
+        var first = Legacy("host1");
+        first.Id = "first";
+        first.Enabled = firstEnabled;
+        var second = Legacy("host1");
+        second.Enabled = secondEnabled;
+
+        var plan = ViewerDataService.PlanUnsilence(new[] { first, second }, 7, "host1", TwoSameNamed,
+            new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+
+        Assert.Equal(2, plan.DeleteRuleIds.Count);
+        var created = Assert.Single(plan.CreateRules);
+        Assert.Equal(8, created.ServerId);
+        Assert.Equal(firstEnabled || secondEnabled, created.Enabled);
+    }
+
     [Fact]
     public void PlanUnsilence_ServerListWithoutThisServer_KeepsTheLegacyRule_SoNoOtherServerIsUnsilenced()
     {

@@ -106,6 +106,20 @@ public sealed class MutePrefillPairingTests
         Assert.Equal((null, "service"), (noDatabase.DatabasePattern, noDatabase.ClientAppPattern));
     }
 
+    /* #14637 counts the items headed "Incident" or "Incident n of m". A database can have a name that begins the same. */
+    [Fact]
+    public void ADatabaseWhoseNameBeginsWithIncident_AddsNoUnknownEvent_SoItsRuleCoversTheAlert()
+    {
+        var detail = AlertContextBuilders.ContextToDetailText(AlertContextBuilders.BuildPvsPressureContext("Srv", new()
+        {
+            new() { DatabaseName = "IncidentArchive", PvsSizeMb = 500, DatabaseDataSizeMb = 1000 },
+        }));
+        var alert = new AlertMuteContext { ServerName = "Srv", MetricName = "Version Store (PVS)" };
+        alert.PopulateFromDetailText(detail, alert.MetricName);
+
+        Assert.True(new MuteRule { MetricName = alert.MetricName, DatabasePattern = "IncidentArchive" }.Matches(alert));
+    }
+
     [Fact]
     public void TheWebForm_TakesItsValuesFromOneItem_AndNoMomentaryWaitType()
     {

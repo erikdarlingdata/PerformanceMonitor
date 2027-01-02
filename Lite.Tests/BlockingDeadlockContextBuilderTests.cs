@@ -103,6 +103,25 @@ public class BlockingDeadlockContextBuilderTests
         Assert.Equal(expected!.DedupKey, incident.DedupKey);
     }
 
+    /// <summary>50 blocks 101, and 101 blocks 102. The newest row is the middle session's, and the alert attaches the head's report.</summary>
+    [Fact]
+    public void BuildBlockingContext_AttachesTheReportOfTheSampleShown()
+    {
+        var at = new DateTime(2026, 6, 19, 12, 0, 0);
+        var head = Blocked(obj: "db.dbo.T", blockingSql: "ALTER INDEX ALL ON dbo.T REBUILD", xml: "<head/>", eventTime: at, spid: 101);
+        head.BlockingStatus = "running";
+        var middle = Blocked(obj: "db.dbo.T", blockingSql: "SELECT 1 FROM dbo.T", xml: "<middle/>", eventTime: at.AddMilliseconds(10), spid: 102);
+        middle.BlockingSpid = 101;
+        middle.BlockingStatus = "suspended";
+
+        var context = AlertContextBuilders.BuildBlockingContext(
+            Server, new List<BlockedProcessAlertRow> { middle, head }, NoExclusions)!;
+
+        Assert.Contains(("Blocking Query", "ALTER INDEX ALL ON dbo.T REBUILD"), context.Details[0].Fields);
+        Assert.Equal("<head/>", context.AttachmentXml);
+        Assert.Equal(AlertIncidentAttachment.BlockedProcessReportFileName, context.AttachmentFileName);
+    }
+
     /// <summary>#14445: one object, so one incident. Its count is the waits in it, not the blockers.</summary>
     [Fact]
     public void BuildBlockingContext_OneSessionBehindThreeBlockersOfOneObject_IsOneOccurrence()
@@ -239,11 +258,9 @@ public class BlockingDeadlockContextBuilderTests
     }
 
     /// <summary>
-    /// #3330: a chain's attachment comes from the first sample IN ITS OWN GROUP that has a report, not from
-    /// its representative. The XE and DMV feeds merge into one list
-    /// (<see cref="BlockedProcessReportMerge"/>), so the newest sample of a chain — the one the group
-    /// represents — can be the DMV row with no report while an older XE sample of the same chain has one.
-    /// Taking the representative's would discard a report the incident actually has.
+    /// #3330: a chain's attachment is the shown sample's report, or the first one in its own group when the shown
+    /// sample has none. <see cref="BlockedProcessReportMerge"/> puts XE and DMV samples in one list, so the shown
+    /// sample can be a DMV row with no report while another sample of the same chain has one.
     /// </summary>
     [Fact]
     public void BuildBlockingContext_AChainsReportCanComeFromALaterSampleOfTheSameChain()

@@ -580,6 +580,15 @@ public class AlertMuteContext
         var block = new List<string>();
         var blankBefore = false;
         var seeded = false;
+        int namedIncidents = 0, bareIncidents = 0;
+
+        void EndBlock()
+        {
+            var isIncident = block.Count > 0 && s_incidentHeading.IsMatch(block[0].Trim());
+            var named = ParseItem(block, metricName, events, ref seeded);
+            if (isIncident && named) namedIncidents++;
+            else if (isIncident) bareIncidents++;
+        }
 
         foreach (var raw in detailText.Split('\n'))
         {
@@ -590,7 +599,7 @@ public class AlertMuteContext
             }
             else if (blankBefore && !line.StartsWith("  ", StringComparison.Ordinal))
             {
-                ParseItem(block, metricName, events, ref seeded);
+                EndBlock();
                 block.Clear();
                 blankBefore = false;
             }
@@ -598,19 +607,30 @@ public class AlertMuteContext
             block.Add(line);
         }
 
-        ParseItem(block, metricName, events, ref seeded);
+        EndBlock();
+        /* #14637: where other incidents name their values, one that names none is an event the text cannot describe. On a
+           summary row no incident names any, because its own items do. */
+        if (namedIncidents > 0)
+        {
+            for (var i = 0; i < bareIncidents; i++) events.Add(new AlertMuteEvent());
+        }
+
         Events = events.Count > 0 ? events : null;
     }
 
-    /* #12626: one item of the flattened detail, a heading line and its "  Label: Value" lines. */
-    private void ParseItem(List<string> lines, string? metricName, List<AlertMuteEvent> events, ref bool seeded)
+    /* The headings of AlertIncidentRenderer, whole: a database or a job can have a name that begins with "Incident". */
+    private static readonly Regex s_incidentHeading = new(@"^Incident( \d+ of \d+)?$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+
+    /* #12626: one item of the flattened detail, a heading line and its "  Label: Value" lines. True when it names a value. */
+    private bool ParseItem(List<string> lines, string? metricName, List<AlertMuteEvent> events, ref bool seeded)
     {
-        if (lines.Count == 0) return;
+        if (lines.Count == 0) return false;
 
         var heading = lines[0].Trim();
         string? database = null, waitType = null, jobName = null, clientApp = null;
         var queries = new List<string?>();
         System.Text.StringBuilder? queryBuilder = null;
+        var showsOneOfSeveral = heading.StartsWith("Blocking chain (x", StringComparison.Ordinal);
 
         foreach (var line in lines)
         {
@@ -620,6 +640,13 @@ public class AlertMuteContext
             {
                 FlushQuery(ref queryBuilder, queries);
                 database = trimmed.Substring("Database: ".Length).Trim();
+            }
+            else if (database == null && trimmed.StartsWith("Subject: ", StringComparison.Ordinal)
+                && metricName is "PostgreSQL Replication Slot Retention" or "PostgreSQL Vacuum Horizon Blocked" or "PostgreSQL pg_cron Job Failed")
+            {
+                /* #14637: the mute check of these alerts holds the slot, holder or job as the database. */
+                FlushQuery(ref queryBuilder, queries);
+                database = trimmed.Substring("Subject: ".Length).Trim();
             }
             else if (waitType == null && trimmed.StartsWith("Wait Type: ", StringComparison.Ordinal))
             {
@@ -642,6 +669,12 @@ public class AlertMuteContext
             {
                 FlushQuery(ref queryBuilder, queries);
                 clientApp = trimmed.Substring("Client Application: ".Length).Trim();
+            }
+            else if (trimmed.StartsWith(AlertIncidentRenderer.OccurrencesFactName + ": ", StringComparison.Ordinal)
+                || trimmed.StartsWith(BlockingIncidentGrouper.BlockersLabel + ": ", StringComparison.Ordinal))
+            {
+                FlushQuery(ref queryBuilder, queries);
+                showsOneOfSeveral = true;
             }
             else if (TryExtractQueryValue(trimmed, out var qv))
             {
@@ -680,14 +713,25 @@ public class AlertMuteContext
         }
 
         /* "+N more ..." and a chain or session with no named values are events the text cannot describe. */
-        if (database != null || waitType != null || jobName != null || queries.Count > 0
+        var named = database != null || waitType != null || jobName != null || queries.Count > 0;
+        if (named
             || heading.StartsWith('+')
             || heading.StartsWith("Blocking chain", StringComparison.Ordinal)
             || heading.StartsWith("Session ", StringComparison.Ordinal)
             || heading.StartsWith("Deadlock Victim", StringComparison.Ordinal))
         {
             events.Add(new AlertMuteEvent(database, queries, waitType, jobName));
+
+            /* #14663: the item shows one sample of several events. The text cannot describe the others, except that the
+               waits of one blocking incident share its database (BlockingIncidentGrouper.IdentityKey). */
+            if (showsOneOfSeveral)
+            {
+                var isBlocking = metricName is OpenEngineAlerts.BlockingDetectedMetric or OpenEngineAlerts.BlockingWaitTimeMetric;
+                events.Add(new AlertMuteEvent(isBlocking ? database : null));
+            }
         }
+
+        return named;
     }
 
     private static void FlushQuery(ref System.Text.StringBuilder? builder, List<string?> queries)

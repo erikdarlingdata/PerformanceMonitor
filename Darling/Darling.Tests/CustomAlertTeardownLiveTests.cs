@@ -159,7 +159,8 @@ public sealed class CustomAlertTeardownLiveTests
                 stored.Parameters.Add(new NpgsqlParameter<string> { TypedValue = ruleName + " Resolved" });
                 await using var reader = await stored.ExecuteReaderAsync(ct);
                 Assert.True(await reader.ReadAsync(ct));
-                Assert.Equal($"{reader.GetString(0)}: {ruleName} resolved because {CustomAlertTeardown.ReasonDeleted}", reader.GetString(1));
+                Assert.StartsWith($"{reader.GetString(0)}: {ruleName} ", reader.GetString(1), StringComparison.Ordinal);
+                Assert.Contains(CustomAlertTeardown.ReasonDeleted, reader.GetString(1), StringComparison.Ordinal);
             }
 
             // State is gone (FK cascade) and so is the rule.

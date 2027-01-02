@@ -128,6 +128,9 @@ public sealed class ViewerAlertRow
 
     public bool IsResolved => AlertMetricClassifier.IsResolution(MetricName);
 
+    /// <summary>The alert waits for the daily digest: it is logged, and nobody is paged for it.</summary>
+    public bool IsHeldForDigest => string.Equals(NotificationType, AlertDelivery.ChannelDigest, StringComparison.Ordinal);
+
     /* #3539 A8e: the emphasis is the tier the alert FIRED at, read off ContextJson, with the by-name
        classifier only for rows that carry none — Lite's row, the web alerts page and get_alert_history make
        the same call through AlertHistoryRowSeverity, whose summary states why the fallback still exists. */

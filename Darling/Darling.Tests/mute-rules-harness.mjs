@@ -92,6 +92,8 @@ const scenarios = {
       timeouts: row("Client Timeouts", "Client timeouts\r\n  Rate: 20 per minute\r\n\r\nTop pair\r\n  Client Application: service\r\n  Sampled Events: 50\r\n\r\nTop databases\r\n  Database: A\r\n  Sampled Events: 20"),
     };
   },
+  /* #14637: the database "Mute this alert" fills for each given row. */
+  rowDatabases: () => JSON.parse(process.env.MUTE_ROWS).map((row) => c.mutePrefillParams(alertRow(row)).database_pattern),
   /* #6286: a link fills only the fields the app's own links send; reason, external source, start and expiry are ignored. */
   linkPrefill: () => {
     const query = "?server_id=7&server_name=stored-host&metric_name=High%20CPU&database_pattern=Sales&wait_type_pattern=LCK_M_X"
@@ -176,6 +178,23 @@ const scenarios = {
     const fields = [];
     find(tree, (n) => { if (n.tag === "label" && holds(n)) fields.push(n.children[1].attrs["data-field"]); return false; });
     return { fields };
+  },
+  /* A rule without a server that loses its last filter, then a save that the server refuses because the rule changed. */
+  editRefusals: async () => {
+    const bodies = [];
+    context.fetch = async (url, init) => {
+      bodies.push(JSON.parse(init.body));
+      return { status: 409, text: async () => JSON.stringify({ status: "conflict", message: "changed" }) };
+    };
+    const open = (over) => p.openShipped({ mode: "edit", id: "r1", original, values: { ...p.valuesOf(original), ...over } });
+    const count = async () => { await p.submit(); return bodies.length; };
+    open({ server_name: "", metric_name: "" });
+    const emptied = [await count(), await count()];
+    const before = bodies.length;
+    open({ reason: "now quiet" });
+    await p.submit();
+    const alert = find(vm.runInContext("formNode()", context), (n) => n.attrs && n.attrs.role === "alert");
+    return { emptied, keptFilterSent: bodies.length - before, body: bodies.at(-1), original, stillOpen: vm.runInContext("form !== null", context), alert: alert && alert.textContent };
   },
   metricChoices: () => {
     p.openForm({ mode: "create", values: {} });

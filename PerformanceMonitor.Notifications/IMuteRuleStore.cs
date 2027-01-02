@@ -38,7 +38,7 @@ public interface IMuteRuleStore
     /// <summary>Deletes a rule by id. Lite: DELETE row. Dash: remove + rewrite.</summary>
     Task DeleteAsync(string ruleId);
 
-    /// <summary>Deletes the given expired rules. Lite: DELETE per id. Dash: removeAll + single rewrite.</summary>
+    /// <summary>Deletes the given rules that are still expired in the store. Lite: DELETE per id. Dash: removeAll + single rewrite.</summary>
     Task DeleteExpiredAsync(IReadOnlyList<string> expiredIds);
 
     /// <summary>The refusal text when this store cannot keep the rule's repeat schedule (#7040), or null when it can. The rule has already

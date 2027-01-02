@@ -128,7 +128,7 @@ AND   ($3::text IS NULL OR lower(metric_name) = lower($3))
 AND   ($4::integer[] IS NULL OR server_id = ANY($4))
 AND   TRUE /* family */";
 
-    /// <summary>#8551: what the web sidebar's alert badge needs: the actionable rows (not muted, not dismissed) of the window,
+    /// <summary>#8551: what the web sidebar's alert badge needs: the actionable rows (not muted, not dismissed, not held for the digest) of the window,
     /// one group per server, metric and fired tier, with size and newest time. $1 window start, $2 window end (naive UTC), $3
     /// the caller's server grant (null = every server). No row cap, so a busy window still counts every row, and no
     /// detail_text or context_json leaves the store. The tier is read off the stored context's <c>Severity</c> member (written
@@ -147,6 +147,7 @@ WHERE a.alert_time > $1
 AND   a.alert_time <= $2
 AND   a.muted = FALSE
 AND   a.dismissed = FALSE
+AND   a.notification_type IS DISTINCT FROM '" + AlertDelivery.ChannelDigest + @"'
 AND   ($3::integer[] IS NULL OR a.server_id = ANY($3))
 GROUP BY a.server_id, a.metric_name, 3";
 

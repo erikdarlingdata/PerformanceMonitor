@@ -644,6 +644,30 @@ try {
     out.sharedNames.panes.push(slotText());
   }
 
+  /* #14654: a report people gave feedback on, and a request a planned change window holds. */
+  const held = (released_at) => ({ window_id: 1, reason: "PATCH NIGHT", ends_at: "2999-01-01T00:00:00Z", released_at });
+  bodies.list_investigation_requests = list(false);
+  bodies.list_investigation_requests.requests[1].held_by = held(null);
+  bodies.get_investigation_reports = {
+    ...reportsA,
+    reports: [{ ...reportsA.reports[0], feedback: [{ verdict: "partly", corrected_verdict: "real", missed_step: null, comment: "NOTE <b>x</b>", recorded_at: "2026-10-15T09:00:00Z", author: "dana" }] }],
+  };
+  renderInvestigations(main);
+  await settle();
+  out.held = { rows: rowsOf(main).slice(0, 2).map((tr) => tr.textContent) };
+  rowsOf(main)[0].handlers.click({ type: "click" });
+  await settle();
+  out.feedback = { text: slotText() };
+  bodies.get_investigation_reports = { ...reportsA, reports: [] };
+  rowsOf(main)[1].handlers.click({ type: "click" });
+  await settle();
+  out.held.pane = slotText();
+  bodies.list_investigation_requests = list(false);
+  bodies.list_investigation_requests.requests[1].held_by = held("2026-10-14T09:30:00Z");
+  renderInvestigations(main);
+  await settle();
+  out.held.released = rowsOf(main)[1].textContent;
+
   out.columns = REQUEST_COLUMNS.map((c) => c.key);
   out.claimedAt = claimedAt(reportsA.journal, A);
   out.claimedAtNever = claimedAt([{ event: "opened", event_time: "2026-10-14T10:00:00Z" }], A);

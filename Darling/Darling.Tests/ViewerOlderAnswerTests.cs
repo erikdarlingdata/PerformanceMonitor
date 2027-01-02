@@ -2152,4 +2152,47 @@ public sealed class ViewerOlderAnswerTests
         Assert.Equal([a.RequestId], closed);
         window.Close();
     });
+
+    /// <summary>#14654: while a picked request's detail is read, and after that read fails, nothing of the request shown before is left.</summary>
+    [Fact]
+    public void APickedRequest_NeverShowsTheDetailOfTheOneBefore() => RunThemed(async () =>
+    {
+        var window = new InvestigationsWindow(new ViewerDataService(NoStore), false, "tester");
+        var reads = new List<TaskCompletionSource<InvestigationRequestDetail>>();
+        window.ReadDetail = _ =>
+        {
+            reads.Add(new TaskCompletionSource<InvestigationRequestDetail>());
+            return reads[^1].Task;
+        };
+        var a = new InvestigationRequestViewRow { RequestId = Guid.NewGuid(), State = "reported" };
+        var b = new InvestigationRequestViewRow { RequestId = Guid.NewGuid(), State = "reported" };
+        var rows = (System.Collections.ObjectModel.ObservableCollection<InvestigationRequestViewRow>)window.RequestsGrid.ItemsSource;
+        rows.Add(a);
+        rows.Add(b);
+        var detail = new InvestigationRequestDetail { RequestId = a.RequestId, BriefJson = "brief-a" };
+        detail.Alerts.Add(new InvestigationAlertViewRow(Day, "metric-a", null));
+        detail.Journal.Add(new InvestigationJournalViewRow(Day, "opened", "service", null));
+        detail.Reports.Add(new InvestigationReportViewRow { RootCause = "cause-a" });
+        detail.Reports[0].Links.Add(new InvestigationReportLink("ticket", "https://example.com/a", null));
+        void AssertNothingOfA()
+        {
+            Assert.DoesNotContain("brief-a", window.BriefBox.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("cause-a", window.ReportBox.Text, StringComparison.Ordinal);
+            Assert.Equal(System.Windows.Visibility.Collapsed, window.ReportLinks.Visibility);
+            Assert.Empty(window.AlertsGrid.Items);
+            Assert.Empty(window.JournalGrid.Items);
+        }
+
+        window.RequestsGrid.SelectedItem = a;
+        reads[0].SetResult(detail);
+        await UntilAsync(() => window.BriefBox.Text == "brief-a");
+        Assert.Contains("cause-a", window.ReportBox.Text, StringComparison.Ordinal);
+
+        window.RequestsGrid.SelectedItem = b;
+        AssertNothingOfA();
+        reads[1].SetException(new InvalidOperationException("store-down"));
+        await UntilAsync(() => window.ReportBox.Text.Contains("store-down", StringComparison.Ordinal));
+        AssertNothingOfA();
+        window.Close();
+    });
 }

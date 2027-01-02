@@ -11,6 +11,8 @@
   - `GATE STOP` (the selection is the whole suite) or a `symbols dropped` line: push on green Guard lines plus your brief's own classes.
 - **Tests are load-bearing (#5833).** A test earns its place by failing on a real defect.
   - No assert on how anything is spelled, even inside a behaviour test: no `Assert.Contains("<sql fragment>", Sql)`, no `IndexOf` order checks on source or SQL text, no asserts on a constant's value or a column name. Never add a census, pin, ratchet or parity test that reads source text.
+  - Before you write one, name the bug that makes it fail, and check that a correct, intended change does not.
+  - An assert inside a loop or a branch can pass without running. Assert first that the loop has rows or that the branch was reached.
   - Revert proof comes from a behaviour test. If none can reach a line (for example SQL Server-side SQL, with no SQL Server in the suites), say so in one PR body sentence instead of pinning its text.
   - A census, pin or ratchet that a correct change breaks is moved only when its rule still holds. A test whose rule is spelling is deleted and named in the PR body.
   - Answer a review's UNCOVERED line with a behaviour test, or one PR body sentence saying why none is needed. Name in the body any line your change leaves untested (a host loop, a write-back).
