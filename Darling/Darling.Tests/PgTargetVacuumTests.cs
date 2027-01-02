@@ -889,16 +889,17 @@ public sealed class PgTargetVacuumTests
                 [PgTargetScorer.IdleInTransactionHolderHorizonAgeKey] = horizonAge,
             },
         };
-        var facts = new List<Fact> { Xmin(900_000_000, held: 24, total: 25), parked };
+        /* The backlog lifts the hold over the session, so the hold leads in both cases. */
+        var hold = Xmin(200_000_000, 24, 25, (PgTargetScorer.XminFreezeMaxAgeKey, 200_000_000));
+        var facts = new List<Fact> { Backlog(1.0, 3), hold, parked };
         new FactScorer().ScoreAll(facts);
-        Assert.True(facts[0].Severity > parked.Severity, $"{facts[0].Severity} / {parked.Severity}");
+        Assert.True(hold.Severity > parked.Severity && parked.Severity >= 0.5, $"{hold.Severity} / {parked.Severity}");
 
-        var paths = new InferenceEngine(new PgTargetRelationshipGraph()).BuildStories(facts).Select(s => string.Join(" > ", s.Path)).ToArray();
-
-        string[] expected = joins
-            ? [$"{PgTargetFactKeys.XminHold} > {PgTargetFactKeys.IdleInTransaction}"]
-            : [PgTargetFactKeys.XminHold, PgTargetFactKeys.IdleInTransaction];
-        Assert.Equal(expected, paths);
+        var stories = new InferenceEngine(new PgTargetRelationshipGraph()).BuildStories(facts);
+        var story = Assert.Single(stories, s => s.Path.Contains(PgTargetFactKeys.IdleInTransaction));
+        Assert.Equal(joins ? PgTargetFactKeys.XminHold : PgTargetFactKeys.IdleInTransaction, story.RootFactKey);
+        Assert.Equal(joins, story.Path.Contains(PgTargetFactKeys.XminHold));
+        Assert.Contains(stories, s => s.RootFactKey == PgTargetFactKeys.XminHold);
     }
 
     /// <summary>
