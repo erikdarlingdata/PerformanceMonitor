@@ -619,7 +619,7 @@ public sealed partial class McpAlertTools
         "agent_level says whether a matching alert opens an investigation request for an agent (null inherits from a less " +
         "specific route, 0 is off and stops the lookup, 1 investigates, within agent_max_per_hour and agent_max_per_day); it " +
         "never changes a destination. agent_requests_last_hour and agent_requests_last_day count the requests the route " +
-        "opened, and are null (agent_use_read false) when they could not be read. A route with agent_level 1 is changed only in " +
+        "opened, follow-ups left out, and are null (agent_use_read false) when they could not be read. A route with agent_level 1 is changed only in " +
         "Settings: the two write tools refuse it. match_status on an exact-metric route says whether its metric can ever match: in_taxonomy " +
         "(a family or a dynamic prefix carries it), seen_in_history (no family names it, but a retained alert carried it, and last_seen_utc is the " +
         "newest such alert) or no_alert_carries (neither: the route matches nothing today). A family, prefix, wildcard or analysis route has a null " +

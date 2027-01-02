@@ -76,11 +76,13 @@ SET alert_count = alert_count + 1,
     max_severity = $3
 WHERE request_id = $1";
 
+    /* A follow-up (#14655) does not count toward a route's limits, here and in RouteUseSql: a report asked for it, no alert did. */
     internal const string CountRouteSql = @"
 SELECT count(*) FILTER (WHERE opened_at > $2 - INTERVAL 1 HOUR),
        count(*)
 FROM investigation_requests
 WHERE route_id = $1
+  AND follow_up_of IS NULL
   AND opened_at > $2 - INTERVAL 1 DAY";
 
     internal static readonly string OpenSql = @"
@@ -269,6 +271,7 @@ SELECT route_id,
        count(*)
 FROM investigation_requests
 WHERE opened_at > $1 - INTERVAL 1 DAY
+  AND follow_up_of IS NULL
 GROUP BY route_id";
 
     internal const string RefusalServerSql = @"
@@ -402,8 +405,8 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
         "UPDATE investigation_reports SET family_of = NULL WHERE family_of IN (" + RetentionDoomedRequests + ")"
         + " AND request_id NOT IN (" + RetentionDoomedRequests + ")";
 
-    /* #6012: Darling's follow_up_of is a foreign key ON DELETE SET NULL; a purge clears it the way it clears family_of, so a served
-       follow_up_of always names a request. A follow-up that is itself doomed goes with the delete. */
+    /* #6012: a purge clears follow_up_of the way it clears family_of, so a served follow_up_of always names a request.
+       A follow-up that is itself doomed goes with the delete. */
     internal const string RetentionFollowUpOfSql =
         "UPDATE investigation_requests SET follow_up_of = NULL WHERE follow_up_of IN (" + RetentionDoomedRequests + ")"
         + " AND request_id NOT IN (" + RetentionDoomedRequests + ")";
@@ -454,6 +457,9 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
             PreservedTableRestore.ThrowIfRestorePending(_db.ArchivePath, table);
         }
     }
+
+    /// <inheritdoc/>
+    public string? PendingRestoreMessage() => PreservedTableRestore.PendingRestoreMessage(_db.ArchivePath, "investigation_requests");
 
     private DateTime Now() => Micro(_utcNow());
 

@@ -92,6 +92,9 @@ internal sealed class InvestigationPanelReader
         _utcNow = utcNow ?? (() => DateTime.UtcNow);
     }
 
+    /// <summary>The store's answer about a pending restore of the requests, for a read that found none (#14655).</summary>
+    internal string? PendingRestoreMessage() => _store.PendingRestoreMessage();
+
     /// <summary>The requests, newest opened first, optionally by state and family; <c>Truncated</c> says more than
     /// <see cref="ListLimit"/> matched.</summary>
     internal async Task<(IReadOnlyList<InvestigationPanelRequest> Requests, bool Truncated)> ListAsync(

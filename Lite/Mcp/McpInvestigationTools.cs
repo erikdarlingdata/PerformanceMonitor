@@ -68,6 +68,9 @@ public sealed class McpInvestigationTools
 
             /* The #3699 shape: read one row past the limit, return the page, and say whether more matched. */
             var fetched = await store.ListAsync(state, serverId, family, limit + 1, cancellationToken);
+            if (fetched.Count == 0 && store.PendingRestoreMessage() is { } pending)
+                return RequestsNotLoaded(pending);
+
             var truncated = fetched.Count > limit;
             IReadOnlyList<InvestigationRequestRow> rows = truncated ? fetched.Take(limit).ToList() : fetched;
             return JsonSerializer.Serialize(new
@@ -84,6 +87,9 @@ public sealed class McpInvestigationTools
             return McpHelpers.FormatError("list_investigation_requests", ex);
         }
     }
+
+    private static string RequestsNotLoaded(string pending) =>
+        InvestigationToolCore.Status("unavailable", pending + " The saved investigation requests are not loaded until then. Ask again after Lite restarts.");
 
     [McpServerTool(Name = "claim_investigation_request"), Description(
         "Claims an investigation request and returns its brief, claim_id and lease_until. Writes only investigation state. " +
@@ -552,6 +558,9 @@ public sealed class McpInvestigationTools
                 InvestigationToolCore.MaxLimit, InvestigationToolCore.JournalLimit, cancellationToken);
             if (read.Requests.Count == 0)
             {
+                if (store.PendingRestoreMessage() is { } pending)
+                    return RequestsNotLoaded(pending);
+
                 return requestId is not null
                     ? InvestigationToolCore.Status("not_found", $"No investigation request has id {requestId}.")
                     : InvestigationToolCore.Status("empty", $"No investigation request opened {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}.");

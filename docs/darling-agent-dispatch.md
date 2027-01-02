@@ -147,7 +147,7 @@ Each route has limits. The dialog shows them next to the level.
 | Lease (how long one claim holds a request) | 15 minutes | 5 to 120 minutes |
 | Expiry (how long a request stays open) | 240 minutes | 15 to 1440 minutes |
 
-Past the hourly or daily limit, no request opens, and the journal says `limit_reached` once. A request can be claimed 3 times.
+Past the hourly or daily limit, no request opens, and the journal says `limit_reached` once. A follow-up that a report asked for does not count toward these limits. A request can be claimed 3 times.
 
 You can also pick a **Fallback route**. A request that nobody claims, or that runs out of claims with no report, goes to that route's channels.
 
