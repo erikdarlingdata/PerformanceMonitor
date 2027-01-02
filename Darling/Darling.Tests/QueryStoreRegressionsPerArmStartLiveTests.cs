@@ -283,6 +283,46 @@ SELECT COALESCE(MAX(log_id), 0) + 1, @server_id, '{ServerName}', 'query_store_in
         Assert.Equal("unavailable", compared.GetProperty("status").GetString());
     }
 
+    /// <summary>#14517: the second statement reads every text row and the main one only a flagged query's, so a fault in the text read fails
+    /// the second alone. The all-clear stands and says what could not be read. A cancelled request still cancels.</summary>
+    [Fact]
+    public async Task TheAllClear_WhenTheUncomparedReadFails_StandsAndSaysSo_AndACancelStillCancels()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct, recentCpuUs: 1_000, timeouts: false);
+        await using var connection = await rig.Postgres.OpenConnectionAsync(ct);
+        await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_store", DateTime.UtcNow.AddHours(-170), DateTime.UtcNow, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, $@"
+DELETE FROM collect.query_store_text;
+INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, last_seen, first_compiled)
+VALUES ({ServerId}, '{Db}', {CostQuery}, 'SELECT 61', now(), TIMESTAMP '2020-01-01');
+ALTER TABLE collect.query_store_text RENAME TO query_store_text_kept;
+CREATE FUNCTION collect.text_fault() RETURNS timestamp LANGUAGE plpgsql VOLATILE AS $f$ BEGIN RAISE EXCEPTION 'text fault'; END $f$;
+CREATE VIEW collect.query_store_text AS
+SELECT server_id, database_name, query_id, query_sql_text, query_hash, last_seen, collect.text_fault() AS first_compiled FROM collect.query_store_text_kept;");
+
+        var answer = JsonDocument.Parse(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(rig.Postgres, ServerName, 168, cancellationToken: ct)).RootElement;
+        Assert.Equal("empty", answer.GetProperty("status").GetString());
+        Assert.Contains("this is the all-clear", answer.GetProperty("message").GetString()!, StringComparison.Ordinal);
+        Assert.Contains(DarlingMcpQueryStoreRegressionTools.UncomparedReadFailedNote, answer.GetProperty("message").GetString()!, StringComparison.Ordinal);
+        var hints = answer.GetProperty("hints");
+        Assert.Equal(DarlingMcpQueryStoreRegressionTools.UncomparedReadFailedNote, hints.GetProperty("uncompared_note").GetString());
+        Assert.Equal(JsonValueKind.Null, hints.GetProperty("queries_without_baseline").ValueKind);
+        Assert.Equal(JsonValueKind.Null, hints.GetProperty("databases_not_compared").ValueKind);
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+CREATE OR REPLACE FUNCTION collect.text_fault() RETURNS timestamp LANGUAGE plpgsql VOLATILE AS $f$ BEGIN PERFORM pg_sleep(60); RETURN NULL; END $f$;");
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var cancelled = DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(rig.Postgres, ServerName, 168, cancellationToken: cancel.Token);
+        await TestWait.UntilAsync(async () =>
+        {
+            await using var sleeping = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event = 'PgSleep')", connection);
+            return (bool)(await sleeping.ExecuteScalarAsync(ct))!;
+        }, "the second statement to reach the text read", TimeSpan.FromSeconds(30), ct);
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+    }
+
     /// <summary>Latest's own floor sets the cost start when it is later than the baseline start: the floor clause
     /// <c>LatestCoversRegularArms</c> gained, so no Regular row older than latest still holds is assumed.</summary>
     [Fact]

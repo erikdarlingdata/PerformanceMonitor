@@ -1727,20 +1727,36 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
     /// </summary>
     internal static readonly string UncomparedSuffixSql = $$"""
         ,
-        sides AS (
+        query_sides AS (
             SELECT k.database_name, k.query_id, MAX(k.query_text_sample) AS query_text_sample,
                    bool_or(k.is_recent) AS ran,
                    bool_or(k.is_regular AND NOT k.is_recent) AS has_cost_baseline,
-                   bool_or(NOT k.is_recent) AS has_baseline
+                   bool_or(NOT k.is_recent) AS has_baseline,
+                   MIN(k.exec_time) FILTER (WHERE NOT k.is_recent) AS base_first_exec,
+                   MAX(k.exec_time) FILTER (WHERE k.is_recent) AS recent_last_run
             FROM (
-                SELECT database_name, query_id, query_text_sample, true AS is_recent, true AS is_regular FROM deduped_recent
+                SELECT database_name, query_id, query_text_sample, true AS is_recent, true AS is_regular, last_execution_time AS exec_time FROM deduped_recent
                 UNION ALL
-                SELECT database_name, query_id, CAST(NULL AS text), false, true FROM baseline_parts
+                SELECT database_name, query_id, CAST(NULL AS text), false, true, base_first_exec FROM baseline_parts
                 UNION ALL
-                SELECT database_name, query_id, CAST(NULL AS text), is_recent, false FROM nonregular_rows
+                SELECT database_name, query_id, CAST(NULL AS text), is_recent, false, last_execution_time FROM nonregular_rows
             ) AS k
             WHERE true{{DatabaseFilter.ExcludeClause("k.database_name", ExcludeToken)}}
             GROUP BY k.database_name, k.query_id
+        ),
+        sides AS (
+            /* #14177: the ranking's reused-id rule. Such a query's baseline is an earlier statement's, so it has none of its own. */
+            SELECT q.database_name, q.query_id, q.query_text_sample, q.ran,
+                   q.has_cost_baseline AND t.query_id IS NULL AS has_cost_baseline,
+                   q.has_baseline AND t.query_id IS NULL AS has_baseline
+            FROM query_sides AS q
+            LEFT JOIN query_store_text AS t
+              ON  t.server_id = $1
+              AND t.database_name = q.database_name
+              AND t.query_id = q.query_id
+              AND q.ran
+              AND t.first_compiled > q.base_first_exec
+              AND {{QueryStoreTextStore.OfThisStatement("t", "q.recent_last_run")}}
         ),
         missing AS (
             SELECT f.database_name, COUNT(*) AS queries

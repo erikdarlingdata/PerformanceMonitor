@@ -167,7 +167,7 @@ public sealed class DarlingMcpQueryStoreRegressionTools
                 return await DarlingServerOfflineNote.EmptyAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, end,
                     McpHelpers.WithDatabasesLeftOut(
-                        await EmptyAsync(postgres, resolved.DisplayName, resolved.ServerId, start, end, baselineStart, hours_back, databaseFilter, notice, read, tableSpans, dataStart, !string.IsNullOrWhiteSpace(as_of), cancellationToken), leftOut)!,
+                        await EmptyAsync(postgres, resolved.DisplayName, resolved.ServerId, start, end, baselineStart, hours_back, databaseFilter, notice, read, tableSpans, dataStart, !string.IsNullOrWhiteSpace(as_of), logger, cancellationToken), leftOut)!,
                     cancellationToken, start);
 
             /* #6750: always present. On the table path below raw's floor each arm's own start; otherwise both are the notice's effective_start. */
@@ -434,7 +434,7 @@ public sealed class DarlingMcpQueryStoreRegressionTools
     /// </summary>
     private static async Task<string> EmptyAsync(
         NpgsqlDataSource postgres, string serverName, int serverId, DateTime start, DateTime end, DateTime baselineStart, int hours_back,
-        DatabaseFilter databases, McpWindowNotice notice, DarlingQueryStoreRegressionReader.RegressionRead read, DarlingQueryStoreRegressionReader.RegressionSpans? tableSpans, DateTime? rawDataStart, bool replay, CancellationToken cancellationToken)
+        DatabaseFilter databases, McpWindowNotice notice, DarlingQueryStoreRegressionReader.RegressionRead read, DarlingQueryStoreRegressionReader.RegressionSpans? tableSpans, DateTime? rawDataStart, bool replay, ILogger? logger, CancellationToken cancellationToken)
     {
         /* #10212: the engine gate first (permanent outranks fixable). The collector's newest run comes later, only where the window holds no
            measured answer: an all-clear or a missing side read from the window's rows is not replaced by today's run. Lite's twin does the same. */
@@ -574,7 +574,8 @@ public sealed class DarlingMcpQueryStoreRegressionTools
         }
 
         /* #14517: what the read left out, from the arms it compared. */
-        var ran = await read.UncomparedAsync!(cancellationToken);
+        var uncompared = await ReadUncomparedAsync(read, logger, cancellationToken);
+        var ran = uncompared ?? [];
         var notCompared = ran.Where(d => !d.HasBaseline && d.QueriesWithoutBaseline > 0).Select(d => d.DatabaseName).ToList();
         var withoutBaseline = ran.Sum(d => d.QueriesWithoutBaseline);
         if (notCompared.Count > 0 && !ran.Any(d => d.HasBaseline))
@@ -595,16 +596,40 @@ public sealed class DarlingMcpQueryStoreRegressionTools
             notice.QuietUnlessCut(
                 factual: $"No query on {serverName} regressed {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. Both a baseline and this window were collected and no query's Regular average CPU is more than 25% worse than its baseline with at least 1 s of added CPU, and none of their timeouts or errors rose",
                 coveredClaim: notCompared.Count > 0 ? QueryStoreRegressionRules.LimitedAllClearClaim : ": this is the all-clear for this read.",
-                tail: QueryStoreRegressionRules.AllClearTail(notCompared, withoutBaseline, DarlingQueryStoreRegressionReader.BaselineLookbackDays)),
-            UncomparedHints(notice, notCompared, withoutBaseline));
+                tail: (uncompared is null ? " " + UncomparedReadFailedNote : "")
+                    + QueryStoreRegressionRules.AllClearTail(notCompared, withoutBaseline, DarlingQueryStoreRegressionReader.BaselineLookbackDays)),
+            uncompared is null ? UncomparedHints(notice, null, null) : UncomparedHints(notice, notCompared, withoutBaseline));
     }
 
-    /// <summary>The window hints with what the read did not compare (#14517).</summary>
-    private static JsonObject UncomparedHints(McpWindowNotice notice, List<string> notCompared, long withoutBaseline)
+    /// <summary>#14517: the sentence and the <c>uncompared_note</c> hint of an all-clear whose second statement failed.</summary>
+    internal const string UncomparedReadFailedNote = "Which queries and databases had no baseline could not be read, so some may not have been compared. See the service log.";
+
+    /// <summary>What the read left out, or null when that statement failed or timed out (the main read's answer stands).</summary>
+    private static async Task<List<DarlingQueryStoreRegressionReader.RanDatabase>?> ReadUncomparedAsync(
+        DarlingQueryStoreRegressionReader.RegressionRead read, ILogger? logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await read.UncomparedAsync!(cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger?.LogWarning(ex, "#14517 the read of the queries without a baseline failed; the all-clear says so");
+            return null;
+        }
+    }
+
+    /// <summary>The window hints with what the read did not compare (#14517). Nulls mean that it could not be read.</summary>
+    private static JsonObject UncomparedHints(McpWindowNotice notice, List<string>? notCompared, long? withoutBaseline)
     {
         var hints = JsonSerializer.SerializeToNode(notice.AsHints(), McpHelpers.JsonOptions) as JsonObject ?? new JsonObject();
         hints["queries_without_baseline"] = withoutBaseline;
         hints["databases_not_compared"] = JsonSerializer.SerializeToNode(notCompared, McpHelpers.JsonOptions);
+        if (notCompared is null)
+        {
+            hints["uncompared_note"] = UncomparedReadFailedNote;
+        }
+
         return hints;
     }
 }
