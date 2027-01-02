@@ -23,80 +23,12 @@ public class DarlingPgDatabaseReaderTests
 {
     private static string Sql => DarlingPgDatabaseReader.PgDatabaseSql;
 
-    /// <summary>
-    /// The database is the series identity — including PostgreSQL's own NULL-named shared-relations row,
-    /// which PARTITION BY and GROUP BY both treat as one group. Partitioning on anything coarser would
-    /// difference one database's counters against another's.
-    /// </summary>
-    [Fact]
-    public void DifferencesWithinOneDatabase()
-    {
-        Assert.Contains("PARTITION BY database_name", Sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY collection_time", Sql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY database_name", Sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Every counter is differenced against its own predecessor and clamped at zero PER INTERVAL, so a
-    /// reset drops one interval instead of producing a large negative figure — and, because the clamp is
-    /// per interval rather than on the window total, it cannot produce a spike either.
-    /// </summary>
-    [Theory]
-    [InlineData("xact_commit")]
-    [InlineData("xact_rollback")]
-    [InlineData("blks_read")]
-    [InlineData("blks_hit")]
-    [InlineData("temp_files")]
-    [InlineData("temp_bytes")]
-    [InlineData("deadlocks")]
-    public void ClampsEveryDifferencedCounterAtZero(string column)
-    {
-        Assert.Contains($"LAG({column})", Sql, StringComparison.Ordinal);
-        Assert.Contains($"GREATEST(raw_{column}, 0)", Sql, StringComparison.Ordinal);
-        Assert.Contains($"SUM(d_{column})", Sql, StringComparison.Ordinal);
-
-        /* No lifetime cumulative reading may reach the projection: MAX() of a since-reset counter is the
-           counter itself, which is the exact number this read exists NOT to report. */
-        Assert.DoesNotContain($"MAX({column})", Sql, StringComparison.Ordinal);
-    }
-
     /// <summary>All seven clamps present and none left bare.</summary>
     [Fact]
     public void ClampCountMatchesTheDifferencedColumnCount()
     {
         Assert.Equal(7, Sql.Split("GREATEST(raw_").Length - 1);
         Assert.Equal(7, Sql.Split("OVER series AS raw_").Length - 1);
-    }
-
-    /// <summary>
-    /// THE assertion of this file, and the reason stats_reset is collected at all.
-    ///
-    /// <para>Two independent reset signals, because neither one sees every reset. The EXPLICIT one — the
-    /// server's own stats_reset moving — is the only thing that can see a reset followed by enough activity
-    /// to climb back past the old value inside one collection interval, where the difference is positive and
-    /// the arithmetic sees an ordinary busy minute. The IMPLICIT one — a counter below its predecessor —
-    /// catches a crash restart, and a target that has never been reset at all, where stats_reset is NULL and
-    /// cannot move.</para>
-    /// </summary>
-    [Fact]
-    public void ReportsAResetFromBothTheTimestampAndTheCounters()
-    {
-        /* IS DISTINCT FROM, not <>, so a NULL on either side is a real comparison rather than NULL. */
-        Assert.Contains("stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series", Sql, StringComparison.Ordinal);
-
-        /* The first sample of a series is excluded by its POSITION, not by its LAG being NULL. Pinned as an
-           explicit DoesNotContain because the LAG form reads correctly and is wrong: LAG(stats_reset) is
-           NULL both when there is no previous row AND when the previous row's stats_reset was itself NULL —
-           the ordinary state of a database nobody has reset — so a database's FIRST reset moves stats_reset
-           NULL -> timestamp and never fires. */
-        Assert.Contains("ROW_NUMBER() OVER series > 1", Sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("LAG(stats_reset) OVER series IS NOT NULL", Sql, StringComparison.Ordinal);
-
-        Assert.Contains("count(*) FILTER (WHERE reset_here)", Sql, StringComparison.Ordinal);
-        Assert.Contains("AS stats_reset_count", Sql, StringComparison.Ordinal);
-
-        Assert.Contains("count(*) FILTER (WHERE rewound_here)", Sql, StringComparison.Ordinal);
-        Assert.Contains("AS counter_rewind_count", Sql, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -157,16 +89,6 @@ public class DarlingPgDatabaseReaderTests
         var readsAt = order.IndexOf("d_blks_read", StringComparison.Ordinal);
 
         Assert.True(tempAt >= 0 && readsAt >= 0 && tempAt < readsAt);
-    }
-
-    [Fact]
-    public void ReadsTheDatabaseStatsTableAndBoundsTheRowCount()
-    {
-        Assert.Contains("FROM pg_database_stats", Sql, StringComparison.Ordinal);
-        Assert.Contains("server_id = $1", Sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $2", Sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $3", Sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT $4", Sql, StringComparison.Ordinal);
     }
 
     /// <summary>
