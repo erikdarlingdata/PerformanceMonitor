@@ -1110,6 +1110,7 @@ export const READ_FIELDS = {
         { key: "family", label: "Family" },
         { key: "alert_count", label: "Alerts", format: "int" },
         { key: "claimed_by", label: "Agent" },
+        { key: "held_by", label: "Held", format: "held", wrap: true },
         { key: "lease_until", label: "Lease until", format: "time" },
         { key: "reported_at", label: "Reported", format: "time" },
         { key: "route_id", label: "Route", format: "int" },

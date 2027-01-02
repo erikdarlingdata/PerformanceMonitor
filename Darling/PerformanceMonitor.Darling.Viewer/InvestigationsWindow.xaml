@@ -71,6 +71,7 @@
                             <DataGridTextColumn Header="State" Binding="{Binding State}" Width="70"/>
                             <DataGridTextColumn Header="Alerts" Binding="{Binding AlertCount}" Width="50"/>
                             <DataGridTextColumn Header="Claimed by" Binding="{Binding ClaimedBy}" Width="100"/>
+                            <DataGridTextColumn Header="Held" Binding="{Binding HeldDisplay}" Width="160"/>
                             <DataGridTextColumn Header="Lease until" Binding="{Binding LeaseDisplay}" SortMemberPath="LeaseUntilUtc" Width="80"/>
                             <DataGridTextColumn Header="Claims" Binding="{Binding ClaimsDisplay}" SortMemberPath="ClaimCount" Width="55"/>
                             <DataGridTextColumn Header="Expires" Binding="{Binding ExpiresDisplay}" Width="150" SortMemberPath="ExpiresAtUtc"/>

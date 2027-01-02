@@ -70,7 +70,7 @@ public sealed class InvestigationsPageTests
         Assert.Equal("100", call.GetProperty("limit").GetString());
         Assert.False(call.TryGetProperty("state", out _));
         Assert.Empty(first.GetProperty("reportCalls").EnumerateArray());
-        Assert.Equal("Opened,State,Server,Metric,Family,Alerts,Agent,Lease until,Reported,Route,Verdict,Claims,Expires,Practice", string.Join(",", Strings(first.GetProperty("headers"))));
+        Assert.Equal("Opened,State,Server,Metric,Family,Alerts,Agent,Held,Lease until,Reported,Route,Verdict,Claims,Expires,Practice", string.Join(",", Strings(first.GetProperty("headers"))));
         var rows = first.GetProperty("rows").EnumerateArray().Select(Strings).ToArray();
         Assert.Equal(new[] { "srv-new", "srv-old" }, rows.Select(r => r[2]));
         Assert.Equal(new[] { "reported", "open" }, rows.Select(r => r[1]));
@@ -419,6 +419,27 @@ public sealed class InvestigationsPageTests
         Assert.Contains("Opened as sql-a.example.com", panes[0]);
         Assert.DoesNotContain("Opened as", panes[1]);
         Assert.DoesNotContain("Opened as", panes[2]);
+    }
+
+    [Fact]
+    public void AReportWithFeedback_ShowsWhoSaidWhat_AndNotThatNobodyReviewedIt()
+    {
+        var text = Run().GetProperty("feedback").GetProperty("text").GetString()!;
+        Assert.Contains("dana", text, StringComparison.Ordinal);
+        Assert.Contains("partly", text, StringComparison.Ordinal);
+        Assert.Contains("NOTE <b>x</b>", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("nobody has reviewed it", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ARequestHeldByAChangeWindow_SaysSo_InTheListAndThePane_UntilItIsReleased()
+    {
+        var held = Run().GetProperty("held");
+        var rows = Strings(held.GetProperty("rows"));
+        Assert.DoesNotContain("Held", rows[0], StringComparison.Ordinal);
+        Assert.Contains("PATCH NIGHT", rows[1], StringComparison.Ordinal);
+        Assert.Contains("PATCH NIGHT", held.GetProperty("pane").GetString()!, StringComparison.Ordinal);
+        Assert.DoesNotContain("PATCH NIGHT", held.GetProperty("released").GetString()!, StringComparison.Ordinal);
     }
 
     [Fact]
