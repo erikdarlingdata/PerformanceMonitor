@@ -143,7 +143,7 @@ public sealed class InvestigationUnsentMessagesLiveTests
         {
             await store.OpenOrJoinAsync(Alert(T0), ct);
             var chat = (await store.OpenOrJoinAsync(Alert(T0, "blocking"), ct)).RequestId!.Value;
-            var check = (await store.OpenOrJoinAsync(Alert(T0, "deadlocks"), ct)).RequestId!.Value;
+            var check = (await store.OpenOrJoinAsync(Alert(T0, "jobs"), ct)).RequestId!.Value;
             await ScalarAsync(connection, $"UPDATE config.investigation_requests SET trigger_kind = 'chat' WHERE request_id = '{chat}'", ct);
             await ScalarAsync(connection, $"UPDATE config.investigation_requests SET force_check_of = 1, force_check_no = 1 WHERE request_id = '{check}'", ct);
 
