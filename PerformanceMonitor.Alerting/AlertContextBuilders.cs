@@ -263,7 +263,18 @@ public static class AlertContextBuilders
             ? null
             : AlertFingerprint.ForKey(serverName, AlertFingerprint.Query, q.QueryHash!,
                 string.IsNullOrEmpty(q.DatabaseName) ? Array.Empty<string>() : new[] { q.DatabaseName },
-                database: q.DatabaseName);
+                database: q.DatabaseName)
+                .WithDetail(
+                    ("Database", q.DatabaseName),
+                    ("Query", string.IsNullOrEmpty(q.QueryText) ? null : TruncateStatement(q.QueryText)));
+
+    /// <summary>The facts that a per-event row shows and the mute form reads back. They are no part of the dedup key, and a
+    /// summary card leaves them out. An empty value adds no field.</summary>
+    private static AlertIncident? WithDetail(this AlertIncident? incident, params (string Label, string? Value)[] facts)
+    {
+        var fields = facts.Where(f => !string.IsNullOrWhiteSpace(f.Value)).Select(f => new AlertIncidentField(f.Label, f.Value!)).ToList();
+        return incident is null || fields.Count == 0 ? incident : incident with { DetailFields = fields };
+    }
 
     /// <inheritdoc cref="LongRunningQueryIncidents"/>
     public static IReadOnlyList<AlertIncident> VolumeFreeSpaceIncidents(
@@ -293,7 +304,8 @@ public static class AlertContextBuilders
 
     private static AlertIncident? PvsPressureIncident(string serverName, PvsPressureInfo d) =>
         AlertFingerprint.ForKey(serverName, AlertFingerprint.Database, d.DatabaseName, new[] { d.DatabaseName },
-            database: d.DatabaseName);
+            database: d.DatabaseName)
+            .WithDetail(("Database", d.DatabaseName));
 
     /// <inheritdoc cref="LongRunningQueryIncidents"/>
     public static IReadOnlyList<AlertIncident> AnomalousJobIncidents(
@@ -309,7 +321,8 @@ public static class AlertContextBuilders
 
     /// <summary>The per-job incident both job cards key on (job name, scoped to the instance via serverName).</summary>
     private static AlertIncident? JobIncident(string serverName, string jobName) =>
-        AlertFingerprint.ForKey(serverName, AlertFingerprint.Job, jobName, new[] { jobName });
+        AlertFingerprint.ForKey(serverName, AlertFingerprint.Job, jobName, new[] { jobName })
+            .WithDetail(("Job Name", jobName));
 
     /// <inheritdoc cref="LongRunningQueryIncidents"/>
     public static IReadOnlyList<AlertIncident> FailedJobIncidents(
@@ -340,7 +353,8 @@ public static class AlertContextBuilders
         AlertFingerprint.ForKey(
             serverName, AlertFingerprint.Disk, $"{f.DatabaseName}|{f.FileName}",
             new[] { $"{f.DatabaseName}.{f.FileName}" },
-            database: f.DatabaseName);
+            database: f.DatabaseName)
+            .WithDetail(("Database", f.DatabaseName));
 
     /// <summary>
     /// The unit phrase every surface that shows the file-growth rise threshold uses (#3539 A8c): both Settings windows, the
@@ -1791,6 +1805,7 @@ public static class AlertContextBuilders
             Heading = finding.WaitType,
             Fields = new()
             {
+                ("Wait Type", finding.WaitType),
                 ("Active requests", string.Create(CultureInfo.InvariantCulture,
                     $"{finding.NewestRequests:N0} now, at least {finding.FewestRequests:N0} in each of the last {finding.RunCount} collections ({finding.SpanMinutes} min)")),
                 ("Severity", finding.Severity == AlertSeverityLevel.Critical ? "CRITICAL" : "WARNING"),

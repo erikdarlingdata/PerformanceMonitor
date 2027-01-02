@@ -1204,6 +1204,9 @@ public sealed partial class AlertEngine
                     ? string.Format(CultureInfo.InvariantCulture, " (+{0} more)", databases.Count - SevereErrorDetailDatabases)
                     : "");
 
+        /* Set when every error of the number is in one database. The card's label and the mute context both read it. */
+        string? onlyDatabase = databases.Count == 1 && ordered.All(e => !string.IsNullOrEmpty(e.DatabaseName)) ? databases[0] : null;
+
         var context = new AlertContext { SeverityOverride = severity };
         context.Details.Add(new AlertDetailItem
         {
@@ -1216,7 +1219,7 @@ public sealed partial class AlertEngine
                 ("Count", count),
                 ("First Seen", first),
                 ("Last Seen", last),
-                ("Databases", databaseText),
+                (onlyDatabase is null ? "Databases" : "Database", databaseText),
                 ("Message", message),
             }
         });
@@ -1229,7 +1232,7 @@ public sealed partial class AlertEngine
             ServerName = serverName,
             ServerId = serverId,
             MetricName = SevereErrorMetric,
-            DatabaseName = databases.Count == 1 && ordered.All(e => !string.IsNullOrEmpty(e.DatabaseName)) ? databases[0] : null,
+            DatabaseName = onlyDatabase,
         });
         return await FireAsync(new AlertOutcome(
             key, serverName, SevereErrorMetric,
