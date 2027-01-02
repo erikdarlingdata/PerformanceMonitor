@@ -1431,6 +1431,13 @@ ORDER BY event_time";
         }
     }
 
+    /// <inheritdoc cref="FindingStore.RestorePending"/>
+    internal bool FindingsRestorePending => _findingStore.RestorePending;
+
+    /// <inheritdoc cref="FindingStore.GetFindingsLeftOutToAsync"/>
+    internal Task<DateTime?> GetFindingsLeftOutToAsync(int serverId, DateTime windowStart) =>
+        _findingStore.GetFindingsLeftOutToAsync(serverId, windowStart);
+
     /// <summary>#5558: the shared one-sentence note when this node holds a secondary copy of any database in an
     /// availability group as of <paramref name="asOfUtc"/> (now when null), else null. Read-back surfaces that list stored
     /// findings (get_analysis_findings) carry it so a short list is not mistaken for a clean bill of health. A failed
