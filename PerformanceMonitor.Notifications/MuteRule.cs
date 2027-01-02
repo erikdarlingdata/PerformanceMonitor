@@ -558,7 +558,8 @@ public class AlertMuteContext
     }
 
     /// <summary>Extracts Database, Query, Wait Type and Job Name from the two-space-indented label/value pairs of
-    /// detail_text. Query values may span lines and use variant labels (Blocked Query, Blocking Query, Victim SQL).</summary>
+    /// detail_text. Query values may span lines and use variant labels (Blocked Query, Blocking Query, Victim SQL).
+    /// The single values all come from the first item that has any of them.</summary>
     /// <param name="metricName">The alert's metric name, when known. A custom alert rule (<c>"Custom:&lt;id&gt;"</c>)
     /// has no such dimensions, so its detail_text is not parsed (#3309).</param>
     public void PopulateFromDetailText(string? detailText, string? metricName = null)
@@ -578,6 +579,7 @@ public class AlertMuteContext
         var events = new List<AlertMuteEvent>();
         var block = new List<string>();
         var blankBefore = false;
+        var seeded = false;
 
         foreach (var raw in detailText.Split('\n'))
         {
@@ -588,7 +590,7 @@ public class AlertMuteContext
             }
             else if (blankBefore && !line.StartsWith("  ", StringComparison.Ordinal))
             {
-                ParseItem(block, metricName, events);
+                ParseItem(block, metricName, events, ref seeded);
                 block.Clear();
                 blankBefore = false;
             }
@@ -596,17 +598,17 @@ public class AlertMuteContext
             block.Add(line);
         }
 
-        ParseItem(block, metricName, events);
+        ParseItem(block, metricName, events, ref seeded);
         Events = events.Count > 0 ? events : null;
     }
 
     /* #12626: one item of the flattened detail, a heading line and its "  Label: Value" lines. */
-    private void ParseItem(List<string> lines, string? metricName, List<AlertMuteEvent> events)
+    private void ParseItem(List<string> lines, string? metricName, List<AlertMuteEvent> events, ref bool seeded)
     {
         if (lines.Count == 0) return;
 
         var heading = lines[0].Trim();
-        string? database = null, waitType = null, jobName = null;
+        string? database = null, waitType = null, jobName = null, clientApp = null;
         var queries = new List<string?>();
         System.Text.StringBuilder? queryBuilder = null;
 
@@ -636,12 +638,10 @@ public class AlertMuteContext
                 FlushQuery(ref queryBuilder, queries);
                 jobName = heading;
             }
-            else if (ClientAppName == null && trimmed.StartsWith("Client Application: ", StringComparison.Ordinal))
+            else if (clientApp == null && trimmed.StartsWith("Client Application: ", StringComparison.Ordinal))
             {
-                /* #5640: the Client Timeouts alert lists its client applications top first, and the FIRST line is the one a
-                   mute dialog pre-fills (the same first-wins rule as Database). */
                 FlushQuery(ref queryBuilder, queries);
-                ClientAppName = trimmed.Substring("Client Application: ".Length).Trim();
+                clientApp = trimmed.Substring("Client Application: ".Length).Trim();
             }
             else if (TryExtractQueryValue(trimmed, out var qv))
             {
@@ -665,10 +665,19 @@ public class AlertMuteContext
 
         FlushQuery(ref queryBuilder, queries);
 
-        DatabaseName ??= database;
-        WaitType ??= waitType;
-        JobName ??= jobName;
-        QueryText ??= queries.Count > 0 ? queries[0] : null;
+        if (!seeded && (database != null || waitType != null || jobName != null || clientApp != null || queries.Count > 0))
+        {
+            seeded = true;
+            var query = queries.Count > 0 ? queries[0] : null;
+
+            /* A running query's wait type is what it waited on at that moment, so its text alone names it. */
+            var momentaryWait = metricName == "Long-Running Query" && query != null && !WithheldStatementMarker.IsMarker(query);
+            DatabaseName ??= database;
+            WaitType ??= momentaryWait ? null : waitType;
+            JobName ??= jobName;
+            ClientAppName ??= clientApp;
+            QueryText ??= query;
+        }
 
         /* "+N more ..." and a chain or session with no named values are events the text cannot describe. */
         if (database != null || waitType != null || jobName != null || queries.Count > 0

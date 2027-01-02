@@ -804,9 +804,26 @@ public static class AlertContextBuilders
             items.Add(item);
         }
 
-        /* 3. Databases and client applications, the top first. The FIRST "Database" and "Client Application" lines are what the
-           mute dialogs pre-fill (AlertMuteContext.PopulateFromDetailText), so those two labels are used for the top entry only,
-           and only for a list that covers the span: a lookback list wears "Recent ..." labels, which the pre-fill ignores. */
+        /* 3. The top pair, then databases and client applications, the top first. The mute dialogs pre-fill from the first item with a
+           "Database" or "Client Application" line (AlertMuteContext.PopulateFromDetailText), and a rule is judged per pair, so the
+           pair comes before the lists. A lookback list wears "Recent ..." labels, which the pre-fill ignores, and has no pair. */
+        if (!lookback && AttentionEvaluator.TopJudgedPair(window, finding.NewestRunTime) is { } pair)
+        {
+            var item = new AlertDetailItem { Heading = "Top database and client application pair (sampled events)", Fields = new() };
+            if (!string.IsNullOrEmpty(pair.DatabaseName))
+            {
+                item.Fields.Add(("Database", pair.DatabaseName));
+            }
+
+            if (!string.IsNullOrEmpty(pair.ClientAppName))
+            {
+                item.Fields.Add(("Client Application", pair.ClientAppName));
+            }
+
+            item.Fields.Add(("Sampled Events", pair.Samples.ToString("N0", CultureInfo.InvariantCulture)));
+            items.Add(item);
+        }
+
         AddTopList(items, lookback ? $"Top databases (sampled events{lookbackNote})" : "Top databases (sampled events)",
             lookback ? "Recent Database" : "Database", window.TopDatabases);
         AddTopList(items, lookback ? $"Top client applications (sampled events{lookbackNote})" : "Top client applications (sampled events)",
