@@ -96,9 +96,9 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
         Assert.Equal("unavailable", root.GetProperty("status").GetString());
         var message = root.GetProperty("message").GetString()!;
         Assert.StartsWith(ServerName + " is offline: the store has had no successful collection from it since ", message, StringComparison.Ordinal);
-        Assert.DoesNotContain("genuinely", message, StringComparison.Ordinal);
-        /* Darling's offline answer is the bare status and message, with no window keys (DarlingServerOfflineNote.OfflineInsteadOfEmpty). */
-        Assert.Equal(new[] { "message", "status" }, root.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal));
+        /* The read's own words stay behind the offline sentence, as Darling's do. */
+        Assert.Contains(McpHelpers.ReadAnsweredOpening, message, StringComparison.Ordinal);
+        Assert.True(root.GetProperty("hints").GetProperty("server_offline").GetBoolean());
     }
 
     /// <summary>
@@ -129,11 +129,9 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
         var root = JsonDocument.Parse(answer).RootElement;
         Assert.Equal("unavailable", root.GetProperty("status").GetString());
         var message = root.GetProperty("message").GetString()!;
-        /* The offline lead first (an MCP caller still learns the server is offline), then the sentence; the note is the sentence alone. */
         Assert.Contains(" is offline: ", message, StringComparison.Ordinal);
-        Assert.Contains(". Nothing was recorded through the last collection at ", message, StringComparison.Ordinal);
-        Assert.EndsWith(". Nothing after that is known.", message, StringComparison.Ordinal);
-        Assert.StartsWith("Nothing was recorded through the last collection at ", root.GetProperty("collected_through_note").GetString(), StringComparison.Ordinal);
+        Assert.Contains(McpHelpers.ReadAnsweredOpening, message, StringComparison.Ordinal);
+        Assert.StartsWith("Nothing after the last collection at ", root.GetProperty("collected_through_note").GetString(), StringComparison.Ordinal);
         var through = DateTime.Parse(root.GetProperty("collected_through").GetString()!, System.Globalization.CultureInfo.InvariantCulture,
             System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal);
         Assert.InRange((through - last).TotalSeconds, -2, 2);
@@ -218,14 +216,13 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
         if (ranEarlier)
         {
             var at = ownRun.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
-            Assert.EndsWith("Nothing was recorded through the last collection at " + at + ". Nothing after that is known.", message, StringComparison.Ordinal);
+            Assert.Equal("Nothing after the last collection at " + at + " is known.", root.GetProperty("collected_through_note").GetString());
             return;
         }
 
         Assert.EndsWith("collector did not run in this range, so nothing was watched.", message, StringComparison.Ordinal);
-        Assert.DoesNotContain("Nothing was recorded through", answer, StringComparison.Ordinal);
+        Assert.DoesNotContain("Nothing after the last collection", answer, StringComparison.Ordinal);
         Assert.False(root.TryGetProperty("collected_through", out _));
-        Assert.DoesNotContain("window_truncated", answer, StringComparison.Ordinal);
     }
 
     private const string UnavailableEnvelope = "{\"status\":\"unavailable\",\"message\":\"The procedure stats collector has not run in this window.\"}";
@@ -341,7 +338,7 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
         Assert.Equal("unavailable", root.GetProperty("status").GetString());
         var message = root.GetProperty("message").GetString()!;
         Assert.StartsWith(ServerName + " is offline: ", message, StringComparison.Ordinal);
-        Assert.DoesNotContain("Widen hours_back", message, StringComparison.Ordinal);
+        Assert.Contains(McpHelpers.ReadAnsweredOpening, message, StringComparison.Ordinal);
     }
 
     /// <summary>A server with no successful collection on record keeps the tools' own answers (never collected is not offline).</summary>

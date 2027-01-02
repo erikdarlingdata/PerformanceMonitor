@@ -7,116 +7,73 @@
  */
 
 using System;
-using System.Text.Json;
+using System.Text.Json.Nodes;
 using PerformanceMonitor.Common;
 using Xunit;
 
 namespace Darling.Tests;
 
 /// <summary>
-/// #7724: the shared rule that decides what an empty read of an already-offline server answers. Darling's <c>EmptyAsync</c> and Lite's offline answer both
-/// call it, so the window boundary is tested once, with no store.
+/// #7724: what an empty answer about an already-offline server says it was collected through. Both apps' offline answers use
+/// <see cref="McpHelpers.OfflineReadAnswer"/>, so the window boundary is tested once, with no store.
 /// </summary>
 public sealed class OfflineEmptyAnswerBoundaryTests
 {
     private const string Lead = "srv is offline: the store has had no successful collection from it since 2026-11-01 10:00 UTC, so nothing is arriving to read.";
-    private const string OfflineAnswer = "{\"status\":\"unavailable\",\"message\":\"the offline answer\"}";
+    private const string DidNotRun = "The deadlocks collector did not run in this range, so nothing was watched.";
 
     private static readonly DateTime Newest = new(2026, 11, 1, 10, 0, 0, DateTimeKind.Utc);
     private static readonly DateTime WindowEnd = new(2026, 11, 5, 10, 0, 0, DateTimeKind.Utc);
 
-    /// <summary>The newest collection is before the window start: nothing was collected in the window, so the answer is today's offline answer.</summary>
-    [Fact]
-    public void NewestCollectionBeforeTheWindowStart_KeepsTheOfflineAnswer()
-    {
-        var answer = McpHelpers.OfflineEmptyAnswer(Lead, Newest, WindowEnd, Newest.AddSeconds(1), OfflineAnswer);
+    private static JsonObject? Answer(DateTime? newest, DateTime windowEnd, DateTime? windowStart, object? hints = null) =>
+        McpHelpers.OfflineReadAnswer(Lead, newest, null, windowEnd, windowStart, JsonNode.Parse(McpHelpers.Status("empty", "No deadlocks found.", hints))!.AsObject());
 
-        Assert.Equal(OfflineAnswer, answer);
-    }
-
-    /// <summary>A window with no start passed has no way to hold a collection, so it keeps today's answer too.</summary>
-    [Fact]
-    public void NoWindowStart_KeepsTheOfflineAnswer()
-    {
-        Assert.Equal(OfflineAnswer, McpHelpers.OfflineEmptyAnswer(Lead, Newest, WindowEnd, null, OfflineAnswer));
-    }
-
-    /// <summary>The newest collection is at the window start or after it: the window holds collection, so the answer is the collected-through one.</summary>
+    /// <summary>Only a window that holds the newest collection was collected through it.</summary>
     [Theory]
-    [InlineData(0)]
-    [InlineData(-1)]
-    [InlineData(-72 * 3600)]
-    public void NewestCollectionAtOrAfterTheWindowStart_SaysWhatWasCollectedThrough(int startOffsetSeconds)
+    [InlineData(1, false)]
+    [InlineData(0, true)]
+    [InlineData(-72 * 3600, true)]
+    [InlineData(null, false)]
+    public void TheWindowStart_DecidesWhetherTheAnswerSaysCollectedThrough(int? startOffsetSeconds, bool says)
     {
-        var answer = McpHelpers.OfflineEmptyAnswer(Lead, Newest, WindowEnd, Newest.AddSeconds(startOffsetSeconds), OfflineAnswer);
+        var answer = Answer(Newest, WindowEnd, startOffsetSeconds is { } offset ? Newest.AddSeconds(offset) : null)!;
 
-        Assert.NotNull(answer);
-        var root = JsonDocument.Parse(answer).RootElement;
-        Assert.Equal("unavailable", root.GetProperty("status").GetString());
-        Assert.Equal("2026-11-01T10:00:00.0000000Z", root.GetProperty("collected_through").GetString());
-        var sentence = "Nothing was recorded through the last collection at 2026-11-01T10:00:00Z. Nothing after that is known.";
-        Assert.Equal(sentence, root.GetProperty("collected_through_note").GetString());
-        /* An MCP caller still learns the server is offline and why: the lead comes first, then the sentence. */
-        Assert.Equal(Lead + " " + sentence, root.GetProperty("message").GetString());
+        Assert.Equal("unavailable", (string?)answer["status"]);
+        Assert.Equal(Lead + " " + McpHelpers.ReadAnsweredOpening + "No deadlocks found.", (string?)answer["message"]);
+        Assert.Equal(says ? "2026-11-01T10:00:00.0000000Z" : null, (string?)answer["collected_through"]);
+        Assert.Equal(says ? "Nothing after the last collection at 2026-11-01T10:00:00Z is known." : null, (string?)answer["collected_through_note"]);
     }
-
-    private const string DidNotRun = "The deadlocks collector did not run in this range, so nothing was watched.";
 
     /// <summary>#13030: the newest collection can be another collector's, so the claim is the answer's own collector's.</summary>
     [Theory]
-    [InlineData("hints", "not_watched", null, DidNotRun, null)]
-    [InlineData("root", "every_run_failed", null, DidNotRun, null)]
-    [InlineData("hints", "partly_watched", "2026-11-01T07:00:00.0000000Z", null, "2026-11-01T07:00:00Z")]
-    [InlineData("hints", "partly_watched", "2026-10-20T07:00:00.0000000Z", null, "2026-11-01T10:00:00Z")]
-    [InlineData("hints", "partly_watched", "2026-11-01T11:00:00.0000000Z", null, "2026-11-01T10:00:00Z")]
-    [InlineData("hints", "partly_watched", null, null, "2026-11-01T10:00:00Z")]
-    [InlineData("hints", "all_clear", null, null, "2026-11-01T10:00:00Z")]
-    [InlineData("none", null, null, null, "2026-11-01T10:00:00Z")]
-    public void TheAnswersOwnCollector_DecidesWhatIsClaimed(string place, string? state, string? effectiveEnd, string? sentence, string? through)
+    [InlineData("not_watched", null, null)]
+    [InlineData("every_run_failed", null, null)]
+    [InlineData("partly_watched", "2026-11-01T07:00:00.0000000Z", "2026-11-01T07:00:00Z")]
+    [InlineData("partly_watched", "2026-10-20T07:00:00.0000000Z", "2026-11-01T10:00:00Z")]
+    [InlineData("partly_watched", "2026-11-01T11:00:00.0000000Z", "2026-11-01T10:00:00Z")]
+    [InlineData("partly_watched", null, "2026-11-01T10:00:00Z")]
+    [InlineData("all_clear", null, "2026-11-01T10:00:00Z")]
+    public void TheAnswersOwnCollector_DecidesWhatIsClaimed(string state, string? effectiveEnd, string? through)
     {
-        var keys = new { window_state = state, effective_end = effectiveEnd, truncation_note = DidNotRun };
-        var replaced = place switch
-        {
-            "hints" => McpHelpers.Status("empty", "No deadlocks found.", keys),
-            "root" => JsonSerializer.Serialize(new { status = "empty", keys.window_state, keys.effective_end, keys.truncation_note }),
-            _ => "no envelope",
-        };
-        var (unwatched, watchedTo) = McpHelpers.WatchOfAnswer(replaced);
+        var answer = Answer(Newest, WindowEnd, Newest.AddDays(-3), new { window_state = state, effective_end = effectiveEnd, truncation_note = DidNotRun })!;
 
-        var root = JsonDocument.Parse(McpHelpers.OfflineEmptyAnswer(
-            Lead, Newest, WindowEnd, Newest.AddDays(-3), OfflineAnswer, unwatched, watchedTo)!).RootElement;
-
-        Assert.Equal("unavailable", root.GetProperty("status").GetString());
-        var expected = sentence ?? "Nothing was recorded through the last collection at " + through + ". Nothing after that is known.";
-        Assert.Equal(expected, root.GetProperty("collected_through_note").GetString());
-        Assert.Equal(Lead + " " + expected, root.GetProperty("message").GetString());
-        Assert.Equal(sentence is null, root.TryGetProperty("collected_through", out _));
+        Assert.Equal(through is null ? DidNotRun : $"Nothing after the last collection at {through} is known.", (string?)answer["collected_through_note"]);
+        Assert.Equal(through is not null, answer.ContainsKey("collected_through"));
     }
 
-    /// <summary>An as_of window that ends before the newest collection (or at it) lies inside collected history: no offline answer, so the read's own answer stands.</summary>
+    /// <summary>A window that ends at or before the newest collection lies inside collected history, so the read's own answer stands.</summary>
     [Theory]
     [InlineData(-1)]
     [InlineData(0)]
-    public void WindowEndingAtOrBeforeTheNewestCollection_HasNoOfflineAnswer(int endOffsetSeconds)
-    {
-        var answer = McpHelpers.OfflineEmptyAnswer(Lead, Newest, Newest.AddSeconds(endOffsetSeconds), Newest.AddDays(-7), OfflineAnswer);
+    public void WindowEndingAtOrBeforeTheNewestCollection_HasNoOfflineAnswer(int endOffsetSeconds) =>
+        Assert.Null(Answer(Newest, Newest.AddSeconds(endOffsetSeconds), Newest.AddDays(-7)));
 
-        Assert.Null(answer);
-    }
-
-    /// <summary>No collection at all: nothing to say it was collected through, so the offline answer stands.</summary>
     [Fact]
-    public void NoCollectionAtAll_KeepsTheOfflineAnswer()
+    public void NoCollectionAtAll_IsOffline_AndNamesNoTime()
     {
-        Assert.Equal(OfflineAnswer, McpHelpers.OfflineEmptyAnswer(Lead, null, WindowEnd, WindowEnd.AddDays(-7), OfflineAnswer));
-    }
+        var answer = Answer(null, WindowEnd, WindowEnd.AddDays(-7))!;
 
-    /// <summary>With no lead the message is the sentence alone (a caller with no offline reason to give).</summary>
-    [Fact]
-    public void NoLead_MessageIsTheSentenceAlone()
-    {
-        var root = JsonDocument.Parse(McpHelpers.CollectedThroughStatus(Newest)).RootElement;
-
-        Assert.Equal(root.GetProperty("collected_through_note").GetString(), root.GetProperty("message").GetString());
+        Assert.Equal("unavailable", (string?)answer["status"]);
+        Assert.False(answer.ContainsKey("collected_through_note"));
     }
 }

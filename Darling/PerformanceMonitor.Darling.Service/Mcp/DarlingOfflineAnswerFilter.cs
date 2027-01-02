@@ -107,7 +107,7 @@ internal static partial class DarlingOfflineAnswerFilter
         }
 
         return StatusOf(answer) == "empty" && !DarlingServerOfflineNote.SaysOffline(answer, server.DisplayName)
-            && await CollectorWatchReader.CompleteToAsync(postgres, server.ServerId, collectors, cancellationToken) is { } newest
+            && await CollectorWatchReader.CompleteToAsync(postgres, server.ServerId, collectors, start, cancellationToken) is { } newest
                 ? McpHelpers.WithNewestCollection(answer, newest, end)
                 : null;
     }

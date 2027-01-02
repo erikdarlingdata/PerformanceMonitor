@@ -287,6 +287,30 @@ FROM collect.servers CROSS JOIN generate_series(0, 1) AS n WHERE server_name = $
     }
 
     [Fact]
+    public async Task AnEmptyAnswerFromTwoCollectors_IsNotDatedByTheOneThatStoppedBeforeTheRange()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        var server = await _store.AddServerLastCollectedAsync(McpEveryReadStore.SqlServer, "twocollectors", now.AddMinutes(-1), ct);
+        Task AgeAsync(string by) => _store.ExecuteAsync(
+            $"UPDATE collect.collection_log SET collection_time = collection_time - interval '{by}' WHERE server_name = $1 AND collector_name = 'dmv_blocking_snapshot'", ct, server);
+        async Task DatedAtAsync(DateTime at)
+        {
+            var second = at.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
+            var blocking = await CallAsync("get_blocking", server, ("hours_back", 4));
+            Assert.True((string?)blocking["status"] == "empty", blocking.ToJsonString());
+            Assert.StartsWith(second, (string?)blocking["newest_collection_at"], StringComparison.Ordinal);
+            Assert.EndsWith($" Activity after the last collection at {second}Z is not in this answer yet.", (string?)blocking["message"], StringComparison.Ordinal);
+        }
+
+        await AgeAsync("20 minutes");
+        await DatedAtAsync(now.AddMinutes(-21));
+        await AgeAsync("3 days");
+        await DatedAtAsync(now.AddMinutes(-1));
+    }
+
+    [Fact]
     public async Task ConfigChanges_OnAnOfflineServerWithOneCapture_KeepsTheCountAndItsSentence()
     {
         Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);

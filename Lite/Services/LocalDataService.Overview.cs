@@ -375,6 +375,57 @@ AND   {CollectionRunSql.SuccessfulCollectorRun}";
     internal Func<int, string?>? ServerDisplayNameLookup { get; set; }
 
     /// <summary>
+    /// The time up to which an answer from <paramref name="collectorNames"/> is complete (#14517): the oldest of their newest good runs at or
+    /// after <paramref name="windowStartUtc"/>. With none there, or no start, the newest of all. Null when no collector has a good run stored.
+    /// Darling's twin is <c>CollectorWatchReader.CompleteToAsync</c>.
+    /// </summary>
+    internal async Task<DateTime?> GetCompleteToAsync(int serverId, IReadOnlyCollection<string> collectorNames, DateTime? windowStartUtc)
+    {
+        /* A run in the archive is older than any run in the hot table, so the archive is read only for a window that reaches it,
+           or when the hot table holds no run (a collector that stopped over a week ago, or a store just reset to Parquet). */
+        if (windowStartUtc is { } start
+            && await ReadWindowSkippingEmptyArchiveAsync("collection_log", "collection_time", start, ReadAsync, System.Threading.CancellationToken.None) is { } inReach)
+        {
+            return inReach;
+        }
+
+        foreach (var relation in NewestFirstRelations("collection_log"))
+        {
+            if (await ReadAsync(relation) is { } newest)
+            {
+                return newest;
+            }
+        }
+
+        return null;
+
+        async Task<DateTime?> ReadAsync(string relation)
+        {
+            using var connection = await OpenConnectionAsync();
+            using var command = connection.CreateCommand();
+            command.CommandText = $@"
+SELECT COALESCE(MIN(newest) FILTER (WHERE newest >= CAST($2 AS TIMESTAMP)), MAX(newest))
+FROM
+(
+    SELECT MAX(collection_time) AS newest
+    FROM {relation}
+    WHERE server_id = $1
+    AND   collector_name IN ({string.Join(", ", collectorNames.Select((_, i) => $"${i + 3}"))})
+    AND   {CollectorWatchRules.GoodRunPredicateSql}
+    GROUP BY collector_name
+) AS runs";
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = windowStartUtc is { } from ? DateTime.SpecifyKind(from, DateTimeKind.Unspecified) : DBNull.Value });
+            foreach (var name in collectorNames)
+            {
+                command.Parameters.Add(new DuckDBParameter { Value = name });
+            }
+
+            return await command.ExecuteScalarAsync() is DateTime at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null;
+        }
+    }
+
+    /// <summary>
     /// #7167: when this server's newest successful collector run landed (<c>collection_log.status = 'SUCCESS'</c>), or null when
     /// the store holds none. An unreachable server logs ERROR, PERMISSIONS, SKIPPED or CANCELLED rows every cycle, so they are left
     /// out, as the card's Last Collect read in <see cref="GetServerSummaryAsync"/> does (#8304). The loop's skipped-slots row is not
