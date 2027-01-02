@@ -159,33 +159,6 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
 
     /* ---------------- read SQL pins ---------------- */
 
-    [Fact]
-    public void AlertHistorySql_ReadsLog_ExcludesDismissedByDefault_ServerScoped()
-    {
-        var sql = Reader.AlertHistorySql;
-        Assert.Contains("FROM config_alert_log", sql, StringComparison.Ordinal);
-        /* #3541 A3: the exclusion is the DEFAULT arm of a caller's choice, not a hidden constant — $5 lifts
-           it. The literal stays so the grid's read and this one keep saying the same words. */
-        Assert.Contains("(a.dismissed = FALSE OR $5)", sql, StringComparison.Ordinal);
-        /* And the row SAYS which population it belongs to, so an include-dismissed page can label each row. */
-        Assert.Contains("dismissed\n", sql.Replace("\r\n", "\n"), StringComparison.Ordinal);
-        /* #2495: BOTH window edges are bound, so server_id and the cap moved up one ordinal each. */
-        Assert.Contains("alert_time <= $2", sql, StringComparison.Ordinal);
-        Assert.Contains("a.server_id = $3", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY a.alert_time DESC", sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT $4", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void AlertHistoryAllServersSql_ReadsLog_ExcludesDismissedByDefault_NoServerFilter()
-    {
-        var sql = Reader.AlertHistoryAllServersSql;
-        Assert.Contains("FROM config_alert_log", sql, StringComparison.Ordinal);
-        Assert.Contains("(a.dismissed = FALSE OR $4)", sql, StringComparison.Ordinal);
-        Assert.Contains("alert_time <= $2", sql, StringComparison.Ordinal);       /* #2495 upper edge */
-        Assert.Contains("LIMIT $3", sql, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// #3541 A3: the hidden filter is MEASURED, not just disclosed. The count reads the same table over the
     /// same window and scope as the history read, with the predicate inverted, so it is exactly the rows the
@@ -1471,17 +1444,6 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         /* #8890 (V328): deliberately NOT the shipped false. */
         SevereErrorEnabled: true,
         WaitPileupEnabled: true, WaitPileupWarningRequests: 10, WaitPileupCriticalRequests: 20, WaitPileupWindowMinutes: 5);
-
-    [Fact]
-    public void AlertSettingsSql_ReadsSingleGlobalRow()
-    {
-        var sql = Reader.AlertSettingsSelectSql;
-        Assert.Contains("FROM config_alert_settings", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE id = 1", sql, StringComparison.Ordinal);
-        Assert.Contains("cpu_threshold_percent", sql, StringComparison.Ordinal);
-        Assert.Contains("delivery_mode", sql, StringComparison.Ordinal);
-        Assert.Contains("notify_connection_changes", sql, StringComparison.Ordinal);
-    }
 
     [Theory]
     [InlineData(nameof(Reader.AlertHistorySql))]

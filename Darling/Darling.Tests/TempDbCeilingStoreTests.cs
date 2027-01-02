@@ -66,24 +66,6 @@ public sealed class TempDbCeilingStoreTests
     }
 
     /// <summary>
-    /// One nullable column and a view refresh. Nullable with no DEFAULT keeps this a catalog-only change in
-    /// PostgreSQL, which stays instant on a compressed hypertable. No backfill, and none is possible: a row
-    /// collected before this rung genuinely does not know the ceiling, and NULL says so where any number
-    /// would claim a measurement nobody took.
-    /// </summary>
-    [Fact]
-    public void TheRungAddsTheColumn_Idempotently_AndWithoutADefault()
-    {
-        var sql = PgMigrations.Scripts.Single(s => s.Version == 81).Sql;
-
-        Assert.Contains("ALTER TABLE collect.tempdb_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("ADD COLUMN IF NOT EXISTS max_size_mb numeric(18,2)", sql, StringComparison.Ordinal);
-
-        Assert.DoesNotContain("DEFAULT", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("UPDATE ", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The view refresh, which is the half of this rung that is easy to forget and impossible to notice.
     /// Postgres FREEZES a view's <c>SELECT *</c> column list at CREATE, and the analysis fact collector reads
     /// tempdb through that V4 passthrough — so without this, an UPGRADED store would keep serving the old

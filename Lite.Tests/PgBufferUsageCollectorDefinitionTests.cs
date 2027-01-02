@@ -16,9 +16,8 @@ using Xunit;
 namespace Lite.Tests;
 
 /// <summary>
-/// #2544, the buffers slice. Every assertion here pins a correctness trap that was measured rather than
-/// reasoned about — the filenode join in particular, where the query every published example writes loses
-/// any table that has ever been rewritten.
+/// #2544, the buffers slice. The rows the statement returns, the filenode join included, are checked in
+/// Darling.Tests' PgBufferUsageRowsLiveTests.
 /// </summary>
 public class PgBufferUsageCollectorDefinitionTests
 {
@@ -38,57 +37,6 @@ public class PgBufferUsageCollectorDefinitionTests
             },
             ExcludedDatabases = Array.Empty<string>(),
         }).Text;
-
-    /// <summary>
-    /// The filenode join must go through <c>pg_relation_filenode()</c>. Measured: after one
-    /// <c>VACUUM FULL</c>, the naive <c>pg_class.oid = relfilenode</c> join reported ZERO buffers for a
-    /// table holding 6,667 — a table silently vanishes from the report once rewritten. Mapped catalogs
-    /// carry <c>relfilenode = 0</c>, so joining the raw column drops those too.
-    /// </summary>
-    [Fact]
-    public void TheFilenodeJoin_GoesThroughPgRelationFilenode()
-    {
-        var sql = Regex.Replace(Sql(), @"/\*.*?\*/", " ", RegexOptions.Singleline);
-
-        Assert.Contains("pg_catalog.pg_relation_filenode(c.oid)", sql, StringComparison.Ordinal);
-
-        /* And never the two wrong keys. Comments are stripped first because the query explains exactly
-           these mistakes and would otherwise satisfy its own prohibition. */
-        Assert.DoesNotMatch(new Regex(@"c\.oid\s*=\s*\S*relfilenode"), sql);
-        Assert.DoesNotMatch(new Regex(@"c\.relfilenode\s*="), sql);
-    }
-
-    /// <summary>
-    /// The relation name may be resolved ONLY for buffers belonging to the connected database. The pool is
-    /// cluster-wide and <c>pg_class</c> is not, so a filenode from another database can collide with a local
-    /// OID and produce a confidently WRONG name — measured.
-    /// </summary>
-    [Fact]
-    public void TheRelationJoin_IsScopedToTheConnectedDatabase()
-        => Assert.Matches(new Regex(@"reldatabase\s*=\s*\(SELECT oid FROM pg_catalog\.pg_database WHERE datname = current_database\(\)\)"), Sql());
-
-    /// <summary>
-    /// Buffers from other databases are KEPT, not filtered out. Dropping them would understate how full the
-    /// pool is, which is the one number this collector exists to report.
-    /// </summary>
-    [Fact]
-    public void ForeignDatabaseBuffers_AreKeptRatherThanFiltered()
-    {
-        var sql = Regex.Replace(Sql(), @"/\*.*?\*/", " ", RegexOptions.Singleline);
-
-        /* The only WHERE on the outer query excludes UNUSED buffers (relfilenode IS NULL), never foreign
-           ones — a predicate on reldatabase in WHERE would silently drop them. */
-        Assert.Matches(new Regex(@"WHERE\s+p\.relfilenode IS NOT NULL"), sql);
-        Assert.DoesNotMatch(new Regex(@"WHERE[^)]*p\.reldatabase\s*="), sql);
-    }
-
-    /// <summary>
-    /// The relation join must be LEFT. An inner join would drop every buffer this instance cannot name,
-    /// which is precisely the foreign-database occupancy above.
-    /// </summary>
-    [Fact]
-    public void TheRelationJoin_IsLeft()
-        => Assert.Matches(new Regex(@"LEFT JOIN pg_catalog\.pg_class"), Sql());
 
     /// <summary>
     /// Both totals come from a window over the SAME scan. A second query, or

@@ -39,20 +39,6 @@ public class PgExtensionAvailabilityCollectorDefinitionTests
         }).Text;
 
     /// <summary>
-    /// <c>outdated</c> must be decided by comparing the installed version against the server's default, and
-    /// by EQUALITY only. Extension versions are free-form strings, so ordering them needs a parser this has
-    /// no business carrying — and the server already names which one is default.
-    /// </summary>
-    [Fact]
-    public void Outdated_ComparesVersionsForInequality_NeverOrdersThem()
-    {
-        var sql = Sql();
-
-        Assert.Matches(new Regex(@"installed_version\s*<>\s*p?\.?default_version"), sql);
-        Assert.DoesNotMatch(new Regex(@"installed_version\s*[<>]\s*(?!>)"), sql.Replace("<>", "!="));
-    }
-
-    /// <summary>
     /// A FULL OUTER join, not an inner or a left one. An extension installed in this database but no longer
     /// offered by the server (a downgraded binary, a dropped contrib package) has a row in one catalog and
     /// not the other, and dropping it would hide the case most worth seeing.

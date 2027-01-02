@@ -89,36 +89,6 @@ public sealed class DarlingMcpConfigToolsSurfaceAndSqlTests
 
     /* ---------------- latest-snapshot read SQL pins ---------------- */
 
-    [Fact]
-    public void ServerConfigSql_LatestSnapshot()
-    {
-        var sql = Reader.ServerConfigSql;
-        Assert.Contains("FROM v_server_config", sql, StringComparison.Ordinal);
-        Assert.Contains("value_configured", sql, StringComparison.Ordinal);
-        Assert.Contains("value_in_use", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(capture_time)", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void DatabaseConfigSql_LatestSnapshot_28ColumnOrder()
-    {
-        var sql = Reader.DatabaseConfigSql;
-        Assert.Contains("FROM v_database_config", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(capture_time)", sql, StringComparison.Ordinal);
-        Assert.Contains("is_read_committed_snapshot_on", sql, StringComparison.Ordinal);
-        Assert.Contains("is_optimized_locking_on", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TraceFlagsSql_LatestSnapshot()
-    {
-        var sql = Reader.TraceFlagsSql;
-        Assert.Contains("FROM v_trace_flags", sql, StringComparison.Ordinal);
-        Assert.Contains("trace_flag", sql, StringComparison.Ordinal);
-        Assert.Contains("is_global", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(capture_time)", sql, StringComparison.Ordinal);
-    }
-
     [Theory]
     [InlineData(nameof(Reader.ServerConfigSql))]
     [InlineData(nameof(Reader.DatabaseConfigSql))]

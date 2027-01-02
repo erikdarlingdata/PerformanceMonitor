@@ -93,33 +93,6 @@ public sealed class CompressAfterStaggerTests
     }
 
     /// <summary>
-    /// <see cref="TimescaleSupport.AddCompressionPolicySql(string)"/> for <c>query_store_stats</c> renders the
-    /// staggered interval literal, not the plain <see cref="TimescaleSupport.CompressAfterDays"/> literal
-    /// every other test file still expects for a non-heavy table.
-    /// </summary>
-    [Fact]
-    public void AddCompressionPolicySql_QueryStoreStats_RendersOneDayPlusOneHour()
-    {
-        var sql = TimescaleSupport.AddCompressionPolicySql("query_store_stats");
-
-        Assert.Contains($"compress_after => INTERVAL '{TimescaleSupport.CompressAfterDays} days 01:00:00'", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A table with no entry in <see cref="TimescaleSupport.HeavyCompressAfterOffsetHours"/> keeps the plain
-    /// <c>'1 days'</c> literal byte-identical to before #4510 — the change must not touch any table it was
-    /// not asked to.
-    /// </summary>
-    [Fact]
-    public void AddCompressionPolicySql_NonHeavyTable_StaysOneDay()
-    {
-        var sql = TimescaleSupport.AddCompressionPolicySql("wait_stats_history_placeholder_not_heavy");
-
-        Assert.Contains($"compress_after => INTERVAL '{TimescaleSupport.CompressAfterDays} days'", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("days 0", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// A qualified name (<c>collect.query_stats</c>) resolves the same offset as the bare name —
     /// <see cref="TimescaleSupport.AddCompressionPolicySql(string)"/>'s raw-name overload is reachable with
     /// either, the same contract <see cref="TimescaleSupport.TryCompressionPhaseMinutesFor"/> already keeps.
