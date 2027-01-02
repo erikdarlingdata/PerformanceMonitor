@@ -62,7 +62,7 @@ internal sealed class ServiceInvestigationEventSends(
 /// The service side of the request-event readers (#6003), one pass after each expiry sweep. The fallback, the signed POST and both notices
 /// write their once-only mark before sending, so a replay or restart never sends twice.
 ///
-/// <para>Fallback: a request that expired with no agent holding it goes to the agent route's <c>fallback_route_id</c> (enabled, with a human
+/// <para>Fallback: a request that expired with no agent holding it, or that ran out of claims, goes to the agent route's <c>fallback_route_id</c> (enabled, with a human
 /// channel), else that route's own human channels, else the self-monitor alert.</para>
 ///
 /// <para>Signed POST: each unmarked event in <see cref="Lookback"/> goes to the route's generic URL, signed with the route's keys, with
@@ -305,24 +305,27 @@ public sealed class InvestigationEventDelivery
             return false;
         }
 
+        var (ending, endVerb) = expiry.Event == InvestigationEvents.ClaimsExhausted
+            ? ("used up its claims and no agent sent a report", "ended")
+            : ("expired with no agent working on it", "expired");
         var shortMessage = string.Create(CultureInfo.InvariantCulture,
-            $"Investigation request {expiry.RequestId} on {expiry.ServerName} expired with no agent working on it");
+            $"Investigation request {expiry.RequestId} on {expiry.ServerName} {ending}");
         var detail = string.Create(CultureInfo.InvariantCulture,
-            $"{shortMessage}. It opened at {expiry.OpenedAtUtc:yyyy-MM-dd HH:mm:ss} UTC for {expiry.FirstMetric} (family {expiry.Family}) on route {expiry.RouteId} and expired at {expiry.ExpiredAtUtc:yyyy-MM-dd HH:mm:ss} UTC. Look at the alert yourself.");
+            $"{shortMessage}. It opened at {expiry.OpenedAtUtc:yyyy-MM-dd HH:mm:ss} UTC for {expiry.FirstMetric} (family {expiry.Family}) on route {expiry.RouteId} and {endVerb} at {expiry.ExpiredAtUtc:yyyy-MM-dd HH:mm:ss} UTC. Look at the alert yourself.");
         try
         {
             if (targets.Count > 0)
             {
-                var sent = await _sends.SendNoticeAsync(targets, NoticeTitle, expiry.ServerName, "expired", detail, cancellationToken);
+                var sent = await _sends.SendNoticeAsync(targets, NoticeTitle, expiry.ServerName, expiry.Event, detail, cancellationToken);
                 if (sent.Count == 0)
                 {
-                    _logger.LogWarning("Investigation request {RequestId} expired unclaimed; its fallback ({Target}) reached no channel",
-                        expiry.RequestId, target);
+                    _logger.LogWarning("Investigation request {RequestId} ended with no report ({Event}); its fallback ({Target}) reached no channel",
+                        expiry.RequestId, expiry.Event, target);
                 }
                 else
                 {
-                    _logger.LogInformation("Investigation request {RequestId} expired unclaimed; its fallback ({Target}) reached {Channels}",
-                        expiry.RequestId, target, string.Join(",", sent));
+                    _logger.LogInformation("Investigation request {RequestId} ended with no report ({Event}); its fallback ({Target}) reached {Channels}",
+                        expiry.RequestId, expiry.Event, target, string.Join(",", sent));
                 }
             }
             else
@@ -330,8 +333,8 @@ public sealed class InvestigationEventDelivery
                 /* #6003 review: the last fallback reaching no channel is a warning; nothing else says this request went unanswered. */
                 if (!await _sends.RaiseSelfAlertAsync(expiry.RequestId, expiry.ServerName, expiry.ServerId, shortMessage, detail, cancellationToken))
                 {
-                    _logger.LogWarning("Investigation request {RequestId} expired unclaimed; its self-alert fallback reached no channel",
-                        expiry.RequestId);
+                    _logger.LogWarning("Investigation request {RequestId} ended with no report ({Event}); its self-alert fallback reached no channel",
+                        expiry.RequestId, expiry.Event);
                 }
             }
         }

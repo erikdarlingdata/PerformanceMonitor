@@ -655,7 +655,9 @@ public sealed partial class DarlingMcpInvestigationTools
                filtered; empty would read as "the request has no evidence". A known section the request has no row for stays empty. */
             if (sections is { Length: > 0 })
             {
-                var known = InvestigationEvidenceCapture.SectionCollectors.Keys;
+                /* The capture's sections, and the two the store writes itself for a plan check and a deploy follow-up. */
+                string[] known = [.. InvestigationEvidenceCapture.SectionCollectors.Keys,
+                    InvestigationRequestStore.ForceCheckEvidenceSection, InvestigationRequestStore.DeployEvidenceSection];
                 var unknown = sections.Where(s => !known.Contains(s)).Distinct(StringComparer.Ordinal).ToArray();
                 if (unknown.Length > 0)
                     return InvestigationToolCore.Status("invalid",

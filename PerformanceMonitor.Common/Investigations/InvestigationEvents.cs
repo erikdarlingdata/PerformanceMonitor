@@ -203,7 +203,8 @@ public sealed record InvestigationEventRow(
     long JournalId, Guid EventId, string Event, DateTime EventTimeUtc, Guid RequestId, int RouteId, int ServerId,
     string ServerName, string Family, string? Reason, string? DetailJson);
 
-/// <summary>An expired request no agent held when it expired, for the D8 fallback.</summary>
+/// <summary>A request that ended with no report, for the D8 fallback: <see cref="Event"/> is <see cref="InvestigationEvents.Expired"/> when no
+/// agent held it at its expiry, or <see cref="InvestigationEvents.ClaimsExhausted"/> when its claims ran out.</summary>
 public sealed record InvestigationUnclaimedExpiry(
     Guid RequestId, int RouteId, int ServerId, string ServerName, string Family, string FirstMetric, DateTime OpenedAtUtc,
-    DateTime ExpiredAtUtc);
+    DateTime ExpiredAtUtc, string Event);

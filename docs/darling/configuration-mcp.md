@@ -133,7 +133,7 @@ If the port is already in use at startup, the MCP server logs an error and does 
 
 MCP events let a client subscribe to a named event on the server and be woken when it happens. Today an agent long-polls `wait_for_investigation_requests` to hear of a new request. With events on, a subscribed Claude Code session wakes when a request is filed.
 
-Darling offers one event type, `investigation_request.opened`. Its data is the request as `list_investigation_requests` returns it. A request held by a planned change window fires nothing, as it does not wake the long poll. The one argument is `server_name`, to hear only of one server. Delivery is by poll only: the MCP route is stateless, so it cannot hold a stream. The cursor each poll returns lets a client continue where it stopped, and a request is delivered once.
+Darling offers one event type, `investigation_request.opened`. Its data is the request as `list_investigation_requests` returns it. A request held by a planned change window fires nothing until it is released, and then fires once. The one argument is `server_name`, to hear only of one server. Delivery is by poll only: the MCP route is stateless, so it cannot hold a stream. The cursor each poll returns lets a client continue where it stopped, and a request is delivered once.
 
 To turn it on, set `mcp.allowInvestigations` with an MCP token as for the investigation tools, then add this to `darling.json` and restart:
 
