@@ -619,6 +619,13 @@ public class AlertMuteContext
                 FlushQuery(ref queryBuilder, queries);
                 database = trimmed.Substring("Database: ".Length).Trim();
             }
+            else if (database == null && trimmed.StartsWith("Subject: ", StringComparison.Ordinal)
+                && metricName is "PostgreSQL Replication Slot Retention" or "PostgreSQL Vacuum Horizon Blocked" or "PostgreSQL pg_cron Job Failed")
+            {
+                /* #14637: the mute check of these alerts holds the slot, holder or job as the database. */
+                FlushQuery(ref queryBuilder, queries);
+                database = trimmed.Substring("Subject: ".Length).Trim();
+            }
             else if (waitType == null && trimmed.StartsWith("Wait Type: ", StringComparison.Ordinal))
             {
                 FlushQuery(ref queryBuilder, queries);
