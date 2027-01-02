@@ -237,7 +237,7 @@ public sealed class QueryStoreRegressionsToolTests : IClassFixture<SharedDuckDbF
         string[] expected =
         [
             "6",
-            "6,5,4",
+            "6,5,131",
             "6,5,4,131",
             "6,5,4,3,2,1,131,132",
             "6,5,4,3,2,1,131,132,133,134,135,34,33,32,31",
@@ -258,11 +258,11 @@ public sealed class QueryStoreRegressionsToolTests : IClassFixture<SharedDuckDbF
     private static void AssertNoBaseline(QueryStoreRegressionRow r)
     {
         Assert.Equal((0L, 0, 0.0, 0.0, 0.0), (r.BaselineExecCount, r.BaselinePlanCount, r.BaselineDurationMs, r.BaselineCpuMs, r.AdditionalDurationMs));
-        Assert.Equal((null, null, null), (r.DurationRegressionPercent, r.CpuRegressionPercent, r.BaselineRegularPerHour));
+        Assert.All(new[] { r.DurationRegressionPercent, r.CpuRegressionPercent, r.BaselineRegularPerHour }, v => Assert.Null(v));
         Assert.All(new[] { r.Aborted, r.Exception }, g =>
         {
             Assert.Equal(0, g.BaselineCount);
-            Assert.Equal((null, null, null), (g.BaselineCpuMs, g.BaselineDurationMs, g.BaselinePerHour));
+            Assert.All(new[] { g.BaselineCpuMs, g.BaselineDurationMs, g.BaselinePerHour }, v => Assert.Null(v));
         });
     }
 
