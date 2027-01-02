@@ -41,9 +41,9 @@ public sealed class AlertToastCoordinator
     /// waiting out the tray cooldown. Kept in step with <see cref="_lastToast"/>.</summary>
     private readonly HashSet<string> _lastToastWasCritical = new(StringComparer.Ordinal);
 
-    /// <summary>Each open condition (server_id|firing metric): false while every row of it was held for the digest. Nobody was
-    /// told that such a condition started, so its clear shows no toast (#14648). At most one entry per server and metric.</summary>
-    private readonly Dictionary<string, bool> _openConditionPaged = new(StringComparer.Ordinal);
+    /// <summary>Each open condition: false while every row of it was held for the digest. Nobody was told that such a condition
+    /// started, so its clear shows no toast (#14648). The subject is null for a row that names none.</summary>
+    private readonly Dictionary<(int ServerId, string Metric, string? Subject), bool> _openConditionPaged = new();
 
     /// <param name="seenRetention">
     /// How long to remember a row so the overlapping poll window doesn't re-toast it. Pass at least the
@@ -86,18 +86,28 @@ public sealed class AlertToastCoordinator
     /// <summary>Follows whether an open condition ever paged. Returns false for the clear of one that was only ever held.</summary>
     private bool NoteCondition(ViewerAlertRow row)
     {
-        var key = string.Concat(row.ServerId.ToString(System.Globalization.CultureInfo.InvariantCulture), "|", row.MuteMetricName);
         if (row.IsResolved)
         {
-            var onlyHeld = _openConditionPaged.TryGetValue(key, out var paged) && !paged;
-            if (AlertResolutionRecords.ReadResolvesSubject(row.ContextJson) is null)
+            if (AlertResolutionRecords.ReadResolvesSubject(row.ContextJson) is { } subject)
             {
-                _openConditionPaged.Remove(key); /* a clear that names one subject leaves the others open */
+                /* A row stored without a subject by an older service stands for every subject, so it stays. */
+                return _openConditionPaged.Remove((row.ServerId, row.MuteMetricName, subject), out var paged)
+                    || _openConditionPaged.TryGetValue((row.ServerId, row.MuteMetricName, null), out paged)
+                        ? paged
+                        : true;
             }
 
-            return !onlyHeld;
+            var open = _openConditionPaged
+                .Where(c => c.Key.ServerId == row.ServerId && c.Key.Metric == row.MuteMetricName).ToList();
+            foreach (var condition in open)
+            {
+                _openConditionPaged.Remove(condition.Key);
+            }
+
+            return open.Count == 0 || open.Any(c => c.Value);
         }
 
+        var key = (row.ServerId, row.MuteMetricName, AlertResolutionRecords.ReadFiredSubject(row.ContextJson));
         if (row.IsHeldForDigest)
         {
             _openConditionPaged.TryAdd(key, false);

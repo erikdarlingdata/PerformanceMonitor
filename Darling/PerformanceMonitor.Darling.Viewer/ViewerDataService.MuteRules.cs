@@ -202,8 +202,13 @@ WHERE id = $1";
                     && !rules.Concat(create).Any(r => StandsIn(r, rule, other.ServerId, other.DisplayName))
                     && string.Equals(other.DisplayName, rule.ServerName, StringComparison.OrdinalIgnoreCase))
                 {
-                    /* The longer silence covers a shorter replacement made here for the same server. */
-                    create.RemoveAll(c => c.ServerId == other.ServerId && c.Enabled && rule.Enabled);
+                    /* One replacement per server: an enabled rule outranks a disabled one, a longer silence a shorter one. */
+                    if (!rule.Enabled && create.Any(c => c.ServerId == other.ServerId))
+                    {
+                        continue;
+                    }
+
+                    create.RemoveAll(c => c.ServerId == other.ServerId);
                     create.Add(new MuteRule
                     {
                         ServerId = other.ServerId,
