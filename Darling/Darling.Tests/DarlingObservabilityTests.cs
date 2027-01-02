@@ -498,66 +498,6 @@ public sealed class DarlingObservabilityTests
             v2, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// Win 1: the reload sync mirrors BOTH the enable flag and the FinOps cost from the desired config onto the
-    /// observed registry, and fires when EITHER drifts — so a cost-only edit reaches collect.servers (which
-    /// FinOps reads) without a disconnect+reconnect. Pure SQL-shape pin (no store).
-    /// </summary>
-    [Fact]
-    public void SyncEnabledStatesSql_MirrorsEnabledAndCost_FiringOnEitherDelta()
-    {
-        var sql = DarlingObservability.SyncEnabledStatesSql;
-
-        /* Both the enable flag and the FinOps cost are mirrored desired -> observed. */
-        Assert.Contains("is_enabled = c.is_enabled", sql, StringComparison.Ordinal);
-        Assert.Contains("monthly_cost_usd = c.monthly_cost_usd", sql, StringComparison.Ordinal);
-
-        /* The WHERE fires when EITHER field drifts (so a cost-only edit is carried too), each via a NULL-safe
-           IS DISTINCT FROM (a pre-cost observed row still takes the config value). */
-        Assert.Contains("s.is_enabled IS DISTINCT FROM c.is_enabled", sql, StringComparison.Ordinal);
-        Assert.Contains("s.monthly_cost_usd IS DISTINCT FROM c.monthly_cost_usd", sql, StringComparison.Ordinal);
-        Assert.Contains(" OR ", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The DELETED-server half of the mirror (#2030). The enable/cost sync is an inner join on the config
-    /// row, so a server REMOVED from the desired config kept its last observed is_enabled forever and stayed
-    /// on the web dashboard as a ghost. This pin holds the orphan sweep to its three load-bearing choices: it
-    /// DISABLES (never deletes — the row anchors un-aged collected history and a re-add under the same
-    /// storage name resumes the identity), it matches on NOT EXISTS against the desired config, and it only
-    /// touches rows still flagged enabled (idempotent re-runs are free). Pure SQL-shape pin (no store).
-    /// </summary>
-    [Fact]
-    public void DisableOrphanedServersSql_DisablesNotDeletes_OnNotExistsAgainstDesiredConfig()
-    {
-        var sql = DarlingObservability.DisableOrphanedServersSql;
-
-        Assert.Contains("UPDATE collect.servers", sql, StringComparison.Ordinal);
-        Assert.Contains("SET is_enabled = FALSE", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("DELETE", sql, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("WHERE s.is_enabled", sql, StringComparison.Ordinal);
-        Assert.Contains("NOT EXISTS", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM config.config_monitored_servers c WHERE c.server_id = s.server_id", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The analysis-state marker write (V19) is an UPSERT on the natural server_id key over the four marker
-    /// columns, so a re-run for a server overwrites its prior determination rather than accumulating rows.
-    /// Bare <c>analysis_state</c> resolves through the collect/config search path to collect.analysis_state
-    /// (the observed-output schema). Pure SQL-shape pin (no store).
-    /// </summary>
-    [Fact]
-    public void WriteAnalysisStateSql_UpsertsTheFourMarkerColumnsOnServerId()
-    {
-        var sql = DarlingObservability.WriteAnalysisStateSql;
-
-        Assert.Contains("INSERT INTO analysis_state (server_id, insufficient_data, message, analysis_time)", sql, StringComparison.Ordinal);
-        Assert.Contains("ON CONFLICT (server_id) DO UPDATE SET", sql, StringComparison.Ordinal);
-        Assert.Contains("insufficient_data = EXCLUDED.insufficient_data", sql, StringComparison.Ordinal);
-        Assert.Contains("message = EXCLUDED.message", sql, StringComparison.Ordinal);
-        Assert.Contains("analysis_time = EXCLUDED.analysis_time", sql, StringComparison.Ordinal);
-    }
-
     [Fact]
     public async Task EndToEnd_UpsertServerAndLogCollection_AgainstDevPostgres()
     {

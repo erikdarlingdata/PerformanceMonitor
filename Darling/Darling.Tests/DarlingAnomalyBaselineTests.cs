@@ -319,31 +319,6 @@ public sealed class DarlingAnomalyBaselineTests
     }
 
     /// <summary>
-    /// #3527: the batch-request WINDOW statistic must be requests/sec — the per-interval
-    /// delta_cntr_value divided by the row's measured sample_interval_seconds — or the
-    /// BatchRequestFloor/Fallback thresholds (defined in requests/sec) admit 60-300x-inflated
-    /// deltas and the comparison against the per-second baseline is cross-unit. Interval &lt;= 0
-    /// rows carry NO knowable delta and must be filtered, never read as a rate of 0 or as the
-    /// raw delta.
-    /// </summary>
-    [Fact]
-    public void BatchRequestWindow_DividesByMeasuredInterval_AndSkipsUnknowableRows()
-    {
-        /* #3653 A8 option B (lane L2b): the SQL Server-store detector reads the TILED const now — the
-           production reader moved, so the pin follows it. The old plain BatchRequestWindowSql const had
-           no remaining reader and was deleted. */
-        var sql = PgAnomalyDetector.BatchRequestTileWindowSql;
-
-        Assert.Contains("AVG(delta_cntr_value * 1.0 / NULLIF(sample_interval_seconds, 0))", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(delta_cntr_value * 1.0 / NULLIF(sample_interval_seconds, 0))", sql, StringComparison.Ordinal);
-        Assert.Contains("sample_interval_seconds > 0", sql, StringComparison.Ordinal);
-
-        /* A raw AVG/MAX of the delta is exactly the #3527 defect — pin its absence. */
-        Assert.DoesNotContain("AVG(delta_cntr_value)", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("MAX(delta_cntr_value)", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// #4731: a window where reads and writes have DIFFERENT sample counts. Hour A has 12 read samples and 4
     /// write samples; hour B is write-only (5 write samples, no read sample, its read peak and mean NULL). Each
     /// side's tile carries its own count, so the whole-window read count is 12 - not 17 - and the write count

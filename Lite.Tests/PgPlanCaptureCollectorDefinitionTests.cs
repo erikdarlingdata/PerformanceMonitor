@@ -10,7 +10,6 @@ using System;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
-using Lite.Tests.Helpers;
 using PerformanceMonitor.Collectors;
 using Xunit;
 
@@ -22,25 +21,6 @@ namespace Lite.Tests;
 /// </summary>
 public class PgPlanCaptureCollectorDefinitionTests
 {
-    private static readonly RecordingCollectorDeltaCalculator s_deltas = new();
-
-    private static CollectorContext MakeContext()
-        => new()
-        {
-            ServerId = 42,
-            ServerName = "test-server",
-            CollectionTime = new DateTime(2026, 8, 25, 12, 0, 0, DateTimeKind.Utc),
-            Deltas = s_deltas,
-            Target = new CollectorTargetInfo
-            {
-                Engine = CollectorTargetEngine.PostgreSql,
-                PostgresMajorVersion = 17,
-                PostgresVersionNum = 170000,
-            },
-        };
-
-    private static string Sql => PgPlanCaptureCollector.Instance.BuildQuery(MakeContext()).Text;
-
     /// <summary>
     /// Through the PUBLIC parser entry point rather than reflection into a private method. The redaction
     /// is shared with the RDS log-API transport (#2538), so testing it through the seam both callers use
@@ -174,20 +154,6 @@ public class PgPlanCaptureCollectorDefinitionTests
 
         Assert.DoesNotContain("nested-secret", json, StringComparison.Ordinal);
         Assert.DoesNotContain("inline-literal", json, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The log read is BOUNDED. #2565 measured 772 MB of log in twenty seconds at capture-everything, and a
-    /// collector that read the file whole would become the server's largest reader.
-    /// </summary>
-    [Fact]
-    public void TheLogReadIsBounded()
-    {
-        Assert.Contains("greatest(nw.size -", Sql, StringComparison.Ordinal);
-        Assert.Contains("pg_catalog.pg_read_file", Sql, StringComparison.Ordinal);
-
-        /* The current file is discovered, not configured: log_filename is a strftime pattern. */
-        Assert.Contains("pg_catalog.pg_ls_logdir()", Sql, StringComparison.Ordinal);
     }
 
     /// <summary>

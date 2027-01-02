@@ -61,17 +61,6 @@ public sealed class ComposeDefaultTraceDedupeLiveTests
     }
 
     [Fact]
-    public void DefaultTraceRelation_IsOneRowPerKey_InsideTheWindow()
-    {
-        var sql = CompileSql(Plan("count", null), Context(null));
-        Assert.Contains(
-            "(SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY " + string.Join(", ", ComposeCompiler.s_defaultTracePartitionKey)
-            + " ORDER BY collection_time ASC, default_trace_event_id ASC) AS dte_rn "
-            + "FROM collect.default_trace_events WHERE collection_time >= $1 AND collection_time <= $2) AS dte_ranked WHERE dte_rn = 1)",
-            sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public async Task CustomView_CountsAStoredCopyOnce_AndADistinctSequenceTwice_LikeTheMcpReader()
     {
         var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -150,6 +139,52 @@ public sealed class ComposeDefaultTraceDedupeLiveTests
     }
 
     [Fact]
+    public async Task ACopyOutsideTheWindow_NeitherHidesTheOneInside_NorIsRanked()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #14673 default trace window live test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerA, NameA, ct);
+
+        /* One event stored before, inside and after the window, and one event on each edge. */
+        foreach (var collected in new[] { WindowStart.AddHours(-1), T0, WindowEnd.AddHours(1) })
+        {
+            await PlantAsync(connection, ServerA, NameA, collected, WindowStart.AddHours(-2), "Object:Altered", 1000, 10, "ALTER TABLE t", ct);
+        }
+
+        await PlantAsync(connection, ServerA, NameA, WindowStart, WindowStart, "Object:Altered", 1000, 11, "ALTER TABLE t", ct);
+        await PlantAsync(connection, ServerA, NameA, WindowEnd, WindowEnd, "Object:Altered", 1000, 12, "ALTER TABLE t", ct);
+
+        var rows = await RunAsync(connection, Plan("count", null), Context(new[] { NameA }), ct);
+        Assert.Equal(3m, decimal.Parse(Assert.Single(rows)[^1], CultureInfo.InvariantCulture));
+
+        var (compiled, error) = ComposeCompiler.Compile(Plan("count", null), Context(new[] { NameA }));
+        Assert.True(error is null, error);
+        await using var explain = new NpgsqlCommand("EXPLAIN (ANALYZE, FORMAT JSON) " + compiled!.Sql, connection);
+        foreach (var p in compiled.Parameters)
+        {
+            explain.Parameters.Add(p);
+        }
+
+        var plan = JsonNode.Parse((string)(await explain.ExecuteScalarAsync(ct))!);
+        Assert.Equal(3, ScannedRows(plan, "default_trace_events"));
+    }
+
+    /// <summary>The rows that the scans of one table alias returned, from the executed plan.</summary>
+    private static double ScannedRows(JsonNode? node, string alias) => node switch
+    {
+        JsonArray array => array.Sum(n => ScannedRows(n, alias)),
+        JsonObject o => (o["Alias"]?.GetValue<string>() == alias && o["Node Type"]!.GetValue<string>().Contains("Scan", StringComparison.Ordinal)
+            ? o["Actual Rows"]!.GetValue<double>() * o["Actual Loops"]!.GetValue<double>() : 0) + o.Sum(p => p.Value is JsonArray or JsonObject ? ScannedRows(p.Value, alias) : 0),
+        _ => 0,
+    };
+
+    [Fact]
     public async Task ServerAndWindowFilters_ReachTheScanInsideTheDedupeSubquery()
     {
         var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -204,13 +239,6 @@ FROM generate_series(1, 40) AS s, generate_series(1, 1500) AS g");
                 Assert.True(hits.Any(i => i > windowAgg), $"{name}: no {condition} condition reaches the scan below the WindowAgg:\n{plan}");
             }
         }
-    }
-
-    private static string CompileSql(PanelPlan plan, ComposeRunContext context)
-    {
-        var (compiled, error) = ComposeCompiler.Compile(plan, context);
-        Assert.True(error is null, error);
-        return compiled!.Sql;
     }
 
     private static PanelPlan Plan(string aggregate, string? filters)

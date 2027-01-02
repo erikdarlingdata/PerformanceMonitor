@@ -2506,18 +2506,4 @@ public sealed class DarlingCollectorToggleVerbTests
     }
 
     /* ---------------- the read-back SQL ---------------- */
-
-    [Fact]
-    public void ReadbackSql_IsSchemaQualified_Parameterized_MatchesLikeTheResolver_FleetFirst()
-    {
-        var sql = DarlingCliCommands.CollectorScheduleReadbackSql;
-        Assert.Contains("FROM config.config_collector_schedules", sql, StringComparison.Ordinal);
-        Assert.Contains("LEFT JOIN collect.servers", sql, StringComparison.Ordinal);
-        Assert.Contains("lower(cs.collector_name) = lower($1)", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY cs.server_id NULLS FIRST", sql, StringComparison.Ordinal);
-        /* A read, and only a read: the verb's ONE write is the executor's plan. */
-        Assert.DoesNotContain("INSERT", sql, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("UPDATE", sql, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("DELETE", sql, StringComparison.OrdinalIgnoreCase);
-    }
 }

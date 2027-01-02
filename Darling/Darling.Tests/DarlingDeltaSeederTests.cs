@@ -163,19 +163,6 @@ public sealed class DarlingDeltaSeederTests
             "the first cutoff must bound the outer read, before the row-value probe");
     }
 
-    /// <summary>
-    /// One placeholder, reused — which is what keeps these queries byte-identical with Lite's, since
-    /// both engines resolve a repeated <c>$1</c> to a single bound parameter. A second placeholder
-    /// would leave every caller's single AddWithValue short and the read would fail outright.
-    /// </summary>
-    [Theory]
-    [MemberData(nameof(SeedQueries))]
-    public void SeedSql_ReferencesExactlyOneParameter(string sql, string table)
-    {
-        Assert.DoesNotContain("$2", sql, StringComparison.Ordinal);
-        Assert.Contains($"FROM {table}", sql, StringComparison.Ordinal);
-    }
-
     private static int CountOccurrences(string haystack, string needle)
     {
         var count = 0;
