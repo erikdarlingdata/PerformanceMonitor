@@ -1313,7 +1313,7 @@ public sealed class McpQueryTools
         notice = notice.Judged(await dataService.JudgeWatchedRangeAsync(serverId, "query_store", windowEnd.AddHours(-hours_back), windowEnd), windowEnd);
 
         var (queriesWithoutBaseline, databasesNotCompared, anyCompared) =
-            await dataService.GetQueryStoreNotComparedAsync(serverId, hours_back, databases, windowEnd, droppedDatabases);
+            await dataService.GetQueryStoreNotComparedAsync(serverId, hours_back, databases, asOfUtc: windowEnd, droppedDatabases);
         var nothingCompared = databasesNotCompared.Count > 0 && !anyCompared;
         var answer = System.Text.Json.Nodes.JsonNode.Parse(McpHelpers.Status(
             nothingCompared ? "unavailable" : "empty",
