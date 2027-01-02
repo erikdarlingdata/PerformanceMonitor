@@ -196,7 +196,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)";
         Assert.Equal("unavailable", Field(changes, "status"));
         var parts = Field(changes, "message").Split(McpHelpers.ReadAnsweredOpening);
         Assert.Equal(2, parts.Length);
-        Assert.StartsWith(ServerName + " is offline: its collectors run and every collection fails", parts[0], StringComparison.Ordinal);
+        Assert.StartsWith("This server is offline: its collectors run and every collection fails", parts[0], StringComparison.Ordinal);
         Assert.StartsWith("No trace flag changes detected", parts[1], StringComparison.Ordinal);
         Assert.Contains("at least two snapshots", parts[1], StringComparison.Ordinal);
     }
