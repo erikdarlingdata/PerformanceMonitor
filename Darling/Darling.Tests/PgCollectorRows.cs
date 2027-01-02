@@ -17,6 +17,8 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>Runs a PostgreSQL collector's own statement against a test database and returns the rows it reads (#14673).</summary>
+/* #1776 own-store: this class holds no test and only hands out the connection string. Each test that uses it makes its own
+   database through ScratchPostgres and is in the live-postgres collection. */
 internal static class PgCollectorRows
 {
     internal static string RequireLivePostgres()
