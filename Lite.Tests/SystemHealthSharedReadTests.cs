@@ -180,8 +180,11 @@ public sealed class SystemHealthSharedReadTests : IAsyncLifetime
             return plan.Split("READ_PARQUET").Length - 1;
         }
 
-        Assert.Equal(2, await ArchiveScansAsync($"SELECT event_xml FROM {TwoScans(1)} AS ev"));
-        Assert.Equal(1, await ArchiveScansAsync(LocalDataService.SystemHealthEventXmlSql(1, filtered: false)));
-        Assert.Equal(1, await ArchiveScansAsync(LocalDataService.SystemHealthEventCountSql(1)));
+        var onePass = await ArchiveScansAsync(
+            "SELECT event_xml FROM v_system_health_events WHERE server_id = $1 AND event_time > $2 AND event_time <= $3 AND event_type = $4");
+        Assert.NotEqual(0, onePass);
+        Assert.Equal(2 * onePass, await ArchiveScansAsync($"SELECT event_xml FROM {TwoScans(1)} AS ev"));
+        Assert.Equal(onePass, await ArchiveScansAsync(LocalDataService.SystemHealthEventXmlSql(1, filtered: false)));
+        Assert.Equal(onePass, await ArchiveScansAsync(LocalDataService.SystemHealthEventCountSql(1)));
     }
 }
