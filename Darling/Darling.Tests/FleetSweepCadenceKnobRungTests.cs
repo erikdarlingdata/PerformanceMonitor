@@ -40,12 +40,6 @@ namespace Darling.Tests;
 public sealed class FleetSweepCadenceKnobRungTests
 {
     private const int RungVersion = 124;
-    private const int PreviousVersion = 123;
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument — V125
-    /// appended its own — so this is a position within the signature rather than its end.</summary>
-    private const int ProbeOrdinal = 99;
-
     private const string EnabledColumn = "fleet_sweep_enabled";
     private const string IntervalColumn = "fleet_sweep_interval_minutes";
 
@@ -103,50 +97,6 @@ public sealed class FleetSweepCadenceKnobRungTests
         /* And no per-table GRANT: this table carries table-level grants with no column carve, which is
            what every earlier knob rung on it says. */
         Assert.DoesNotContain("GRANT", rung, StringComparison.Ordinal);
-    }
-
-    /* ---- the probe (three sites) ---------------------------------------------------------------------- */
-
-    /// <summary>
-    /// The viewer probe's three sites carry this rung's sentinel, and its arm still answers.
-    ///
-    /// <para>The probe asks the question, the caller reads the answer, the map has the parameter — three
-    /// sites, and a sentinel present at only some of them shifts every LATER ordinal onto the wrong column.
-    /// The top-arm claims (last argument, textual newest-first ordering, return-literal) moved to
-    /// <see cref="CollectorDatabaseScopeRungTests"/> with the V125 handoff.</para>
-    /// </summary>
-    [Fact]
-    public void TheProbeCarriesThisRungsSentinel_AndAFullyMigratedStoreMapsToTheLaddersTop()
-    {
-        Assert.Contains($"column_name = '{EnabledColumn}'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService)
-            .GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* The ordinal has to be a position that exists, and one that is no longer the last: `arity - 1`
-           asserted this rung is the NEWEST sentinel, which stopped being true the moment V125 appended
-           its own. Strictly-less is the form every other non-top rung's test uses. */
-        Assert.True(ProbeOrdinal < arity - 1);
-
-        /* Every sentinel true = a fully-migrated store, which must map to exactly the ladder's top. Stated
-           against StorageVersion rather than this rung's number, so it survives every later rung. Built by
-           reflection so the arity tracks the signature. */
-        var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
-
-        /* This rung's own arm answers for a store that stopped here. Expressed as "false above" rather than
-           as one named ordinal, so a rung landing on top of this one does not quietly turn this case into a
-           test of that rung. */
-        var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-
-        /* One rung behind: the same store WITHOUT this rung's sentinel reports the previous rung. */
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
     /// <summary>The clamp holds a value between the floor and the ceiling.</summary>
@@ -209,7 +159,7 @@ public sealed class FleetSweepCadenceKnobRungTests
            which is what keeps every earlier ordinal on its column. Not `[^1]`/`[^2]` any more: that
            end-anchored form asserted these are the NEWEST bound columns, which stopped being true when the
            viewer pass appended V126's floor ($67) — the top-of-bind claim moved to
-           SelfDiskWarnGbFloorRungTests the way the probe's top-arm claims hand off between rung files. */
+           SelfDiskWarnGbFloorRungTests. */
         Assert.False(Assert.IsType<NpgsqlParameter<bool>>(command.Parameters[64]).TypedValue);
         Assert.Equal(240, Assert.IsType<NpgsqlParameter<int>>(command.Parameters[65]).TypedValue);
     }

@@ -121,7 +121,7 @@ public sealed class IoHourlySampleCountsTests
     }
 
     [Fact]
-    public void TheRungCreatesEachChildOnlyWhereItsParentIsAContinuousAggregate_AndTheProbeMarkNamesBoth()
+    public void TheRungCreatesEachChildOnlyWhereItsParentIsAContinuousAggregate()
     {
         Assert.Equal(331, IoHourlySampleCounts.Version);
         Assert.Contains(PgMigrations.Scripts, m => m.Version == IoHourlySampleCounts.Version && m.Name == "io-hourly-sample-counts" && m.Sql == IoHourlySampleCounts.MigrationSql);
@@ -130,10 +130,8 @@ public sealed class IoHourlySampleCountsTests
         {
             Assert.Contains($"view_name = ''{parent}''", IoHourlySampleCounts.MigrationSql, StringComparison.Ordinal);
             Assert.Contains(createSql.Replace("'", "''", StringComparison.Ordinal), IoHourlySampleCounts.MigrationSql, StringComparison.Ordinal);
-            Assert.Contains($"to_regclass('collect.{parent}') IS NULL OR to_regclass('collect.{child}') IS NOT NULL", IoHourlySampleCounts.ProbeSentinelSql, StringComparison.Ordinal);
         }
 
         Assert.DoesNotContain("interval", IoHourlySampleCounts.MigrationSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("interval_hour", IoHourlySampleCounts.ProbeSentinelSql, StringComparison.Ordinal);
     }
 }

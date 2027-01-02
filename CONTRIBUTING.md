@@ -260,13 +260,8 @@ until all four are there.
    which never move: its version number, its probe ordinal, and the version its sentinel maps to. Write
    those the way the newest existing rung's test writes them, and leave earlier rungs' literals alone — a
    demoted rung whose test still asserts it is the newest is how the next rung's build goes red.
-4. **The viewer probe.** `ViewerDataService.StoreSchemaProbeSql` reads `information_schema` (plus
-   `pg_indexes` / `pg_extension` where a sentinel is not a table or column) for one sentinel per rung, and
-   `MapProbedSchemaVersion` maps them newest-first. A rung needs all four parts: a sentinel line in the
-   probe SQL, one more `reader.GetBoolean(<next ordinal>)` in `GetStoreSchemaVersionAsync`, one more
-   trailing `bool hasThing = false` parameter, and an arm `if (hasThing) return N;` placed **above** the
-   previous one. Miss it and a fully-migrated store probes one rung short, so the connect-time gate refuses
-   a store that is in fact current — permanently, because no later upgrade changes the answer.
+4. **The viewer needs no edit.** It reads the applied rung ids through `collect.darling_store_versions()` and refuses a store
+   that lacks a rung it knows, so a read or write in the viewer names a new column without a version check.
 
 A PR that adds a table or a view to the `collect` schema also adds its row to `docs/darling/store-tables.csv`. The row says what the relation holds and whether a copy of the store needs it. `StoreTableInventoryLiveTests` builds a store and lists the relations in `collect`. It fails until the file matches.
 

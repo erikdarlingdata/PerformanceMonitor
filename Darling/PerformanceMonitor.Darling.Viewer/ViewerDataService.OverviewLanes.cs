@@ -213,7 +213,7 @@ public sealed partial class ViewerDataService
     /// #7644: the lane's band as one step per local hour of the window, read from the same shared entry the web reply reads (computed and
     /// cached at now), so the Viewer and the web agree. An hour with no usable bucket has no step.
     /// <para>#10435: the CPU and I/O lanes read the entry the service stored for today's key first (<see cref="OverviewBaselineEntries"/>)
-    /// and compute when there is none this build can use. A store older than the table (the schema version gate) always computes.</para>
+    /// and compute when there is none this build can use.</para>
     /// </summary>
     public Task<IReadOnlyList<PerformanceMonitor.Ui.BaselineBand.HourStep>> GetBaselineStepsForLaneAsync(
         int serverId, string metricName, DateTime windowStartUtc, DateTime windowEndUtc)
@@ -223,10 +223,8 @@ public sealed partial class ViewerDataService
     internal async Task<IReadOnlyList<PerformanceMonitor.Ui.BaselineBand.HourStep>> GetBaselineStepsForLaneAsync(
         int serverId, string metricName, DateTime windowStartUtc, DateTime windowEndUtc, DateTime computeTime, CancellationToken cancellationToken = default)
     {
-        var storeVersion = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-        var storeHasEntries = storeVersion is int version && version >= OverviewBaselineEntries.Version;
         var steps = await GetBaselineProvider().GetBaselineStepsStoredFirstAsync(
-            serverId, metricName, windowStartUtc, windowEndUtc, computeTime, storeHasEntries, cancellationToken);
+            serverId, metricName, windowStartUtc, windowEndUtc, computeTime, cancellationToken);
         return ToBandSteps(steps, windowStartUtc, windowEndUtc);
     }
 

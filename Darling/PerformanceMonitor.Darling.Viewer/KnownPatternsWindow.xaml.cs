@@ -69,13 +69,6 @@ public partial class KnownPatternsWindow : Window
         var load = ++_patternsLoad;
         try
         {
-            if (!await _dataService.KnownPatternsSupportedAsync())
-            {
-                ShowOnly(ViewerDataService.KnownPatternsNeedNewerStoreMessage);
-                NoPatternsMessage.Visibility = Visibility.Visible;
-                return;
-            }
-
             var servers = ViewerDataService.PickerServers(await _dataService.GetMonitoredServersAsync());
             /* The Add dialog offers these, so they stay when the read of the patterns fails. */
             if (load == _patternsLoad)

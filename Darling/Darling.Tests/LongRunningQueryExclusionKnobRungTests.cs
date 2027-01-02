@@ -24,8 +24,8 @@ namespace Darling.Tests;
 /// Pins the Long-Running Query opt-out knob's Darling STORE home (#3653 A5, ruling Q5, as the production-read
 /// addendum shaped it): the V135 rung that adds the two <c>text[]</c> columns
 /// <c>long_running_query_excluded_program_name_prefixes</c> / <c>long_running_query_excluded_logins</c> to the
-/// singleton <c>config_alert_settings</c> row with the read's SEEDED DEFAULTS as their column default, the viewer
-/// probe's top arm, and every surface that reads or writes them — the service's seed and read, the MCP
+/// singleton <c>config_alert_settings</c> row with the read's SEEDED DEFAULTS as their column default, and
+/// every surface that reads or writes them — the service's seed and read, the MCP
 /// read/report/accept trio, the viewer's select/upsert/bind/reader and its Settings window. The shape is
 /// <see cref="SelfDiskWarnGbFloorRungTests"/>'s (V126), one knob on, for a knob that is TWO LISTS and not a
 /// number, and whose default is not empty.
@@ -33,8 +33,7 @@ namespace Darling.Tests;
 /// <para>The "I am the top rung" claims this file carried when it landed (moved here off <c>TimeHonestyRungTests</c>,
 /// V134) moved on again to <c>PgDatabaseSizeAndHostMemoryRungTests</c> when V136 (#3691 — the per-database size
 /// series and the Performance Insights host-memory table) landed on top of it. What stays is everything true of
-/// this rung wherever it sits: its name, its DDL, its probe sentinel at its own ordinal, and that a store which
-/// stopped here maps to exactly 135.</para>
+/// this rung wherever it sits: its name and its DDL.</para>
 ///
 /// <para>The engine side — the prefix / exact match rule, the seeds themselves, the two per-arm counts, both
 /// SKUs' reads — is <see cref="LongRunningQueryExclusionsTests"/> and <c>AlertEngineTests</c>, and landed one PR
@@ -44,12 +43,6 @@ namespace Darling.Tests;
 public sealed class LongRunningQueryExclusionKnobRungTests
 {
     private const int RungVersion = 135;
-    private const int PreviousVersion = 134;
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument — V136 appended its
-    /// own — so this is a position within the signature rather than its end.</summary>
-    private const int ProbeOrdinal = 110;
-
     private const string ProgramsColumn = "long_running_query_excluded_program_name_prefixes";
     private const string LoginsColumn = "long_running_query_excluded_logins";
 
@@ -123,40 +116,6 @@ public sealed class LongRunningQueryExclusionKnobRungTests
         }
 
         return count;
-    }
-
-    /* ---- the probe (three sites) --------------------------------------------------------------------- */
-
-    /// <summary>
-    /// The viewer probe carries this rung's sentinel, and a store that stopped here maps to it: the map has the
-    /// parameter, and its arm returns this rung's own version. The top-arm claims (last argument,
-    /// returns the build's version) moved to <c>PgDatabaseSizeAndHostMemoryRungTests</c> with V136.
-    /// </summary>
-    [Fact]
-    public void TheProbeCarriesThisRungsSentinel_AndAFullyMigratedStoreMapsToTheLaddersTop()
-    {
-        Assert.Contains(
-            $"table_name = 'config_alert_settings'\n                                                     AND   column_name = '{ProgramsColumn}'",
-            ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* A position within the signature, not its end: `ProbeOrdinal == arity - 1` asserted this rung is the
-           NEWEST sentinel, which stopped being true the moment V136 appended its own. */
-        Assert.True(ProbeOrdinal < arity - 1);
-
-        var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
-
-        var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
     /* ---- every settings-row surface handles both columns -------------------------------------------- */
@@ -248,5 +207,4 @@ public sealed class LongRunningQueryExclusionKnobRungTests
         Assert.Empty(settings.LongRunningQueryExcludedProgramNamePrefixes);
         Assert.Equal(new[] { "etl_reader" }, settings.LongRunningQueryExcludedLogins);
     }
-
 }

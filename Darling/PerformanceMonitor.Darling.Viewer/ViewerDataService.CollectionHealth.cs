@@ -287,29 +287,12 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// Reads <see cref="CollectionCaveatsSql"/> for one server, gated on the connect-time schema probe
-    /// (<see cref="GetStoreSchemaVersionAsync"/>) because a store behind V141 has no
-    /// <c>collect.analysis_collection_caveats</c> table. Returns an empty list below V141. A failed read throws, because
+    /// Reads <see cref="CollectionCaveatsSql"/> for one server. A failed read throws, because
     /// an empty list says that analysis missed nothing (#13660).
     /// </summary>
     public async Task<List<CollectionCaveatRow>> GetCollectionCaveatsAsync(int serverId, CancellationToken cancellationToken = default)
     {
         var items = new List<CollectionCaveatRow>();
-
-        /* #4767: the cached field the Query Store and trend reads use. This tab refreshes every 30 seconds by
-           default and the probe is one round trip of about 130 EXISTS arms, so it is read once per session; a
-           null result (the probe could not answer) is not cached and reads again. A store upgraded mid-session
-           keeps reading as the older rung until the viewer reconnects, the same as those two reads. */
-        var storeVersion = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-        if (storeVersion is not int version)
-        {
-            throw new InvalidOperationException("The store's version could not be read.");
-        }
-
-        if (version < 141)
-        {
-            return items;
-        }
 
         await using var command = _dataSource.CreateCommand(CollectionCaveatsSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;

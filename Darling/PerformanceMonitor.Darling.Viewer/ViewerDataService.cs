@@ -485,11 +485,6 @@ public sealed partial class ViewerDataService : IAsyncDisposable
     /// <see cref="ViewerPasswordKey.StoreIdentityOf"/>.</summary>
     public string StoreConnectionIdentity { get; }
 
-    /// <summary><see cref="GetStoreSchemaVersionAsync"/>'s result, cached per instance (one store connection) once the Queries
-    /// grid's table-read gate (#3953) has probed it. A store upgraded mid-session keeps reading raw until the viewer
-    /// reconnects, which errs toward raw, never toward a stale "table" claim.</summary>
-    private int? _cachedStoreSchemaVersion;
-
     /// <summary>The fleet's server clocks for the alert-history reads (#4766), held between polls: see
     /// <see cref="ServerClockCache"/>. Per instance, like the store connection it reads.</summary>
     private readonly ServerClockCache _alertClocks;
@@ -515,7 +510,7 @@ public sealed partial class ViewerDataService : IAsyncDisposable
         /* #4479: the managed derivation already carries ApplicationName (ViewerSettings.BuiltApplicationName,
            set on the builder there, #9436); this is the BYO connection string's turn — set-if-absent, so an
            operator's own ApplicationName on a bring-your-own store wins. */
-        _dataSource = PostgresTlsChainPolicy.CreateDataSource(
+        _dataSource = CreateRefusableDataSource(
             DarlingStoreConnection.PinStoreSession(NameStoreConnection(effectiveConnectionString)));
         StoreIsOnThisMachine = StoreHostIsLoopback(connectionString);
         StoreConnectionIdentity = ViewerPasswordKey.StoreIdentityOf(connectionString);
@@ -729,6 +724,9 @@ public sealed class ViewerStoreUnreachableException : Exception
     {
     }
 }
+
+/// <summary>A read or write on a store this Viewer refused. The message is the refusal the shell shows.</summary>
+public sealed class ViewerStoreRefusedException(string refusal) : Exception(refusal);
 
 /// <summary>
 /// A control-plane write referenced a column or table the store has not migrated in yet (Postgres 42703 or 42P01). Thrown by the

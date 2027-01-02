@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -25,8 +24,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #10165, V350: <c>collect.query_snapshots.command</c>, the request's <c>sys.dm_exec_requests.command</c>. A fresh store carries the column
-/// last in the table, a store upgraded from V349 gets it added over the rows it already holds (they read NULL), the schema probe answers the
-/// rung, and the view over the table carries the column.
+/// last in the table, a store upgraded from V349 gets it added over the rows it already holds (they read NULL),
+/// and the view over the table carries the column.
 /// </summary>
 public sealed class QuerySnapshotCommandRungTests
 {
@@ -57,24 +56,21 @@ public sealed class QuerySnapshotCommandRungTests
         {
             /* Fresh: the generated table already carries the column (from the collector's payload) and the rung's ALTER no-ops. */
             await PgMigrations.MigrateAsync(connection, ct);
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             var freshColumns = await ColumnOrderAsync(connection, ct);
             Assert.Equal("command", freshColumns[^1]);
             Assert.Equal("request_id", freshColumns[^2]);
             Assert.Equal("text", await ScalarAsync(connection,
                 "SELECT data_type FROM information_schema.columns WHERE table_schema = 'collect' AND table_name = 'query_snapshots' AND column_name = 'command'", ct));
 
-            /* Upgraded: a store at V349 holds a row with no such column, and the probe says so. The rung adds the column over the existing row. */
+            /* Upgraded: a store at V349 holds a row with no such column. The rung adds the column over the existing row. */
             await RungRewindArtifacts.DropSentinelsAboveAsync(connection, 349, ct);
             await ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version >= 350", ct);
             Assert.DoesNotContain("command", await ColumnOrderAsync(connection, ct));
-            Assert.Equal(349, await ProbedVersionAsync(connection, ct));
             await ExecAsync(connection,
                 "INSERT INTO collect.query_snapshots (collection_id, collection_time, server_id, server_name, session_id, query_text) VALUES ("
                 + CollectionIdGenerator.Next() + ", timestamp '2026-12-08 10:00:00', " + TestServerId + ", 'command-test', 77, 'SELECT 1')", ct);
 
             await PgMigrations.MigrateAsync(connection, ct);
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(freshColumns, await ColumnOrderAsync(connection, ct));
             Assert.Equal(DBNull.Value, await ScalarAsync(connection,
                 "SELECT command FROM collect.query_snapshots WHERE server_id = " + TestServerId + " AND session_id = 77", ct));
@@ -90,24 +86,6 @@ public sealed class QuerySnapshotCommandRungTests
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
         }
-    }
-
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-
-        var sentinels = new object[arity];
-        for (var i = 0; i < arity; i++)
-        {
-            sentinels[i] = reader.GetBoolean(i);
-        }
-
-        return (int)method.Invoke(null, sentinels)!;
     }
 
     private static async Task<string[]> ColumnOrderAsync(NpgsqlConnection connection, CancellationToken ct)

@@ -379,13 +379,13 @@ public class PgBaselineProvider
 
     /// <summary>
     /// #10435: the band from the stored entry when this build can use one (<see cref="ReadStoredEntryAsync"/>), otherwise from the
-    /// compute. <paramref name="storeHasEntries"/> false means a store too old to have the table, so it is never read.
+    /// compute.
     /// </summary>
     public async Task<IReadOnlyList<BaselineStep>> GetBaselineStepsStoredFirstAsync(
-        int serverId, string metricName, DateTime windowStartUtc, DateTime windowEndUtc, DateTime computeTime, bool storeHasEntries,
+        int serverId, string metricName, DateTime windowStartUtc, DateTime windowEndUtc, DateTime computeTime,
         CancellationToken cancellationToken = default)
     {
-        if (storeHasEntries && await ReadStoredEntryAsync(serverId, metricName, computeTime, cancellationToken) is { } stored)
+        if (await ReadStoredEntryAsync(serverId, metricName, computeTime, cancellationToken) is { } stored)
         {
             return StepsFor(stored, windowStartUtc, windowEndUtc, _localClock);
         }

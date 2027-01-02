@@ -18,7 +18,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #6928 (V229): the viewer's part of the route severity filter. The store-version probe maps the new column to 229, the list names
+/// #6928 (V229): the viewer's part of the route severity filter. The list names
 /// the filter in words, and a route's choice round-trips through the viewer's insert, update and sealed save. A store below V229 has no
 /// column, so the list still opens and every route reads as Both.
 /// </summary>
@@ -26,19 +26,6 @@ namespace Darling.Tests;
    one, so it is not serialized against the live-postgres collection. */
 public sealed class ViewerNotificationRouteSeveritiesTests
 {
-    /// <summary>The first sixteen sentinels, all present (the V16 to V31 floor), so only the one named after them decides the answer.</summary>
-    private static int Map(bool hasRouteSeverities) => ViewerDataService.MapProbedSchemaVersion(
-        true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-        hasRouteSeverities: hasRouteSeverities);
-
-    [Fact]
-    public void TheProbeSentinel_MapsTheRouteSeveritiesColumn_ToV229_AndItsAbsence_ToAnOlderVersion()
-    {
-        Assert.Equal(229, Map(true));
-        Assert.True(Map(false) < 229);
-        Assert.Equal(229, ViewerDataService.RouteSeveritiesStoreSchemaVersion);
-    }
-
     [Theory]
     [InlineData("both", "Both")]
     [InlineData("critical", "Critical only")]
@@ -69,7 +56,7 @@ public sealed class ViewerNotificationRouteSeveritiesTests
     }
 
     [Fact]
-    public async Task Live_TheSeverityRoundTripsThroughTheViewer_AndAStoreBelowV229StillOpensTheList()
+    public async Task Live_TheSeverityRoundTripsThroughTheViewer()
     {
         var baseConnectionString = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the viewer's route severity round trip.");
@@ -88,8 +75,6 @@ public sealed class ViewerNotificationRouteSeveritiesTests
 
             await using (var viewer = new ViewerDataService(scratch.ConnectionString))
             {
-                Assert.True(await viewer.GetStoreSchemaVersionAsync(ct) >= 229);
-
                 var inserted = await viewer.InsertNotificationRouteAsync(
                     new NotificationRouteRow { MetricMatch = "performance", SmtpRecipients = "a@example.invalid", Severities = "critical" }, ct);
                 var plain = await viewer.InsertNotificationRouteAsync(
@@ -111,16 +96,6 @@ public sealed class ViewerNotificationRouteSeveritiesTests
 
                 await Assert.ThrowsAsync<ArgumentException>(() => viewer.InsertNotificationRouteAsync(
                     new NotificationRouteRow { MetricMatch = "performance", SmtpRecipients = "c@example.invalid", Severities = "major" }, ct));
-            }
-
-            /* A store below V229 has no column, and every later sentinel goes too: the version probe reads newest first and would still answer the newest one left without them. The list still reads, and every route is Both. */
-            await RungRewindArtifacts.DropSentinelsAboveAsync(connection, 228, ct);
-            await using (var older = new ViewerDataService(scratch.ConnectionString))
-            {
-                Assert.True(await older.GetStoreSchemaVersionAsync(ct) < 229);
-                var rows = await older.GetNotificationRoutesAsync(ct);
-                Assert.Equal(3, rows.Count);
-                Assert.All(rows, r => Assert.Equal("both", r.Severities));
             }
 
             bodySucceeded = true;

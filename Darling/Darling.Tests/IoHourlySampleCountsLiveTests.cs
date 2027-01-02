@@ -57,7 +57,6 @@ public sealed class IoHourlySampleCountsLiveTests
         await ExecuteAsync(connection, "DELETE FROM darling_schema_version WHERE version >= " + IoHourlySampleCounts.Version.ToString(CultureInfo.InvariantCulture), ct);
         Assert.False(await RelationExistsAsync(connection, IoHourlySampleCounts.QueryStatsView, ct));
         Assert.False(await RelationExistsAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct));
-        Assert.Equal(IoHourlySampleCounts.Version - 1, await ProbedVersionAsync(connection, ct));
 
         var applied = await PgMigrations.MigrateAsync(connection, ct);
 
@@ -72,8 +71,6 @@ public sealed class IoHourlySampleCountsLiveTests
             Assert.Equal(parent, TimescaleSupport.RefreshSourceRelationFor(
                 parent == TimescaleSupport.QueryStatsIoHourlyView ? IoHourlySampleCounts.CreateQueryStatsSql : IoHourlySampleCounts.CreateProcedureStatsSql));
         }
-
-        Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
         /* The ensure sweep gives each child its refresh policy, first started on its own minute. */
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
@@ -237,7 +234,6 @@ UNION ALL
         Assert.False(await RelationExistsAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, ct));
         Assert.False(await RelationExistsAsync(connection, IoHourlySampleCounts.QueryStatsView, ct));
         Assert.False(await RelationExistsAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct));
-        Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
         /* The runner's probe finds no child for either relation, so it compiles the plain form. */
         foreach (var source in new[] { "query_stats", "procedure_stats" })
@@ -573,22 +569,6 @@ WHERE a.view_schema = 'collect' AND a.view_name = $1 AND j.proc_name = 'policy_r
     {
         await using var command = new NpgsqlCommand($"SELECT to_regclass('collect.{view}') IS NOT NULL", connection);
         return (bool)(await command.ExecuteScalarAsync(ct))!;
-    }
-
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-        var sentinels = new object[arity];
-        for (var i = 0; i < arity; i++)
-        {
-            sentinels[i] = reader.GetBoolean(i);
-        }
-
-        return (int)method.Invoke(null, sentinels)!;
     }
 
     private static async Task<long> ScalarAsync(NpgsqlConnection connection, string sql, CancellationToken ct)

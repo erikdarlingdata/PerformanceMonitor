@@ -18,52 +18,6 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>#7656: the viewer's probe arm for V252, pinned without a live store.</summary>
-public sealed class SlackRequestThreadProbeTests
-{
-    /// <summary>
-    /// The thread table is the V252 sentinel and the top arm: a store with every sentinel maps to the build's schema version, and the same
-    /// store without the thread table maps to 251. Built by reflection, so
-    /// the arity tracks the signature and the arm is found by its parameter name rather than by its ordinal.
-    /// </summary>
-    [Fact]
-    public void TheProbe_MapsTheChatTablesTo254_TheCardTableTo253_TheThreadTableTo252_AndItsAbsenceTo251()
-    {
-        var map = typeof(ViewerDataService).GetMethod(
-            nameof(ViewerDataService.MapProbedSchemaVersion),
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-        var parameters = map.GetParameters();
-        var threads = Array.FindIndex(parameters, p => p.Name == "hasSlackBotThreads");
-        var cards = Array.FindIndex(parameters, p => p.Name == "hasSlackCards");
-        var chat = Array.FindIndex(parameters, p => p.Name == "hasChatRequests");
-        Assert.True(threads >= 0, "the probe has a hasSlackBotThreads sentinel");
-        Assert.True(cards >= 0, "the probe has a hasSlackCards sentinel (#7658)");
-        Assert.True(chat >= 0, "the probe has a hasChatRequests sentinel (#7659)");
-
-        /* Every sentinel present maps to the build's version; the sentinels above V254 off, the chat requests' message table is the newest one present. */
-        var allTrue = Enumerable.Repeat((object)true, parameters.Length).ToArray();
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)map.Invoke(null, allTrue)!);
-
-        var upToChat = (object[])allTrue.Clone();
-        for (var i = chat + 1; i < upToChat.Length; i++)
-        {
-            upToChat[i] = false;
-        }
-
-        Assert.Equal(254, (int)map.Invoke(null, upToChat)!);
-
-        var withoutChat = (object[])upToChat.Clone();
-        withoutChat[chat] = false;
-        Assert.Equal(253, (int)map.Invoke(null, withoutChat)!);
-        var withoutCards = (object[])withoutChat.Clone();
-        withoutCards[cards] = false;
-        Assert.Equal(252, (int)map.Invoke(null, withoutCards)!);
-        var withoutThreads = (object[])withoutCards.Clone();
-        withoutThreads[threads] = false;
-        Assert.Equal(251, (int)map.Invoke(null, withoutThreads)!);
-    }
-}
-
 /// <summary>
 /// #7656 on a live store: the request thread table (V252 <c>config.investigation_request_threads</c>) round-trips a request's channel and
 /// parent ts, keeps the first writer's row, answers null for a request without one, marks each post once under its once key as a

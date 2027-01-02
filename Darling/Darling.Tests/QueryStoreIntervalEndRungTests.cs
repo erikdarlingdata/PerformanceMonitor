@@ -30,7 +30,7 @@ namespace Darling.Tests;
 /// follows a quiet one divided by the gap plus its own length. This rung only stores the end. No DEFAULT, no
 /// backfill (nothing can reconstruct it for rows already stored), no new table, no read changes.
 ///
-/// <para>This file is the RUNG: the ladder, the DDL, the collector and compose carry, the viewer probe, and the
+/// <para>This file is the RUNG: the ladder, the DDL, the collector and compose carry, and the
 /// live schema-after-migrate proof, including that a store which climbs from V154 ends up with the same physical
 /// column order as a fresh one (both bulk writers are positional). The collector's SQL and reader are
 /// <c>Lite.Tests/QueryStoreCollectorDefinitionTests</c>; Lite's twin is <c>Lite.Tests/QueryStoreIntervalEndRungTests</c>.</para>
@@ -41,10 +41,6 @@ public sealed class QueryStoreIntervalEndRungTests
 {
     private const int RungVersion = 155;
     private const int PreviousVersion = 154;
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument - V156 (#4834) appended its
-    /// own - so this is a position within the signature rather than its end.</summary>
-    private const int ProbeOrdinal = 130;
 
     private const string Column = "interval_end_time_utc";
 
@@ -101,23 +97,6 @@ public sealed class QueryStoreIntervalEndRungTests
         Assert.Contains($"    interval_start_time_utc timestamp,\n    {Column} timestamp\n", generated, StringComparison.Ordinal);
 
         Assert.EndsWith($", interval_start_time_utc, {Column}) FROM STDIN (FORMAT BINARY)", PgCollectorRowWriter.CopyCommandFor(QueryStoreCollector.Instance), StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The viewer's schema map, given every sentinel up to this rung's ordinal, returns this rung's version, and with
-    /// this rung's sentinel clear, the previous rung's: a sentinel at the wrong ordinal maps a store one rung off.
-    /// </summary>
-    [Fact]
-    public void TheProbeMapsAStoreStoppedHereToThisRung()
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-        Assert.True(ProbeOrdinal < arity - 1);
-        var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
     /// <summary>

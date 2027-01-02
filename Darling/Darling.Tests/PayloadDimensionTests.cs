@@ -771,7 +771,7 @@ public sealed class PayloadDimensionTests
     }
 
     [Fact]
-    public void V38_BodyIsTheGeneratedScript_AndTheViewerProbeGatesOnTheDimensions()
+    public void V38_BodyIsTheGeneratedScript()
     {
         /* The ladder itself — version 38 registered last, under that name, with StorageVersion in step — is
            pinned by DarlingObservabilityTests, where every other migration's identity lives. What belongs
@@ -780,12 +780,6 @@ public sealed class PayloadDimensionTests
         Assert.Equal(
             PgSchemaGenerator.GenerateV38PayloadDimensions(),
             PgMigrations.Scripts.Single(m => m.Version == 38).Sql);
-
-        /* The viewer MUST gate on V38: from here the collectors stop writing query_text/query_plan_xml
-           inline, so a pre-V38 viewer opened against a V38 store would read NULL for every new row's text
-           and plan — no error, just a product that quietly shows nothing. */
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-        Assert.Contains("query_plan_dim", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
     }
 
     // ── the positional COPY contract EndPayload asserts ──

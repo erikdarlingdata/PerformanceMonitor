@@ -8,7 +8,6 @@
 
 using System;
 using System.Linq;
-using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -25,7 +24,7 @@ namespace Darling.Tests;
 /// <summary>
 /// Pins the rung that adds <c>rowcount_sum</c> to <c>collect.plan_regression_daily</c> (V175, #5631): the rung's place in the
 /// ladder, the shape of its script (one guarded ADD COLUMN and one stale-marking UPDATE, run only when the column is added),
-/// the schema-version probe's sentinel and its mapping arm, and the behaviour on a fresh store, on a store one rung behind
+/// and the behaviour on a fresh store, on a store one rung behind
 /// that already has built days, and on a re-run.
 /// </summary>
 public sealed class PlanRegressionRowcountRungTests
@@ -33,8 +32,6 @@ public sealed class PlanRegressionRowcountRungTests
     public const string RungName = "plan-regression-daily-rowcount";
 
     private const int RungVersion = 175;
-
-    private const int ProbeOrdinal = 150;
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -107,63 +104,6 @@ public sealed class PlanRegressionRowcountRungTests
     }
 
     [Fact]
-    public void TheProbeNamesTheColumn_AndMapsToThisRungWhenNoLaterSentinelIsPresent()
-    {
-        Assert.Contains("attname = 'rowcount_sum'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-
-        /* V176's (#5638), V177's (#5641), V178's (#5684), V179's (#5640) and V180's (#5654) sentinels are appended after this one, so this rung is no longer the top. */
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var parameters = method.GetParameters();
-        Assert.Equal("hasPlanRegressionDailyRowcount", parameters[ProbeOrdinal].Name);
-        Assert.Equal("hasServiceVersion", parameters[ProbeOrdinal - 1].Name);
-        Assert.Equal("hasProcedureStatsTotals", parameters[ProbeOrdinal + 1].Name);
-        Assert.Equal("hasRunnableQueueSettings", parameters[ProbeOrdinal + 2].Name);
-        Assert.Equal("hasQueryStoreWatermarks", parameters[ProbeOrdinal + 3].Name);
-        Assert.Equal("hasClientTimeoutSettings", parameters[ProbeOrdinal + 4].Name);
-        Assert.Equal("hasExternalAlerts", parameters[ProbeOrdinal + 5].Name);
-        Assert.Equal("hasNotificationRouteScope", parameters[ProbeOrdinal + 6].Name);
-        Assert.Equal("hasReadLatencyCapacityFields", parameters[ProbeOrdinal + 7].Name);
-        Assert.Equal("hasReadCaller", parameters[ProbeOrdinal + 8].Name);
-        Assert.Equal("hasInvestigations", parameters[ProbeOrdinal + 9].Name);
-        Assert.Equal("hasPlanRegressionPartialDays", parameters[ProbeOrdinal + 10].Name);
-
-        /* Every sentinel present maps to exactly this build's version. With the later sentinels absent this rung is the
-           answer; with this one absent too, one rung back. */
-        var all = Enumerable.Repeat((object)true, parameters.Length).ToArray();
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
-        /* V176 (#5638) sits above this rung: with only this sentinel and those below it the store maps to this rung. */
-        var withoutLater = (object[])all.Clone();
-        withoutLater[ProbeOrdinal + 1] = false;
-        /* V177 (#5641), V178 (#5684) and V179 (#5640) sit above V176 and are appended after it, so they go absent too. */
-        withoutLater[ProbeOrdinal + 2] = false;
-        withoutLater[ProbeOrdinal + 3] = false;
-        withoutLater[ProbeOrdinal + 4] = false;
-        /* V180 (#5654) sits above V179 and goes absent too. */
-        withoutLater[ProbeOrdinal + 5] = false;
-        /* V181 (#5750) sits above V180 and goes absent too. */
-        withoutLater[ProbeOrdinal + 6] = false;
-        /* V182 (#5506) sits above V181 and goes absent too. */
-        withoutLater[ProbeOrdinal + 7] = false;
-        /* V183 (#5793) sits above V182 and goes absent too. */
-        withoutLater[ProbeOrdinal + 8] = false;
-        /* V184 (#5632) and V185 (#5812) sit above V183 and go absent too. */
-        withoutLater[ProbeOrdinal + 9] = false;
-        withoutLater[ProbeOrdinal + 10] = false;
-        /* V187 (#5825) and any later rung's sentinel go absent too. */
-        for (var i = ProbeOrdinal + 11; i < withoutLater.Length; i++)
-        {
-            withoutLater[i] = false;
-        }
-
-        Assert.Equal(RungVersion, (int)method.Invoke(null, withoutLater)!);
-
-        var behind = (object[])withoutLater.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(RungVersion - 1, (int)method.Invoke(null, behind)!);
-    }
-
-    [Fact]
     public async Task MigratingAFreshStore_AddsTheColumn_AndAnUpgradeMarksBuiltDaysStale_AndARerunChangesNothing()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the rowcount_sum rung's live pin (it mints its own scratch database).");
@@ -177,12 +117,11 @@ public sealed class PlanRegressionRowcountRungTests
         var bodySucceeded = false;
         try
         {
-            /* A fresh install: the column is there, nullable numeric, and the probe maps the store to the newest rung. */
+            /* A fresh install: the column is there, nullable numeric. */
             Assert.Equal(
                 "numeric:YES",
                 await ScalarAsync(connection,
                     "SELECT data_type || ':' || is_nullable FROM information_schema.columns WHERE table_schema = 'collect' AND table_name = 'plan_regression_daily' AND column_name = 'rowcount_sum'", ct));
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
             /* The interval table has the raw table's rows-per-call column too (V143 created it without one). */
             const string IntervalColumnSql =
@@ -199,7 +138,6 @@ public sealed class PlanRegressionRowcountRungTests
 
             await PgMigrations.MigrateAsync(connection, ct);
 
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(
                 "numeric:YES",
                 await ScalarAsync(connection,
@@ -230,24 +168,6 @@ public sealed class PlanRegressionRowcountRungTests
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
         }
-    }
-
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-
-        var sentinels = new object[arity];
-        for (var i = 0; i < arity; i++)
-        {
-            sentinels[i] = reader.GetBoolean(i);
-        }
-
-        return (int)method.Invoke(null, sentinels)!;
     }
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)

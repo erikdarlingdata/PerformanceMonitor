@@ -149,29 +149,4 @@ public class CollectionLogPhaseSplitStoreTests
             SqlOpenMs: 60, SqlDrainMs: 50, WatermarkMs: 0);
         Assert.Equal(0, skewed.SqlOtherMs);
     }
-
-    /// <summary>
-    /// The connect-time gate. A COLUMN sentinel rather than a table one, because collection_log has existed
-    /// since V1 and only its columns are new. Being the TOP rung, a fully-migrated store must map to exactly
-    /// this version or the viewer refuses a store that is perfectly current.
-    /// </summary>
-    [Fact]
-    public void TheProbeAsksForTheColumn_AndMapsAFullyMigratedStoreToThisRung()
-    {
-        Assert.Contains(
-            "table_name = 'collection_log' AND column_name = 'sql_drain_ms'",
-            ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService)
-            .GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* Every sentinel true = a fully-migrated store, which must map to THIS rung. As the top rung this
-           is also the "and no more than that" guard: a later rung appending a sentinel without its own arm
-           would leave this returning 108 for a store that is actually further along. */
-        var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
-    }
 }

@@ -8,7 +8,6 @@
 
 using System;
 using System.Globalization;
-using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -68,7 +67,6 @@ public sealed class IntervalHourlySampleCountsLiveTests
             await ExecuteAsync(connection, "DELETE FROM darling_schema_version WHERE version >= " + IntervalHourlySampleCounts.Version.ToString(CultureInfo.InvariantCulture), ct);
             Assert.False(await RelationExistsAsync(connection, IntervalHourlySampleCounts.QueryStatsView, ct));
             Assert.False(await RelationExistsAsync(connection, IntervalHourlySampleCounts.ProcedureStatsView, ct));
-            Assert.Equal(IntervalHourlySampleCounts.Version - 1, await ProbedVersionAsync(connection, ct));
 
             var applied = await PgMigrations.MigrateAsync(connection, ct);
 
@@ -82,8 +80,6 @@ public sealed class IntervalHourlySampleCountsLiveTests
                     $"SELECT count(*) FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect' AND view_name = '{view}' AND materialized_only", ct));
                 Assert.Null(await WatermarkAsync(connection, view, ct));
             }
-
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
             /* The ensure sweep gives neither child a refresh policy: both are frozen with their parents (#10226, FrozenRollupAggregates). */
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
@@ -130,7 +126,6 @@ SELECT count(*) FROM (
             Assert.False(await RelationExistsAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, ct));
             Assert.False(await RelationExistsAsync(connection, IntervalHourlySampleCounts.QueryStatsView, ct));
             Assert.False(await RelationExistsAsync(connection, IntervalHourlySampleCounts.ProcedureStatsView, ct));
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
             /* The runner's probe finds no child, so it compiles the plain form. */
             foreach (var source in new[] { "query_stats", "procedure_stats" })
@@ -455,22 +450,6 @@ WHERE a.view_schema = 'collect' AND a.view_name = $1 AND j.proc_name = 'policy_r
     {
         await using var command = new NpgsqlCommand($"SELECT to_regclass('collect.{view}') IS NOT NULL", connection);
         return (bool)(await command.ExecuteScalarAsync(ct))!;
-    }
-
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-        var sentinels = new object[arity];
-        for (var i = 0; i < arity; i++)
-        {
-            sentinels[i] = reader.GetBoolean(i);
-        }
-
-        return (int)method.Invoke(null, sentinels)!;
     }
 
     private static async Task<long> ScalarAsync(NpgsqlConnection connection, string sql, CancellationToken ct)

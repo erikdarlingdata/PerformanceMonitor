@@ -59,25 +59,6 @@ public sealed class PlanContentRoutingLiveTests
     private static async Task<DateOnly> DbTodayUtcAsync(NpgsqlConnection connection, CancellationToken ct) =>
         DateOnly.ParseExact(await TextAsync(connection, "SELECT to_char((now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD')", ct), "yyyy-MM-dd", CultureInfo.InvariantCulture);
 
-    /// <summary>The probe's answer for the store, through the Viewer's own SQL and mapping.</summary>
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-
-        var sentinels = new object[arity];
-        for (var i = 0; i < arity; i++)
-        {
-            sentinels[i] = reader.GetBoolean(i);
-        }
-
-        return (int)method.Invoke(null, sentinels)!;
-    }
-
     /* The query_hash names the case; the collection id is the case's number. */
     private static string QueryStatsInsert(int id, string hash, int? digest) =>
         "INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_plan_digest, delta_execution_count, delta_elapsed_time) "
@@ -112,7 +93,6 @@ public sealed class PlanContentRoutingLiveTests
 
             /* The store as V361 leaves it: the rung's objects removed, the rows of a store that holds its plans in query_plan_dim. */
             await RungRewindArtifacts.DropSentinelsAboveAsync(connection, QueryStoreComparisonHourly.Version, ct);
-            Assert.Equal(QueryStoreComparisonHourly.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(string.Empty, await TextAsync(connection, "SELECT coalesce(to_regclass('collect.plan_content')::text, '')", ct));
             Assert.Equal(string.Empty, await TextAsync(connection, "SELECT coalesce((SELECT a.attname::text FROM pg_attribute AS a WHERE a.attrelid = to_regclass('collect.query_plan_dim_seen') AND a.attname = 'content_day' AND NOT a.attisdropped), '')", ct));
             await SeedLegacyAsync(connection, ct);
@@ -156,8 +136,6 @@ public sealed class PlanContentRoutingLiveTests
                 $"{PlanContentPartitions.RungDaysBack + PlanContentPartitions.RungDaysAhead + 2}",
                 await TextAsync(connection, "SELECT count(*) FROM pg_inherits AS i JOIN pg_class AS c ON c.oid = i.inhrelid WHERE i.inhparent = to_regclass('collect.plan_content') AND c.reloptions @> ARRAY['autovacuum_vacuum_insert_scale_factor=0.02']", ct));
 
-            /* The Viewer's probe reads the rung, and a read through the re-emitted view still finds each plan in query_plan_dim. */
-            Assert.Equal(PlanContentPartitions.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(
                 "1-first:legacy-1|2-second:legacy-2|3-third:legacy-3",
                 await TextAsync(connection, "SELECT string_agg(query_hash || ':' || query_plan_xml, '|' ORDER BY query_hash) FROM collect.v_query_stats", ct));

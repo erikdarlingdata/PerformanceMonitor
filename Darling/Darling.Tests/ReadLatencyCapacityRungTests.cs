@@ -9,7 +9,6 @@
 using System;
 using System.Globalization;
 using System.Linq;
-using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -25,7 +24,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// Pins the rung that records what a capacity question needs (V182, #5506): its place in the ladder, the shape of its script,
-/// the probe's sentinel, and on a live store: a store at V181 holding read-latency rows migrates with every row kept (band
+/// and on a live store: a store at V181 holding read-latency rows migrates with every row kept (band
 /// none, zeros), the primary key names the band, a second run changes nothing, a slow read stores its in-flight count and
 /// connection wait, and a read that waits on an exhausted pool records the wait.
 /// </summary>
@@ -74,7 +73,7 @@ public sealed class ReadLatencyCapacityRungTests
     }
 
     /// <summary>A store at V181 that already holds read-latency and slow-read rows takes V182: every row is kept with band none and
-    /// zeros, the key names the band, slow reads gain two NULL columns, the probe maps to 182, and a second run changes nothing.</summary>
+    /// zeros, the key names the band, slow reads gain two NULL columns, and a second run changes nothing.</summary>
     [Fact]
     public async Task AStoreAtV181WithRows_TakesV182_AndKeepsEveryRow()
     {
@@ -98,7 +97,6 @@ VALUES ('2026-10-01 05:00', 'mcp', 'get_wait_stats', 'ok', 7, 700, 300, ARRAY[7]
        ('2026-10-01 06:00', 'web', 'get_blocking', 'ok', 2, 40, 30, ARRAY[2]::bigint[]);
 INSERT INTO collect.slow_reads (read_time, surface, route, outcome, total_ms, arguments, arguments_truncated, statements, statement_count, statements_truncated)
 VALUES ('2026-10-01 05:10', 'mcp', 'get_wait_stats', 'timeout', 60000, '{}', false, '[]', 0, false);", ct);
-        Assert.Equal(181, await ProbedVersionAsync(connection, ct));
 
         await PgMigrations.MigrateAsync(connection, ct);
         await AssertMigratedAsync(connection, ct);
@@ -109,7 +107,6 @@ VALUES ('2026-10-01 05:10', 'mcp', 'get_wait_stats', 'timeout', 60000, '{}', fal
 
     private static async Task AssertMigratedAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
         Assert.Equal("3|3|0|0|10", await ScalarAsync(connection, @"
 SELECT count(*) || '|' || count(*) FILTER (WHERE window_band = 'none') || '|' || max(max_in_flight) || '|' || sum(wait_total_ms) || '|' || sum(run_count)
 FROM collect.read_latency", ct));
@@ -198,17 +195,6 @@ SELECT count(*) || '|' || count(*) FILTER (WHERE in_flight IS NULL AND wait_ms I
         Assert.True(waitMs > 0, $"the physical open recorded no wait (open took {openMs} ms)");
         Assert.True(waitMs < 10_000, $"the physical open recorded {waitMs} ms of wait");
         Assert.True(waitMs <= openMs + 1, $"the recorded create time ({waitMs} ms) is longer than the open itself ({openMs} ms): a unit is wrong");
-    }
-
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var count = method.GetParameters().Length;
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-        var args = Enumerable.Range(0, count).Select(i => (object)reader.GetBoolean(i)).ToArray();
-        return (int)method.Invoke(null, args)!;
     }
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)

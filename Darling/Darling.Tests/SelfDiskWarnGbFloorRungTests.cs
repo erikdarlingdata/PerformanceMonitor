@@ -38,12 +38,6 @@ namespace Darling.Tests;
 public sealed class SelfDiskWarnGbFloorRungTests
 {
     private const int RungVersion = 126;
-    private const int PreviousVersion = 125;
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument — V127
-    /// appended its own — so this is a position within the signature rather than its end.</summary>
-    private const int ProbeOrdinal = 101;
-
     private const string FloorColumn = "self_disk_free_warn_gb";
 
     /* ---- the rung ------------------------------------------------------------------------------------ */
@@ -101,49 +95,6 @@ public sealed class SelfDiskWarnGbFloorRungTests
         /* And no per-table GRANT: this table carries table-level grants with no column carve, which is
            what every earlier knob rung on it says. */
         Assert.DoesNotContain("GRANT", rung, StringComparison.Ordinal);
-    }
-
-    /* ---- the probe (three sites, top arm) ------------------------------------------------------------- */
-
-    /// <summary>
-    /// The viewer probe asks for this rung's sentinel, and a store that stopped here maps to it.
-    ///
-    /// <para>The map has the parameter, and a sentinel missing from the map shifts every LATER ordinal onto
-    /// the wrong column. The arm order is held by the calls below: a V126 arm below V125's returns 125 for a
-    /// store that stopped here. The top-arm claims (last argument, textual newest-first ordering) moved to
-    /// <see cref="DeltaFamilyIntervalColumnsRungTests"/> with V127.</para>
-    /// </summary>
-    [Fact]
-    public void TheProbeCarriesThisRungsSentinel_AndAFullyMigratedStoreMapsToTheLaddersTop()
-    {
-        Assert.Contains($"column_name = '{FloorColumn}'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService)
-            .GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* A position within the signature, not its end: `ProbeOrdinal == arity - 1` asserted this rung is
-           the NEWEST sentinel, which stopped being true the moment V127 appended its own. Strictly-less is
-           the form every other non-top rung's test here uses. */
-        Assert.True(ProbeOrdinal < arity - 1);
-
-        /* Every sentinel true = a fully-migrated store, which must map to exactly this version. Built by
-           reflection so the arity tracks the signature. */
-        var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
-
-        /* This rung's own arm answers for a store that stopped here. Expressed as "false above" rather than
-           as one named ordinal, so a rung landing on top of this one does not quietly turn this case into a
-           test of that rung. */
-        var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-
-        /* One rung behind: the same store WITHOUT this rung's sentinel reports the previous rung. */
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
     /* ---- every settings-row surface handles the column ------------------------------------------------ */

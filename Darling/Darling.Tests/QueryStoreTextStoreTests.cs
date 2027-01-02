@@ -54,39 +54,6 @@ public sealed class QueryStoreTextStoreTests
     }
 
     /// <summary>
-    /// The Viewer's connect-time gate has to be able to SEE a fully-migrated store, or every store at the
-    /// newest version reads as below the required one and the Viewer refuses to open. Three things move in
-    /// lockstep for that — a probe column, a reader argument and a map parameter — which is why this asserts
-    /// the mapping rather than trusting the count.
-    /// </summary>
-    [Fact]
-    public void TheProbeMapsAFullyMigratedStoreTo74()
-    {
-        /* #2316: no longer the top (that claim lives in PlanContentRetentionTests) — this fact keeps
-           pinning that a store at exactly 74 maps to 74 and one at 73 maps to 73, forever. */
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        /* 49 positional sentinels then the V74 one by name — the map takes 50 parameters. Present => 74,
-           newest-first. */
-        var all = Enumerable.Repeat(true, 49).Cast<object>().ToArray();
-
-        Assert.Equal(74, InvokeMap(all, hasQueryStoreText: true));
-
-        /* And absent => the previous arm still answers 73 rather than falling through to the floor. */
-        Assert.Equal(73, InvokeMap(all, hasQueryStoreText: false));
-    }
-
-    /// <summary>
-    /// The probe SQL must ASK for the table: a probe that cannot SEE the newest object maps every fully-migrated store below the
-    /// required version and the Viewer refuses to open. The map itself is pinned by <c>MigrationProbeLadderTests</c>.
-    /// </summary>
-    [Fact]
-    public void TheProbeAsksForTheTable()
-    {
-        Assert.Contains("table_name = 'query_store_text'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The table's shape: keyed on <c>query_id</c> — which is already a stored fact column, so this rung
     /// adds a table and touches nothing existing. Since V149 (#4250) the prune no longer has an index to
     /// lean on — <c>last_seen</c> is still the pruned column, it is just no longer indexed, so the helper's
@@ -146,30 +113,6 @@ public sealed class QueryStoreTextStoreTests
     {
         Assert.DoesNotContain(QueryStorePerDatabaseState.PrunableKeys,
             k => k.Prefix == "textwm:");
-    }
-
-    /// <summary>
-    /// Calls the map with 49 positional sentinels plus the V74 one, by reflection — the signature has 50
-    /// parameters and hand-writing that many literals is how a miscount turns into a confusing compile
-    /// error instead of a clear failure.
-    /// </summary>
-    private static int InvokeMap(object[] leading, bool hasQueryStoreText)
-    {
-        var method = typeof(ViewerDataService)
-            .GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-
-        /* #2316 and #2319 appended parameters after this rung's — pass them FALSE so these facts keep
-           exercising the V74/V73 arms rather than the newer ones. */
-        /* Parameters appended by LATER rungs are padded FALSE, so this fact keeps exercising its own
-           arm rather than a newer one. Derived from the method's arity rather than listed by hand, so
-           a future rung does not have to edit this file -- #2357 (V78) was the fourth that would have. */
-        var args = leading.Concat(new object[] { hasQueryStoreText }).ToArray();
-        args = args
-            .Concat(Enumerable.Repeat((object)false, method.GetParameters().Length - args.Length))
-            .ToArray();
-        Assert.Equal(method.GetParameters().Length, args.Length);
-
-        return (int)method.Invoke(null, args)!;
     }
 
     private static string Normalize(string sql) =>

@@ -73,13 +73,6 @@ public static class PayloadDimensionSeenForeignKeyDrop
     public const string ForeignKeyPresentSql = "SELECT " + ForeignKeyPresent;
 
     /// <summary>
-    /// The viewer's catalog probe of the rung: both stamp tables exist and neither holds its key. The mark is an absence, so it
-    /// needs the stamp tables too: a store older than V298 has neither the tables nor the keys and has not run this rung.
-    /// </summary>
-    public const string ProbeSentinelSql =
-        "to_regclass('" + TextSeen + "') IS NOT NULL AND to_regclass('" + PlanSeen + "') IS NOT NULL AND NOT " + ForeignKeyPresent;
-
-    /// <summary>
     /// Drops the keys when a stamp table holds one, in its own transaction. Returns true when it dropped a key. A failure (lock timeout,
     /// owner-only privilege, read-only session) logs a warning with the statements to run by hand and never fails the start.
     /// </summary>

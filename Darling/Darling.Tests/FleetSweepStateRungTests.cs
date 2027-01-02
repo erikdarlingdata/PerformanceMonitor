@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Reflection;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -35,8 +34,8 @@ namespace Darling.Tests;
 /// Keeping a copy of those would assert this rung is still the top, which is how the NEXT rung's
 /// build goes red — the note every demoted file in this line leaves for its successor.</para>
 ///
-/// <para>The live half — the DDL parsing, the writer's single transaction, the upsert's birth-record
-/// preservation, and the probe's arity against a real store — runs in
+/// <para>The live half — the DDL parsing, the writer's single transaction, and the upsert's birth-record
+/// preservation — runs in
 /// <c>FleetSweepStoreLivePostgresTests</c>, split out per the LivePostgresCollectionHygieneTests
 /// shape so these pure pins never pay for a store connection.</para>
 /// </summary>
@@ -44,12 +43,6 @@ namespace Darling.Tests;
 public sealed class FleetSweepStateRungTests
 {
     private const int RungVersion = 123;
-    private const int PreviousVersion = 122;
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument — V124
-    /// appended its own — so this is a position within the signature rather than its end.</summary>
-    private const int ProbeOrdinal = 98;
-
     private static PgMigrations.Migration V123 =>
         PgMigrations.Scripts.Single(m => m.Version == RungVersion);
 
@@ -388,50 +381,6 @@ public sealed class FleetSweepStateRungTests
 
         /* The web feed's by-id detail read is parameterized like every other keyed read here. */
         Assert.Contains("WHERE sweep_id = $1", FleetSweepStore.GetRunSql, StringComparison.Ordinal);
-    }
-
-    /* ---- the probe (three sites) ---------------------------------------------------------------------- */
-
-    /// <summary>
-    /// The viewer probe's three sites carry this rung's sentinel, and its arm still answers.
-    ///
-    /// <para>The probe asks the question, the caller reads the answer, the map has the parameter — three
-    /// sites, and a sentinel present at only some of them shifts every LATER ordinal onto the wrong column.
-    /// The top-arm claims (last argument, textual newest-first ordering, return-literal) moved to
-    /// <see cref="FleetSweepCadenceKnobRungTests"/> with the V124 handoff.</para>
-    /// </summary>
-    [Fact]
-    public void TheProbeCarriesThisRungsSentinel_AndAFullyMigratedStoreMapsToTheLaddersTop()
-    {
-        Assert.Contains("table_name = 'fleet_sweep_runs'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService)
-            .GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* The ordinal has to be a position that exists, and one that is no longer the last: `arity - 1`
-           asserted this rung is the NEWEST sentinel, which stopped being true the moment V124 appended
-           its own. Strictly-less is the form every other non-top rung's test uses. */
-        Assert.True(ProbeOrdinal < arity - 1);
-
-        /* Every sentinel true = a fully-migrated store, which must map to exactly the ladder's top. Stated
-           against StorageVersion rather than this rung's number, so it survives every later rung. Built by
-           reflection so the arity tracks the signature. */
-        var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
-
-        /* This rung's own arm answers for a store that stopped here. Expressed as "false above" rather than
-           as one named ordinal, so a rung landing on top of this one does not quietly turn this case into a
-           test of that rung. */
-        var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-
-        /* One rung behind: the same store WITHOUT this rung's sentinel reports the previous rung. */
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
     /* ---- the state machine: hysteresis boundaries, exact ---------------------------------------------- */

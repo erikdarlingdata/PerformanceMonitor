@@ -129,7 +129,7 @@ public sealed class InstanceEventAlertSwitchesLiveTests
     }
 
     [Fact]
-    public async Task AStoreUpgradedFromV270_GainsBothSwitchesOn_KeepsItsOtherSettings_AndTheProbeNamesTheRung()
+    public async Task AStoreUpgradedFromV270_GainsBothSwitchesOn_KeepsItsOtherSettings()
     {
         var baseConnectionString = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
@@ -159,17 +159,12 @@ public sealed class InstanceEventAlertSwitchesLiveTests
                 Assert.Equal(0L, await check.ExecuteScalarAsync(ct));
             }
 
-            await using (var older = new ViewerDataService(scratch.ConnectionString))
-            {
-                Assert.Equal(270, await older.GetStoreSchemaVersionAsync(ct));
-            }
-
             var applied = await PgMigrations.MigrateAsync(connection, ct);
             Assert.Equal(PgMigrations.Scripts.Count(m => m.Version >= 271), applied);
 
             await using var viewer = new ViewerDataService(scratch.ConnectionString);
-            /* The store has climbed the whole ladder, so the probe names the newest rung. */
-            Assert.Equal(PgMigrations.Scripts[^1].Version, await viewer.GetStoreSchemaVersionAsync(ct));
+            /* The store has climbed the whole ladder, so its version is the newest rung. */
+            Assert.Equal(PgMigrations.Scripts[^1].Version, (await viewer.ReadStoreVersionAsync(ct)).Version);
             var row = await viewer.GetAlertSettingsAsync(ct);
             Assert.NotNull(row);
             Assert.True(row.InstanceRestartedEnabled);

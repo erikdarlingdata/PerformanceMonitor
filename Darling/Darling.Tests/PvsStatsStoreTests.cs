@@ -33,44 +33,6 @@ public sealed class PvsStatsStoreTests
     private const int TestServerId = 991951;
 
     [Fact]
-    public void ViewerSchemaGate_KnowsV47_SoAFullyMigratedStoreIsNotRefused()
-    {
-        /* The trap a StorageVersion bump sets: the viewer's connect-time gate probes the store and
-           compares the result against RequiredStoreSchemaVersion. A probe that cannot SEE the newest
-           migration reports every healthy store as skewed and refuses to open it — permanently.
-           Invariant form, no literal to go stale: the gate always
-           requires exactly the build's schema version. */
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-        Assert.Contains("table_name = 'pvs_stats'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-
-        /* The V47 arm: pvs_stats present (and nothing newer) maps to exactly 47. */
-        Assert.Equal(47, ViewerDataService.MapProbedSchemaVersion(
-            hasConfigControlPlane: true, hasAlertDeliveryOverride: true, hasAnalysisState: true,
-            hasAlertTuningKnobs: true, hasDefaultTraceEvents: true, hasIndexObjectStatsLatestIndex: true,
-            hasCollectionLogHypertableOrPlainPg: true, hasJobHistory: true, hasAgentStatus: true,
-            hasGenericWebhook: true, hasDeadlocksDatabaseName: true, hasQueryStoreReplicaRole: true,
-            hasLongQueryCompletions: true, hasWebDashboardConfig: true, hasCustomViews: true,
-            hasServerTags: true, hasConnectionRefireKnobs: true, hasAgCollectors: true,
-            hasAgAlertKnobs: true, hasAgLatencyColumns: true, hasAgDisconnectRefire: true,
-            hasPayloadDimensions: true, hasDimFloorIndexes: true, hasBlockingWaitThreshold: true,
-            hasQueryStoreIntervalIdentity: true, hasPagerDutyWebhook: true, hasPagerDutyProxy: true,
-            hasCollectorState: true, hasPlanCorrection: true, hasPvsStats: true));
-
-        /* A V46 store — everything but pvs_stats — must still map to 46, not 47. */
-        Assert.Equal(46, ViewerDataService.MapProbedSchemaVersion(
-            hasConfigControlPlane: true, hasAlertDeliveryOverride: true, hasAnalysisState: true,
-            hasAlertTuningKnobs: true, hasDefaultTraceEvents: true, hasIndexObjectStatsLatestIndex: true,
-            hasCollectionLogHypertableOrPlainPg: true, hasJobHistory: true, hasAgentStatus: true,
-            hasGenericWebhook: true, hasDeadlocksDatabaseName: true, hasQueryStoreReplicaRole: true,
-            hasLongQueryCompletions: true, hasWebDashboardConfig: true, hasCustomViews: true,
-            hasServerTags: true, hasConnectionRefireKnobs: true, hasAgCollectors: true,
-            hasAgAlertKnobs: true, hasAgLatencyColumns: true, hasAgDisconnectRefire: true,
-            hasPayloadDimensions: true, hasDimFloorIndexes: true, hasBlockingWaitThreshold: true,
-            hasQueryStoreIntervalIdentity: true, hasPagerDutyWebhook: true, hasPagerDutyProxy: true,
-            hasCollectorState: true, hasPlanCorrection: true, hasPvsStats: false));
-    }
-
-    [Fact]
     public async Task PvsStats_RoundTripsThroughTheStore_AgainstDevPostgres()
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");

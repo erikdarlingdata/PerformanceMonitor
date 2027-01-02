@@ -160,17 +160,14 @@ public sealed class AwsPerServerRoleLiveTests
                 await TextAsync(owner, "SELECT max(version) FROM darling_schema_version", ct));
             Assert.Equal(1L.ToString(CultureInfo.InvariantCulture), await TextAsync(owner,
                 "SELECT count(*) FROM pg_constraint WHERE conname = 'config_monitored_servers_aws_role_check'", ct));
-            Assert.True(await ProbeSentinelAsync(owner, ct), "the viewer's probe must see the role column on a migrated store");
 
             /* A V168 store: the columns gone, the stamp rolled back, a server already registered. */
             await InsertServerAsync(owner, 8101, null, null, ct);
             await ExecAsync(owner, "ALTER TABLE config.config_monitored_servers DROP COLUMN aws_external_id_set, DROP COLUMN aws_external_id, DROP COLUMN aws_role_arn", ct);
             await ExecAsync(owner, "DELETE FROM darling_schema_version WHERE version >= 169", ct);
-            Assert.False(await ProbeSentinelAsync(owner, ct), "the probe must not see the role column once it is gone");
 
             await PgMigrations.MigrateAsync(owner, ct);
 
-            Assert.True(await ProbeSentinelAsync(owner, ct));
             Assert.Equal("<null> | <null> | false", await StoredAsync(owner, 8101, ct));
             Assert.Equal(StorageVersion.SchemaVersion.ToString(CultureInfo.InvariantCulture), await TextAsync(owner, "SELECT max(version) FROM darling_schema_version", ct));
 
@@ -188,15 +185,6 @@ public sealed class AwsPerServerRoleLiveTests
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
         }
-    }
-
-    private static async Task<bool> ProbeSentinelAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        /* This rung's own sentinel by ordinal: a newer rung's sentinel (V170's) is now the last one, and it stays true here. */
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-        return reader.GetBoolean(AwsPerServerRoleRungTests.ProbeOrdinal);
     }
 
     /* ---- the check ------------------------------------------------------------------------------------- */

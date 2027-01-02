@@ -292,34 +292,6 @@ public class CollectionLogFetchPhaseSumsStoreTests
         Assert.True(plan.ProbeMs > 0, "A clamped sum must stay positive; an int overflow would go negative.");
     }
 
-    /// <summary>
-    /// The connect-time gate. A COLUMN sentinel rather than a table one, because <c>collection_log</c> has
-    /// existed since V1 and only its columns are new. This rung's sentinel and ordinal are still pinned here
-    /// — they never move — while a fully-migrated store maps to whatever the current top rung is.
-    /// </summary>
-    [Fact]
-    public void TheProbeAsksForTheColumn_AndMapsAFullyMigratedStoreToThisRung()
-    {
-        Assert.Contains(
-            "table_name = 'collection_log' AND column_name = 'plan_fetch_target_ms'",
-            ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService)
-            .GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* Every sentinel true = a fully-migrated store, which must map to the CURRENT top rung. Built by
-           reflection so the arity tracks the signature - the literal-true form silently defaults a newly
-           added sentinel to false and maps one version low. This rung is no longer the top one, so the
-           "one rung behind" half of this check now belongs to whichever rung is (V111's own test carries
-           it); keeping a copy here that names 109 would assert this rung is still newest, which is how the
-           NEXT rung's build goes red. */
-        var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
-    }
-
     /* internal so the live sibling asserts against the SAME list rather than a second copy that
        could drift from this one - the whole point of splitting is serialization, not divergence. */
     internal static readonly string[] ExpectedColumns =

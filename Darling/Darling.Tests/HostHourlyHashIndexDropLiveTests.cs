@@ -8,7 +8,6 @@
 
 using System;
 using System.Linq;
-using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -23,7 +22,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// V322 (#9863) on a real store: the hourly host rollup keeps its unique index and loses <c>idx_query_stats_host_hourly_hash</c>, on a store
-/// the ladder builds from empty and on a store that holds the index and rollup rows at V321, and the Viewer's probe does not read a store below V321 whose index was dropped by hand as V322.
+/// the ladder builds from empty and on a store that holds the index and rollup rows at V321.
 /// A store already stamped V322 that holds the index again loses it at the next start, and a drop that cannot take its lock leaves the start whole. Each test is a behaviour of the migrated store.
 /// </summary>
 public sealed class HostHourlyHashIndexDropLiveTests
@@ -34,7 +33,7 @@ public sealed class HostHourlyHashIndexDropLiveTests
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     [Fact]
-    public async Task AStoreTheLadderBuildsFromEmpty_HasNoHashIndex_KeepsTheUniqueIndex_AndTheProbeNamesTheNewestRung()
+    public async Task AStoreTheLadderBuildsFromEmpty_HasNoHashIndex_KeepsTheUniqueIndex()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the V322 live tests (they mint their own scratch database).");
         var ct = TestContext.Current.CancellationToken;
@@ -50,7 +49,6 @@ public sealed class HostHourlyHashIndexDropLiveTests
 
             Assert.False(await IndexExistsAsync(connection, HashIndex, ct), "the hash index is created at V287 and dropped at V322");
             Assert.True(await IndexExistsAsync(connection, UniqueIndex, ct));
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(StorageVersion.SchemaVersion, Convert.ToInt32(await ScalarAsync(connection, "SELECT max(version) FROM darling_schema_version", ct), System.Globalization.CultureInfo.InvariantCulture));
             bodySucceeded = true;
         }
@@ -86,7 +84,6 @@ public sealed class HostHourlyHashIndexDropLiveTests
                 + "(2, '2026-11-01 10:00', NULL, NULL, NULL, 1, 1)", ct);
 
             Assert.True(await IndexExistsAsync(connection, HashIndex, ct), "the store at V321 holds the index");
-            Assert.Equal(HostHourlyHashIndexDrop.Version - 1, await ProbedVersionAsync(connection, ct));
             var before = await ScalarAsync(connection, RollupFingerprintSql, ct);
 
             var applied = await PgMigrations.MigrateAsync(connection, ct);
@@ -97,7 +94,6 @@ public sealed class HostHourlyHashIndexDropLiveTests
             Assert.True(await IndexExistsAsync(connection, UniqueIndex, ct));
             Assert.Equal(before, await ScalarAsync(connection, RollupFingerprintSql, ct));
             Assert.Equal(4L, await ScalarAsync(connection, "SELECT count(*) FROM collect.query_stats_host_hourly", ct));
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
             /* The rung runs again on a store that already lacks the index. */
             await ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version >= " + HostHourlyHashIndexDrop.Version, ct);
@@ -113,37 +109,7 @@ public sealed class HostHourlyHashIndexDropLiveTests
     }
 
     [Fact]
-    public async Task AStoreBelowV321_WhoseHashIndexWasDroppedByHand_DoesNotReadAsV322()
-    {
-        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the V322 live tests (they mint their own scratch database).");
-        var ct = TestContext.Current.CancellationToken;
-
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
-        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
-        await connection.OpenAsync(ct);
-
-        var bodySucceeded = false;
-        try
-        {
-            await PgMigrations.MigrateAsync(connection, ct);
-
-            /* A store at V320, which has the rollup and its hash index, then the index dropped by hand: the index's absence alone does not make it a V322 store. */
-            await RungRewindArtifacts.DropSentinelsAboveAsync(connection, HostHourlyHashIndexDrop.Version - 2, ct);
-            await ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version >= " + (HostHourlyHashIndexDrop.Version - 1), ct);
-            Assert.True(await IndexExistsAsync(connection, HashIndex, ct), "the store at V320 holds the index");
-            await ExecAsync(connection, "DROP INDEX " + HashIndex, ct);
-
-            Assert.Equal(HostHourlyHashIndexDrop.Version - 2, await ProbedVersionAsync(connection, ct));
-            bodySucceeded = true;
-        }
-        finally
-        {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
-        }
-    }
-
-    [Fact]
-    public async Task AStoreAtTheTopRung_WhoseHashIndexWasCreatedByHand_LosesItAtTheNextStart_AndTheProbeNamesTheNewestRung()
+    public async Task AStoreAtTheTopRung_WhoseHashIndexWasCreatedByHand_LosesItAtTheNextStart()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the V322 live tests (they mint their own scratch database).");
         var ct = TestContext.Current.CancellationToken;
@@ -162,10 +128,9 @@ public sealed class HostHourlyHashIndexDropLiveTests
                 + "(1, '2026-11-01 10:00', 'Sales', '0xBB', NULL, 2, 7)", ct);
             var before = await ScalarAsync(connection, RollupFingerprintSql, ct);
 
-            /* The store is stamped at the top rung and an operator puts the index back (the admin.md restore, or by hand), so the rung does not run again and the probe reads the store one version behind. */
+            /* The store is stamped at the top rung and an operator puts the index back (the admin.md restore, or by hand), so the rung does not run again. */
             await ExecAsync(connection, "CREATE INDEX idx_query_stats_host_hourly_hash ON collect.query_stats_host_hourly (server_id, query_hash, bucket)", ct);
             Assert.True(await IndexExistsAsync(connection, HashIndex, ct));
-            Assert.Equal(HostHourlyHashIndexDrop.Version - 1, await ProbedVersionAsync(connection, ct));
 
             var log = new CapturingTestLogger();
             var applied = await PgMigrations.MigrateAsync(connection, log, ct);
@@ -173,7 +138,6 @@ public sealed class HostHourlyHashIndexDropLiveTests
             Assert.Equal(0, applied);
             Assert.False(await IndexExistsAsync(connection, HashIndex, ct), log.Joined);
             Assert.True(await IndexExistsAsync(connection, UniqueIndex, ct));
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(before, await ScalarAsync(connection, RollupFingerprintSql, ct));
             var named = LinesNaming(log);
             Assert.Single(named);
@@ -232,7 +196,6 @@ public sealed class HostHourlyHashIndexDropLiveTests
 
             await PgMigrations.MigrateAsync(connection, ct);
             Assert.False(await IndexExistsAsync(connection, HashIndex, ct));
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             bodySucceeded = true;
         }
         finally
@@ -253,24 +216,6 @@ public sealed class HostHourlyHashIndexDropLiveTests
 
     private static async Task<bool> IndexExistsAsync(NpgsqlConnection connection, string qualifiedName, CancellationToken ct) =>
         (bool)(await ScalarAsync(connection, $"SELECT to_regclass('{qualifiedName}') IS NOT NULL", ct))!;
-
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-
-        var sentinels = new object[arity];
-        for (var i = 0; i < arity; i++)
-        {
-            sentinels[i] = reader.GetBoolean(i);
-        }
-
-        return (int)method.Invoke(null, sentinels)!;
-    }
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
     {

@@ -112,7 +112,6 @@ public sealed class AlertResolutionSettingsRungTests
         {
             /* Fresh: every column, its type, its nullability and its default. */
             await AssertColumnsAsync(connection, ct);
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct)); /* the ladder's top: V188 (#5821) and V189 (#5867) sit above this rung */
 
             /* A store one rung behind, holding a notification row, a route and an alert-history row from before the rung. */
             await RungRewindArtifacts.DropSentinelsAboveAsync(connection, RungVersion - 1, ct);
@@ -124,11 +123,9 @@ public sealed class AlertResolutionSettingsRungTests
             await ExecAsync(connection,
                 "INSERT INTO config.config_alert_log (alert_time, server_id, server_name, metric_name, current_value, threshold_value, notification_type) "
                 + "VALUES ((now() AT TIME ZONE 'UTC'), 1, 'sql-a', 'Deadlocks Detected', 2, 1, 'none')", ct);
-            Assert.Equal(RungVersion - 1, await ProbedVersionAsync(connection, ct));
 
             await PgMigrations.MigrateAsync(connection, ct);
 
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct)); /* the ladder's top: V188 (#5821) and V189 (#5867) sit above this rung */
             await AssertColumnsAsync(connection, ct);
             Assert.Equal("f|f|f|f", await ScalarAsync(connection,
                 "SELECT concat_ws('|', slack_send_resolutions, teams_send_resolutions, generic_send_resolutions, email_send_resolutions) FROM config.config_notification WHERE id = 1", ct));
@@ -541,24 +538,6 @@ AND   (column_name LIKE '%send_resolutions' OR column_name LIKE 'resolution\_%')
             "config_notification_routes.send_resolutions:boolean:YES:-"), columns);
         Assert.Equal(NotificationRouteResolutions.HistoryColumns.OrderBy(c => c, StringComparer.Ordinal),
             new[] { "resolution_channels", "resolution_outcome", "resolution_sent_at" });
-    }
-
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-
-        var sentinels = new object[arity];
-        for (var i = 0; i < arity; i++)
-        {
-            sentinels[i] = reader.GetBoolean(i);
-        }
-
-        return (int)method.Invoke(null, sentinels)!;
     }
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)

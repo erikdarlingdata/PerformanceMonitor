@@ -11,7 +11,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -50,26 +49,18 @@ namespace Darling.Tests;
 /// <para>This file carried the "I am the top rung" claims that moved off
 /// <see cref="QsCaptureModeRouteKnobToastRungTests"/> (V137) when this rung landed, and handed them on to
 /// <see cref="PostmasterStartTimeRungTests"/> (V139, #3955) when that one did. What stays is everything true of
-/// this rung wherever it sits: its name, its DDL, its probe sentinel at its own ordinal, and that a store which
-/// stopped here maps to exactly 138.</para>
+/// this rung wherever it sits: its name and its DDL.</para>
 ///
 /// <para>The collector's <c>pg_settings</c> behaviour and its two original reads are
 /// <see cref="PgServerConfigTests"/> (V102); the page contract and the snapshot counts are
 /// <c>McpPageContractTests</c>. This file is the RUNG: the ladder, the DDL, the V102 restatement, the
-/// collector's payload tail and UNION, the probe, and the live round trip through
+/// collector's payload tail and UNION, and the live round trip through
 /// <c>get_pg_server_config</c>.</para>
 /// </summary>
 [Trait("Stage", "Guard")] // #5798: needs no store, so the guard stage runs it on every pull request
 public sealed class PgServerConfigScopeRungTests
 {
     private const int RungVersion = 138;
-    private const int PreviousVersion = 137;
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument — V139 (#3955, the
-    /// postmaster start time) appended its own — so this is a position within the signature rather than its end,
-    /// the handoff <see cref="QsCaptureModeRouteKnobToastRungTests"/> made to this file one rung ago.</summary>
-    private const int ProbeOrdinal = 113;
-
     private static PgMigrations.Migration V138 => PgMigrations.Scripts.Single(m => m.Version == RungVersion);
 
     /* ---- the rung ------------------------------------------------------------------------------------ */
@@ -81,27 +72,6 @@ public sealed class PgServerConfigScopeRungTests
     }
 
     /* ---- the collector ------------------------------------------------------------------------------- */
-
-    /* ---- the probe (top arm) -------------------------------------------------------------------------- */
-
-    /// <summary>
-    /// The viewer's schema map, given every sentinel up to this rung's ordinal, returns this rung's version, and with
-    /// this rung's sentinel clear, the previous rung's: a sentinel at the wrong ordinal maps a store one rung off.
-    /// </summary>
-    [Fact]
-    public void TheProbeMapsAStoreStoppedHereToThisRung()
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-        Assert.True(ProbeOrdinal < arity - 1);
-        var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
-        var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-    }
 
     /* ---- the tool's section --------------------------------------------------------------------------- */
 

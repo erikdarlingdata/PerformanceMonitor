@@ -8,7 +8,6 @@
 
 using System;
 using System.Linq;
-using System.Reflection;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -36,11 +35,6 @@ namespace Darling.Tests;
 public sealed class PagerDutyAutoResolveRungTests
 {
     private const int RungVersion = 166;
-    private const int PreviousVersion = 165;
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe — the newest, so the last argument.</summary>
-    private const int ProbeOrdinal = 141;
-
     private const string ResolveColumn = "pagerduty_auto_resolve";
 
     /* ---- the rung ------------------------------------------------------------------------------------ */
@@ -84,44 +78,6 @@ public sealed class PagerDutyAutoResolveRungTests
         {
             Assert.DoesNotContain(shape, rung, StringComparison.Ordinal);
         }
-    }
-
-    /* ---- the probe (three sites, top arm) ------------------------------------------------------------- */
-
-    /// <summary>
-    /// The viewer probe's three sites carry this rung's sentinel, and the map treats it as the TOP arm.
-    ///
-    /// <para>The probe asks the question, the caller reads the answer, the map has the parameter — three
-    /// sites, and a sentinel present at only some of them shifts every LATER ordinal onto the wrong column.
-    /// Miss all three and a fully-migrated store probes one rung short, so the connect-time gate refuses a
-    /// store that is in fact current — permanently, because no later upgrade changes the answer.</para>
-    /// </summary>
-    [Fact]
-    public void TheProbeMapsAStoreThatStoppedHereToThisRung()
-    {
-        Assert.Contains($"column_name = '{ResolveColumn}'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService)
-            .GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* A newer rung's sentinel (V167's) follows this one. */
-        Assert.True(ProbeOrdinal < arity - 1, "a newer rung's sentinel follows this one");
-
-        /* Every sentinel true = a fully-migrated store, which must map to exactly this version. */
-        var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
-
-        /* This rung's own arm answers for a store that stopped here. */
-        var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-
-        /* One rung behind: the same store WITHOUT this rung's sentinel reports the previous rung. */
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
     /* ---- every notification-row surface names the column ---------------------------------------------- */

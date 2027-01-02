@@ -38,7 +38,7 @@ Find your change kind, edit every file it names, grep the test names to see what
 ### 3. A store migration rung
 Only a pre-approved lane adds one. The version bump obligations are in `migrations.md` and are not repeated here.
 - A rung with no backfill moves no data. A rung that updates rows joins the declared set in `MigrationDataMovingRungCensusPins`, which sets the migration lock wait.
-- First run: `MigrationLadderPins`, `MigrationProbeLadderTests`, `ViewerSchemaVersionGateTests`.
+- First run: `MigrationLadderPins`, `RungRewindLadderTests`, `ViewerSchemaVersionGateTests`.
 
 ### 4. An hourly rollup (#12062)
 - `Exporter/PerformanceMonitor.Exporter/RollupSql.cs`: put each new column in a rule of its spec. A cumulative counter is `Counter`, a level is `Gauge`, a standard deviation or any figure that does not add is `Last`. A column left out on purpose goes in `StoreColumnCoverageTests.DroppedStoreColumns` with a reason.

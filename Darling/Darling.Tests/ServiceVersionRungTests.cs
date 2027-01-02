@@ -8,7 +8,6 @@
 
 using System;
 using System.Linq;
-using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -24,14 +23,12 @@ namespace Darling.Tests;
 
 /// <summary>
 /// Pins the rung that adds <c>config.service_version</c> (V174, #5655): the rung's place in the ladder, the shape of its
-/// script (one guarded CREATE, no GRANT, no data moved), the schema-version probe's sentinel and its mapping arm, and the
+/// script (one guarded CREATE, no GRANT, no data moved), and the
 /// table's columns on a fresh store, a re-run, and a store that is one rung behind.
 /// </summary>
 public sealed class ServiceVersionRungTests
 {
     public const string RungName = "service-version";
-
-    private const int ProbeOrdinal = 149;
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -73,25 +70,6 @@ public sealed class ServiceVersionRungTests
     }
 
     [Fact]
-    public void TheProbeNamesTheTable_AndMapsAFullyMigratedStoreToThisTopRung()
-    {
-        Assert.Contains("to_regclass('config.service_version')", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var parameters = method.GetParameters();
-        Assert.Equal("hasServiceVersion", parameters[ProbeOrdinal].Name);
-        Assert.Equal("hasQueryStoreComposeStamp", parameters[ProbeOrdinal - 1].Name);
-
-        /* Every sentinel up to this rung's present, none of a newer rung's: maps to this rung; this sentinel absent: one rung back. */
-        var atThisRung = Enumerable.Range(0, parameters.Length).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(ServiceVersionTable.RungVersion, (int)method.Invoke(null, atThisRung)!);
-
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(ServiceVersionTable.RungVersion - 1, (int)method.Invoke(null, behind)!);
-    }
-
-    [Fact]
     public async Task MigratingAFreshStore_CreatesTheTable_AndRerunningChangesNothing()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the service version rung's live pin (it mints its own scratch database).");
@@ -114,9 +92,6 @@ public sealed class ServiceVersionRungTests
             Assert.Equal(true, await ScalarAsync(connection,
                 "SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'config.service_version'::regclass AND contype = 'p' AND conname = 'pk_service_version')", ct));
 
-            /* The probe sees the table, so a fully migrated store maps to the newest rung. */
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
-
             /* A row, then the rung applied again: the row stays exactly as it was. */
             await ExecAsync(connection,
                 "INSERT INTO config.service_version (service_host, product_version, process_started_at, updated_at) VALUES ('HOST-A', '3.11.0', '2026-10-01 12:00:00.123456+00', '2026-10-01 12:00:01.654321+00')", ct);
@@ -130,10 +105,9 @@ public sealed class ServiceVersionRungTests
             /* An upgraded store: one rung behind (no table, no version row), then migrated, gets the table. */
             await ExecAsync(connection, "DROP TABLE config.service_version", ct);
             await ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version >= " + ServiceVersionTable.RungVersion, ct);
-            /* V175's sentinel (#5631) is still on disk, so the probe maps the store past this rung; the rung is checked by its own table below. */
+            /* What V175 (#5631) added is still on disk. The rung is checked by its own table below. */
             await PgMigrations.MigrateAsync(connection, ct);
             Assert.Equal(0L, await ScalarAsync(connection, "SELECT count(*) FROM config.service_version", ct));
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
             bodySucceeded = true;
         }
@@ -141,24 +115,6 @@ public sealed class ServiceVersionRungTests
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
         }
-    }
-
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-
-        var sentinels = new object[arity];
-        for (var i = 0; i < arity; i++)
-        {
-            sentinels[i] = reader.GetBoolean(i);
-        }
-
-        return (int)method.Invoke(null, sentinels)!;
     }
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)

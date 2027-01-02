@@ -22,8 +22,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #6979 (V233): the viewer's part of the route report notice setting. The edit dialog offers the three choices in plain words, opens on the
-/// stored one (Off for a new route), and Save puts the chosen one on the route. The list names the setting, the clone and the draft keep it,
-/// and the store probe maps the column to 233. A store below V233 has no column, so the list still opens and every route reads as Off.
+/// stored one (Off for a new route), and Save puts the chosen one on the route. The list names the setting, and the clone and the draft keep it. A store below V233 has no column, so the list still opens and every route reads as Off.
 /// </summary>
 /* #1776 own-store: its one live fact mints its own scratch database through ScratchPostgres and touches nothing on the shared
    one, so it is not serialized against the live-postgres collection. */
@@ -55,16 +54,6 @@ public sealed class ViewerNotificationRouteReportNoticeTests
         Assert.Equal("all", row.ToDraft().ReportNotice);
         Assert.Null(ViewerDataService.ValidateNotificationRoute(row));
         Assert.NotNull(ViewerDataService.ValidateNotificationRoute(Row("sometimes")));
-    }
-
-    [Fact]
-    public void TheProbeSentinel_MapsTheReportNoticeColumn_ToV233_AndItsAbsence_ToAnOlderVersion()
-    {
-        static int Map(bool hasReportNotice) => ViewerDataService.MapProbedSchemaVersion(
-            true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            hasReportNotice: hasReportNotice);
-        Assert.Equal(233, Map(true));
-        Assert.True(Map(false) < 233);
     }
 
     [Fact]
@@ -129,7 +118,7 @@ public sealed class ViewerNotificationRouteReportNoticeTests
     }
 
     [Fact]
-    public async Task Live_TheReportNoticeRoundTripsThroughTheViewer_AndAStoreBelowV233StillOpensTheList()
+    public async Task Live_TheReportNoticeRoundTripsThroughTheViewer()
     {
         var baseConnectionString = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the viewer's route report notice round trip.");
@@ -148,8 +137,6 @@ public sealed class ViewerNotificationRouteReportNoticeTests
 
             await using (var viewer = new ViewerDataService(scratch.ConnectionString))
             {
-                Assert.True(await viewer.GetStoreSchemaVersionAsync(ct) >= 233);
-
                 var inserted = await viewer.InsertNotificationRouteAsync(
                     new NotificationRouteRow { MetricMatch = "performance", SmtpRecipients = "a@example.invalid", ReportNotice = "needs_person_or_change" }, ct);
                 var plain = await viewer.InsertNotificationRouteAsync(
@@ -171,18 +158,6 @@ public sealed class ViewerNotificationRouteReportNoticeTests
 
                 await Assert.ThrowsAsync<ArgumentException>(() => viewer.InsertNotificationRouteAsync(
                     new NotificationRouteRow { MetricMatch = "performance", SmtpRecipients = "c@example.invalid", ReportNotice = "sometimes" }, ct));
-            }
-
-            /* A store below V233 has no column. The list reads the older statement, and every route is Off. The severity column stays, so
-               this also proves the V229 statement is still the one used below V233. */
-            /* The probe reads newest first, so every later sentinel goes too, or the store would still read as the newest one left on disk. */
-            await RungRewindArtifacts.DropSentinelsAboveAsync(connection, 232, ct);
-            await using (var older = new ViewerDataService(scratch.ConnectionString))
-            {
-                Assert.True(await older.GetStoreSchemaVersionAsync(ct) < 233);
-                var rows = await older.GetNotificationRoutesAsync(ct);
-                Assert.Equal(3, rows.Count);
-                Assert.All(rows, r => Assert.Equal("off", r.ReportNotice));
             }
 
             bodySucceeded = true;

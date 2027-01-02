@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -22,8 +21,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// V247 (#7639): <c>config.config_monitored_servers.xe_session_databases</c>, the per-server list of databases that get Extended Events
-/// sessions on Azure SQL Database. The column exists on a fresh store and on a store upgraded from the rung below, a server registered
-/// before the rung reads an empty list (every database), and the viewer probe reads the rung as applied.
+/// sessions on Azure SQL Database. The column exists on a fresh store and on a store upgraded from the rung below, and a server registered
+/// before the rung reads an empty list (every database).
 /// </summary>
 public sealed class XeSessionDatabasesRungTests
 {
@@ -47,7 +46,6 @@ public sealed class XeSessionDatabasesRungTests
         {
             /* Fresh: the column, its type and its empty default. */
             await AssertColumnAsync(connection, ct);
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
             /* One rung behind, holding a server registered before the rung. */
             await RungRewindArtifacts.DropSentinelsAboveAsync(connection, RungVersion - 1, ct);
@@ -59,7 +57,6 @@ public sealed class XeSessionDatabasesRungTests
             await PgMigrations.MigrateAsync(connection, ct);
 
             await AssertColumnAsync(connection, ct);
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(0, await ScalarAsync(connection, "SELECT coalesce(cardinality(xe_session_databases), -1) FROM config.config_monitored_servers WHERE server_id = 9", ct));
 
             /* The rung runs again on a store that already has the column. */
@@ -79,24 +76,6 @@ public sealed class XeSessionDatabasesRungTests
         Assert.Equal("ARRAY|NO|'{}'::text[]", await ScalarAsync(connection,
             "SELECT concat_ws('|', data_type, is_nullable, column_default) FROM information_schema.columns "
             + "WHERE table_schema = 'config' AND table_name = 'config_monitored_servers' AND column_name = 'xe_session_databases'", ct));
-    }
-
-    private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-
-        var sentinels = new object[arity];
-        for (var i = 0; i < arity; i++)
-        {
-            sentinels[i] = reader.GetBoolean(i);
-        }
-
-        return (int)method.Invoke(null, sentinels)!;
     }
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)

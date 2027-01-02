@@ -78,10 +78,6 @@ public sealed class ClientTimeoutsOnByDefaultV216LiveTests
         await ExecAsync(connection, "INSERT INTO config.config_alert_settings (id, client_timeouts_warning_per_minute) VALUES (1, 7)", ct);
         Assert.False(await ScalarAsync<bool>(connection, EnabledSql, ct));
         Assert.Equal("false", await ScalarAsync<string>(connection, DefaultSql, ct));
-        await using (var viewer = new ViewerDataService(scratch.ConnectionString))
-        {
-            Assert.Equal(215, await viewer.GetStoreSchemaVersionAsync(ct));
-        }
 
         var applied = await PgMigrations.MigrateAsync(connection, ct);
 
@@ -91,7 +87,7 @@ public sealed class ClientTimeoutsOnByDefaultV216LiveTests
         Assert.Equal(7, await ScalarAsync<int>(connection, "SELECT client_timeouts_warning_per_minute FROM config.config_alert_settings WHERE id = 1", ct));
         await using (var viewer = new ViewerDataService(scratch.ConnectionString))
         {
-            Assert.Equal(StorageVersion.SchemaVersion, await viewer.GetStoreSchemaVersionAsync(ct));
+            Assert.Equal(StorageVersion.SchemaVersion, (await viewer.ReadStoreVersionAsync(ct)).Version);
         }
 
         /* An operator switches it off after the upgrade, and the next start finds the rung stamped and leaves it. */

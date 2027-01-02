@@ -22,7 +22,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #7083 (V236): the viewer's part of a mute rule's action. The edit dialog offers Mute and the daily digest, opens on the stored one (Mute for
-/// a new rule), and Save puts the chosen one on the rule. The probe maps the column to 236, and a rule round-trips through the viewer's insert,
+/// a new rule), and Save puts the chosen one on the rule. A rule round-trips through the viewer's insert,
 /// update and read. A store below V236 still lists its rules and refuses a digest rule with an upgrade message.
 /// </summary>
 /* #1776 own-store: its one live fact mints its own scratch database through ScratchPostgres and touches nothing on the shared
@@ -171,16 +171,6 @@ public sealed class ViewerMuteRuleActionTests
         Assert.DoesNotContain("Mute", MuteRuleDialogText.NoFilterCaption(true));
     }
 
-    [Fact]
-    public void TheProbeSentinel_MapsTheActionColumn_ToV236_AndItsAbsence_ToAnOlderVersion()
-    {
-        static int Map(bool hasMuteRuleAction) => ViewerDataService.MapProbedSchemaVersion(
-            true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            hasMuteRuleAction: hasMuteRuleAction);
-        Assert.Equal(236, Map(true));
-        Assert.True(Map(false) < 236);
-    }
-
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, System.Threading.CancellationToken ct)
@@ -190,7 +180,7 @@ public sealed class ViewerMuteRuleActionTests
     }
 
     [Fact]
-    public async Task Live_AnActionRoundTripsThroughTheViewer_AndAStoreBelowV236RefusesADigestRule()
+    public async Task Live_AnActionRoundTripsThroughTheViewer()
     {
         var baseConnectionString = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the viewer's mute rule action round trip.");
@@ -207,7 +197,6 @@ public sealed class ViewerMuteRuleActionTests
 
             await using (var viewer = new ViewerDataService(scratch.ConnectionString))
             {
-                Assert.True(await viewer.SupportsMuteActionAsync(ct));
                 var digest = Rule(MuteRuleActions.Digest);
                 var mute = Rule(MuteRuleActions.Mute);
                 mute.MetricName = "Blocking Detected";
@@ -225,17 +214,6 @@ public sealed class ViewerMuteRuleActionTests
                 Assert.False((await viewer.GetMuteRulesAsync(ct)).Single(r => r.Id == digest.Id).IsDigestAction);
 
                 await Assert.ThrowsAsync<ArgumentException>(() => viewer.InsertMuteRuleAsync(Rule("snooze"), ct));
-            }
-
-            /* A store below V236 has no column: the list still reads, a mute rule saves, and a digest rule is refused. */
-            await RungRewindArtifacts.DropSentinelsAboveAsync(connection, 235, ct);
-            await using (var older = new ViewerDataService(scratch.ConnectionString))
-            {
-                Assert.False(await older.SupportsMuteActionAsync(ct));
-                Assert.Equal(2, (await older.GetMuteRulesAsync(ct)).Count);
-                await older.InsertMuteRuleAsync(Rule(MuteRuleActions.Mute), ct);
-                var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => older.InsertMuteRuleAsync(Rule(MuteRuleActions.Digest), ct));
-                Assert.Contains("Upgrade", refused.Message);
             }
 
             bodySucceeded = true;

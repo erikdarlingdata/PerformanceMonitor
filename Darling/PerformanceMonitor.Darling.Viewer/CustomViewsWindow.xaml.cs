@@ -30,7 +30,6 @@ public partial class CustomViewsWindow : Window
 {
     private readonly ViewerDataService _dataService;
     private ViewerDataService.CustomViewWriteAccess _access;
-    private bool _supported = true;
 
     /// <summary>The view the editor holds, in full as it was loaded; null when the editor holds a new, unsaved view or nothing.</summary>
     private CustomView? _loaded;
@@ -84,18 +83,18 @@ public partial class CustomViewsWindow : Window
 
     private bool EditorActive => _loaded is not null || _pending is not null;
 
-    private bool CanSaveHere => _supported && ((_pending is not null && _access.CanInsert) || (PickedViewLoaded && _access.CanUpdate));
+    private bool CanSaveHere => ((_pending is not null && _access.CanInsert) || (PickedViewLoaded && _access.CanUpdate));
 
     private void UpdateButtons()
     {
         var stored = PickedViewLoaded;
-        NewButton.IsEnabled = _supported && _access.CanInsert;
-        ImportButton.IsEnabled = _supported && _access.CanInsert;
-        RenameButton.IsEnabled = _supported && stored && _access.CanUpdate;
-        MoveButton.IsEnabled = _supported && stored && _access.CanUpdate;
+        NewButton.IsEnabled = _access.CanInsert;
+        ImportButton.IsEnabled = _access.CanInsert;
+        RenameButton.IsEnabled = stored && _access.CanUpdate;
+        MoveButton.IsEnabled = stored && _access.CanUpdate;
         /* Run reads only (the saved version), so it needs no write privilege. */
-        RunButton.IsEnabled = _supported && stored;
-        DeleteButton.IsEnabled = _supported && stored && _access.CanDelete;
+        RunButton.IsEnabled = stored;
+        DeleteButton.IsEnabled = stored && _access.CanDelete;
         ExportButton.IsEnabled = stored;
         DefinitionBox.IsEnabled = EditorActive;
         DefinitionBox.IsReadOnly = !CanSaveHere;
@@ -114,15 +113,6 @@ public partial class CustomViewsWindow : Window
         var turn = _editorTurn;
         try
         {
-            if (!await _dataService.CustomViewsSupportedAsync())
-            {
-                _supported = false;
-                ShowBanner(ViewerDataService.CustomViewsNeedNewerStoreMessage);
-                NoViewsMessage.Visibility = Visibility.Visible;
-                UpdateButtons();
-                return;
-            }
-
             _access = await _dataService.GetCustomViewWriteAccessAsync();
             if (_access.Banner is string banner)
             {

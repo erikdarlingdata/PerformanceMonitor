@@ -23,29 +23,10 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// </summary>
 public sealed partial class ViewerDataService
 {
-    /// <summary>The first store schema version that has the folder, personal and created_by columns every custom view read selects (V204).</summary>
-    public const int CustomViewsStoreSchemaVersion = 204;
-
-    /// <summary>What the manager says on a store older than <see cref="CustomViewsStoreSchemaVersion"/>.</summary>
-    public const string CustomViewsNeedNewerStoreMessage =
-        "Custom views need a newer store (schema v204 or later). Update or restart the Darling service so it migrates the store, then reopen the viewer.";
-
     /// <summary>The login's own INSERT, UPDATE and DELETE privileges on the views table, in one round trip. The bare name resolves through the
     /// store's search_path to <c>config.custom_views</c>, as the other probes here do.</summary>
     public const string CustomViewsPrivilegeProbeSql =
         "SELECT has_table_privilege('custom_views', 'INSERT'), has_table_privilege('custom_views', 'UPDATE'), has_table_privilege('custom_views', 'DELETE')";
-
-    /// <summary>True when a store probed at <paramref name="probedVersion"/> has the V204 columns. An unanswered probe (null) fails open, as
-    /// every gate on the schema probe does.</summary>
-    public static bool CustomViewsAvailable(int? probedVersion) =>
-        probedVersion is not int version || version >= CustomViewsStoreSchemaVersion;
-
-    /// <summary>Whether this store has the V204 custom view columns, from the probed schema version (cached per instance).</summary>
-    public async Task<bool> CustomViewsSupportedAsync(CancellationToken cancellationToken = default)
-    {
-        var storeVersion = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-        return CustomViewsAvailable(storeVersion);
-    }
 
     /// <summary>The name a write stamps into <c>updated_by</c> (and <c>created_by</c> on a create): the Windows user running the viewer.</summary>
     public static string CustomViewWriter => Environment.UserName;

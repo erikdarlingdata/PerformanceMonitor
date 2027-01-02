@@ -587,7 +587,7 @@ SELECT (to_regclass('collect.query_heatmap_hourly') IS NOT NULL)::int + (to_regc
 
     /// <summary>
     /// The rung makes both tables and their indexes on a fresh store, and on a store upgraded from V324 (rewound by dropping them and their version
-    /// row), and a second run changes nothing. The Viewer's probe reads the rung on either, and reads 324 on the store without it.
+    /// row), and a second run changes nothing.
     /// </summary>
     [Fact]
     public async Task TheRung_MakesTheTables_OnAFreshStore_AndOnAStoreUpgradedFromV324()
@@ -603,16 +603,13 @@ SELECT (to_regclass('collect.query_heatmap_hourly') IS NOT NULL)::int + (to_regc
             await PgMigrations.MigrateAsync(connection, ct);
             Assert.True(await HasRungObjectsAsync(connection, ct));
             Assert.Equal(StorageVersion.SchemaVersion, await CountAsync(connection, "SELECT max(version) FROM darling_schema_version", ct));
-            Assert.True(await ProbeAsync(connection, ct));
 
             await RungRewindArtifacts.DropSentinelsAboveAsync(connection, QueryHeatmapHourly.Version - 1, ct);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM darling_schema_version WHERE version >= " + QueryHeatmapHourly.Version);
             Assert.False(await HasRungObjectsAsync(connection, ct));
-            Assert.False(await ProbeAsync(connection, ct));
 
             await PgMigrations.MigrateAsync(connection, ct);
             Assert.True(await HasRungObjectsAsync(connection, ct));
-            Assert.True(await ProbeAsync(connection, ct));
             Assert.Equal(0L, await CountAsync(connection, "SELECT count(*) FROM collect.query_heatmap_hourly", ct));
 
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM darling_schema_version WHERE version = " + QueryHeatmapHourly.Version);
@@ -624,12 +621,6 @@ SELECT (to_regclass('collect.query_heatmap_hourly') IS NOT NULL)::int + (to_regc
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
         }
-    }
-
-    private static async Task<bool> ProbeAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        await using var command = new NpgsqlCommand("SELECT " + QueryHeatmapHourly.ProbeSentinelSql, connection);
-        return (bool)(await command.ExecuteScalarAsync(ct))!;
     }
 
     private static readonly DateTime H8 = H9.AddHours(-1);

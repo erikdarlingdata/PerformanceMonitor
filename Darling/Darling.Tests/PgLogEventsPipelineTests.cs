@@ -2748,12 +2748,6 @@ public sealed class PgLogEventsPipelineTests
 public sealed class PgLogEventsRungTests
 {
     private const int RungVersion = 129;
-    private const int PreviousVersion = 128;
-
-    /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument — V130 appended
-    /// its own — so the invariant that outlives the handoff is that the ordinal is FIXED.</summary>
-    private const int ProbeOrdinal = 104;
-
     [Fact]
     public void TheRungIsRegisteredAtItsVersion()
     {
@@ -2785,28 +2779,6 @@ public sealed class PgLogEventsRungTests
         Assert.Equal(30, CollectorScheduleDefaults.All["pg_log_events"].RetentionDays);
         Assert.Equal(TimescaleSupport.HypertableTables.Count + 1, TimescaleSupport.HypertableCount);
         Assert.Contains(TimescaleSupport.HypertableTables, t => t.TargetTable == "pg_log_events");
-    }
-
-    [Fact]
-    public void TheProbeMapsAFullyMigratedStoreToThisTopRung()
-    {
-        Assert.Contains("table_name = 'pg_log_events'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* This rung's sentinel sits strictly BELOW the last argument now that V130 has appended its own; the
-           "is the last argument" claim moved to PgLogEventMetricsRungTests with the top. */
-        Assert.True(ProbeOrdinal < arity - 1, "V129's sentinel is expected to sit below the top rung's now that V130 has landed");
-
-        var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
     /// <summary>The managed RAM rule gives 128 / 139 on an 8 GB host at the current hypertable count, and the runbook and README carry the log-events rows; the CI cluster workflows keep their own (smaller) floor, held by CiClusterWorkerSizingTests.</summary>
