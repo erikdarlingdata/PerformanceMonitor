@@ -286,7 +286,7 @@ public static class BlockingIncidentGrouper
             var rows = buckets[identity];
             /* The identity reads the first row, so the objects it lists keep their spelling whichever row the card shows. */
             var first = rows[0];
-            var heads = HeadSamples(rows);
+            var heads = HeadSamples(rows).ToList();
             var representative = heads
                 .Where(r => !string.IsNullOrWhiteSpace(r.BlockingQuery))
                 .DefaultIfEmpty(first)
@@ -577,10 +577,8 @@ public static class DeadlockIncidentGrouper
             }
             counts[key] = current + 1;
 
-            /* #3330: the first COMPLETE graph in the group, not the representative's. Same rule the blocking
-               arm uses, so the two arms cannot diverge on a producer that supplies the graph unevenly —
-               here that is a distinction without a difference (an event with no graph has no objects and
-               never reached this line), which is exactly why one rule is cheaper than two. */
+            /* #3330: the group's first complete graph, whichever event the card shows. The blocking side prefers the
+               report of the sample on the card, then the group's first. */
             if (attachments.GetValueOrDefault(key) is null && e.Attachment is { IsComplete: true })
             {
                 attachments[key] = e.Attachment;
