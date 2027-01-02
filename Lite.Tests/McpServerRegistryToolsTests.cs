@@ -243,6 +243,25 @@ public sealed class McpServerRegistryToolsTests : IDisposable
         Assert.Equal("another-value", credential!.Value.Password);
     }
 
+    /// <summary>No sweep runs for a server that is off, so nothing later would close its alerts.</summary>
+    [Fact]
+    public async Task AddServers_ThatTurnsAListedServerOff_EndsItsAlertsOnce()
+    {
+        var manager = NewManager();
+        await McpServerRegistryTools.AddServersCore(manager, null, OneSqlServer, Reachable);
+        var id = RemoteCollectorService.GetServerId(Assert.Single(manager.GetAllServers()));
+        var ended = new List<(int Id, string Name)>();
+        manager.EndServerAlerts = (serverId, name) => ended.Add((serverId, name));
+        const string off = "[{\"host\":\"sql01\",\"display_name\":\"Renamed\",\"auth\":\"windows\",\"is_enabled\":false}]";
+
+        for (var save = 0; save < 2; save++)
+        {
+            Assert.Equal(1, Parse(await McpServerRegistryTools.AddServersCore(manager, null, off, Reachable)).GetProperty("updated").GetInt32());
+        }
+
+        Assert.Equal((id, "Primary"), Assert.Single(ended));
+    }
+
     /// <summary>A store that refuses the save for one login, and deletes the old entry first: the worst a refused update can do.</summary>
     private sealed class RefusingStore(InMemoryCredentialStore inner, string username) : ICredentialStore
     {

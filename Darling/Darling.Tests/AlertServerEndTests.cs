@@ -182,6 +182,48 @@ public sealed class AlertServerEndTests
         Assert.DoesNotContain("Restored", posts[1], StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>The pass that ends the removed server's alerts ran while this one was still sending.</summary>
+    [Fact]
+    public async Task AServerRemovedWhileItsUnreachableAlertIsSending_GetsThatAlertClosed()
+    {
+        var h = new DarlingSelfAlertTests.Harness();
+        var sending = new ActingDeliverer();
+        h.Deliverer.Inner = sending;
+        var evaluator = h.Build();
+        await evaluator.ApplyConnectionOutcomeAsync(7, "SQL01", online: true, null, Ct);
+        sending.DuringSend = async () =>
+        {
+            evaluator.Forget(7);
+            await evaluator.EndServerAsync(7, "SQL01", h.Now, Ct);
+            h.History.StandingFor = (_, metric) => metric == "Server Unreachable"
+                ? AlertHistoryStanding.Of(new AlertHistoryFire(h.Now, 0, null))
+                : AlertHistoryStanding.Empty;
+        };
+
+        await evaluator.ApplyConnectionOutcomeAsync(7, "SQL01", online: false, "no route", Ct);
+
+        Assert.Equal("Server Unreachable", Assert.Single(h.Deliverer.Outcomes).MetricName);
+        Assert.Single(h.History.Records, r => r.MetricName == "Server Restored");
+    }
+
+    private sealed class ActingDeliverer : IAlertDeliverer
+    {
+        public Func<Task>? DuringSend { get; set; }
+
+        public Task DeliverAsync(AlertOutcome outcome, CancellationToken cancellationToken = default) =>
+            DeliverAndReportAsync(outcome, cancellationToken);
+
+        public async Task<AlertDelivery?> DeliverAndReportAsync(AlertOutcome outcome, CancellationToken cancellationToken = default)
+        {
+            if (DuringSend is { } act)
+            {
+                await act();
+            }
+
+            return null;
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

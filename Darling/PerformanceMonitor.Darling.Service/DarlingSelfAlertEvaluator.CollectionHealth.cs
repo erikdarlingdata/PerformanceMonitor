@@ -1542,6 +1542,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                    never had, or hold back the announcement its re-fire is about to make. */
                 if (IsStaleSweep(serverId, generation))
                 {
+                    /* #14650: the pass that ends a removed server's alerts can have run before this alert was stored. */
+                    await EndServerAsync(serverId, serverName, _utcNow(), cancellationToken);
                     return;
                 }
 

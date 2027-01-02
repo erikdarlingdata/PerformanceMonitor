@@ -737,10 +737,12 @@ internal static class AddServerCommand
             reached++;
             try
             {
-                if (exists)
+                if (listed is not null)
                 {
+                    var (oldId, oldName, wasEnabled) = (RemoteCollectorService.GetServerId(listed), listed.DisplayName, listed.IsEnabled);
                     manager.UpdateServer(server, entry.Username, entry.Password);
                     manager.ConfirmHost(server);
+                    ServerEditSave.EndAlertsIfLeft(manager, oldId, oldName, wasEnabled, server);
                 }
                 else
                 {
