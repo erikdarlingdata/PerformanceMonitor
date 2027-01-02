@@ -297,8 +297,10 @@ public sealed class AlertResolutionRestartTests
         var deliverer = Build(config, store, Muted, pagerDuty);
         foreach (var database in new[] { "Sales", "Payroll" })
         {
+            /* The channel's cooldown runs on the real clock, so the second page goes out past it. */
             var context = new AlertContext
             {
+                EscalationBypassesCooldown = true,
                 Incidents = AlertContextBuilders.LongRunningQueryIncidents(Server, new[]
                 {
                     new LongRunningQueryInfo { DatabaseName = database, QueryHash = "0x00000000000000AB", QueryText = "SELECT 1" },
