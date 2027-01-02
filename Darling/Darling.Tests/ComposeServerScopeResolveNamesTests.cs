@@ -153,14 +153,6 @@ public sealed class ComposeServerScopeResolveNamesTests
         Assert.Equal(new[] { "sql01" }, caseScope);
     }
 
-    /// <summary>Review L1(a): the registry read behind the scope has no is_enabled filter, so a disabled registration is seen.</summary>
-    [Fact]
-    public void TheScopeRegistryRead_CoversEveryRegisteredServer()
-    {
-        Assert.DoesNotContain("is_enabled", ComposeServerScope.LoadAllServersSql, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("FROM servers", ComposeServerScope.LoadAllServersSql, StringComparison.Ordinal);
-    }
-
     /// <summary>Review L1(a), end to end: a DISABLED server "SQL01" with stored history is not taken by an enabled server whose display
     /// name is "SQL01"; a padded display name still resolves to its enabled server.</summary>
     [Fact]

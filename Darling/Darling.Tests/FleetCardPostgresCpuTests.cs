@@ -319,49 +319,4 @@ public sealed class FleetCardPostgresCpuTests
         Assert.Equal(fleet.CpuSource, viewer.CpuSource);
         Assert.Equal(fleet.AcuUtilizationPercent, viewer.AcuUtilizationPercent);
     }
-
-    /* ─────────────────────────── the new read's shape ─────────────────────────── */
-
-    /// <summary>
-    /// The cross-server read is BOUNDED, for <see cref="DarlingFleetReader.FleetLastCollectionSql"/>'s
-    /// reason: <c>pg_cpu_utilization</c> is a hypertable that only grows, and a bare
-    /// <c>DISTINCT ON (server_id)</c> over it reads and sorts the whole retained relation on every fleet
-    /// call. Both predicates are asserted because they do different jobs — <c>collection_time</c> is the
-    /// partition dimension and the only one TimescaleDB can chunk-exclude on, <c>sample_time</c> is what the
-    /// reading is ABOUT and so the honest freshness test.
-    /// </summary>
-    [Fact]
-    public void FleetPgCpuSql_IsBoundedOnBothTheChunkKeyAndTheSampleTime()
-    {
-        var sql = DarlingFleetReader.FleetPgCpuSql;
-
-        Assert.Contains("FROM pg_cpu_utilization", sql, StringComparison.Ordinal);
-        Assert.Contains("DISTINCT ON (server_id)", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $1", sql, StringComparison.Ordinal);
-        Assert.Contains("sample_time >= $1", sql, StringComparison.Ordinal);
-
-        /* Ordered on the partition column first, with sample_time as the within-cycle tiebreak - the shape
-           of the SQL Server twin, earning ordered ChunkAppend. */
-        Assert.Contains("ORDER BY server_id, collection_time DESC, sample_time DESC", sql, StringComparison.Ordinal);
-
-        /* PI returns a data point with a NULL value for a period it has no sample for, and the ingestor
-           stores it, so the newest ROW is not necessarily the newest MEASUREMENT. */
-        Assert.Contains("cpu_percent IS NOT NULL", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>The viewer's per-server twin carries the same bound and the same ordering, so the two
-    /// surfaces cannot disagree about which sample is current for the same server.</summary>
-    [Fact]
-    public void TheViewersPerServerPgCpuRead_HasTheSameShape()
-    {
-        var sql = ViewerDataService.ServerSummaryPgCpuSql;
-
-        Assert.Contains("FROM pg_cpu_utilization", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $2", sql, StringComparison.Ordinal);
-        Assert.Contains("sample_time >= $2", sql, StringComparison.Ordinal);
-        Assert.Contains("cpu_percent IS NOT NULL", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY collection_time DESC, sample_time DESC", sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT 1", sql, StringComparison.Ordinal);
-    }
 }

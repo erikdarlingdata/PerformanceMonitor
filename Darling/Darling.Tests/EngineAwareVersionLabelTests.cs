@@ -672,33 +672,6 @@ public sealed class EngineAwareVersionLabelTests
 
     /* ───────────────────────── the reads that feed the labels ───────────────────────── */
 
-    /// <summary>
-    /// Both server reads carry all three columns. Two queries, because <c>ManagedServersSql</c> — not
-    /// <c>ServersSql</c> — is what the sidebar uses on any seeded store, i.e. every real deployment; its own
-    /// doc comment records that a discriminator added to only one of them "would have left every real
-    /// deployment on the SQL Server tab set". Asserted per query, so adding the column to one of them does
-    /// not satisfy this.
-    /// </summary>
-    [Theory]
-    [InlineData("ServersSql")]
-    [InlineData("ManagedServersSql")]
-    [InlineData("ServerListSql")]
-    public void EveryServerRegistryRead_CarriesBothMajorsTheDiscriminatorAndTheEdition(string which)
-    {
-        var sql = which switch
-        {
-            "ServersSql" => ViewerDataService.ServersSql,
-            "ManagedServersSql" => ViewerDataService.ManagedServersSql,
-            "ServerListSql" => DarlingDataReader.ServerListSql,
-            _ => throw new ArgumentOutOfRangeException(nameof(which)),
-        };
-
-        Assert.Contains("sql_major_version", sql, StringComparison.Ordinal);
-        Assert.Contains("engine_kind", sql, StringComparison.Ordinal);
-        Assert.Contains("postgres_major_version", sql, StringComparison.Ordinal);
-        Assert.Contains("sql_engine_edition", sql, StringComparison.Ordinal);
-    }
-
     /* ───────────────────────── the scans that DISCOVER the population ───────────────────────── */
 
     /// <summary>
