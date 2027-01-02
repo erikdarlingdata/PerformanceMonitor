@@ -341,7 +341,7 @@ public sealed class SqlServerRdsCloudLiveTests
         var range = new WatchedRange(
             "instance_cloud_events", start, end, 15, CollectorWatchRules.CatchesUp("instance_cloud_events"),
             FirstOkUtc: start, LastOkUtc: end, OkRuns: 1000, HoleCount: 1, HoleFromUtc: start.AddDays(5), HoleToUtc: start.AddDays(5 + days),
-            TypicalMinutes: 15, RowsStored: 0, MaxCatchup: CollectorWatchRules.MaxCatchup("instance_cloud_events"));
+            TypicalMinutes: 15, RowsStored: 0, MaxCatchup: CollectorWatchRules.MaxCatchup("instance_cloud_events", azureSqlDatabase: false));
 
         Assert.Equal(expected, range.Judge().Kind);
     }
@@ -471,7 +471,7 @@ public sealed class SqlServerRdsCloudLiveTests
     public Task AStopLongerThanAwsKeepsEvents_IsNamedForARangeThatTouchesTheLostTime_AndForNoOther() => WithStoreAsync(async (connection, store, ct) =>
     {
         await SeedStopAsync(connection, ct);
-        var (from, to) = (await LoggedAsync(connection, 40, TimeSpan.Zero, ct), await LoggedAsync(connection, 10, CollectorWatchRules.MaxCatchup(CloudEvents)!.Value, ct));
+        var (from, to) = (await LoggedAsync(connection, 40, TimeSpan.Zero, ct), await LoggedAsync(connection, 10, CollectorWatchRules.MaxCatchup(CloudEvents, azureSqlDatabase: false)!.Value, ct));
 
         var (overStart, overEnd, inside) = (await RangeAsync(store, 42, 37, ct), await RangeAsync(store, 27, 21, ct), await RangeAsync(store, 29, 28, ct));
         Assert.Single(overStart.GetProperty("events").EnumerateArray());
@@ -509,7 +509,7 @@ public sealed class SqlServerRdsCloudLiveTests
     {
         await SeedEventsAsync(connection, ct, (65, 65), (30, 42));
         await SeedRunsAsync(connection, 59, 30, day => day == 30, ct);
-        var to = await LoggedAsync(connection, 30, CollectorWatchRules.MaxCatchup(CloudEvents)!.Value, ct);
+        var to = await LoggedAsync(connection, 30, CollectorWatchRules.MaxCatchup(CloudEvents, azureSqlDatabase: false)!.Value, ct);
 
         foreach (var disabled in new[] { false, true })
         {
@@ -906,7 +906,7 @@ public sealed class SqlServerRdsCloudLiveTests
         async Task<DateTime> EventsStartAsync() =>
             (await CloudDataStart.ReadAsync(store, CloudDataStart.Read, ServerId, end.AddDays(-90), end, ct))[CloudDataStart.Events];
 
-        var firstRead = end.AddDays(-2).Add(-CollectorWatchRules.MaxCatchup("instance_cloud_events")!.Value);
+        var firstRead = end.AddDays(-2).Add(-CollectorWatchRules.MaxCatchup("instance_cloud_events", azureSqlDatabase: false)!.Value);
         Assert.InRange(await EventsStartAsync(), firstRead.AddMinutes(-6), firstRead.AddMinutes(6));
 
         await DarlingMcpTestData.ExecAsync(connection, ct,
