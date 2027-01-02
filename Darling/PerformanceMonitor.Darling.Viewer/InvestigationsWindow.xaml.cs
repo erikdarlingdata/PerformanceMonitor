@@ -758,7 +758,7 @@ public partial class InvestigationsWindow : Window
     }
 
     /// <summary>What people said about the report (#14654), newest first as the read gave it, or a line that nobody has reviewed it.</summary>
-    private static string FeedbackText(IReadOnlyList<InvestigationFeedbackRow> feedback)
+    private static string FeedbackText(List<InvestigationFeedbackRow> feedback)
     {
         if (feedback.Count == 0)
         {
