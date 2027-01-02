@@ -130,7 +130,7 @@ public partial class ServerTab : UserControl
         var read = Task.FromResult<DateTime?>(null);
         if (StripReadsOverride is not null) return read;
         _ = ReadWhileShownAsync(() => read = ProbeWindowFloorOrNullAsync(
-            () => Task.Run(() => ReadBannerFloorAsync(_dataService, relation, _serverId, startUtc, endUtc)),
+            () => ReadBannerFloorAsync(_dataService, relation, _serverId, startUtc, endUtc),
             $"[{_server.DisplayName}] {relation}", startUtc, endUtc, ReadScope.Current), ReadScope.Pass);
         return read;
     }
