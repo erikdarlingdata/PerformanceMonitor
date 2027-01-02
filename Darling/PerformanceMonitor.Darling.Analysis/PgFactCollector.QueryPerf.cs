@@ -2596,7 +2596,7 @@ ORDER BY r.delta_worker_time DESC";
 
     /// <summary>
     /// #14567: what each query of a hash list cost in the window per database, the most CPU first, beside the CPU of all queries.
-    /// Every other query falls into one NULL group, so the window is grouped on few keys. A group whose CPU is all NULL is no cost.
+    /// Every other query falls into one NULL group, so the window is grouped on few keys. A group whose CPU is all NULL comes last.
     /// The hashes are the last parameter: $4 on raw, $6 with the whole hours <c>[$4, $5)</c> read from the host hourly rollup.
     /// </summary>
     internal static string MissingIndexQueryCostSql(bool hostHourly)
@@ -2626,8 +2626,7 @@ SELECT
     (SELECT SUM(a.cpu_time_us) FROM cost AS a)::DOUBLE PRECISION / 1000.0 AS all_cpu_ms
 FROM cost AS c
 WHERE c.query_hash IS NOT NULL
-AND   c.cpu_time_us IS NOT NULL
-ORDER BY c.cpu_time_us DESC, c.database_name";
+ORDER BY c.cpu_time_us DESC NULLS LAST, c.database_name";
     }
 
     /// <summary>
@@ -2646,11 +2645,11 @@ ORDER BY c.cpu_time_us DESC, c.database_name";
             var costs = await ReadMissingIndexQueryCostsAsync(context, hashes);
             context.MissingIndexQueryCosts = costs;
 
-            if (details.MissingIndexes.Select(i => PgDrillDownCollector.CostliestQuery(i, costs).Cost).MaxBy(c => c?.CpuMs) is not { CpuMs: > 0 } costliest)
+            if (details.MissingIndexes.Select(i => PgDrillDownCollector.CostliestQuery(i, costs).Cost).MaxBy(c => c?.CpuMs) is not { CpuMs: > 0 and var cpuMs, CpuShare: { } cpuShare } costliest)
                 return;
 
-            missingIndex.Metadata["query_cpu_ms"] = costliest.CpuMs;
-            missingIndex.Metadata["query_cpu_share"] = costliest.CpuShare;
+            missingIndex.Metadata["query_cpu_ms"] = cpuMs;
+            missingIndex.Metadata["query_cpu_share"] = cpuShare;
             if (costliest.Runs is { } runs)
                 missingIndex.Metadata["query_runs"] = runs;
             if (costliest.AvgCpuMs is { } avgCpuMs)
@@ -2690,8 +2689,8 @@ ORDER BY c.cpu_time_us DESC, c.database_name";
         {
             while (await reader.ReadAsync(context.CancellationToken))
             {
-                var cpuMs = reader.GetDouble(3);
-                var allCpuMs = reader.GetDouble(5);
+                double? cpuMs = reader.IsDBNull(3) ? null : reader.GetDouble(3);
+                double? allCpuMs = reader.IsDBNull(5) ? null : reader.GetDouble(5);
 
                 costs.Add(new MissingIndexQueryCost(
                     reader.IsDBNull(0) ? null : reader.GetString(0),

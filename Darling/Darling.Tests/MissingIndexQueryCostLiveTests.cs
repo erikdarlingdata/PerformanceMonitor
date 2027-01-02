@@ -102,6 +102,23 @@ public sealed class MissingIndexQueryCostLiveTests
         Assert.Equal(20, fact.Metadata["query_runs"]);
     }
 
+    /// <summary>The query ran in the index's database, but its CPU there is not known: the other database's cost is not shown in its place.</summary>
+    [Fact]
+    public async Task UnknownCpuInTheIndexesDatabase_ShowsNoCostOfAnotherDatabase()
+    {
+        var (fact, rows) = await RunPassAsync(
+        [
+            new("DbC", CostlyHash, null, 5_000_000, 500, 500),
+            new("db", CostlyHash, s_costlyPlan, null, 10, 100),
+            new("db", CheapHash, s_cheapPlan, 1_000_000, 10, 50),
+        ]);
+
+        Assert.Equal([CheapHash, CostlyHash], rows.Select(r => r.GetProperty("query_hash").GetString()));
+        Assert.Equal(JsonValueKind.Null, rows[1].GetProperty("runs").ValueKind);
+        Assert.Equal(JsonValueKind.Null, rows[1].GetProperty("cpu_share_percent").ValueKind);
+        Assert.Equal(1_000, fact.Metadata["query_cpu_ms"], 6);
+    }
+
     /// <summary>Seeds the rows, runs the fact pass and the MISSING_INDEX drill-down, and returns the fact and the detail rows.</summary>
     private static async Task<(Fact Fact, JsonElement[] Rows)> RunPassAsync(Row[] seed)
     {

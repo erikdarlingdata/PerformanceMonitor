@@ -349,7 +349,7 @@ public class AnalysisContext
 
     /// <summary>
     /// Darling only (#14567): what the queries that want a MISSING_INDEX suggestion cost in the window, per database, the most CPU
-    /// first. A query whose CPU is not known has no entry. Null until the read finishes, when it failed or when no plan suggests an index.
+    /// first. Null until the read finishes, when it failed or when no plan suggests an index.
     /// </summary>
     public IReadOnlyList<MissingIndexQueryCost>? MissingIndexQueryCosts { get; set; }
 
@@ -975,10 +975,10 @@ public sealed class WindowCoverage
 }
 
 /// <summary>
-/// #14567: the measured cost of one query in one database in the analysis window.
+/// #14567: the measured cost of one query in one database in the analysis window. Null CPU: the query ran there and its CPU is not known.
 /// <paramref name="CpuShare"/> is its part (0 to 1) of the CPU of all queries.
 /// </summary>
-public sealed record MissingIndexQueryCost(string? Database, string QueryHash, long? Runs, double CpuMs, double? LogicalReads, double CpuShare)
+public sealed record MissingIndexQueryCost(string? Database, string QueryHash, long? Runs, double? CpuMs, double? LogicalReads, double? CpuShare)
 {
     public double? AvgCpuMs => PerRun(CpuMs);
 
