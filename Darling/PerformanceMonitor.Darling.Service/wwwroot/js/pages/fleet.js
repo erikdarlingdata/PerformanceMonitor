@@ -24,7 +24,7 @@ import { buildTagGroups, cardMatches, tagAncestorNames } from "../fleet-groups.j
 import { favoriteStar, alertBadge } from "../viewer-local-ui.js";
 import * as api from "../alerts-api.js";
 import { plainText } from "../plain-text.js";
-import { createRule, deleteRule } from "./mute-rules.js";
+import { createRule, deleteRule, isUpcoming } from "./mute-rules.js";
 
 const BAND_RANK = { Offline: 0, Critical: 1, Warning: 2, Healthy: 3 };
 
@@ -288,9 +288,10 @@ async function toggleSilence(card) {
       const read = await withTimeout(readTool("get_mute_rules", { enabled_only: false }));
       if (read.kind === "error") throw new Error(read.message);
       const rules = (read.data && read.data.mute_rules) || [];
-      const own = rules.filter((r) => isWholeServerSilence(r, id));
+      /* #14632: a planned window silences nothing yet, so Unsilence keeps it, as the desktop does. */
+      const own = rules.filter((r) => isWholeServerSilence(r, id) && !isUpcoming(r));
       stillMuted = rules.some((r) => isOpenRepeatingMute(r, id, name));
-      const nameOnly = rules.some((r) => isNameOnlyWholeServerSilence(r, name));
+      const nameOnly = rules.some((r) => isNameOnlyWholeServerSilence(r, name) && !isUpcoming(r));
       for (const r of own) {
         const res = await withTimeout(deleteRule(r.id));
         if (res.kind !== "ok" && res.kind !== "notfound") throw new Error(res.message);

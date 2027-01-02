@@ -1446,8 +1446,10 @@ public sealed partial class DarlingWorker
             var configVersion = await configProvider.ReadConfigVersionAsync(stoppingToken);
             /* The watermark moves only after a reload applied, and takes the version that reload applied, so a failed
                reload is retried on the next tick (#2918). See the summary of ConfigVersionWatermark in DarlingWorker.cs. */
-            if (await _configWatermark.ReloadIfBumpedAsync(
-                configVersion, () => ReloadFromStoreAsync(configProvider, config, servers, muteRuleService, runner, stoppingToken)))
+            if (await PollControlPlaneAsync(
+                configVersion,
+                () => ReloadFromStoreAsync(configProvider, config, servers, muteRuleService, runner, stoppingToken),
+                muteRuleService))
             {
                 /* #2170: the reload swapped the knob into the live config; move the gate to match. Safe
                    here by construction — top of the sweep, and narrowing never preempts a running body.

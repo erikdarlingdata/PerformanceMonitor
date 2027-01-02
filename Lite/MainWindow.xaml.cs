@@ -692,38 +692,7 @@ public partial class MainWindow : Window
                 () => TimeSpan.FromMinutes(App.AlertCooldownMinutes),
                 new AppLoggerAdapter<Services.AgentIdentityAlertEvaluator>());
 
-            /* Load mute rules from the local store. A failed read THROWS — the store reports a fault as a
-               fault rather than as an empty rule set — and it is swallowed here for the reason Darling
-               swallows it: the rules already in force stay in force inside MuteRuleService whatever
-               happens out here, and an unhandled throw would abandon the rest of this startup sequence
-               over a transient DuckDB read.
-
-               Logged AND counted on #3013's surface, the same two artefacts Darling's
-               LoadMuteRulesAsync leaves, because a cache that is correct and STALE is indistinguishable
-               from one that is correct and current without them. This is the ONE member of
-               AlertReadFailureCounter.FleetScopedReads that both SKUs can actually record — the others
-               are Darling store self-alerts — and that constant is concatenated into both SKUs'
-               get_collection_health description, so a Lite process that named this read and could never
-               increment it would describe a failure mode it cannot surface.
-
-               The elapsed is a plain duration here rather than a deadline comparison: DuckDbMuteRuleStore
-               sets no CommandTimeout, which is the gap the counter's own remarks already state for every
-               Lite alerting read. */
-            var muteReadClock = System.Diagnostics.Stopwatch.StartNew();
-            try
-            {
-                await _muteRuleService.LoadAsync();
-            }
-            catch (Exception muteEx)
-            {
-                AppLogger.Warn(
-                    "MuteRules",
-                    $"Could not load mute rules after {muteReadClock.ElapsedMilliseconds} ms — the "
-                    + $"{_muteRuleService.GetRules().Count} rule(s) already in force stay in force until a "
-                    + $"read succeeds: {muteEx.Message}");
-                AlertReadFailureCounter.Shared.RecordReadFailure(
-                    null, "mute-rule reload", muteReadClock.ElapsedMilliseconds);
-            }
+            await MuteRuleLoad.LoadIfOwedAsync(_muteRuleService);
 
             // Initialize alerts history tab
             _dataService.DisplayNames = () => LocalDataService.BuildDisplayNameMap(_serverManager.GetAllServers());
@@ -1577,7 +1546,8 @@ public partial class MainWindow : Window
             /* #9084: a server whose collection is off is not swept: no alert is raised for it and no live msdb read goes to it. */
             /* #11847: one sweep in flight (a round that ends during a sweep leaves one pending, latest wins), so a sweep never overlaps the next.
                The servers' checks run together inside it. Not awaited here: a sweep must not hold the refresh. */
-            _ = (_alertSweeps ??= new AlertSweepRunner(CheckPerformanceAlerts, () => _alertReadAdapter?.BeginRound())).RequestAsync(DisabledServerGate.SummariesToSweep(summaries, servers));
+            _ = (_alertSweeps ??= new AlertSweepRunner(CheckPerformanceAlerts, () => _alertReadAdapter?.BeginRound(),
+                () => MuteRuleLoad.LoadIfOwedAsync(_muteRuleService))).RequestAsync(DisabledServerGate.SummariesToSweep(summaries, servers));
         }
         catch (Exception ex)
         {
