@@ -1291,10 +1291,11 @@ ON CONFLICT (once_key) DO NOTHING";
         }
 
         decidedBy = decidedBy.Trim();
-        var now = Now();
         using var writeLock = _db.AcquireWriteLock(_lockBudget);
         ThrowIfRestorePending();
         using var connection = await OpenAsync(cancellationToken);
+        /* Read after the wait for the lock, in which the note can expire. */
+        var now = Now();
         using var transaction = connection.BeginTransaction();
         Guid? sourceRequest;
         int? serverId;

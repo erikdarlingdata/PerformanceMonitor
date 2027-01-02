@@ -460,9 +460,15 @@ public partial class InvestigationsWindow : Window
 
     private async Task LoadNotesAsync()
     {
+        var gen = _loads.Claim(nameof(LoadNotesAsync));
         try
         {
             var rows = await _dataService.GetInvestigationNotesAsync(null);
+            if (_loads.Superseded(nameof(LoadNotesAsync), gen))
+            {
+                return;
+            }
+
             _notes.Clear();
             foreach (var row in rows)
             {
@@ -471,7 +477,10 @@ public partial class InvestigationsWindow : Window
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            ShowStatus("Could not read the notes: " + ex.Message);
+            if (!_loads.Superseded(nameof(LoadNotesAsync), gen))
+            {
+                ShowStatus("Could not read the notes: " + ex.Message);
+            }
         }
     }
 
