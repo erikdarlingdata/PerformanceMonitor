@@ -179,13 +179,13 @@ public sealed partial class AlertEngine
                     readClock.Restart();
                 }
             }
-            else if (_activeLongRunningJobAlert.TryGetValue(key, out var wasJob) ? wasJob : await LongRunningJobOpenAtStartAsync(key, ct)) /* :616 */
+            else if (_activeLongRunningJobAlert.TryGetValue(key, out var wasJob) ? wasJob : await LongRunningJobOpenAtStartAsync(key, now, ct)) /* :616 */
             {
                 readClock.Restart();
                 _activeLongRunningJobAlert[key] = false;
                 await ClearOccurrencesAsync(key, AnomalousJobWatermarkMetric);                            /* :618 */
                 readClock.Restart();
-                await ClearAsync(new AlertResolution(
+                await ClearTakenOverAsync(new AlertResolution(
                     key, serverName, "Long-Running Job",
                     LongRunningJobsClearedTitle,                                /* :622 */
                     $"{serverName}: No jobs exceeding threshold"), suppressed, now, ct);         /* :623 */
@@ -209,7 +209,7 @@ public sealed partial class AlertEngine
     /// Whether a restart left a delivered alert open, for the first sweep of this process that finds no slow job. A failed history
     /// read is tried again on the next sweep.
     /// </summary>
-    private async Task<bool> LongRunningJobOpenAtStartAsync(string key, CancellationToken ct)
+    private async Task<bool> LongRunningJobOpenAtStartAsync(string key, DateTime now, CancellationToken ct)
     {
         if (await ReadStandingAsync(key, "Long-Running Job", LongRunningJobsClearedTitle, ct, countMuted: false, onlyReached: true) is not { } standing)
         {
@@ -218,7 +218,13 @@ public sealed partial class AlertEngine
 
         _activeLongRunningJobAlert[key] = false;
 
-        return !EndedBeforeThisSweep(key, "Long-Running Job") && standing.NewestOpen() is not null;
+        if (EndedBeforeThisSweep(key, "Long-Running Job") || standing.NewestOpen() is not { } fire)
+        {
+            return false;
+        }
+
+        NoteIfOld(key, "Long-Running Job", fire, now);
+        return true;
     }
 
     private static AlertMuteContext LongRunningJobMuteContext(string serverName, int? serverId, AnomalousJobInfo job) /* :585 */
@@ -457,11 +463,12 @@ public sealed partial class AlertEngine
         /* Inner set is only touched under this server's evaluation gate (see class remarks), so a
            plain HashSet is safe; the outer dictionary is concurrent across servers. */
         var active = _activeDatabaseStateAlerts.GetOrAdd(key, _ => new HashSet<string>(StringComparer.Ordinal));
-        await SeedOpenDatabaseStatesAsync(key, active, ct);
+        await SeedOpenDatabaseStatesAsync(key, active, now, ct);
 
         foreach (var (dbName, db) in current)
         {
             active.Add(dbName);
+            ConfirmStanding(key, DatabaseStateTokens.MetricName, dbName);
             /* Keyed per database AND per STATE (#2166). It used to be per database, which was survivable when
                every deviation re-fired every cooldown: a transition suppressed by the previous state's
                cooldown re-announced on the next tick anyway. Now that a chosen state goes quiet
@@ -615,7 +622,7 @@ public sealed partial class AlertEngine
                    accurate state, and leaving a stale memory behind would swallow the next real episode. */
                 await _stateStore.ClearDatabaseStateAlertedAsync(key, dbName);
 
-                await ClearAsync(new AlertResolution(
+                await ClearTakenOverAsync(new AlertResolution(
                     key, serverName, DatabaseStateTokens.MetricName,
                     DatabaseStateResolvedTitle,
                     $"{serverName}: {dbName} back to expected state",
@@ -632,7 +639,7 @@ public sealed partial class AlertEngine
     /// Takes over the databases whose alert a restart left open, once per server, so that their recovery is announced. A failed
     /// history read is tried again on the next sweep.
     /// </summary>
-    private async Task SeedOpenDatabaseStatesAsync(string key, HashSet<string> active, CancellationToken ct)
+    private async Task SeedOpenDatabaseStatesAsync(string key, HashSet<string> active, DateTime now, CancellationToken ct)
     {
         if (_databaseStatesSeeded.ContainsKey(key)
             || await ReadStandingAsync(key, DatabaseStateTokens.MetricName, DatabaseStateResolvedTitle, ct, countMuted: false, onlyReached: true) is not { } standing)
@@ -654,9 +661,10 @@ public sealed partial class AlertEngine
 
             if (standing.OpenFor(
                 fire => AlertResolutionRecords.ReadFiredSubject(fire.ContextJson) == dbName,
-                clear => AlertResolutionRecords.ReadResolvesSubject(clear.ContextJson) is not { } subject || subject == dbName) is not null)
+                clear => AlertResolutionRecords.ReadResolvesSubject(clear.ContextJson) is not { } subject || subject == dbName) is { } openFire)
             {
                 active.Add(dbName);
+                NoteIfOld(key, DatabaseStateTokens.MetricName, openFire, now, dbName);
             }
         }
     }

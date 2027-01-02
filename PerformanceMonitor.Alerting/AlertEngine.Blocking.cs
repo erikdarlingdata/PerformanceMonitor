@@ -1021,12 +1021,13 @@ public sealed partial class AlertEngine
             var stateKnown = _activePoisonWaitAlert.ContainsKey(key);
             if (accumulated.Count > 0 && !stateKnown)
             {
-                stateKnown = await TakeOverPoisonWaitAlertAsync(key, over: findings.Count > 0, ct);
+                stateKnown = await TakeOverPoisonWaitAlertAsync(key, over: findings.Count > 0, now, ct);
                 readClock.Restart();
             }
 
             if (findings.Count > 0)
             {
+                ConfirmStanding(key, "Poison Wait");
                 /* An unread history is asked again on the next check, unless this one sends. */
                 if (stateKnown)
                 {
@@ -1131,7 +1132,7 @@ public sealed partial class AlertEngine
             {
                 _activePoisonWaitAlert[key] = false;                                /* :325 */
                 _poisonWaitEscalation.Close(key);                                   /* #5715 */
-                await ClearAsync(new AlertResolution(
+                await ClearTakenOverAsync(new AlertResolution(
                     key, serverName, "Poison Wait",
                     EscalationSeed.PoisonWaitsClearedTitle,                                     /* :329 */
                     string.Create(CultureInfo.InvariantCulture,
@@ -1155,14 +1156,14 @@ public sealed partial class AlertEngine
     /// The first check with rows of this process takes an open alert from the history, with its cooldown and its reported
     /// collection. False: the read failed. <see cref="EnsureEscalationSeededAsync"/> restores the tier.
     /// </summary>
-    private async Task<bool> TakeOverPoisonWaitAlertAsync(string key, bool over, CancellationToken ct)
+    private async Task<bool> TakeOverPoisonWaitAlertAsync(string key, bool over, DateTime now, CancellationToken ct)
     {
         const string metric = "Poison Wait";
         var read = true;
         AlertHistoryFire? standing = null;
         if (!EndedBeforeThisSweep(key, metric))
         {
-            (read, standing) = await ReadStandingFireAsync(key, metric, EscalationSeed.PoisonWaitsClearedTitle, ct);
+            (read, standing) = await ReadStandingFireAsync(key, metric, EscalationSeed.PoisonWaitsClearedTitle, now, ct);
             if (standing is not null)
             {
                 _lastPoisonWaitAlert[key] = standing.FireAtUtc;
@@ -1176,6 +1177,7 @@ public sealed partial class AlertEngine
             {
                 var reached = await ReadStandingAsync(key, metric, EscalationSeed.PoisonWaitsClearedTitle, ct, countMuted: false, onlyReached: true);
                 (read, standing) = (reached is not null, reached?.NewestOpen());
+                NoteIfOld(key, metric, standing, now);
             }
         }
 
