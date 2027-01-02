@@ -80,8 +80,6 @@ public sealed class MonitoredEngineKindStoreTests
         Assert.DoesNotContain("CHECK", sql, StringComparison.Ordinal);
     }
 
-    /* ---------------- the write path ---------------- */
-
     /// <summary>
     /// The token a live target maps to. Total by construction — every target has a kind — so the upsert never
     /// has to decide whether to write NULL, which is what makes a NULL in the column mean exactly one thing.
