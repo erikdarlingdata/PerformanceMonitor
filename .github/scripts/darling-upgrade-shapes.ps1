@@ -189,7 +189,7 @@ function New-Base([string]$version, [string]$root, [bool]$acceptWritable, [bool]
 function Add-CurrentBuild([string]$dest) {
     $zip = Get-Zip $CurrentVersion
     tar -xf $zip -C $dest
-    foreach ($f in 'install-darling.ps1', 'upgrade-darling.ps1', 'uninstall-darling.ps1') { Copy-Item -LiteralPath (Join-Path $tools $f) -Destination (Join-Path $dest $f) -Force }
+    foreach ($f in 'install-darling.ps1', 'upgrade-darling.ps1', 'uninstall-darling.ps1', 'darling-install-common.ps1') { Copy-Item -LiteralPath (Join-Path $tools $f) -Destination (Join-Path $dest $f) -Force }
 }
 
 # Gives a local account the "Log on as a service" right, which a service needs before it can start under it.

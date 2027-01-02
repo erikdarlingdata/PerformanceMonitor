@@ -52,6 +52,52 @@ public sealed class PgVacuumRecommendationsTests
         Assert.Empty(Build([Table(behind: 2)]).Items);
     }
 
+    private static readonly DateTime BehindSince = new(2026, 12, 1, 10, 0, 0, DateTimeKind.Unspecified);
+
+    private static PgVacuumRecommendations.OpenTransactionBasis OpenSince(DateTime start) =>
+        new(101, "billing", "active", (long)(BehindSince.AddHours(2) - start).TotalMilliseconds, start);
+
+    /// <summary>#14569: dead rows an older open transaction can keep get no trigger change, also where the log runs alone would raise it.</summary>
+    [Fact]
+    public void AnOpenTransactionOlderThanTheRunPastTheTrigger_GetsNoStatement()
+    {
+        var open = OpenSince(BehindSince.AddHours(-1));
+        var items = Build([
+            Table() with { BehindSinceUtc = BehindSince, OpenTransaction = open },
+            Table("visited", runs: Runs(20, 5_000)) with { BehindSinceUtc = BehindSince, OpenTransaction = open },
+        ]).Items;
+
+        Assert.Equal(2, items.Count);
+        Assert.All(items, item =>
+        {
+            Assert.Equal("per_table_open_transaction", item.Kind);
+            Assert.Null(item.Sql);
+            foreach (var fact in new[] { "101", "billing", "active", "xact_start", "pg_terminate_backend" })
+                Assert.Contains(fact, item.Summary, StringComparison.Ordinal);
+            Assert.Equal(3 * 3_600_000, item.Numbers["open_transaction_ms"]);
+        });
+    }
+
+    /// <summary>#14569: a transaction younger than the run, a table under its line now, an insert-heavy table and a table with autovacuum off keep their advice.</summary>
+    [Fact]
+    public void AnOpenTransactionThatCannotExplainTheRun_ChangesNothing()
+    {
+        var older = OpenSince(BehindSince.AddHours(-1));
+        var plain = new[] { Table(), Table(), Table(inserts: 5_000_000), Table(disabled: true) };
+        var withOpen = new[]
+        {
+            plain[0] with { BehindSinceUtc = BehindSince, OpenTransaction = OpenSince(BehindSince.AddMinutes(1)) },
+            plain[1] with { BehindSinceUtc = null, OpenTransaction = older },
+            plain[2] with { BehindSinceUtc = BehindSince, OpenTransaction = older },
+            plain[3] with { BehindSinceUtc = BehindSince, OpenTransaction = older },
+        };
+
+        Assert.Equal(
+            Build(plain).Items.Select(i => (i.Kind, i.Sql, i.Summary)),
+            Build(withOpen).Items.Select(i => (i.Kind, i.Sql, i.Summary)));
+        Assert.All(Build(withOpen).Items, i => Assert.NotNull(i.Sql));
+    }
+
     /// <summary>
     /// #12362 part B: a table autovacuum visits often (20 runs) whose runs remove little (5,000 dead rows against a 50,050 trigger) gets a RAISED
     /// trigger. The statistics views alone would lower it to 0.01, which on this table only adds runs. Under ten runs the log does not say "often".

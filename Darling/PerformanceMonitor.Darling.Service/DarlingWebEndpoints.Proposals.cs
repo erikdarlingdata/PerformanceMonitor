@@ -157,11 +157,14 @@ public static partial class DarlingWebEndpoints
                 var names = await RequestServerNamesAsync(postgres, rows.Select(r => r.RequestId), context.RequestAborted);
                 var masker = McpDataDetailMasker.ForAnswer(dataDetail);
                 var people = await ProposalDisplay.PeopleAsync(postgres, rows.SelectMany(r => new[] { r.FirstPressBy, r.DecidedBy }), context.RequestAborted);
+                var repeatLines = await reads.RepeatedRunLinesAsync(rows,
+                    (serverId, ex) => logger.LogWarning(ex, "The earlier runs on server {ServerId} could not be read for the proposal list", serverId),
+                    context.RequestAborted);
                 var list = new JsonArray();
                 foreach (var row in rows)
                 {
                     list.Add(ProposalJson(row, names.GetValueOrDefault(row.RequestId), masker, people,
-                        await reads.RepeatedRunLineAsync(row, context.RequestAborted)));
+                        repeatLines.GetValueOrDefault(row.ProposalId)));
                 }
 
                 var body = await SeatFieldsAsync(context, new JsonObject { ["proposals_returned"] = rows.Count, ["proposals"] = list });
