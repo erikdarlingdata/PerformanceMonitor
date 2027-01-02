@@ -217,6 +217,59 @@ public sealed class ReportFailureAlertTests
             ReportFailureAlert.CleanParameters(Raw, identity));
     }
 
+    /// <summary>A rule made from the history row matches the row's report, also when the row cuts its path, and no other one. The row
+    /// is the alert's own or the one that a message per event stores.</summary>
+    [Theory]
+    [InlineData(5, false)]
+    [InlineData(300, false)]
+    [InlineData(5, true)]
+    [InlineData(300, true)]
+    public void ARuleMadeFromTheRow_MutesThatReportOnly(int nameLength, bool perEvent)
+    {
+        var path = "/Sales/" + new string('d', nameLength);
+        ReportFailureAlert.ReportGroup Group(string itemPath, string database = Catalog) =>
+            Assert.Single(ReportFailureAlert.GroupByReport(new[] { Failure(itemPath, database: database) }));
+        bool IsMuted(MuteRule r, ReportFailureAlert.ReportGroup g) => r.Matches(ReportFailureAlert.MuteContext(Name, null, g));
+
+        var context = ReportFailureAlert.BuildContext(Name, new[] { Group(path) }, SensitiveStatements.Text);
+        var row = AlertContextBuilders.ContextToDetailText(perEvent ? Assert.Single(PerEventNotification.Split(context, 5)).Context : context);
+        var form = new AlertMuteContext { ServerName = Name, MetricName = ReportFailureAlert.Metric };
+        form.PopulateFromDetailText(row, ReportFailureAlert.Metric);
+
+        Assert.Equal(Catalog, form.DatabaseName);
+        Assert.False(string.IsNullOrEmpty(form.QueryText));
+        var rule = new MuteRule
+        {
+            ServerName = Name,
+            MetricName = ReportFailureAlert.Metric,
+            DatabasePattern = form.DatabaseName,
+            QueryTextPattern = form.SeedQueryTextPattern(text => text),
+        };
+        Assert.True(IsMuted(rule, Group(path)));
+        Assert.False(IsMuted(rule, Group("/HR/Headcount")));
+        Assert.False(IsMuted(rule, Group(path, "OtherCatalog")));
+    }
+
+    /// <summary>With a message per event, a digest rule can hold every report that has a message of its own. An open report without one,
+    /// because its path is unknown or the card is full, still gets a message.</summary>
+    [Theory]
+    [InlineData(1, ReportFailureAlert.UnknownItemPath)]
+    [InlineData(ReportFailureAlert.MaxShownReports, "/Sales/Daily")]
+    public void AnOpenReportWithoutAnIncident_IsSent_WhenTheRulesHoldEveryOtherOne(int heldReports, string openPath)
+    {
+        /* Two failures each rank the held reports first. */
+        var failures = Enumerable.Range(1, heldReports).SelectMany(n => new[] { Failure("/HR/Report" + n), Failure("/HR/Report" + n) })
+            .Append(Failure(openPath));
+        var context = ReportFailureAlert.BuildContext(Name, ReportFailureAlert.GroupByReport(failures), SensitiveStatements.Text);
+        var rule = new MuteRule { ServerName = Name, MetricName = ReportFailureAlert.Metric, QueryTextPattern = "/HR/" };
+
+        var judged = MuteJudgment.JudgeSplit(
+            context, null, 10, Name, Name, ReportFailureAlert.Metric, _ => false, c => rule.Matches(c) ? "held" : null, ex => throw ex);
+
+        Assert.Equal(heldReports, judged.Count(m => m.Judgment.Hold is not null));
+        Assert.Single(judged, m => !m.Judgment.Silenced);
+    }
+
     [Fact]
     public void ThePathUserAndInstance_AreCutAndFoldedInEveryAlertText_ButTheIncidentKeepsTheStoredPath()
     {
