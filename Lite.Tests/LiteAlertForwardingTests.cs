@@ -1348,7 +1348,7 @@ public partial class LiteAlertForwardingTests : IDisposable
 
     /// <summary>#14641: the card shows three sessions. A fourth that no rule covers still reaches somebody.</summary>
     [Fact]
-    public async Task Deliverer_PerEvent_AnUncoveredSessionThatNoMessageShows_SendsTheLastMessage()
+    public async Task Deliverer_PerEvent_AnUncoveredSessionThatNoMessageShows_IsSentByItself()
     {
         var (deliverer, toasts, sends) = BuildJudgingDeliverer(
             AlertNotificationMode.PerEvent, new MuteRule { DatabasePattern = "SalesA" });
@@ -1357,7 +1357,8 @@ public partial class LiteAlertForwardingTests : IDisposable
             LongQueries(LongQuery(71, "SalesA"), LongQuery(72, "SalesA"), LongQuery(73, "SalesA"), LongQuery(74, "SalesB")), TestContext.Current.CancellationToken);
 
         Assert.Single(toasts);
-        Assert.Equal(new[] { true, true, false }, sends.Select(s => s.Muted));
+        Assert.Equal(new[] { true, true, true, false }, sends.Select(s => s.Muted));
+        Assert.Contains("Database: SalesB", sends[^1].DetailText, StringComparison.Ordinal);
     }
 
     /// <summary>#14641: an alert whose every message a rule mutes told nobody, so its clear shows no toast.</summary>
