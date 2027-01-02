@@ -42,9 +42,10 @@ internal static class EvidenceSectionFit
     /// The section's JSON held to <see cref="MaxSectionBytes"/>. Rows come off the tail (lowest-ranked) and are counted in
     /// <c>rows_dropped</c>.
     /// No rows is a true "nothing found". <paramref name="databasesDropped"/> is written even when 0, and
-    /// <paramref name="collectorsNotRun"/> only when not empty (#10519).
+    /// <paramref name="collectorsNotRun"/> only when not empty (#10519). <paramref name="rowsCut"/> is how many rows the
+    /// section's read left out of <paramref name="rows"/>, counted in <c>rows_dropped</c> too.
     /// </summary>
-    internal static string Fit(DateTime from, DateTime to, List<JsonObject> rows, int? databasesDropped = null, IReadOnlyList<string>? collectorsNotRun = null)
+    internal static string Fit(DateTime from, DateTime to, List<JsonObject> rows, int? databasesDropped = null, IReadOnlyList<string>? collectorsNotRun = null, int rowsCut = 0)
     {
         var dropped = 0;
         while (true)
@@ -58,8 +59,8 @@ internal static class EvidenceSectionFit
             /* #6002: a ready section that found nothing says so: a frozen true negative, never a dropped section. */
             if (rows.Count == 0)
                 content["status"] = "empty";
-            if (dropped > 0)
-                content["rows_dropped"] = dropped;
+            if (dropped + rowsCut > 0)
+                content["rows_dropped"] = dropped + rowsCut;
             if (databasesDropped is not null)
                 content["databases_dropped"] = databasesDropped;
             /* #10519: a section frozen with a collector that never ran past the window end names it, so its empty list for that
@@ -81,9 +82,10 @@ internal static class EvidenceSectionFit
     /// <para>Each row with a report first reserves its floor, so an earlier report cannot push a later row's flag over the cap (the
     /// store then refuses the write). When the floors do not fit, rows come off the tail, counted in <c>rows_dropped</c>.</para>
     /// </summary>
-    internal static string FitReportXml(DateTime from, DateTime to, List<JsonObject> rows, IReadOnlyList<string?> reportXml)
+    internal static string FitReportXml(
+        DateTime from, DateTime to, List<JsonObject> rows, IReadOnlyList<string?> reportXml, IReadOnlyList<string>? collectorsNotRun = null, int rowsCut = 0)
     {
-        var content = JsonNode.Parse(Fit(from, to, rows))!.AsObject();
+        var content = JsonNode.Parse(Fit(from, to, rows, collectorsNotRun: collectorsNotRun, rowsCut: rowsCut))!.AsObject();
         var kept = content["rows"]!.AsArray();
         for (var i = 0; i < kept.Count && i < reportXml.Count; i++)
         {

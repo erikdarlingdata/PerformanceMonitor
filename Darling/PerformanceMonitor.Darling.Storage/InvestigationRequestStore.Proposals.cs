@@ -176,7 +176,7 @@ WHERE r.request_id = p.request_id
   AND p.state = 'pending'
   AND p.tool = 'kill_session'
   AND r.trigger_kind = 'alert'
-  AND EXISTS (SELECT 1 FROM config.investigation_journal AS j WHERE j.request_id = r.request_id AND j.event = 'resolved')
+  AND " + RequestResolvedPredicate + @"
 RETURNING p.proposal_id, p.request_id, p.server_id, p.tool, p.state");
 
     internal static string ProposalSweepExpireSql { get; } = ProposalJournalSql(@"
