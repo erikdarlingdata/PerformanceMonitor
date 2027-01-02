@@ -314,6 +314,7 @@ VALUES ($1, $2, $3, $4, $5, 'logical', 'pgoutput', 'appdb', FALSE, NULL, FALSE, 
             var detail = await h.DetailAsync(PostgresAlertEvaluator.IdleInTransactionMetric);
             Assert.Contains("Newest collection sample", detail, StringComparison.Ordinal);
             Assert.Contains("4242", detail, StringComparison.Ordinal);
+            Assert.Contains("\n  Database: appdb", detail, StringComparison.Ordinal);
 
             /* The cooldown holds a second page back while the holder stands. */
             await h.Sweep();

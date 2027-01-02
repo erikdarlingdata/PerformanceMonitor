@@ -633,7 +633,7 @@ public sealed partial class DarlingWorker
                                the horizon finding comes from the one winning row. */
                             "collection",
                             Tier0NewestSample(finding, wraparound, xmin, slots, sequences, archiver, cronFailures), now),
-                        DetailText: finding.ShortMessage,
+                        DetailText: finding.DetailText,
                         finding.NumericCurrentValue,
                         finding.NumericThresholdValue,
                         Muted: mute.Muted,

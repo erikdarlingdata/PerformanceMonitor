@@ -225,7 +225,7 @@ internal sealed class PgStandingAlerts
                             },
                         },
                         "collection", sampleOf?.Invoke(finding.Subject) ?? read.NewestSampleUtc, now),
-                    DetailText: finding.ShortMessage,
+                    DetailText: finding.DetailText,
                     finding.NumericCurrentValue,
                     finding.NumericThresholdValue,
                     Muted: mute.Muted,

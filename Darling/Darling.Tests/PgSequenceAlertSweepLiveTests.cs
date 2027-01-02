@@ -106,6 +106,14 @@ VALUES ($1, $2, 912055, 'seqcap-sweep', $3, 'public', 'orders_id_seq', 'public',
             return (int)(long)(await command.ExecuteScalarAsync(Ct))!;
         }
 
+        public async Task<string> NewestDetailAsync()
+        {
+            await using var command = Source.CreateCommand("SELECT detail_text FROM config_alert_log WHERE server_id = $1 AND metric_name = $2 ORDER BY alert_time DESC LIMIT 1");
+            command.Parameters.AddWithValue(ServerId);
+            command.Parameters.AddWithValue(Metric);
+            return (string)(await command.ExecuteScalarAsync(Ct))!;
+        }
+
         /// <summary>Ends every cooldown the sweep holds, as the passing of the cooldown does, without waiting for it.</summary>
         public static void CooldownsHavePassed(DarlingWorker worker)
         {
@@ -173,6 +181,7 @@ VALUES ($1, $2, 912055, 'seqcap-sweep', $3, 'public', 'orders_id_seq', 'public',
             var partial = await sweeper.Read();
             Assert.Equal(new[] { "firstdb" }, partial!.ConvertAll(s => s.DatabaseName));
             Assert.Equal(1, await h.SequencePagesAsync());
+            Assert.Contains("\n  Database: firstdb", await h.NewestDetailAsync(), StringComparison.Ordinal);
 
             /* The second database of the same run commits under the same collection time. */
             await h.InsertAsync("seconddb", 2_100_000_000, at);
