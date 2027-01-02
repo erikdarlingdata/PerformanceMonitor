@@ -11,6 +11,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
@@ -131,6 +132,54 @@ public sealed class WaitAndBlockingReplyBudgetLiveTests
         }
     });
 
+    /// <summary>#14523: the first chain is returned whole, so the cycles get only the room it leaves, down to none.</summary>
+    [Fact]
+    public Task PgBlocking_OneVeryLongChainAndManyCycles_StayInTheBudget() => RunAsync(async (connection, postgres, ct) =>
+    {
+        const int cyclesPlanted = 120;
+        var worst = CollectionIdGenerator.Next();
+        await PlantEdgeAsync(connection, ct, 0, worst, blocked: 1_000, blocking: 2_000, waitMs: 9_000, textLength: 12_000);
+        await PlantEdgeAsync(connection, ct, 0, worst, blocked: 1_001, blocking: 2_000, waitMs: 5_000, textLength: 12_000);
+        await PlantEdgeAsync(connection, ct, 1, CollectionIdGenerator.Next(), blocked: 1_002, blocking: 2_002, waitMs: 5_000);
+        for (var i = 0; i < cyclesPlanted; i++)
+        {
+            var cycle = CollectionIdGenerator.Next();
+            await PlantEdgeAsync(connection, ct, 2 + i, cycle, blocked: 4_000 + i, blocking: 5_000 + i, waitMs: 100);
+            await PlantEdgeAsync(connection, ct, 2 + i, cycle, blocked: 5_000 + i, blocking: 4_000 + i, waitMs: 100);
+        }
+
+        var some = await ReadAsync(McpResponseBudget.DefaultBytes);
+        Assert.InRange(some["cycles"]!.AsArray().Count, 2, cyclesPlanted - 1);
+
+        /* The same reply without its cycles, and room for less than one of them. */
+        some["cycles"] = new JsonArray();
+        var none = await ReadAsync(Encoding.UTF8.GetByteCount(some.ToJsonString(McpHelpers.JsonOptions)) + 50);
+        Assert.Empty(none["cycles"]!.AsArray());
+
+        async Task<JsonObject> ReadAsync(int budget)
+        {
+            var reply = await DarlingMcpPgBlockingTools.GetPgBlocking(
+                postgres, ServerName, 24, 200, false, null, true, budget, null, ct);
+            var bytes = Encoding.UTF8.GetByteCount(reply);
+            TestContext.Current.TestOutputHelper?.WriteLine($"{bytes} bytes for a budget of {budget}");
+            Assert.True(bytes <= budget, $"{bytes:N0} bytes is over the {budget:N0}-byte budget");
+
+            var root = JsonNode.Parse(reply)!.AsObject();
+            var chain = Assert.Single(root["chains"]!.AsArray())!;
+            Assert.Equal(12_000, chain["root_query"]!.GetValue<string>().Length);
+            Assert.Equal(12_000, chain["worst_victim_query"]!.GetValue<string>().Length);
+            Assert.True(root["budget_truncated"]!.GetValue<bool>());
+            Assert.Contains("2 chains were read; only 1 fit", root["budget_note"]!.GetValue<string>(), StringComparison.Ordinal);
+
+            Assert.Equal(cyclesPlanted, root["cycles_sampled"]!.GetValue<int>());
+            Assert.True(root["cycles_budget_truncated"]!.GetValue<bool>());
+            Assert.Contains(
+                $"{cyclesPlanted} cycles were read; only {root["cycles"]!.AsArray().Count} fit",
+                root["cycles_budget_note"]!.GetValue<string>(), StringComparison.Ordinal);
+            return root;
+        }
+    });
+
     private static async Task AssertNewestFirstTextReadAsync(
         NpgsqlDataSource postgres, CancellationToken ct, string tool, string rowsKey, string countKey, string textKey, int textLength,
         Func<bool, Task<string>> read)
@@ -191,7 +240,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)",
     }
 
     private static Task PlantEdgeAsync(
-        NpgsqlConnection connection, CancellationToken ct, int minutesBack, long collectionId, int blocked, int blocking, long waitMs) =>
+        NpgsqlConnection connection, CancellationToken ct, int minutesBack, long collectionId, int blocked, int blocking, long waitMs,
+        int textLength = 1_000) =>
         DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO pg_blocking_edges
     (collection_id, collection_time, server_id, server_name, blocked_backend_id, blocked_pid, blocking_backend_id, blocking_pid,
@@ -203,7 +253,7 @@ INSERT INTO pg_blocking_edges
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'appdb', 'user1', 'app', '10.0.0.1', 'active', 'Lock', 'relation', $9,
         $10, $10, 'user2', 'app', '10.0.0.2', 'idle in transaction', NULL, NULL, $11, 200, 200, 1, TRUE, FALSE)",
             collectionId, DarlingMcpTestData.Naive(Newest.AddMinutes(-minutesBack)), ServerId, ServerName,
-            (long)blocked, blocked, (long)blocking, blocking, LongText(blocked, 1_000), waitMs, LongText(blocking, 1_000));
+            (long)blocked, blocked, (long)blocking, blocking, LongText(blocked, textLength), waitMs, LongText(blocking, textLength));
 
     private static async Task RunAsync(Func<NpgsqlConnection, NpgsqlDataSource, CancellationToken, Task> body)
     {

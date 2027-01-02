@@ -452,7 +452,8 @@ public sealed class DarlingMcpPgBlockingTools
 
     /// <summary>
     /// The agent's reply: the remedy of each root state and the cycle explanation stated once instead of on every row, then the cycles
-    /// and the chains cut to <paramref name="budgetBytes"/>. Cycles take what the chains leave, and up to half when both are long.
+    /// and the chains cut to <paramref name="budgetBytes"/>. Cycles take what the chains leave, and up to half when both are long, but
+    /// never the room of the first chain, which is always returned whole.
     /// </summary>
     private static string FitToBudget(
         string reply, IReadOnlyList<DarlingPgBlockingReader.PgBlockingChainRow> chains, bool fullText, bool onePerRoot, int budgetBytes)
@@ -489,20 +490,38 @@ public sealed class DarlingMcpPgBlockingTools
         payload["recommended_actions"] = remedies;
 
         payload["cycles"] = new JsonArray();
-        var bytesWithoutCycles = Encoding.UTF8.GetByteCount(payload.ToJsonString(McpHelpers.JsonOptions));
+        var share = Math.Max(budgetBytes / 2, budgetBytes - Encoding.UTF8.GetByteCount(payload.ToJsonString(McpHelpers.JsonOptions)));
+        /* A budget of 0 keeps the first chain only, with the flag and note of that cut. */
+        var room = budgetBytes - Encoding.UTF8.GetByteCount(CapChains(payload.DeepClone().AsObject(), 0));
+        var crowded = room < share;
+        var cycleRemedy = crowded && fullText ? "Omit full_text to fit more cycles. " + CycleRemedy : CycleRemedy;
         var cyclePart = new JsonObject { ["cycles"] = cycles };
-        McpResponseBudget.CapArray(
-            cyclePart, "cycles", "newest first", "cycles", _ => CycleRemedy, Math.Max(budgetBytes / 2, budgetBytes - bytesWithoutCycles),
+        var cycleText = McpResponseBudget.CapArray(
+            cyclePart, "cycles", "newest first", "cycles", _ => cycleRemedy, Math.Min(share, room),
             "cycles_budget_truncated", "cycles_budget_note", null);
+        if (crowded && cycles.Count > 0 && Encoding.UTF8.GetByteCount(cycleText) > room)
+        {
+            /* CapArray keeps one row at least, and here the first chain leaves no room for it. */
+            cyclePart["cycles"] = new JsonArray();
+            cyclePart["cycles_budget_truncated"] = true;
+            cyclePart["cycles_budget_note"] = McpResponseBudget.PageCutNote(
+                cycles.Count, 0, "newest first", cycles.Count == 1 ? "cycle" : "cycles", cycleRemedy);
+        }
+
         foreach (var (key, value) in cyclePart)
         {
             payload[key] = value?.DeepClone();
         }
 
-        var otherRead = (onePerRoot ? string.Empty : "set one_per_root to true for one chain per root, or ") + McpResponseBudget.ShorterWindows;
-        return McpResponseBudget.CapArray(
-            payload, "chains", "most victims first", "chains",
-            kept => (fullText ? "Omit full_text to fit more chains as previews. " : string.Empty) + McpResponseBudget.RestRemedy(kept, chains.Count, otherRead),
-            budgetBytes, "budget_truncated", "budget_note", null);
+        return CapChains(payload, budgetBytes);
+
+        string CapChains(JsonObject target, int bytes)
+        {
+            var otherRead = (onePerRoot ? string.Empty : "set one_per_root to true for one chain per root, or ") + McpResponseBudget.ShorterWindows;
+            return McpResponseBudget.CapArray(
+                target, "chains", "most victims first", "chains",
+                kept => (fullText ? "Omit full_text to fit more chains as previews. " : string.Empty) + McpResponseBudget.RestRemedy(kept, chains.Count, otherRead),
+                bytes, "budget_truncated", "budget_note", null);
+        }
     }
 }
