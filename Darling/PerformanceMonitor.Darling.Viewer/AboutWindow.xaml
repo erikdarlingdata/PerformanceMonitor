@@ -8,8 +8,7 @@
         Icon="EDD.ico"
         Background="{DynamicResource BackgroundBrush}"
         Foreground="{DynamicResource ForegroundBrush}">
-    <!-- Mirrors Lite's AboutWindow (Lite/Windows/AboutWindow.xaml), dark-styled via the shared
-         ViewerDarkTheme resource dictionary like the viewer's other dialogs (Manage Mute Rules).
+    <!-- Mirrors Lite's AboutWindow (Lite/Windows/AboutWindow.xaml).
          Includes Lite's "Check for Updates" affordance: the remote-seat viewer ships as its own
          Velopack Setup.exe (#1555) and self-updates from the releases feed; on the co-located viewer
          inside the service zip the Velopack path no-ops and it falls back to opening the releases page.

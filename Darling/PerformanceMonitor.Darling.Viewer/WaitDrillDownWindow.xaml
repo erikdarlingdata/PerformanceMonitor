@@ -13,8 +13,8 @@
          ViewerDataService Postgres (correlated query snapshots). Columns mirror Lite's WaitDrillDownWindow
          grid in full, including the #1286 memory-grant / tempdb / transaction triage columns (all verified
          present in query_snapshots). One viewer adaptation: Lite's live "Get Actual Plan" is dropped (the
-         viewer never opens a SqlClient) — "View Plan" shows the stored plan. Dark-styled via the shared
-         ViewerDarkTheme dictionary with a local NumericCell, mirroring CollectionLogWindow. -->
+         viewer never opens a SqlClient) — "View Plan" shows the stored plan. The grid styles come from
+         the shared ViewerDarkTheme dictionary with a local NumericCell, mirroring CollectionLogWindow. -->
     <Window.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>

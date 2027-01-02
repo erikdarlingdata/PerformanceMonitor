@@ -22,8 +22,7 @@
         <TextBox x:Name="NameBox" Grid.Row="1"
                  Padding="4" MaxLength="100"
                  Background="{DynamicResource BackgroundBrush}"
-                 Foreground="{DynamicResource ForegroundBrush}"
-                 BorderBrush="{DynamicResource BorderBrush}"/>
+                 Foreground="{DynamicResource ForegroundBrush}"/>
 
         <TextBlock x:Name="StatusText" Grid.Row="2" Margin="0,8,0,0" TextWrapping="Wrap" Visibility="Collapsed"
                    Foreground="{DynamicResource WarningTextBrush}"/>

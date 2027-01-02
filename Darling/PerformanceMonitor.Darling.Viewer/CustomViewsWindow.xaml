@@ -97,9 +97,6 @@
                          AcceptsReturn="True" AcceptsTab="True" TextWrapping="NoWrap"
                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
                          FontFamily="Consolas" FontSize="12" IsEnabled="False"
-                         Background="{DynamicResource BackgroundBrush}"
-                         Foreground="{DynamicResource ForegroundBrush}"
-                         BorderBrush="{DynamicResource BorderBrush}"
                          TextChanged="DefinitionBox_TextChanged"/>
                 <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,8,0,0">
                     <Button x:Name="ValidateButton" Content="_Validate" Width="90" Height="28" Margin="0,0,8,0" IsEnabled="False" Click="Validate_Click"/>

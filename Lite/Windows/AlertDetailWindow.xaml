@@ -148,9 +148,7 @@
                                                  MaxHeight="240"
                                                  VerticalScrollBarVisibility="Auto"
                                                  HorizontalScrollBarVisibility="Auto"
-                                                 Background="Transparent"
-                                                 Foreground="{DynamicResource ForegroundBrush}"
-                                                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"/>
+                                                 Background="Transparent"/>
                                     </StackPanel>
 
                                     <!-- Advice prose. -->

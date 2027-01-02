@@ -77,7 +77,7 @@ internal sealed class PgPlanTreeWindow : Window
         Width = 1250;
         Height = 650;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        SetResourceReference(BackgroundProperty, "BackgroundDarkBrush");
+        SetResourceReference(BackgroundProperty, "BackgroundBrush");
 
         var tabs = new TabControl { Margin = new Thickness(8) };
         var plan = PgPlanParser.Parse(planJson);

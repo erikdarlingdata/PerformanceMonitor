@@ -31,9 +31,7 @@
             <TextBlock x:Name="QueryIdentifierText" FontSize="16" FontWeight="Bold"/>
             <TextBlock x:Name="SummaryText" FontSize="12" Margin="0,4,0,0" Foreground="{DynamicResource ForegroundDimBrush}" TextWrapping="Wrap"/>
             <TextBox x:Name="QueryTextBox" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="110" Margin="0,6,0,0"
-                     VerticalScrollBarVisibility="Auto" FontFamily="Consolas" Visibility="Collapsed"
-                     Background="{DynamicResource BackgroundDarkBrush}" Foreground="{DynamicResource ForegroundBrush}"
-                     BorderBrush="{DynamicResource BorderBrush}"/>
+                     VerticalScrollBarVisibility="Auto" FontFamily="Consolas" Visibility="Collapsed"/>
         </StackPanel>
 
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">

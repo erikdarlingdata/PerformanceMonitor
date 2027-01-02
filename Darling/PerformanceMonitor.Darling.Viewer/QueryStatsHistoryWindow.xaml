@@ -15,7 +15,7 @@
          snapshots, delta columns and all. Data repointed to ViewerDataService Postgres reads; the one viewer
          adaptation is the plan surface — Lite fetches the plan live (DuckDB cache then the monitored server),
          the viewer shows/downloads the STORED plan (GetQueryStatsPlanXmlAsync), and Lite's live "Get Actual
-         Plan" is dropped. Dark-styled via the shared ViewerDarkTheme dictionary + a local NumericCell,
+         Plan" is dropped. Grid styles come from the shared ViewerDarkTheme dictionary + a local NumericCell,
          mirroring WaitDrillDownWindow; column filter buttons added at runtime by DataGridFilterColumns. -->
     <Window.Resources>
         <ResourceDictionary>

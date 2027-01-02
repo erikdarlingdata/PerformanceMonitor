@@ -9,8 +9,8 @@
         ResizeMode="CanResizeWithGrip"
         Background="{DynamicResource BackgroundBrush}"
         Foreground="{DynamicResource ForegroundBrush}">
-    <!-- Mirrors Lite's ManageMuteRulesWindow (Lite/Windows/ManageMuteRulesWindow.xaml), dark-styled
-         via the shared ViewerDarkTheme resource dictionary. Persists straight to Postgres via
+    <!-- Mirrors Lite's ManageMuteRulesWindow (Lite/Windows/ManageMuteRulesWindow.xaml).
+         Persists straight to Postgres via
          ViewerDataService (no in-memory MuteRuleService cache — the running service re-reads). -->
     <Window.Resources>
         <ResourceDictionary>

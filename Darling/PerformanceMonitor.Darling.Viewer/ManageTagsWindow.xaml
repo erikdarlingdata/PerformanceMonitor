@@ -89,7 +89,6 @@
                              Padding="4" VerticalContentAlignment="Center"
                              Background="{DynamicResource BackgroundBrush}"
                              Foreground="{DynamicResource ForegroundBrush}"
-                             BorderBrush="{DynamicResource BorderBrush}"
                              TextChanged="ServerFilterBox_TextChanged"/>
                     <Button x:Name="CheckAllButton" Grid.Column="1" Content="_Add all" MinWidth="66" Padding="10,3" Margin="6,0,0,0"
                             Click="CheckAll_Click" IsEnabled="False"/>
