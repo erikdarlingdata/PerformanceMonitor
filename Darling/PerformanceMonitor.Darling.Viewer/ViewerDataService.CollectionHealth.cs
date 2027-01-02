@@ -363,6 +363,7 @@ public sealed partial class ViewerDataService
     /// </summary>
     private async Task<List<CollectorHealthRow>> ReadServerCollectionHealthForBadgeAsync(int serverId, CancellationToken cancellationToken)
     {
+        cancellationToken = ViewerReadScope.Effective(cancellationToken);
         var engineGatedServers = await FleetEngineGatedCollectors.ReadAsync(_dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
         var gatedNames = engineGatedServers.GetValueOrDefault(serverId);
         var windowStart = DateTime.SpecifyKind(DateTime.UtcNow.AddDays(-CollectionHealthWindow.Days), DateTimeKind.Unspecified);

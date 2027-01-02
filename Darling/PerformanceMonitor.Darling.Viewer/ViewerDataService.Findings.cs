@@ -94,6 +94,7 @@ public sealed partial class ViewerDataService
     /// </summary>
     public async Task<AnalysisStateMarker?> GetAnalysisStateAsync(int serverId, CancellationToken cancellationToken = default)
     {
+        cancellationToken = ViewerReadScope.Effective(cancellationToken);
         try
         {
             await using var command = _dataSource.CreateCommand(GetAnalysisStateSql);

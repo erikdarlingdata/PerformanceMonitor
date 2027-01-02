@@ -998,6 +998,7 @@ public sealed partial class ViewerDataService
         int serverId, DateTime startUtc, DateTime endUtc, int top, IReadOnlyList<string>? databaseNames,
         DateTime? literalEndUtc, QueryTagFilter? tags, CancellationToken cancellationToken)
     {
+        cancellationToken = ViewerReadScope.Effective(cancellationToken);
         /* Review D4R H1: the window check comes FIRST, before the schema probe (a 121-column
            EXISTS catalog query) and before TryGetQueryStoreTopQueriesFromTableAsync (a second
            connection, a transaction, and the gate's own round trips including the unindexed table
@@ -1023,7 +1024,7 @@ public sealed partial class ViewerDataService
         List<ViewerQueryStoreRow> rows;
         /* #7736: the monitor's own statements leave ranked before its candidate limit once the key backfill has run, so the gate and
            the read are one snapshot: one read-only REPEATABLE READ transaction, as the interval-table read below runs in. */
-        await using (var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken)))
+        await using (var connection = await _dataSource.OpenConnectionAsync(cancellationToken))
         await using (var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken))
         {
             await using (var readOnly = new Npgsql.NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds })
@@ -1044,7 +1045,7 @@ public sealed partial class ViewerDataService
             command.Parameters.Add(new Npgsql.NpgsqlParameter<int> { TypedValue = top });
             command.Parameters.Add(DatabaseFilterParameter(databaseNames));
             command.Parameters.Add(new Npgsql.NpgsqlParameter<int> { TypedValue = TopFill.FinalCandidates(top) });
-            await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             (rows, _) = await TopFill.ReadPageAsync(reader, QueryStorePageOrdinal, ReadQueryStoreTopRow, cancellationToken);
         }
 
@@ -1168,11 +1169,12 @@ public sealed partial class ViewerDataService
         int serverId, DateTime startUtc, DateTime endUtc, DateTime? literalEndUtc, int top, IReadOnlyList<string>? databaseNames, QueryTagFilter? tags, CancellationToken cancellationToken,
         bool useRollups = true)
     {
+        cancellationToken = ViewerReadScope.Effective(cancellationToken);
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
         var rollupsTried = false;
         try
         {
-            await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
+            await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
 
             await using (var readOnly = new Npgsql.NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds })
@@ -1192,7 +1194,7 @@ public sealed partial class ViewerDataService
             {
                 if (plan.DecisionError is { } decisionError)
                 {
-                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(decisionError, connection, transaction, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(decisionError, connection, transaction, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
                     LogTableReadFallback("Query Store grid", elapsed, "the source decision failed", null);
                 }
 
@@ -1258,7 +1260,7 @@ public sealed partial class ViewerDataService
                     AddServedDaysParameters(keysCommand, run);
                 }
 
-                await using var keyReader = await keysCommand.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+                await using var keyReader = await keysCommand.ExecuteReaderAsync(cancellationToken);
                 while (await keyReader.ReadAsync(cancellationToken))
                 {
                     keys.Add(keyReader);
@@ -1292,7 +1294,7 @@ public sealed partial class ViewerDataService
                     serverId, startUtc, endUtc, literalEndUtc, top, databaseNames, tags, cancellationToken, useRollups: false);
             }
 
-            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
             LogTableReadFallback("Query Store grid", elapsed, "the interval-table read failed", ex);
             return null;
         }
@@ -1863,6 +1865,7 @@ public sealed partial class ViewerDataService
         int serverId, Task<DateTime?> floor, DateTime baselineStart, PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window? finished,
         IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken)
     {
+        cancellationToken = ViewerReadScope.Effective(cancellationToken);
         if (await floor is not { } collected || collected <= baselineStart || finished is not { } window)
         {
             return await floor;
@@ -1899,9 +1902,10 @@ public sealed partial class ViewerDataService
         PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window? finished = null,
         QueryTagFilter? tags = null)
     {
+        cancellationToken = ViewerReadScope.Effective(cancellationToken);
         /* #13136: the table read below needs the version while this method holds its connection, and the lookup leases one of its own. */
         _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-        await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
         /* #7730: the key table's test ahead of each window's top-100 cut once its backfill has run; ReadTopComparisonRowsAsync
            leaves out the marker texts of a store the backfill has not reached. */
         var keyTestReady = await QueryStoreSelfKeys.ReadyAsync(connection, null, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
@@ -1930,7 +1934,7 @@ public sealed partial class ViewerDataService
         {
             HandOver(baselineDataStart, ReadCountedFromAsync(serverId, QueryStoreIntervalWide.StartIsOlderThanRaw(firstStart)
                 ? Task.FromResult(rawStart)
-                : GetQueryStoreWindowFloorAsync(serverId, baselineStart, baselineEnd, ViewerReadScope.Effective(cancellationToken)), baselineStart, finished, databaseNames, ViewerReadScope.Effective(cancellationToken)));
+                : GetQueryStoreWindowFloorAsync(serverId, baselineStart, baselineEnd, cancellationToken), baselineStart, finished, databaseNames, cancellationToken));
         }
 
         var comparisonSql = keyTestReady
@@ -1939,14 +1943,14 @@ public sealed partial class ViewerDataService
         var excluded = DatabaseFilter.Excluding(excludedDatabases);
         comparisonSql = QueryTagReadJoin.Apply(excluded.Apply(comparisonSql, ComparisonDatabasesParameter), serverId, tags);
         /* A server clock that runs ahead moves the statement's collection floor for this transaction (#10959). */
-        await using var transaction = await connection.BeginTransactionAsync(ViewerReadScope.Effective(cancellationToken));
-        await QueryStoreClockAhead.ApplyAsync(connection, transaction, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await QueryStoreClockAhead.ApplyAsync(connection, transaction, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
         await using var command = new Npgsql.NpgsqlCommand(comparisonSql, connection, transaction);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         AddComparisonParameters(command, serverId, currentStart, currentEnd, baselineStart, baselineEnd);
         command.Parameters.Add(excluded.ExcludedNames.Count > 0 ? excluded.ExcludeParameter() : DatabaseFilterParameter(databaseNames));
         var rows = await ReadTopComparisonRowsAsync(command, cancellationToken);
-        await transaction.CommitAsync(ViewerReadScope.Effective(cancellationToken));
+        await transaction.CommitAsync(cancellationToken);
         return rows;
     }
 
@@ -1963,6 +1967,7 @@ public sealed partial class ViewerDataService
         Action<Task<DateTime?>>? baselineDataStart = null, IReadOnlyList<string>? excludedDatabases = null,
         PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window? finished = null, QueryTagFilter? tags = null)
     {
+        cancellationToken = ViewerReadScope.Effective(cancellationToken);
         LastComparisonTableReadFailure = null;
         try
         {
@@ -2011,8 +2016,8 @@ public sealed partial class ViewerDataService
                 HandOver(baselineDataStart, baseline.Wide
                     ? Task.FromResult<DateTime?>(finished?.NextStart(baseline.ReadStart) ?? baseline.ReadStart)
                     : ReadCountedFromAsync(
-                        serverId, GetQueryStoreWindowFloorAsync(serverId, baselineStart, baselineEnd, ViewerReadScope.Effective(cancellationToken)), baselineStart, finished, databaseNames,
-                        ViewerReadScope.Effective(cancellationToken)));
+                        serverId, GetQueryStoreWindowFloorAsync(serverId, baselineStart, baselineEnd, cancellationToken), baselineStart, finished, databaseNames,
+                        cancellationToken));
             }
 
             /* #11493: on a store with the V361 rollup, each wide window reads its whole valid hours from collect.query_store_comparison_hourly
@@ -2085,7 +2090,7 @@ public sealed partial class ViewerDataService
             /* #13010: the earlier end decides, because an empty side reads as queries that are new or gone. The transaction has
                ended, and the caller still holds the connection (#13070). */
             await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(
-                ex, connection, aborted: null, [serverId], currentEnd < baselineEnd ? currentEnd : baselineEnd, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+                ex, connection, aborted: null, [serverId], currentEnd < baselineEnd ? currentEnd : baselineEnd, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
             ViewerLogger.Debug("QueryStore", $"Query Store comparison: the interval-table read failed ({failure}); reading raw history (#11493)");
             return null;
         }
@@ -2602,11 +2607,12 @@ public sealed partial class ViewerDataService
     private async Task<(List<TimeSliceBucket> Buckets, QueryStoreIntervalWide.WideReadPlan? Plan)?> TryGetQueryStoreSlicerFromTableAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken, bool useRollups = true)
     {
+        cancellationToken = ViewerReadScope.Effective(cancellationToken);
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
         var rollupsTried = false;
         try
         {
-            await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
+            await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
             await using (var readOnly = new Npgsql.NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds })
             {
@@ -2620,7 +2626,7 @@ public sealed partial class ViewerDataService
             {
                 if (plan.DecisionError is { } decisionError)
                 {
-                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(decisionError, connection, transaction, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(decisionError, connection, transaction, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
                     LogTableReadFallback("Query Store slicer", elapsed, "the source decision failed", null);
                 }
 
@@ -2677,7 +2683,7 @@ public sealed partial class ViewerDataService
                 AddServedDaysParameters(command, run.Start == plan.ReadStart.Date && plan.ReadStart > run.Start ? run with { Start = firstWholeHour } : run);
             }
 
-            await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             return (await ReadSlicerBucketsAsync(reader, cancellationToken), plan with { Source = source });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -2689,7 +2695,7 @@ public sealed partial class ViewerDataService
                 return await TryGetQueryStoreSlicerFromTableAsync(serverId, startUtc, endUtc, databaseNames, cancellationToken, useRollups: false);
             }
 
-            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
             LogTableReadFallback("Query Store slicer", elapsed, "the interval-table read failed", ex);
             return null;
         }

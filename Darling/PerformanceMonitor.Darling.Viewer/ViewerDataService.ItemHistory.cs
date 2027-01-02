@@ -441,6 +441,7 @@ public sealed partial class ViewerDataService
         int serverId, string databaseName, long queryId, DateTime startUtc, DateTime endUtc,
         Action<DateTime>? rawStartsAt, CancellationToken cancellationToken)
     {
+        cancellationToken = ViewerReadScope.Effective(cancellationToken);
         if (QueryStoreIntervalWide.StartIsOlderThanRaw(startUtc)
             && (_cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken)) is int version
             && version >= QueryStoreIntervalWideMinSchemaVersion
@@ -454,7 +455,7 @@ public sealed partial class ViewerDataService
             rawStartsAt(rawStart);
         }
 
-        await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
         await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds })
         {
@@ -495,10 +496,11 @@ public sealed partial class ViewerDataService
     private async Task<List<ViewerQueryStoreHistoryRow>?> TryGetQueryStoreHistoryFromTableAsync(
         int serverId, string databaseName, long queryId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
     {
+        cancellationToken = ViewerReadScope.Effective(cancellationToken);
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
+            await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
             await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds })
             {
@@ -523,7 +525,7 @@ public sealed partial class ViewerDataService
             {
                 if (plan.DecisionError is { } decisionError)
                 {
-                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(decisionError, connection, transaction, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(decisionError, connection, transaction, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
                     LogTableReadFallback("Query Store history", elapsed, "the source decision failed", null);
                 }
 
@@ -536,7 +538,7 @@ public sealed partial class ViewerDataService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
             LogTableReadFallback("Query Store history", elapsed, "the interval-table read failed", ex);
             return null;
         }

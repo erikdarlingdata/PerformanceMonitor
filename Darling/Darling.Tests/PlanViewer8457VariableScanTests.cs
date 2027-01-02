@@ -136,4 +136,31 @@ public sealed class PlanViewer8457VariableScanTests
         else
             Assert.Contains($"Variables in query without values: {expected}.", script, StringComparison.Ordinal);
     }
+
+    /* #14563: a name the query only assigns to needs a declaration, or the script fails with error 137. */
+    [Theory]
+    [InlineData("SELECT @x = col FROM dbo.t WHERE id = @id", "@x")]
+    [InlineData("SET @x = 1; SET @y = 2; SET @X = 3", "@x, @y")]
+    [InlineData("FETCH NEXT FROM c INTO @x", "@x")]
+    [InlineData("EXEC @rc = dbo.P @Arg = @id", "@rc")]
+    [InlineData("SET @id = 1", "")]
+    [InlineData("DECLARE @x int; SET @x = 1", "")]
+    [InlineData("SET @x = 1; SELECT @x", "")]
+    [InlineData("dbo.P @Arg = 1", "")]
+    [InlineData("CREATE PROCEDURE dbo.P @x int OUTPUT AS SET @x = 1", "")]
+    [InlineData("SELECT @@ROWCOUNT", "")]
+    public void TheReproScript_NamesTheVariablesThatNeedOnlyADeclaration(string text, string expected)
+    {
+        const string plan = """
+            <ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan"><BatchSequence><Batch><Statements><StmtSimple><QueryPlan>
+            <ParameterList><ColumnReference Column="@id" ParameterDataType="int" ParameterCompiledValue="(7)" /></ParameterList>
+            </QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>
+            """;
+        var script = ReproScriptBuilder.BuildReproScript(text, "db", plan, isolationLevel: null);
+
+        if (expected.Length == 0)
+            Assert.DoesNotContain("Variables to declare", script, StringComparison.Ordinal);
+        else
+            Assert.Contains($" - Variables to declare: {expected}. The query only assigns to ", script, StringComparison.Ordinal);
+    }
 }

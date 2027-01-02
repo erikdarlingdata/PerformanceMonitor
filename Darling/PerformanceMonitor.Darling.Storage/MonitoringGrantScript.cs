@@ -829,7 +829,7 @@ public static class MonitoringGrantScript
         }
         else
         {
-            /* #13060: database grants are per database, and a connection that names none lands in the login's default one. */
+            /* #13060: database grants are per database, and a connection that names none is opened in master. */
             columns.Add("DB_NAME() AS checked_db");
         }
 
