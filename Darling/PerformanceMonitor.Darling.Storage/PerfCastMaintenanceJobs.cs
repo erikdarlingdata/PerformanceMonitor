@@ -61,9 +61,6 @@ public static class PerfCastMaintenanceJobStore
     /// <summary>The longest job name a row holds: a SQL Server <c>sysname</c>.</summary>
     public const int MaxJobNameLength = 128;
 
-    /// <summary>The kinds the table holds, as stored.</summary>
-    public static readonly IReadOnlyList<string> KindNames = ["backup", "integrity_check", "index_maintenance", "other"];
-
     /// <summary>The DDL of the rung.</summary>
     public const string MigrationSql = """
 CREATE TABLE IF NOT EXISTS config.perfcast_maintenance_jobs
@@ -112,9 +109,6 @@ SET job_name = EXCLUDED.job_name,
     modified_at = now()
 RETURNING j.id, j.server_id, j.job_name, j.job_kind, j.must_finish_by, j.created_by, j.created_at, j.modified_by, j.modified_at
 """;
-
-    /// <summary>Removes a job's tag. $1 server_id, $2 job name, matched without case.</summary>
-    public const string DeleteSql = "DELETE FROM config.perfcast_maintenance_jobs WHERE server_id = $1 AND lower(job_name) = lower($2)";
 
     /// <summary><see cref="FindSql"/> with the row locked to the end of the transaction, so the row a set replaces is the
     /// row it read (#10632). $1 server_id, $2 job name.</summary>
@@ -194,18 +188,6 @@ RETURNING j.id, j.server_id, j.job_name, j.job_kind, j.must_finish_by, j.created
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         return await ReadRowsAsync(command, cancellationToken);
-    }
-
-    /// <summary>The tag a name has on a server, or null. The name is trimmed and matched without case.</summary>
-    public static async Task<PerfCastMaintenanceJob?> FindAsync(
-        NpgsqlDataSource postgres, int serverId, string jobName, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(postgres);
-        await using var command = postgres.CreateCommand(FindSql);
-        command.CommandTimeout = commandTimeoutSeconds;
-        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = (jobName ?? "").Trim() });
-        return (await ReadRowsAsync(command, cancellationToken)).SingleOrDefault();
     }
 
     /// <summary>Sets a job's tag and returns the stored row. The name is trimmed. <paramref name="who"/> is the caller's
@@ -322,18 +304,6 @@ RETURNING j.id, j.server_id, j.job_name, j.job_kind, j.must_finish_by, j.created
             command.Parameters.Add(parameter);
         }
         return command;
-    }
-
-    /// <summary>Removes a job's tag; true when a row was removed.</summary>
-    public static async Task<bool> RemoveAsync(
-        NpgsqlDataSource postgres, int serverId, string jobName, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(postgres);
-        await using var command = postgres.CreateCommand(DeleteSql);
-        command.CommandTimeout = commandTimeoutSeconds;
-        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = (jobName ?? "").Trim() });
-        return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
     }
 
     private static async Task<List<PerfCastMaintenanceJob>> ReadRowsAsync(NpgsqlCommand command, CancellationToken cancellationToken)

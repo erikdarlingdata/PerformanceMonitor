@@ -69,9 +69,6 @@ public static class RdsEventsReader
 
     private static readonly IReadOnlyList<string> s_requiredActions = RdsControlPlaneUnavailableException.Actions(DescribeEventsAction);
 
-    /// <summary>The IAM actions this read needs, for the sentence a refusal stores.</summary>
-    public static IReadOnlyList<string> RequiredActions => s_requiredActions;
-
     /// <summary>
     /// Where a read starts (#12056). Nothing stored: <paramref name="firstLookback"/>, or one day when it is null. Otherwise the stored watermark less the overlap, so a service
     /// that was down for three days asks for those three days (AWS keeps 14), never only the last one. The floor is the retention less a margin.

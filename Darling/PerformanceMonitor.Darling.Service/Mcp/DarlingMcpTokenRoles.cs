@@ -203,14 +203,9 @@ internal sealed class DarlingMcpTokenSet
     internal static McpCaller? CallerOf(IHttpContextAccessor? accessor) => CallerOf(accessor?.HttpContext);
 
     /// <summary>True when <paramref name="name"/> is a valid token name: the agent id rule, 1 to 64 of <c>A-Za-z0-9._:-</c>, and not one of
-    /// <see cref="ReservedNames"/>.</summary>
+    /// <see cref="InvestigationToolCore.ReservedAgentIds"/>, under which a journal row with no agent is written.</summary>
     internal static bool IsValidName(string? name) =>
         InvestigationRules.IsValidAgentId(name) && !IsReservedName(name);
-
-    /// <summary>The names a journal row is written under when no agent made the call: <c>invalid</c> (an agent_id that was refused),
-    /// <c>unclaimed</c> (a claim_id no claim holds) and <c>legacy-token</c> (a write through the legacy token with no claim). A token with any
-    /// of them would make its own rows read as those placeholders.</summary>
-    internal static readonly string[] ReservedNames = InvestigationToolCore.ReservedAgentIds;
 
     /// <summary>True when <paramref name="name"/> is a reserved placeholder actor, compared case-insensitively.</summary>
     internal static bool IsReservedName(string? name) =>

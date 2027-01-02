@@ -184,18 +184,6 @@ public sealed class ViewerServerStore
         Save();
     }
 
-    /// <summary>
-    /// Replaces the registered entry with the same <see cref="ViewerServerEntry.Id"/> (adding it if new),
-    /// updates its secret, and persists. Mirrors Lite's <c>ServerManager.UpdateServer</c>.
-    /// </summary>
-    public void UpdateServer(ViewerServerEntry entry, string? username, string? password)
-    {
-        ArgumentNullException.ThrowIfNull(entry);
-        ReplaceOrAdd(entry);
-        ApplySecret(entry.Id, username, password);
-        Save();
-    }
-
     /// <summary>Persists an in-place edit of an existing entry (e.g. excluded databases) without touching its secret.</summary>
     public void UpdateServer(ViewerServerEntry entry)
     {

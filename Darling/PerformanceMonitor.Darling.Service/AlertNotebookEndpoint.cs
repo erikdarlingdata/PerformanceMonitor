@@ -54,11 +54,6 @@ internal static partial class AlertNotebookEndpoint
     /// the count before and after and diff, since the counter is process-wide and not reset between tests.</summary>
     internal static int s_prefetchCallsForTest;
 
-    /// <summary>Maps <c>GET /api/alert-notebook</c>. Called once from <see cref="DarlingWebEndpoints.MapAll"/>,
-    /// after the auth middleware like every sibling route.</summary>
-    public static void Map(WebApplication app, NpgsqlDataSource postgres, DarlingAnalysisService analysis, ILogger logger)
-        => Map(app, postgres, analysis, logger, null, null);
-
     /// <summary>The name the notebook is admitted and recorded under (#5506 part 3, round 1 M3): it has no MCP twin, so it
     /// takes its own, as <c>/api/triage</c> takes <c>triage</c>.</summary>
     internal const string NotebookRoute = "alert_notebook";

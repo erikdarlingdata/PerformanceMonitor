@@ -87,8 +87,6 @@ internal static class DarlingMcpHeadroomTenants
     /// tenant schemas to that database and hosts their storage.</summary>
     internal sealed record TenantAsk(TenantUnitKind Unit, IReadOnlyList<string>? Include, IReadOnlyList<string>? Exclude, string? DatabaseName)
     {
-        /// <summary>The #10528 ask: databases, no lists.</summary>
-        internal static readonly TenantAsk Databases = new(TenantUnitKind.Database, null, null, null);
     }
 
     /// <summary>The unit's noun in the section's sentences.</summary>

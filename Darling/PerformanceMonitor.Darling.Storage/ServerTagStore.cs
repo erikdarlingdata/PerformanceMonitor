@@ -118,12 +118,6 @@ public interface IServerTagStore
 
     /// <summary>Removes a tag from servers; returns the ids actually removed.</summary>
     Task<IReadOnlyList<int>> UnassignAsync(int tagId, IReadOnlyList<int> serverIds, CancellationToken ct = default);
-
-    /// <summary>Whether a tag has child tags, read fresh.</summary>
-    Task<bool> HasChildrenAsync(int tagId, CancellationToken ct = default);
-
-    /// <summary>Drops every tag assignment for a removed server.</summary>
-    Task ClearForServerAsync(int serverId, CancellationToken ct = default);
 }
 
 /// <summary>
@@ -176,11 +170,6 @@ public sealed class ServerTagStore : IServerTagStore
     /// offer to move them first, rather than silently removing a subtree.</summary>
     public const string DeleteSql =
         "DELETE FROM server_tags WHERE id = $1";
-
-    /// <summary>Whether a tag has child tags. $1 id. Read immediately before a delete, because the tag
-    /// tables are SHARED and this viewer's snapshot may be up to one refresh interval stale.</summary>
-    public const string HasChildrenSql =
-        "SELECT EXISTS (SELECT 1 FROM server_tags WHERE parent_id = $1)";
 
     /// <summary>Assigns a tag to many servers in ONE statement. $1 server ids, $2 tag id. Bulk by design:
     /// tagging 100 servers row-by-row would be 100 round trips. Already-assigned servers are no-ops, and
@@ -469,30 +458,6 @@ WHERE server_id = ANY($1)";
     /// <inheritdoc />
     public Task<IReadOnlyList<int>> UnassignAsync(int tagId, IReadOnlyList<int> serverIds, CancellationToken ct = default) =>
         ChangeAssignmentsAsync(UnassignSql, tagId, serverIds, ct);
-
-    /// <inheritdoc />
-    public async Task<bool> HasChildrenAsync(int tagId, CancellationToken ct = default)
-    {
-        await using var command = _dataSource.CreateCommand(HasChildrenSql);
-        command.CommandTimeout = _commandTimeoutSeconds;
-        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = tagId });
-        return (bool)(await command.ExecuteScalarAsync(ct))!;
-    }
-
-    /// <inheritdoc />
-    public async Task ClearForServerAsync(int serverId, CancellationToken ct = default)
-    {
-        await using var connection = await _dataSource.OpenConnectionAsync(ct);
-        await using var transaction = await connection.BeginTransactionAsync(ct);
-        await MarkIfMcpAsync(connection, transaction, ct);
-        await using (var command = Command(ClearForServerSql, connection, transaction))
-        {
-            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-            await command.ExecuteNonQueryAsync(ct);
-        }
-
-        await transaction.CommitAsync(ct);
-    }
 
     private async Task<IReadOnlyList<int>> ChangeAssignmentsAsync(string sql, int tagId, IReadOnlyList<int> serverIds, CancellationToken ct)
     {

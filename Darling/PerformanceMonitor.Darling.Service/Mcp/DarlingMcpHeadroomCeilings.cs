@@ -549,9 +549,6 @@ internal static class DarlingMcpHeadroomCeilings
         return node;
     }
 
-    /// <summary>The engine's answer as the reply carries it.</summary>
-    internal static object Node(CeilingsResult result) => Node(new CeilingsFit(result, NoLinks), result.Consumers.Count);
-
     /// <summary>One consumer's links, newest sighting first and at most <see cref="LinksPerConsumer"/>, each the tool that reads the
     /// finding and its arguments. Null when no links were read (the read failed, or the section is a saved projection's), empty when no
     /// source holds a finding for the consumer in its reach.</summary>

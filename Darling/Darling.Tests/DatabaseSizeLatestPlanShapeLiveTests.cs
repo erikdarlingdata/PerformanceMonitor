@@ -24,7 +24,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// Live #4245 regression: the two-step probe-then-bind shape (<c>GetLatestDatabaseSizeSnapshotAsync</c> /
-/// <c>GetDatabaseSizeSnapshotAtOrBeforeAsync</c> in the viewer, <c>GetLatestSnapshotTimeAsync</c> in the MCP
+/// <c>GetDatabaseSizeSnapshotNearestAsync</c> in the viewer, <c>GetLatestSnapshotTimeAsync</c> in the MCP
 /// reader) returns the SAME rows the pre-#4245 unbounded correlated <c>MAX(collection_time)</c> shape did,
 /// for the four server shapes the fix's ruling distinguishes: an actively-collecting server (the windowed
 /// probe hits), one whose newest snapshot is ~20 days old (misses the 2-day window, exercises the

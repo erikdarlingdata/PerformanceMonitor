@@ -135,9 +135,6 @@ public sealed partial class ViewerDataService
         return (totalRows, avgRows);
     }
 
-    /// <summary>The wait-category summary's SQL; lives in <see cref="DarlingFinOpsOptimizationReader"/>.</summary>
-    public static readonly string WaitCategorySummarySql = DarlingFinOpsOptimizationReader.WaitCategorySummarySql;
-
     public async Task<List<WaitCategorySummaryRow>> GetWaitCategorySummaryAsync(int serverId, int hoursBack = 24, CancellationToken cancellationToken = default)
     {
         var cutoff = DateTime.UtcNow.AddHours(-hoursBack);
@@ -146,9 +143,6 @@ public sealed partial class ViewerDataService
             _dataSource, serverId, cutoff, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
         return rows.Select(WaitCategorySummaryRow.From).ToList();
     }
-
-    /// <summary>The expensive-queries read's SQL; lives in <see cref="DarlingFinOpsOptimizationReader"/>.</summary>
-    public static readonly string ExpensiveQueriesSql = DarlingFinOpsOptimizationReader.ExpensiveQueriesSql;
 
     public async Task<List<ExpensiveQueryRow>> GetExpensiveQueriesAsync(int serverId, int hoursBack = 24, int topN = 20, CancellationToken cancellationToken = default)
     {

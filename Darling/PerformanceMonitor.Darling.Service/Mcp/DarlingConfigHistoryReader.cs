@@ -153,10 +153,6 @@ internal static class DarlingConfigHistoryReader
         ORDER BY lower(database_name), database_name, capture_time
         """;
 
-    public static Task<List<ConfigChangeDiff.DatabaseConfigSnapshot>> GetDatabaseConfigSnapshotsAsync(
-        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken = default) =>
-        GetDatabaseConfigSnapshotsAsync(postgres, serverId, DatabaseFilter.All, cancellationToken);
-
     /// <summary>#5245: the snapshots of a SET of databases (<see cref="DatabaseFilter.All"/> is every database), the
     /// list bound as the one <c>text[]</c> $2 (never spliced). The diff walks each database's own captures, so a
     /// filtered read changes exactly the databases it keeps.</summary>

@@ -205,13 +205,6 @@ public sealed class SystemTrayService : IDisposable
     }
 
     /// <summary>
-    /// Shows a plain balloon notification from the system tray icon. No-op if the tray icon hasn't been
-    /// initialized.
-    /// </summary>
-    public void ShowNotification(string title, string message, BalloonIcon icon) =>
-        Toast(() => _trayIcon?.ShowBalloonTip(title, message, icon));
-
-    /// <summary>
     /// #11889: the one place every tray toast passes through. While notifications are paused the toast is dropped, and the
     /// alert it came from stays in the alert history either way.
     /// </summary>

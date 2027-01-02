@@ -33,12 +33,6 @@ public static class SystemEventSignificance
     /// <summary>The low-physical-memory notification kept under warnings_only for memory conditions (the broker gate uses SHRINK, #7466). See <see cref="SystemHealthSignificance.LowMemoryNotification"/>.</summary>
     public const string LowMemoryNotification = SystemHealthSignificance.LowMemoryNotification;
 
-    /// <summary>error_reported numbers always excluded from severe errors. See <see cref="SystemHealthSignificance.IgnoredSevereErrorNumbers"/>.</summary>
-    public static readonly IReadOnlySet<int> IgnoredSevereErrorNumbers = SystemHealthSignificance.IgnoredSevereErrorNumbers;
-
-    /// <summary>The idle/background "boring waits" ignore list. See <see cref="SystemHealthSignificance.IgnoredWaitTypes"/>.</summary>
-    public static readonly IReadOnlySet<string> IgnoredWaitTypes = SystemHealthSignificance.IgnoredWaitTypes;
-
     /// <summary>A scheduler-monitor row is significant when its status is WARNING. Delegates to <see cref="SystemHealthSignificance"/>.</summary>
     public static bool IsSignificant(SchedulerIssueRecord record) => SystemHealthSignificance.IsSignificant(record);
 

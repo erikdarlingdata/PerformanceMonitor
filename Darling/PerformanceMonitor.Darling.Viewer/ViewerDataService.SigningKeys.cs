@@ -101,26 +101,6 @@ WHERE route_id = $5 AND generic_url = $2
             reader.GetString(3), reader.GetString(4));
     }
 
-    /// <summary>The ids of the routes that hold a signing key. A read-only seat can not read the column, so it reports none.</summary>
-    public async Task<IReadOnlyList<int>> GetRouteIdsHoldingSigningKeysAsync(CancellationToken cancellationToken = default)
-    {
-        var ids = new List<int>();
-        if (IsReadOnly)
-        {
-            return ids;
-        }
-
-        await using var command = _dataSource.CreateCommand("SELECT route_id FROM config_notification_routes WHERE signing_key <> '' ORDER BY route_id");
-        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            ids.Add(reader.GetInt32(0));
-        }
-
-        return ids;
-    }
-
     /// <summary>
     /// Makes the settings row's key, or rotates it when one is stored, and returns the new key to show once. Throws
     /// <see cref="ViewerPasswordRefusedException"/> with a sentence when the URL is not saved or changed meanwhile.

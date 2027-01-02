@@ -209,20 +209,8 @@ WHERE f.status IN ('pending', 'claimed')
         AND c.status IN ('pending', 'claimed'))";
 
     /// <summary>
-    /// Marks every row a dead run left claimed interrupted, and never sends it. $1 the instant a claim must predate (UTC now minus the
-    /// age, bound as <c>timestamptz</c> by <c>UtcAgo</c>, #5654: the store clock-discipline census takes no bare clock beside a
-    /// <c>claimed_at</c> name), so a live service's fresh claim is left alone.
-    /// </summary>
-    public const string ReapSql = @"
-UPDATE config.external_alert_pending
-SET status = 'interrupted',
-    completed_at = now(),
-    reason = 'the run that claimed it ended before reporting a result; not sent again'
-WHERE status = 'claimed'
-  AND claimed_at < $1";
-
-    /// <summary>
-    /// The claimed rows old enough to reap (#5654). $1 the instant a claim must predate, as <see cref="ReapSql"/>. The reap
+    /// The claimed rows old enough to reap (#5654). $1 the instant a claim must predate (UTC now minus the age, bound as
+    /// <c>timestamptz</c> by <c>UtcAgo</c>), so a live service's fresh claim is left alone. The reap
     /// with history builds each row's history pattern in code from this list, so the pattern has one definition.
     /// </summary>
     public const string ReapCandidatesSql = @"
@@ -478,18 +466,6 @@ ORDER BY s.source_name, p.status";
         return rows;
     }
 
-    /// <summary>Marks a claimed row delivered. False when the row is not claimed any more (the reaper took it).</summary>
-    public Task<bool> MarkDeliveredAsync(long pendingId, CancellationToken cancellationToken = default) =>
-        MarkAsync(pendingId, ExternalAlertOutcome.Delivered, null, cancellationToken);
-
-    /// <summary>Marks a claimed row muted, with the rule that matched as the reason.</summary>
-    public Task<bool> MarkMutedAsync(long pendingId, string? reason, CancellationToken cancellationToken = default) =>
-        MarkAsync(pendingId, ExternalAlertOutcome.Muted, reason, cancellationToken);
-
-    /// <summary>Marks a claimed row interrupted, for a drain that stops with the row in hand. It is never sent again.</summary>
-    public Task<bool> MarkInterruptedAsync(long pendingId, string? reason, CancellationToken cancellationToken = default) =>
-        MarkAsync(pendingId, ExternalAlertOutcome.Interrupted, reason, cancellationToken);
-
     /// <summary>Marks a claimed row with any terminal outcome. False when the row is not claimed any more.</summary>
     public async Task<bool> MarkAsync(
         long pendingId, ExternalAlertOutcome outcome, string? reason, CancellationToken cancellationToken = default)
@@ -636,20 +612,7 @@ ORDER BY s.source_name, p.status";
     }
 
     /// <summary>
-    /// Marks every row that has been claimed for at least <paramref name="claimedFor"/> interrupted. Returns how many. Those
-    /// rows are not sent again. The drain's own reap is <see cref="ReapWithHistoryAsync"/>.
-    /// </summary>
-    public async Task<int> ReapAsync(TimeSpan claimedFor, CancellationToken cancellationToken = default)
-    {
-        ArgumentOutOfRangeException.ThrowIfLessThan(claimedFor, TimeSpan.Zero);
-        await using var command = _dataSource.CreateCommand(ReapSql);
-        command.CommandTimeout = _commandTimeoutSeconds;
-        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = UtcAgo(claimedFor) });
-        return await command.ExecuteNonQueryAsync(cancellationToken);
-    }
-
-    /// <summary>
-    /// <see cref="ReapAsync"/> with the delivered-if-logged refinement (#5654): a row a dead run left claimed is <c>delivered</c> if the
+    /// Settles every row claimed for at least <paramref name="claimedFor"/> (#5654): a row a dead run left claimed is <c>delivered</c> if the
     /// alert history holds a row carrying its pending id, else <c>interrupted</c>. Returns how many went each way. Never sends.
     /// <paramref name="pendingIdLikePattern"/> builds the history <c>LIKE</c> pattern for one id (production:
     /// <c>AlertContextSerializer.BuildPendingIdLikePattern</c>).

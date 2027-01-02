@@ -79,10 +79,6 @@ public static class CollectorSchedulePresets
     /// <summary>The preset that turns every collector in scope off (#9569). Not a key of <see cref="Presets"/>.</summary>
     public const string Off = "Off";
 
-    /// <summary>The preset names offered in the editor combo (plus the <see cref="Custom"/> sentinel). Only the
-    /// first three have a frequency table in <see cref="Presets"/>.</summary>
-    public static readonly string[] Names = { "Aggressive", "Balanced", "Low-Impact", Off };
-
     /// <summary>Per-preset collector→frequency (minutes) tables — duplicated from Lite's ScheduleManager.s_presets.</summary>
     public static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, int>> Presets =
         new Dictionary<string, IReadOnlyDictionary<string, int>>(StringComparer.OrdinalIgnoreCase)

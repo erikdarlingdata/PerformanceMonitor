@@ -85,16 +85,6 @@ public sealed class PasswordBinding
         nameof(ServerConnectionIdentity.QueryStoreReplica),
     };
 
-    /// <summary>The names of the remediation purpose's fields, in the order <see cref="ForRemediation"/> binds them. The
-    /// census checks the remediation connection builder against these.</summary>
-    internal static readonly IReadOnlyList<string> RemediationFieldNames = new[]
-    {
-        nameof(ServerConnectionIdentity.Host), nameof(ServerConnectionIdentity.Database),
-        nameof(ServerConnectionIdentity.EncryptMode), nameof(ServerConnectionIdentity.TrustServerCertificate),
-        nameof(ServerConnectionIdentity.MultiSubnetFailover), "RemediationUsername",
-        nameof(ServerConnectionIdentity.Engine),
-    };
-
     private static readonly Dictionary<string, int> FieldCounts = new Dictionary<string, int>(StringComparer.Ordinal)
     {
         [ServerPurpose] = 10,
