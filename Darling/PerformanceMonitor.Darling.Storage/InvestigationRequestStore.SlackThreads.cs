@@ -37,7 +37,7 @@ public interface ISlackRequestThreadStore
     /// again. The mark row is the same kind and key a sent post gets; only its reason differs.</summary>
     Task<bool> MarkSkippedAsync(Guid requestId, int routeId, int serverId, string postKey, string onceKey, string reason, CancellationToken cancellationToken);
 
-    /// <summary>Takes back the once mark of one post after Slack answered 429: the post did not go out, so the next pass sends it.</summary>
+    /// <summary>Takes back the once mark of one post that did not go out (a 429, or no connection to Slack), so a later pass sends it.</summary>
     Task ReleaseMarkAsync(string onceKey, CancellationToken cancellationToken);
 }
 
@@ -119,8 +119,8 @@ ON CONFLICT (request_id) DO NOTHING";
         return MarkOnceAsync(requestId, routeId, serverId, SlackThreadPosted, postKey + ": " + reason, onceKey, cancellationToken);
     }
 
-    /* Apart from retention's age-out (DarlingRetention), this is the only delete on the journal. It exists because a 429 means the
-       post did not go out, so its mark must go for the next pass to post it. The mark row is the service's own: the journal's
+    /* Apart from retention's age-out (DarlingRetention), this is the only delete on the journal. It exists because a 429, or a
+       connection that never opened, means the post did not go out, so its mark must go for a later try to post it. The mark row is the service's own: the journal's
        owner-row trigger guards inserts, and the service owns the table, so its delete needs no grant. Only a slack_thread_posted
        row goes, never a row of another kind that shares the once key's shape. */
     internal const string ReleaseSlackMarkSql = @"
