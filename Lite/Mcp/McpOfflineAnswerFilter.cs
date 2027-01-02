@@ -91,7 +91,7 @@ internal static partial class McpOfflineAnswerFilter
             return null;
         }
 
-        var (collectors, readLog, readOwnRecords) = SourcesOf(scope.StatementTexts());
+        var (collectors, readLog, readOwnRecords) = SourcesOf(scope.StatementTexts(), request.Params?.Name);
         if ((collectors.Count == 0 && !(readLog && StatusOf(answer) == "unavailable"))
             || request.Services?.GetService(typeof(LocalDataService)) is not LocalDataService dataService)
         {
@@ -112,7 +112,7 @@ internal static partial class McpOfflineAnswerFilter
     }
 
     /// <summary>The collectors that hold the data the statements read, from their tables, archive views or built tables, and whether one read the collection log or the app's own records.</summary>
-    private static (HashSet<string> Collectors, bool ReadLog, bool ReadOwnRecords) SourcesOf(IEnumerable<string> statements)
+    private static (HashSet<string> Collectors, bool ReadLog, bool ReadOwnRecords) SourcesOf(IEnumerable<string> statements, string? toolName)
     {
         var collectors = new HashSet<string>(StringComparer.Ordinal);
         var readLog = false;
@@ -124,7 +124,7 @@ internal static partial class McpOfflineAnswerFilter
             collectors.UnionWith(s_collectorsByTable[s_builtFrom.GetValueOrDefault(relation, relation)]);
         }
 
-        CollectorWatchRules.KeepDataCollectors(collectors);
+        CollectorWatchRules.KeepDataCollectors(collectors, toolName);
         return (collectors, readLog, readOwnRecords);
     }
 

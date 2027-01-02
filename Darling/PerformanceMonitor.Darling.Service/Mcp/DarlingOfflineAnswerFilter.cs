@@ -95,7 +95,7 @@ internal static partial class DarlingOfflineAnswerFilter
             return null;
         }
 
-        var (collectors, readLog, readOwnRecords) = SourcesOf(scope.KeptStatementTexts());
+        var (collectors, readLog, readOwnRecords) = SourcesOf(scope.KeptStatementTexts(), request.Params?.Name);
         if ((collectors.Count == 0 && !(readLog && StatusOf(answer) == "unavailable"))
             || request.Services?.GetService(typeof(NpgsqlDataSource)) is not NpgsqlDataSource postgres)
         {
@@ -116,7 +116,7 @@ internal static partial class DarlingOfflineAnswerFilter
     }
 
     /// <summary>The collectors that hold the data the statements read, from their tables or rollups of them, and whether one read the collection log or the app's own records.</summary>
-    private static (HashSet<string> Collectors, bool ReadLog, bool ReadOwnRecords) SourcesOf(IEnumerable<string> statements)
+    private static (HashSet<string> Collectors, bool ReadLog, bool ReadOwnRecords) SourcesOf(IEnumerable<string> statements, string? toolName)
     {
         var collectors = new HashSet<string>(StringComparer.Ordinal);
         var readLog = false;
@@ -128,7 +128,7 @@ internal static partial class DarlingOfflineAnswerFilter
             collectors.UnionWith(s_collectorsByTable[RollupSuffix().Replace(relation, string.Empty)]);
         }
 
-        CollectorWatchRules.KeepDataCollectors(collectors);
+        CollectorWatchRules.KeepDataCollectors(collectors, toolName);
         return (collectors, readLog, readOwnRecords);
     }
 

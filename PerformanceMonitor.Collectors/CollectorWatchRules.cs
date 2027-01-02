@@ -38,11 +38,29 @@ public static class CollectorWatchRules
         ["pg_index_usage_stats"], ["pg_plan_capture_readiness"], ["pg_statement_stats"], ["pg_instance_cluster", "pg_instance_metrics"],
     ];
 
-    /// <summary>Takes out of <paramref name="collectors"/> the ones that only support the read. A supporting collector that is all the
-    /// read asked holds its data and stays, so a set is never emptied.</summary>
-    public static void KeepDataCollectors(HashSet<string> collectors)
+    /// <summary>The collectors whose data a tool's empty answer is about, for the tools <see cref="s_supportingCollectors"/> gets wrong (#14590).</summary>
+    private static readonly Dictionary<string, string[]> s_dataCollectorsByTool = new(StringComparer.Ordinal)
+    {
+        ["get_pg_query_detail"] = ["pg_statement_stats"],
+        ["get_query_store_clutter"] = ["query_store", "query_store_health"],
+        ["get_pg_index_gaps"] = ["pg_index_gaps"],
+        ["get_pg_index_candidates"] = ["pg_predicate_stats", "pg_index_gaps"],
+        ["get_pg_top_functions"] = ["pg_function_stats"],
+        ["get_top_queries_by_cpu"] = ["query_stats"],
+        ["get_cpu_by_database"] = ["query_stats"],
+    };
+
+    /// <summary>Takes out of <paramref name="collectors"/> the ones that only support the read of <paramref name="toolName"/>. A supporting
+    /// collector that is all the read asked holds its data and stays, so a set is never emptied.</summary>
+    public static void KeepDataCollectors(HashSet<string> collectors, string? toolName)
     {
         ArgumentNullException.ThrowIfNull(collectors);
+        if (toolName is not null && s_dataCollectorsByTool.TryGetValue(toolName, out var own) && collectors.Overlaps(own))
+        {
+            collectors.IntersectWith(own);
+            return;
+        }
+
         foreach (var supporting in s_supportingCollectors)
         {
             if (!collectors.IsSubsetOf(supporting))
