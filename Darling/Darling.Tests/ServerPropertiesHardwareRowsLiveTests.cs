@@ -36,7 +36,7 @@ public sealed class ServerPropertiesHardwareRowsLiveTests
             "INSERT INTO servers (server_id, server_name, display_name, is_enabled) VALUES (1, 'a', 'a', TRUE), (2, 'b', 'b', TRUE)");
         await DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, cpu_count, physical_memory_mb)
-VALUES (1, $1, 1, 'a', 2, 1000), (2, $2, 1, 'a', 4, 2000), (3, $2, 2, 'b', 8, 3000)", now.AddHours(-2), now.AddHours(-1));
+VALUES (1, $1, 1, 'a', 2, 1000), (2, $2, 1, 'a', 4, 2000), (3, $3, 2, 'b', 8, 3000)", now.AddHours(-2), now.AddHours(-1), now);
         await DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO memory_stats (collection_id, collection_time, server_id, server_name, total_physical_memory_mb)
 VALUES (1, $1, 1, 'a', 7777), (2, $1, 2, 'b', 8888)", now);
