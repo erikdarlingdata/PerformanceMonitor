@@ -1319,8 +1319,8 @@ public sealed class McpQueryTools
             nothingCompared ? "unavailable" : "empty",
             nothingCompared ? QueryStoreRegressionRules.NothingComparedMessage(serverName, databasesNotCompared, queriesWithoutBaseline) : notice.QuietUnlessCut(
                 factual: $"No query on {serverName} regressed {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. Both a baseline and this window were collected and no query's Regular average CPU is more than 25% worse than its baseline with at least 1 s of added CPU, and none of their timeouts or errors rose",
-                coveredClaim: databasesNotCompared.Count > 0 ? QueryStoreRegressionRules.LimitedAllClearClaim : ": this is the all-clear for this read.")
-                + QueryStoreRegressionRules.AllClearTail(databasesNotCompared, queriesWithoutBaseline, LocalDataService.BaselineLookbackDays, plansRead: null),
+                coveredClaim: databasesNotCompared.Count > 0 ? QueryStoreRegressionRules.LimitedAllClearClaim : ": this is the all-clear for this read.",
+                tail: QueryStoreRegressionRules.AllClearTail(databasesNotCompared, queriesWithoutBaseline, LocalDataService.BaselineLookbackDays, plansRead: null)),
             notice.AsHints()))!.AsObject();
         var hints = answer["hints"] as System.Text.Json.Nodes.JsonObject ?? new System.Text.Json.Nodes.JsonObject();
         hints["queries_without_baseline"] = queriesWithoutBaseline;
