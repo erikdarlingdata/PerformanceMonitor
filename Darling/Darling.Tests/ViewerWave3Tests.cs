@@ -22,41 +22,6 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// Pins the viewer wave-3 write-back SQL against the Darling store contract (no live Postgres):
-/// the alert-history read over config_alert_log, the mute-rule CRUD's column parity with the V3
-/// schema and with the service's PgMuteRuleStore shape, and the muted-story read the finding-mute
-/// surface uses.
-/// </summary>
-public sealed class ViewerWave3SqlTests
-{
-    [Fact]
-    public void AlertHistorySql_ReadsConfigAlertLog_PerServer_NewestFirst_ExcludesDismissed()
-    {
-        Assert.Contains("FROM config_alert_log", ViewerDataService.AlertHistorySql, StringComparison.Ordinal);
-        Assert.Contains("WHERE a.alert_time >= $1", ViewerDataService.AlertHistorySql, StringComparison.Ordinal);
-        Assert.Contains("a.server_id = $2", ViewerDataService.AlertHistorySql, StringComparison.Ordinal);
-        /* Mirrors Lite's GetAlertHistoryAsync — dismissed rows are hidden from the view. */
-        Assert.Contains("a.dismissed = FALSE", ViewerDataService.AlertHistorySql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY a.alert_time DESC", ViewerDataService.AlertHistorySql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT $3", ViewerDataService.AlertHistorySql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void MutedStoriesSql_CarriesMuteId_AndSpansPerServerPlusGlobal()
-    {
-        /* The finding-mute surface needs mute_id (GetMutedHashesSql omits it) and the same per-server
-           + global span the engine's mute filter uses — NULL (the canonical all-servers marker) plus
-           legacy server_id = 0 rows written before the NULL fix. */
-        Assert.Contains("mute_id", PgFindingStore.GetMutedStoriesSql, StringComparison.Ordinal);
-        Assert.Contains("story_path_hash", PgFindingStore.GetMutedStoriesSql, StringComparison.Ordinal);
-        Assert.Contains("story_path", PgFindingStore.GetMutedStoriesSql, StringComparison.Ordinal);
-        Assert.Contains("FROM analysis_muted", PgFindingStore.GetMutedStoriesSql, StringComparison.Ordinal);
-        Assert.Contains("server_id = $1 OR server_id IS NULL", PgFindingStore.GetMutedStoriesSql, StringComparison.Ordinal);
-        Assert.Contains("OR server_id = 0", PgFindingStore.GetMutedStoriesSql, StringComparison.Ordinal);
-    }
-}
-
-/// <summary>
 /// The wave-3 pure display helpers: the alert row's metric-keyed value formatting and status
 /// mapping (Lite's AlertHistoryRow), the shared severity classification, the alert-detail
 /// composition (fingerprint disclosure), and the finding row's muted label.

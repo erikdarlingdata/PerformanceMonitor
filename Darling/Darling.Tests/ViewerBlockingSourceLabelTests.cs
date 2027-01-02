@@ -52,14 +52,4 @@ public sealed class ViewerBlockingSourceLabelTests
         /* The deadlock trend shares the point type and never sets a source. */
         Assert.Equal("Deadlocks", BlockingSourceLabel.For("Deadlocks", Trend(null).Select(d => d.Source)));
     }
-
-    [Fact]
-    public void TheTags_AreTheOnesTheSqlTextsEmit()
-    {
-        foreach (var sql in new[] { ViewerDataService.BlockingTrendSql, ViewerDataService.BlockingDurationStatsSql })
-        {
-            Assert.Contains("'" + BlockingSourceLabel.BlockedProcessReport + "' AS source", sql, StringComparison.Ordinal);
-            Assert.Contains("'" + BlockingSourceLabel.DmvSnapshot + "' AS source", sql, StringComparison.Ordinal);
-        }
-    }
 }

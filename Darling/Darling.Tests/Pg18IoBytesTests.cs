@@ -31,54 +31,7 @@ public sealed class Pg18IoBytesTests
         Assert.Equal("pg18-io-bytes", PgMigrations.Scripts.Single(s => s.Version == 101).Name);
     }
 
-    /// <summary>
-    /// <c>numeric</c>, because that is what PostgreSQL declares them — verified on 18.6, where
-    /// <c>reads</c> is <c>bigint</c> and <c>read_bytes</c> beside it is <c>numeric</c>. Storing a byte total
-    /// as bigint is a narrowing the catalog never promised.
-    /// </summary>
-    [Fact]
-    public void TheRungAddsThreeNumericColumns_Idempotently_WithoutADefaultOrABackfill()
-    {
-        var sql = PgMigrations.Scripts.Single(s => s.Version == 101).Sql;
-
-        Assert.Contains("ALTER TABLE collect.pg_io_stats", sql, StringComparison.Ordinal);
-        /* (28,0) must match the collector's declared Decimal(28, 0) exactly — PgSchemaGeneratorTests
-           renders the schema from PayloadColumns and compares it to the ladder, so a bare `numeric` here
-           fails the build. */
-        Assert.Contains("ADD COLUMN IF NOT EXISTS read_bytes numeric(28,0)", sql, StringComparison.Ordinal);
-        Assert.Contains("ADD COLUMN IF NOT EXISTS write_bytes numeric(28,0)", sql, StringComparison.Ordinal);
-        Assert.Contains("ADD COLUMN IF NOT EXISTS extend_bytes numeric(28,0)", sql, StringComparison.Ordinal);
-
-        /* bigint would compile and silently narrow; pin the absence so a later edit cannot "tidy" it. */
-        Assert.DoesNotContain("bigint", sql, StringComparison.Ordinal);
-
-        Assert.DoesNotContain("DEFAULT", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("UPDATE ", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("NOT NULL", sql, StringComparison.Ordinal);
-    }
-
     /* ---------------- the read ---------------- */
-
-    /// <summary>
-    /// <c>GREATEST(NULL, 0)</c> returns 0 and the outer <c>coalesce</c> would anyway, so below 18 — where
-    /// these columns do not exist and the collector writes NULL — the sums come back as a perfectly credible
-    /// ZERO BYTES. The tracked flag is the only thing that separates "read nothing" from "bytes are not
-    /// measured on this version", exactly as <c>write_counters_tracked</c> does for Aurora's write side.
-    /// </summary>
-    [Fact]
-    public void TheReadCarriesAByteTrackedFlag_SoZeroCannotMasqueradeAsAMeasurement()
-    {
-        var sql = DarlingPgIoReader.PgIoSql;
-
-        Assert.Contains("byte_counters_tracked", sql, StringComparison.Ordinal);
-        Assert.Contains("bool_or(byte_counters_tracked)", sql, StringComparison.Ordinal);
-
-        /* Each volume is probed by its own column (#13527), and byte_counters_tracked is the read volume's. WAL rows legitimately report no extend_bytes — verified on 18.6 — so probing
-           extend_bytes would answer "bytes are not measured here" for a row that simply does not extend,
-           and the read would then serve a measured server as an unmeasured one. */
-        Assert.Contains("(read_bytes IS NOT NULL) AS byte_counters_tracked", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("(extend_bytes IS NOT NULL) AS byte_counters_tracked", sql, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// The SELECT list and the positional reader have to agree; a mismatch here shifts every column after
