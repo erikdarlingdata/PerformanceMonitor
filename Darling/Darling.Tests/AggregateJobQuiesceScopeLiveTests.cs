@@ -55,6 +55,7 @@ public sealed class AggregateJobQuiesceScopeLiveTests
 
         await using var otherScratch = await ScratchPostgres.CreateAsync(BaseConnectionString(), ct, emptyStore: true);
         await using var other = await OpenAsync(otherScratch, ct);
+        await ScratchPostgres.StartSchedulerAsync(other, ct);
         await ExecAsync(other, "SELECT pg_advisory_lock(14673)", ct);
         await ExecAsync(other, @"
 CREATE PROCEDURE collect.w14673_wait(job_id integer, config jsonb) LANGUAGE plpgsql AS $p$
