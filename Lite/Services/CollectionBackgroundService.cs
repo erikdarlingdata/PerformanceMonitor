@@ -1040,9 +1040,8 @@ public class CollectionBackgroundService : BackgroundService
 
     /// <summary>
     /// Purges analysis findings past the shared retention horizon (<see cref="AnalysisRetentionDefaults"/>) on a daily cadence.
-    /// analysis_findings is not in ArchiveService.ArchivableTables, so routine archival never touches it, and only a size-triggered
-    /// ArchiveAllAndResetAsync wiped it (the WHOLE DuckDB, not just aged findings). Gated on _duckDb, so it is independent of the parquet
-    /// RetentionService. Never throws: logs and degrades like the archival/retention ticks.
+    /// Nothing else removes a finding: archival skips analysis_findings, and a size-triggered ArchiveAllAndResetAsync puts its rows back.
+    /// Gated on _duckDb, so it is independent of the parquet RetentionService. Never throws: logs and degrades like the archival/retention ticks.
     /// </summary>
     private async Task RunFindingsCleanupIfDueAsync()
     {

@@ -18,6 +18,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using Microsoft.Extensions.Logging;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitorLite.Database;
 
@@ -258,6 +259,8 @@ public class ArchiveService
          agent_identities / agent_permission_changes / agent_alert_marks : the user's marks, the grant changes with what was
                                           announced, and when each standing alert went out (#14085).
          mcp_slow_calls                 : the slow MCP calls get_slow_mcp_calls lists (#14677), no PK; each write trims the table.
+         analysis_findings              : the findings get_analysis_findings lists (#14684), PK finding_id, trimmed by age daily. Ids come from
+                                          CollectionIdGenerator, never from the table. A kept row loses its drill-down (PreservedRowsSql).
        The restore is BY NAME: ALTER-added columns (watermark_time, v31) sit last on old stores while the fresh
        schema may order them differently, and a positional restore would swap values or fail. */
     internal static readonly string[] PreservedConfigTables =
@@ -288,7 +291,8 @@ public class ArchiveService
         "agent_identities",
         "agent_permission_changes",
         "agent_alert_marks",
-        "mcp_slow_calls"
+        "mcp_slow_calls",
+        "analysis_findings"
     ];
 
     /// <summary>The reset point whose share bounds the evidence a reset keeps (<see cref="HotStoreResetLimit.KeptEvidenceBytes"/>).</summary>
@@ -308,10 +312,19 @@ FROM (
 ) AS sized
 WHERE running_bytes <= {maxBytes}");
 
+    /// <summary>
+    /// The drill-down of a finding a reset kept: the evidence rows are most of a finding's stored bytes (#14684). Only a finding that
+    /// had a drill-down gets it, so the answer tells dropped evidence from none.
+    /// </summary>
+    private const string DroppedDrillDownJson =
+        "{\"" + DrillDownSerializer.TruncationNoteKey + "\":\"All evidence rows were dropped when the local store reached its size limit and was reset.\"}";
+
     /* What the copy of a preserved table reads. A request whose evidence is not kept takes a null evidence_state, as one that was
        never captured: a closed one is not captured again, an open one is. */
     private static string PreservedRowsSql(string table) => table switch
     {
+        "analysis_findings" =>
+            $"SELECT * REPLACE (CASE WHEN drill_down_json IS NOT NULL THEN '{DroppedDrillDownJson}' END AS drill_down_json) FROM analysis_findings",
         "investigation_evidence" =>
             "SELECT * FROM investigation_evidence WHERE request_id IN (SELECT request_id FROM kept_evidence_requests)",
         "investigation_requests" =>

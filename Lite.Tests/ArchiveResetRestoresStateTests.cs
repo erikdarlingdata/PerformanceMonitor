@@ -10,10 +10,13 @@ using Darling.Tests;
 using DuckDB.NET.Data;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
+using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
 using Xunit;
 
@@ -467,6 +470,105 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         AssertNoRestoreMarkerOrPreserveDirectory();
     }
 
+    // ---- The analysis findings (#14684) ------------------------------------------------------------
+
+    private static AnalysisFinding Finding(ServerConnection server, string hash, DateTime at, bool drillDown = false) => new()
+    {
+        FindingId = CollectionIdGenerator.Next(),
+        AnalysisTime = at,
+        ServerId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server)),
+        ServerName = server.ServerName,
+        Severity = 0.9,
+        Confidence = 0.8,
+        Category = "waits",
+        StoryPath = hash,
+        StoryPathHash = hash,
+        StoryText = "story",
+        RootFactKey = "FACT",
+        FactCount = 1,
+        IncidentId = "incident-" + hash,
+        Remediation = new RemediationAction("DB_CONFIG", "set", []),
+        DrillDown = drillDown ? new() { ["top_queries"] = new[] { new { query = "SELECT 1" } } } : null
+    };
+
+    private ServerManager ManagerWith(ServerConnection server)
+    {
+        var configDir = Path.Combine(_tempDir, "config");
+        Directory.CreateDirectory(configDir);
+        var manager = new ServerManager(configDir);
+        manager.AddServer(server);
+        return manager;
+    }
+
+    private async Task<JsonElement> FindingsAnswerAsync(ServerManager manager, int hoursBack = 24)
+    {
+        using var reply = JsonDocument.Parse(await McpAnalysisTools.GetAnalysisFindings(
+            new AnalysisService(_duckDb), manager, hours_back: hoursBack, include_drilldown: true));
+        return reply.RootElement.Clone();
+    }
+
+    private static List<string?> Hashes(JsonElement answer) =>
+        answer.GetProperty("findings").EnumerateArray().Select(f => f.GetProperty("story_path_hash").GetString()).Order().ToList();
+
+    [Fact]
+    public async Task Findings_SurviveRealReset_AndTheToolListsThemBesideALaterOne_SayingWhichLostTheirDrillDown()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var server = new ServerConnection { ServerName = "S1", DisplayName = "S1" };
+        var manager = ManagerWith(server);
+        var store = new FindingStore(_duckDb);
+        var now = DateTime.UtcNow;
+        await store.InsertFindingsAsync(
+            [
+                Finding(server, "evidence", now.AddHours(-3), drillDown: true),
+                Finding(server, "plain", now.AddHours(-2)),
+                Finding(server, "expired", now.AddDays(-AnalysisRetentionDefaults.FindingsRetentionDays - 1))
+            ], new AnalysisContext());
+
+        /* The second reset keeps the note the first one left. */
+        await ResetAsync();
+        await ResetAsync();
+        await store.InsertFindingsAsync([Finding(server, "after", now.AddHours(-1), drillDown: true)], new AnalysisContext());
+
+        var answer = await FindingsAnswerAsync(manager);
+        Assert.Equal(["after", "evidence", "plain"], Hashes(answer));
+        var byHash = answer.GetProperty("findings").EnumerateArray().ToDictionary(f => f.GetProperty("story_path_hash").GetString()!);
+        Assert.Equal("incident-evidence", byHash["evidence"].GetProperty("incident_id").GetString());
+        var kept = Assert.Single(byHash["evidence"].GetProperty("drill_down").EnumerateObject());
+        Assert.Equal(DrillDownSerializer.TruncationNoteKey, kept.Name);
+        Assert.Equal(JsonValueKind.Null, byHash["plain"].GetProperty("drill_down").ValueKind);
+        Assert.True(byHash["after"].GetProperty("drill_down").TryGetProperty("top_queries", out _));
+        Assert.Equal(4, await CountAsync("SELECT COUNT(*) FROM analysis_findings WHERE remediation_action_json IS NOT NULL"));
+
+        await new AnalysisService(_duckDb).CleanupAsync();
+        Assert.Equal(0, await CountAsync("SELECT COUNT(*) FROM analysis_findings WHERE story_path_hash = 'expired'"));
+        Assert.Equal(3, await CountAsync("SELECT COUNT(*) FROM analysis_findings"));
+    }
+
+    [Fact]
+    public async Task Finding_WrittenWhileTheRestoreIsPending_IsKept_AndTheNextStartAddsTheSavedOneOnce()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var server = new ServerConnection { ServerName = "S1", DisplayName = "S1" };
+        var manager = ManagerWith(server);
+        var store = new FindingStore(_duckDb);
+        var now = DateTime.UtcNow;
+        await store.InsertFindingsAsync([Finding(server, "before", now.AddHours(-2))], new AnalysisContext());
+        await ResetWithFailedRestoreAsync("analysis_findings");
+
+        var missing = await FindingsAnswerAsync(manager);
+        Assert.Equal("unavailable", missing.GetProperty("status").GetString());
+        Assert.Contains("not an all-clear", missing.GetProperty("message").GetString(), StringComparison.Ordinal);
+
+        await store.InsertFindingsAsync([Finding(server, "pending", now.AddHours(-1))], new AnalysisContext());
+        Assert.Equal(["pending"], Hashes(await FindingsAnswerAsync(manager)));
+
+        await _duckDb.InitializeAsync();
+        Assert.Equal(["before", "pending"], Hashes(await FindingsAnswerAsync(manager)));
+        Assert.Equal(2, await CountAsync("SELECT COUNT(*) FROM analysis_findings"));
+        AssertNoRestoreMarkerOrPreserveDirectory();
+    }
+
     // ---- A crash in the reset's restore window is recovered at the next start --------------------
 
     private const string RestoreMarkerName = PreservedTableRestore.RestoreMarkerFileName;
@@ -478,7 +580,7 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         "collector_state", "analysis_muted", "server_tags", "server_tag_map", "notification_routes", "notification_route_key_leftovers",
         "investigation_requests", "investigation_request_alerts", "investigation_reports", "investigation_journal",
         "investigation_notes", "investigation_evidence", "agent_environment_profiles",
-        "agent_identities", "agent_permission_changes", "agent_alert_marks", "mcp_slow_calls"
+        "agent_identities", "agent_permission_changes", "agent_alert_marks", "mcp_slow_calls", "analysis_findings"
     ];
 
     /// <summary>Rows seeded per preserved table; two in the two tables the pins also count by value.</summary>
@@ -506,7 +608,8 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         ["agent_identities"] = 1,
         ["agent_permission_changes"] = 1,
         ["agent_alert_marks"] = 1,
-        ["mcp_slow_calls"] = 2
+        ["mcp_slow_calls"] = 2,
+        ["analysis_findings"] = 1
     };
 
     private Task SeedAllPreservedTablesAsync() => SeedAsync(
@@ -528,6 +631,7 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         "INSERT INTO notification_route_key_leftovers (key_name, route_id) VALUES ('NotificationRoute_3_Teams_g1', 3)",
         $"INSERT INTO mcp_slow_calls (call_time, tool, outcome, total_ms, response_bytes) VALUES ({Ts(T1)}, 'get_wait_stats', 'ok', 2500, 900)",
         $"INSERT INTO mcp_slow_calls (call_time, tool, outcome, total_ms, response_bytes) VALUES ({Ts(T1)}, 'get_cpu_utilization', 'ok', 2500, 900)",
+        $"INSERT INTO analysis_findings (finding_id, analysis_time, server_id, server_name, severity, confidence, category, story_path, story_path_hash, story_text, root_fact_key, fact_count) VALUES (51, {Ts(T1)}, 1, 'S1', 0.9, 0.8, 'waits', 'a>b', 'hash51', 'story', 'FACT', 1)",
         .. InvestigationSeed
     ]);
 
@@ -589,6 +693,7 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
     [Theory]
     [InlineData("config_mute_rules")]
     [InlineData("dismissed_archive_alerts")]
+    [InlineData("analysis_findings")]
     public async Task KillMidRestoreLoop_IsFinishedWithoutDuplicates(string killAfterTable)
     {
         await SeedAllPreservedTablesAsync();
