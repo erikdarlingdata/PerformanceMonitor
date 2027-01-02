@@ -525,6 +525,14 @@ WHERE r.server_id = ANY($2)
   AND " + ResolvablePredicate + @"
 GROUP BY 1, 2, 3, 4, 6";
 
+    /* The group of each request in $1, as GroupLockSql names it, in one fixed order so that two sweeps never wait on each other. */
+    internal static readonly string ResolveGroupsSql = @"
+SELECT DISTINCT r.server_id, r.family, CASE WHEN r.server_id = 0 THEN r.server_name ELSE '' END AS server_name,
+       CASE WHEN r.server_id = 0 THEN " + ExternalSourceSql("r.first_metric") + @" ELSE '' END AS external_source
+FROM config.investigation_requests AS r
+WHERE r.request_id = ANY($1)
+ORDER BY 1, 2, 3, 4";
+
     /* Journals resolved once per clear: the first row's key is resolved:<request_id>, a later row's adds its number. The state is
        checked again: the candidates were read a moment ago. */
     internal const string ResolveInsertSql = @"
@@ -1884,7 +1892,8 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     /// <summary>
     /// The resolved sweep (#6003, #14635): journals <c>resolved</c> for every live request whose linked alerts all have a later clear
     /// (<see cref="InvestigationResolution"/>). The clears are read first, so an alert that lands between the reads keeps its request
-    /// live. Returns the journal rows written.
+    /// live. The alerts are read again under the group locks that <see cref="OpenOrJoinAsync"/> takes, so a join either is seen here or
+    /// sees the mark. Returns the journal rows written.
     /// </summary>
     private async Task<int> SweepResolvedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, DateTime now,
         CancellationToken cancellationToken)
@@ -1905,21 +1914,53 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
         }
 
         var servers = clears.Select(clear => clear.ServerId).Distinct().ToArray();
-        var fires = new List<InvestigationResolution.Fire>();
-        await using (var read = Command(connection, transaction, ResolveFiresSql, P(now),
-            new NpgsqlParameter<int[]> { TypedValue = servers, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer }))
+        var candidates = InvestigationResolution.Resolved(
+            await ResolveFiresAsync(connection, transaction, now, servers, cancellationToken), clears);
+        if (candidates.Length == 0)
+        {
+            return 0;
+        }
+
+        var groups = new List<(int ServerId, string Family, string ServerName, string ExternalSource)>();
+        await using (var read = Command(connection, transaction, ResolveGroupsSql, Ids(candidates)))
         await using (var reader = await read.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
             {
-                fires.Add(new(reader.GetGuid(0), reader.GetInt32(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.GetString(3),
-                    reader.GetDateTime(4), reader.IsDBNull(5) ? null : reader.GetString(5)));
+                groups.Add((reader.GetInt32(0), reader.GetString(1), reader.GetString(2), reader.GetString(3)));
             }
         }
 
-        var resolved = InvestigationResolution.Resolved(fires, clears);
-        return resolved.Length == 0 ? 0 : await ExecAsync(connection, transaction, ResolveInsertSql, cancellationToken, P(now),
-            new NpgsqlParameter<Guid[]> { TypedValue = resolved, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
+        foreach (var group in groups)
+        {
+            await ExecAsync(connection, transaction, GroupLockSql, cancellationToken,
+                P(group.ServerId), P(group.Family), P(group.ServerName), P(group.ExternalSource));
+        }
+
+        /* A statement after the locks: under READ COMMITTED it sees every join that committed before them. Only the candidates are locked. */
+        var resolved = InvestigationResolution.Resolved(
+            await ResolveFiresAsync(connection, transaction, now, servers, cancellationToken), clears).Intersect(candidates).ToArray();
+        return resolved.Length == 0 ? 0
+            : await ExecAsync(connection, transaction, ResolveInsertSql, cancellationToken, P(now), Ids(resolved));
+
+        static NpgsqlParameter Ids(Guid[] ids) =>
+            new NpgsqlParameter<Guid[]> { TypedValue = ids, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid };
+    }
+
+    private async Task<List<InvestigationResolution.Fire>> ResolveFiresAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        DateTime now, int[] servers, CancellationToken cancellationToken)
+    {
+        var fires = new List<InvestigationResolution.Fire>();
+        await using var read = Command(connection, transaction, ResolveFiresSql, P(now),
+            new NpgsqlParameter<int[]> { TypedValue = servers, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer });
+        await using var reader = await read.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            fires.Add(new(reader.GetGuid(0), reader.GetInt32(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.GetString(3),
+                reader.GetDateTime(4), reader.IsDBNull(5) ? null : reader.GetString(5)));
+        }
+
+        return fires;
     }
 
     private Task<int> InsertAlertRowsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid requestId,

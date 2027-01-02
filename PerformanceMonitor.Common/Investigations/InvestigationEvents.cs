@@ -29,10 +29,10 @@ public static class InvestigationEvents
     /// family and by server, and the reason. It belongs to no request and is audit only: no reader delivers it.</summary>
     public const string ChangeWindowClosed = "change_window_closed";
 
-    /// <summary>A join that brought a new metric or a higher severity (D6). Any other join is <see cref="QuietJoin"/>.</summary>
+    /// <summary>A join that brought a new metric or a higher severity, or that came after the request resolved (D6, #14635). Any other join is <see cref="QuietJoin"/>.</summary>
     public const string Joined = "joined";
 
-    /// <summary>Every metric linked to the request has a resolution row after its last alert (D7).</summary>
+    /// <summary>Every alert linked to the request has a later clear (D7). Journaled again when an alert comes back and clears once more (#14635).</summary>
     public const string Resolved = "resolved";
 
     public const string Expired = "expired";
@@ -45,7 +45,7 @@ public static class InvestigationEvents
 
     public const string DeadlockDigest = "deadlock_digest";
 
-    /// <summary>A join with no new metric and no higher severity: journaled for the audit trail, never an event (D6).</summary>
+    /// <summary>A join with no new metric and no higher severity to a request that is not resolved: journaled for the audit trail, never an event (D6).</summary>
     public const string QuietJoin = "joined_quiet";
 
     /// <summary>The journal row that marks one event as delivered to the agent route (once key <see cref="DeliveredOnceKey"/>).</summary>
