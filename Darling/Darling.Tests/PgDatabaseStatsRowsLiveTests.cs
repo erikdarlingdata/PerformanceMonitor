@@ -15,7 +15,7 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>Which stored samples the database activity read counts.</summary>
+/// <summary>Which stored samples the database activity read counts, and which databases the row limit keeps.</summary>
 /* #1776 own-store: the test boots its own database through ScratchPostgres and works entirely inside it, so it is left out of
    [Collection("live-postgres")] deliberately. */
 public sealed class PgDatabaseStatsRowsLiveTests
@@ -39,20 +39,29 @@ public sealed class PgDatabaseStatsRowsLiveTests
 
         Task Add(int minute, long commits, string database = "appdb", int server = ServerId) =>
             StoreRowSeed.InsertAsync(connection, "pg_database_stats", server, "pm14673-" + server, start.AddMinutes(minute), ct,
-                ("database_name", database), ("xact_commit", commits), ("stats_reset", null));
+                ("database_name", database), ("xact_commit", commits), ("blks_read", commits), ("stats_reset", null));
 
         await Add(-1, 10);
         await Add(0, 100);
         await Add(30, 150);
         await Add(60, 170);
         await Add(61, 900);
+        await Add(0, 1, "quietdb");
+        await Add(60, 3, "quietdb");
         await Add(20, 5_000, server: OtherServerId);
         await Add(40, 9_000, server: OtherServerId);
         await Add(20, 1, "otherdb", OtherServerId);
         await Add(40, 2, "otherdb", OtherServerId);
 
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
-        var row = Assert.Single(await DarlingPgDatabaseReader.GetPgDatabaseStatsAsync(postgres, ServerId, start, end, 50, ct));
-        Assert.Equal(("appdb", 70L, 3), (row.DatabaseName, row.XactCommit, row.SampleCount));
+
+        async Task<string[]> Read(int limit) =>
+            (await DarlingPgDatabaseReader.GetPgDatabaseStatsAsync(postgres, ServerId, start, end, limit, ct))
+            .Select(r => $"{r.DatabaseName} {r.XactCommit} commits, {r.SampleCount} samples")
+            .ToArray();
+
+        string[] expected = ["appdb 70 commits, 3 samples", "quietdb 2 commits, 2 samples"];
+        Assert.Equal(expected, await Read(50));
+        Assert.Equal(expected.Take(1), await Read(1));
     }
 }
