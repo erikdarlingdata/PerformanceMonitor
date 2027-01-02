@@ -154,7 +154,8 @@ public sealed class DigestSpanLivePostgresTests
         Assert.Equal("1", Assert.Single(await store.RollupAsync(first)).CurrentValue);
 
         await store.HoldAsync("Late Alert", first.AddMinutes(-1));
-        await store.SweepAsync(2, first.AddMinutes(-1));
+        /* A sweep of many servers takes longer than the digest waits for a late row. */
+        await store.SweepAsync(2, first.AddMinutes(-25));
 
         var next = Assert.Single(await store.DigestAsync(Morning));
         Assert.Contains("Late Alert", next.DetailText, StringComparison.Ordinal);

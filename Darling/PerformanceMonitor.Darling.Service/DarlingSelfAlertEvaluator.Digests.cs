@@ -925,14 +925,15 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
-        var spanEndUtc = now - DocumentSettleTime;
         if (await DocumentSpanStartAsync(
-                PgSelfAlertDeliveryStampStore.FleetSweepRollupSpanEndStateKey, FleetSweepRollupInterval, spanEndUtc,
+                PgSelfAlertDeliveryStampStore.FleetSweepRollupSpanEndStateKey, FleetSweepRollupInterval, now,
                 "fleet-sweep rollup", cancellationToken) is not DateTime spanStartUtc)
         {
             return;
         }
 
+        /* The span ends at the newest stored sweep (#14647). Sweeps run one after another, so a sweep that is not stored yet is newer. */
+        DateTime spanEndUtc;
         List<FleetSweepRun> runs;
         List<FleetSweepLedgerSpanEntry> ledger;
         Dictionary<int, string> serverNames;
@@ -941,7 +942,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         {
             /* One clock, restarted per read: the failure surface census requires the elapsed a fault
                records to belong to the operation that faulted, not to everything the try ran first. */
-            runs = await FleetSweepStore.GetSweepsBySpanAsync(postgres, spanStartUtc, spanEndUtc, cancellationToken);
+            runs = await FleetSweepStore.GetSweepsBySpanAsync(postgres, spanStartUtc, now, cancellationToken);
+            spanEndUtc = runs.Count > 0 ? runs[0].SweptAtUtc : now;
             readClock.Restart();
             ledger = await FleetSweepStore.GetWouldHavePagedBySpanAsync(postgres, spanStartUtc, spanEndUtc, cancellationToken);
             readClock.Restart();
@@ -1526,8 +1528,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <summary>The longest span one daily document covers, however long ago the last one was delivered (#14647).</summary>
     internal static readonly TimeSpan DocumentSpanLimit = TimeSpan.FromDays(7);
 
-    /// <summary>How long before the send a document's span ends (#14647). A row is stamped before it is stored, and a sweep reads
-    /// every server one after another in between, so a row stamped later than this may not be stored yet.</summary>
+    /// <summary>How long before the send the analysis singles digest's span ends (#14647). A row is stamped before it is stored,
+    /// so a row stamped later than this may not be stored yet.</summary>
     internal static readonly TimeSpan DocumentSettleTime = TimeSpan.FromMinutes(10);
 
     /// <summary>The end of each document's last delivered span, by state key: a cache of the stamp store.</summary>
