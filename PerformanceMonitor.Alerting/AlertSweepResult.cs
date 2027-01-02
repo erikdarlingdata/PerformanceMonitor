@@ -29,6 +29,6 @@ public sealed record AlertSweepResult(
     bool LowDiskConditionPresent,
     bool FailedJobConditionPresent)
 {
-    /// <summary>The master-switch-off result: nothing ran, hosts leave badge state untouched.</summary>
+    /// <summary>No check ran, because alerts are off or the owed clears could not be read yet. Hosts leave badge state untouched.</summary>
     public static readonly AlertSweepResult NotEvaluated = new(false, false, false);
 }

@@ -6427,26 +6427,34 @@ public sealed class AlertEngineTests
     /* ---------------- owed clears ---------------- */
 
     [Fact]
-    public async Task OwedClears_AFailedReadOnTheFirstCheck_IsTriedAgain_AndTheClearGoesOutOnTheSecond()
+    public async Task OwedClears_AFailedReadOnTheFirstCheck_IsTriedAgain_AndTheClearGoesOutBeforeANewAlertOfItsKind()
     {
         var h = new Harness();
         var ended = h.Now.AddMinutes(-10);
-        var owed = new AlertResolution(Key, "SQL01", "High CPU", "CPU Resolved", "SQL01: Total CPU back to 12%") { EndedUtc = ended };
+        var owed = new AlertResolution(Key, "SQL01", "Long-Running Job", "Long-Running Jobs Cleared", "SQL01: no job runs long") { EndedUtc = ended };
         h.StateStore.Occurrences[(Key, AlertEngine.OwedClearsMetric)] = new Dictionary<string, IncidentOccurrenceState>(StringComparer.Ordinal)
         {
             [System.Text.Json.JsonSerializer.Serialize(owed)] = new IncidentOccurrenceState(1, 1, ended, ended),
         };
         h.StateStore.FailOwedClearsLoads = 1;
+        h.Settings.LongRunningJobEnabled = true;
+        h.Adapter.AnomalousJobs.Add(new AnomalousJobInfo
+        {
+            JobName = "Nightly ETL", JobId = "job-2", StartTime = h.Now.AddHours(-1),
+            CurrentDurationSeconds = 3600, AvgDurationSeconds = 900, PercentOfAverage = 400
+        });
         var engine = h.Build();
 
         await engine.EvaluateServerAsync(Harness.Snapshot());
         Assert.Empty(h.Resolutions);
+        Assert.Empty(h.Deliverer.Outcomes);
 
         h.Now = h.Now.AddMinutes(1);
         await engine.EvaluateServerAsync(Harness.Snapshot());
         var sent = Assert.Single(h.Resolutions);
-        Assert.Equal("High CPU", sent.MetricName);
+        Assert.Equal("Long-Running Job", sent.MetricName);
         Assert.Equal(ended, sent.EndedUtc);
+        Assert.Equal("Long-Running Job", Assert.Single(h.Deliverer.Outcomes).MetricName);
     }
 
     /* ---------------- failed jobs ---------------- */
