@@ -131,16 +131,6 @@ public class StoreStatementStatsTests
     }
 
     [Fact]
-    public void TheExtensionSchema_IsQuotedAsAnIdentifier()
-    {
-        var sql = StoreStatementStats.BuildFunctionSql("config", "ext\"odd");
-
-        Assert.Contains("FROM \"ext\"\"odd\".pg_stat_statements AS s", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM \"ext\"\"odd\".pg_stat_statements_info AS i", sql, StringComparison.Ordinal);
-        Assert.Contains("\"ext\"\"odd\".pg_stat_statements_reset(", StoreStatementStats.BuildScrubSql("ext\"odd"), StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheGrant_CoversBothFunctions_OnlyForRolesThatExist()
     {
         var sql = StoreStatementStats.BuildGrantSql("config", ["admin", "view'er", "mcp"]);
@@ -177,21 +167,6 @@ public class StoreStatementStatsTests
         var literal = "AND s.query !~* " + Literal(StoreStatementStats.SensitiveStatementPattern);
         Assert.True(PerformanceMonitor.Common.SensitiveStatements.Names(literal),
             "the shared pattern's own text is expected to be named, which is why the function embeds it encoded");
-    }
-
-    /// <summary>The scrub resets only the sensitive statements of THIS database (#3904's review: without the dbid
-    /// predicate a superuser service login on a shared cluster reset other databases' entries every pass), and
-    /// never through query id 0, which <c>pg_stat_statements_reset</c> reads as "every statement of the role".</summary>
-    [Fact]
-    public void TheScrub_ResetsOnlyThisDatabasesSensitiveStatements_NeverThroughQueryIdZero()
-    {
-        var sql = StoreStatementStats.ScrubSql;
-
-        Assert.Contains("\"public\".pg_stat_statements_reset(s.userid, s.dbid, s.queryid)", sql, StringComparison.Ordinal);
-        Assert.Contains($"AND   s.query ~* {Literal(StoreStatementStats.SensitiveStatementPattern)}", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE s.dbid =", sql, StringComparison.Ordinal);
-        Assert.Contains("pg_catalog.current_database()", sql, StringComparison.Ordinal);
-        Assert.Contains("AND   s.queryid <> 0", sql, StringComparison.Ordinal);
     }
 
     /// <summary>

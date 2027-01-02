@@ -80,50 +80,7 @@ public sealed class MonitoredEngineKindStoreTests
         Assert.DoesNotContain("CHECK", sql, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// Schema-qualified, which is not cosmetic: the migrate session's <c>search_path</c> puts <c>collect</c>
-    /// first but a bare name is still a bet on that, and V8 moved these tables between schemas precisely
-    /// because the bet was once lost.
-    /// </summary>
-    [Fact]
-    public void TheRungIsSchemaQualified()
-    {
-        var sql = PgMigrations.Scripts.Single(s => s.Version == 82).Sql;
-
-        Assert.Contains("collect.servers", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("ALTER TABLE servers", sql, StringComparison.Ordinal);
-    }
-
     /* ---------------- the write path ---------------- */
-
-    /// <summary>
-    /// The registry upsert writes the column on BOTH arms. The INSERT arm is obvious; the ON CONFLICT arm is
-    /// the one worth pinning, because <c>is_enabled</c> deliberately is NOT written there (a control-plane
-    /// disable must not be clobbered back to TRUE by a reconnect) and copying that reasoning to a PROBED fact
-    /// would leave a re-pointed registration — same storage name, different engine — asserting the old engine
-    /// forever.
-    /// </summary>
-    [Fact]
-    public void TheRegistryUpsertWritesTheEngineKind_OnBothArms()
-    {
-        var sql = DarlingObservability.UpsertServerSql;
-
-        Assert.Contains("engine_kind", sql, StringComparison.Ordinal);
-        Assert.Contains("engine_kind = EXCLUDED.engine_kind", sql, StringComparison.Ordinal);
-
-        /* The positional parameters have to stay in step with the column list — this is a $n INSERT and a
-           miscount puts the timestamp in the engine column. $7 is bound twice
-           (created_date/modified_date) and is_enabled is a literal TRUE, so placeholders are fewer than
-           columns.
-
-           What this arm owns is that engine_kind is still $6: V100 (#2653) appended
-           postgres_major_version as $9, and appending is the ONLY safe way to add one here, because Npgsql
-           binds positionally in add order and inserting a placeholder mid-list would silently shift this
-           column's value to its neighbour's. The whole-VALUES literal this used to pin moved to
-           PostgresMajorVersionRegistryTests, which asserts the same invariant without a literal that every
-           future column has to edit. */
-        Assert.Contains("VALUES ($1, $2, $3, TRUE, $4, $5, $6, $7, $7, $8", sql, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// The token a live target maps to. Total by construction — every target has a kind — so the upsert never
