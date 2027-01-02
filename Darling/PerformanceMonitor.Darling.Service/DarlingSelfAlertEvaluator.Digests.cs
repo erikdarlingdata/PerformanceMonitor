@@ -1067,7 +1067,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         IReadOnlyDictionary<string, string>? ruleNames = null;
-        readClock.Restart();
+        var nameClock = Stopwatch.StartNew();
         try
         {
             ruleNames = await CustomAlertRuleNames.ReadAsync(
@@ -1076,8 +1076,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             /* The digest still goes out, with the rule ids in place of the names. */
-            _logger?.LogWarning(ex, "analysis singles digest could not read the custom rule names after {ElapsedMs} ms", readClock.ElapsedMilliseconds);
-            _readFailures?.RecordReadFailure(null, "analysis singles digest rule-name self-alert", readClock.ElapsedMilliseconds);
+            _logger?.LogWarning(ex, "analysis singles digest could not read the custom rule names after {ElapsedMs} ms", nameClock.ElapsedMilliseconds);
+            _readFailures?.RecordReadFailure(null, "analysis singles digest rule-name self-alert", nameClock.ElapsedMilliseconds);
         }
 
         await ApplyAnalysisSinglesDigestAsync(rows, spanStartUtc, now, cancellationToken, ruleNames);
