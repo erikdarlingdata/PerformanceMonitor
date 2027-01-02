@@ -265,9 +265,32 @@ public sealed class ConfigChangeAttributionTests
         Assert.Equal(4, fact.Metadata[ConfigChangeAttribution.MetaComparedKeys]);
 
         var advice = FactAdvice.Compose(ConfigChangeAttribution.FactKey, new[] { fact }.ToFactLookup())!;
-        Assert.Contains("PAGEIOLATCH_SH +100%", advice.Investigation, StringComparison.Ordinal);
+        Assert.Contains("PAGEIOLATCH_SH rose to 60,000 times", advice.Investigation, StringComparison.Ordinal);
         Assert.Contains("WRITELOG appeared", advice.Investigation, StringComparison.Ordinal);
         Assert.Contains("DISK_SPACE −60% (worse)", advice.Investigation, StringComparison.Ordinal);
+
+        /* A fact that an older version stored has no value before the change, so the card gives only the direction. */
+        foreach (var key in fact.Metadata.Keys.Where(k => k.EndsWith("|value_before", StringComparison.Ordinal)).ToList())
+            fact.Metadata.Remove(key);
+        var older = FactAdvice.Compose(ConfigChangeAttribution.FactKey, new[] { fact }.ToFactLookup())!.Investigation;
+        Assert.Contains("PAGEIOLATCH_SH rose (worse)", older, StringComparison.Ordinal);
+        Assert.Contains("DISK_SPACE fell (worse)", older, StringComparison.Ordinal);
+    }
+
+    /// <summary>#14607: the size of a move is measured against the value before the change.</summary>
+    [Theory]
+    [InlineData(0.30, 0.60, "+100%")]
+    [InlineData(0.05, 0.45, "+800%")]
+    [InlineData(0.05, 0.60, "12 times")]
+    [InlineData(0.0, 0.60, "rose from 0")]
+    public void AMovedMetric_IsMeasuredAgainstTheValueBeforeTheChange(double valueBefore, double valueAfter, string size)
+    {
+        var (before, after) = Scored([Wait("PAGEIOLATCH_SH", valueBefore)], [Wait("PAGEIOLATCH_SH", valueAfter)]);
+        var fact = ConfigChangeAttribution.BuildFact(1, MaxdopEvent(T0, T0.AddHours(-1)), 0,
+            ConfigChangeAttribution.WindowsFor(T0, T0.AddHours(4)),
+            ComparisonBanding.Compare(before, after, NoDispersion, coverageCaveat: false), FullCoverage(), FullCoverage());
+
+        Assert.Contains(size, FactAdvice.Compose(ConfigChangeAttribution.FactKey, new[] { fact }.ToFactLookup())!.Investigation, StringComparison.Ordinal);
     }
 
     /// <summary>The per-key cap: the banding's worst-first order decides what survives, and the count of the rest is stated.</summary>
@@ -373,7 +396,7 @@ public sealed class ConfigChangeAttributionTests
         Assert.Contains("when it was seen, not when it was made", advice.Investigation, StringComparison.Ordinal);
         Assert.Contains("compared the 4 h before the observation with the 4 h after it", advice.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("still filling in", advice.Investigation, StringComparison.Ordinal);
-        Assert.Contains("PAGEIOLATCH_SH +50% (worse); CPU_SQL_PERCENT", advice.Investigation, StringComparison.Ordinal);
+        Assert.Contains("PAGEIOLATCH_SH +100% (worse); CPU_SQL_PERCENT", advice.Investigation, StringComparison.Ordinal);
         Assert.Contains("times its usual variation below normal (better)", advice.Investigation, StringComparison.Ordinal);
         Assert.Contains("not an accusation", advice.Remediation, StringComparison.Ordinal);
         Assert.Contains("the server configuration history lists the change", advice.Remediation, StringComparison.Ordinal);

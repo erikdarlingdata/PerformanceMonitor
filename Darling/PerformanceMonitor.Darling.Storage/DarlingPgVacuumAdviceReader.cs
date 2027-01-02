@@ -37,30 +37,51 @@ public static class DarlingPgVacuumAdviceReader
     /// The tables that fell behind: dead tuples above the sample's own <c>vacuum_threshold</c> (from the table's reloptions when set) in at
     /// least <c>$4</c> samples, with at least <c>$5</c> live rows at the newest sample, worst dead-to-trigger ratio first, at most <c>$6</c>.
     /// The collector stores a table only while it has pending work, so the sample count is the captures that found work.
-    /// <c>behind_since</c> is the first of the newest unbroken run of samples above the trigger, NULL when that run has fewer than <c>$4</c>.
+    /// <c>behind_since</c> is the first sample of the newest run above the trigger, NULL when that run has fewer than <c>$4</c>. A sample at or
+    /// under the trigger ends a run, and so does a capture that read the table's database and holds no row for the table. A missed capture does not.
     /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC, start exclusive).
     /// </summary>
-    public const string TablesSql = """
-        WITH s AS (
+    public const string TablesSql = $"""
+        WITH stored AS MATERIALIZED (
+            SELECT database_name, schema_name, table_name, collection_time, is_partitioned_parent,
+                   live_tuples, dead_tuples, vacuum_threshold, inserts_since_vacuum, insert_vacuum_threshold, autovacuum_disabled
+            FROM pg_autovacuum_stats
+            WHERE server_id = $1
+            AND   collection_time > $2
+            AND   collection_time <= $3
+        ),
+        captures AS (
+            SELECT database_name, collection_time,
+                   row_number() OVER (PARTITION BY database_name ORDER BY collection_time DESC) AS newest_capture
+            FROM stored
+            GROUP BY database_name, collection_time
+        ),
+        s AS (
             SELECT database_name, schema_name, table_name, collection_time,
                    live_tuples, dead_tuples, vacuum_threshold, inserts_since_vacuum, insert_vacuum_threshold, autovacuum_disabled,
                    count(*) OVER w AS samples,
                    count(*) FILTER (WHERE vacuum_threshold > 0 AND dead_tuples > vacuum_threshold) OVER w AS behind_samples,
                    max(collection_time) FILTER (WHERE (vacuum_threshold > 0 AND dead_tuples > vacuum_threshold) IS NOT TRUE) OVER w AS last_not_behind,
-                   row_number() OVER (PARTITION BY database_name, schema_name, table_name ORDER BY collection_time DESC) AS newest
-            FROM pg_autovacuum_stats
-            WHERE server_id = $1
-            AND   is_partitioned_parent IS NOT TRUE
-            AND   collection_time > $2
-            AND   collection_time <= $3
+                   row_number() OVER (PARTITION BY database_name, schema_name, table_name ORDER BY collection_time DESC) AS newest,
+                   newest_capture
+            FROM stored
+            LEFT JOIN captures USING (database_name, collection_time)
+            WHERE is_partitioned_parent IS NOT TRUE
             WINDOW w AS (PARTITION BY database_name, schema_name, table_name)
         ),
-        runs AS (
+        marked AS (
+            /* The two numbers are equal only while the table is in every newer capture of its database. */
             SELECT s.*,
-                   CASE WHEN count(*) FILTER (WHERE last_not_behind IS NULL OR collection_time > last_not_behind) OVER t >= $4
-                        THEN min(collection_time) FILTER (WHERE last_not_behind IS NULL OR collection_time > last_not_behind) OVER t
-                   END AS behind_since
+                   newest = newest_capture
+                   AND collection_time > GREATEST(last_not_behind, {PgCurrentCapture.AutovacuumLastEmptyRun}, '-infinity'::timestamp) AS in_newest_run
             FROM s
+        ),
+        runs AS (
+            SELECT m.*,
+                   CASE WHEN count(*) FILTER (WHERE in_newest_run) OVER t >= $4
+                        THEN min(collection_time) FILTER (WHERE in_newest_run) OVER t
+                   END AS behind_since
+            FROM marked AS m
             WINDOW t AS (PARTITION BY database_name, schema_name, table_name)
         )
         SELECT database_name, schema_name, table_name, live_tuples, dead_tuples, vacuum_threshold,

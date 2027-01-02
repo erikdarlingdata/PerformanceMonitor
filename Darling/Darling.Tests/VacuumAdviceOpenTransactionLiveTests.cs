@@ -14,6 +14,7 @@ using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -132,6 +133,58 @@ VALUES ($1, $2, $3, 'pg_session_states', $4, 5, 'SUCCESS', 0)",
         Assert.NotNull(item.Sql);
     }
 
+    /// <summary>#14612: a transaction that began between two runs of dead rows explains the newer one. Only a capture that read the
+    /// table's database and found no work there ends the older run: a missed or a partly failed one proves nothing.</summary>
+    [Theory]
+    [InlineData("same database", true)]
+    [InlineData("partitioned parent", true)]
+    [InlineData("empty run", true)]
+    [InlineData("no capture", false)]
+    [InlineData("other database", false)]
+    [InlineData("partly failed run", false)]
+    public async Task ATransactionThatBeganBetweenTwoRuns_IsNamedOnlyWhenACaptureShowsTheTableCleanBetweenThem(string between, bool named)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live open transaction test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await SeedTableAsync(connection, "appdb", ct,
+            [(110, 300_000L), (95, 300_000L), (80, 300_000L), (50, 300_000L), (35, 300_000L), (20, 300_000L), (5, 300_000L)]);
+        await SeedSessionAsync(connection, 5, pid: 101, openMinutes: 50, horizonAge: 3, ct);
+        switch (between)
+        {
+            case "same database":
+                await SeedTableAsync(connection, "appdb", ct, [(65, 100L)], "customers");
+                break;
+            case "partitioned parent":
+                await SeedTableAsync(connection, "appdb", ct, [(65, 0L)], "events", partitionedParent: true);
+                break;
+            case "other database":
+                await SeedTableAsync(connection, "otherdb", ct, [(65, 100L)]);
+                break;
+            case "empty run":
+                await SeedEmptyVacuumRunAsync(connection, 65, note: null, ct);
+                break;
+            case "partly failed run":
+                await SeedEmptyVacuumRunAsync(connection, 65, $"1 of 2 {PartialDatabaseFailureNote.Marker}: appdb", ct);
+                break;
+        }
+
+        var item = Assert.Single(await ReadAsync(scratch.ConnectionString, ct));
+
+        Assert.Equal(named ? "per_table_open_transaction" : "per_table_trigger", item.Kind);
+        Assert.Equal(named, item.Sql is null);
+        Assert.Equal(7, item.Numbers["samples_past_trigger"]);
+    }
+
+    private static async Task SeedEmptyVacuumRunAsync(NpgsqlConnection connection, int minutesBeforeEnd, string? note, CancellationToken ct) =>
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
+VALUES ($1, $2, $3, 'pg_autovacuum_stats', $4, 5, 'SUCCESS', 0, nullif($5, ''))",
+            CollectionIdGenerator.Next(), ServerId, ServerName, End.AddMinutes(-minutesBeforeEnd), note ?? string.Empty);
+
     private static async Task<IReadOnlyList<PgVacuumRecommendations.Recommendation>> ReadAsync(string connectionString, CancellationToken ct)
     {
         await using var dataSource = NpgsqlDataSource.Create(connectionString);
@@ -142,7 +195,8 @@ VALUES ($1, $2, $3, 'pg_session_states', $4, 5, 'SUCCESS', 0)",
 
     /// <summary>By default under its line 60 minutes before the end, and past it in the four samples from 50 minutes on.</summary>
     private static async Task SeedTableAsync(
-        NpgsqlConnection connection, string database, CancellationToken ct, (int Minutes, long Dead)[]? samples = null)
+        NpgsqlConnection connection, string database, CancellationToken ct, (int Minutes, long Dead)[]? samples = null,
+        string table = "orders", bool partitionedParent = false)
     {
         foreach (var (minutes, dead) in samples ?? [(70, 300_000L), (60, 100L), (50, 300_000L), (35, 300_000L), (20, 300_000L), (5, 300_000L)])
         {
@@ -150,9 +204,9 @@ VALUES ($1, $2, $3, 'pg_session_states', $4, 5, 'SUCCESS', 0)",
 INSERT INTO pg_autovacuum_stats
     (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name,
      live_tuples, dead_tuples, vacuum_threshold, mods_since_analyze, analyze_threshold,
-     inserts_since_vacuum, insert_vacuum_threshold, autovacuum_disabled, total_bytes, autovacuum_count)
-VALUES ($1, $2, $3, $4, $5, 'public', 'orders', 1000000, $6, 200050, 0, 500, 0, 200000, FALSE, 1000000, 1)",
-                CollectionIdGenerator.Next(), End.AddMinutes(-minutes), ServerId, ServerName, database, dead);
+     inserts_since_vacuum, insert_vacuum_threshold, autovacuum_disabled, total_bytes, autovacuum_count, is_partitioned_parent)
+VALUES ($1, $2, $3, $4, $5, 'public', $7, 1000000, $6, 200050, 0, 500, 0, 200000, FALSE, 1000000, 1, $8)",
+                CollectionIdGenerator.Next(), End.AddMinutes(-minutes), ServerId, ServerName, database, dead, table, partitionedParent);
         }
     }
 
