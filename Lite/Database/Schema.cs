@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS collection_log (
 
     /// <summary>
     /// #9423, #9424: one row per MCP tool call over the slow-call threshold. Not archived: the write that adds a row trims to
-    /// <c>LocalDataService.McpSlowCallMaxRows</c> rows and <c>McpSlowCallRetentionDays</c> days, and the 512 MB reset does not preserve it.
+    /// <c>LocalDataService.McpSlowCallMaxRows</c> rows and <c>McpSlowCallRetentionDays</c> days, and the hot store reset puts its rows back (#14677).
     /// Argument values are never stored, only hours_back and the server name.
     /// </summary>
     public const string CreateMcpSlowCallsTable = @"
