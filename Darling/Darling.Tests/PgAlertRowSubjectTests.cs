@@ -141,7 +141,7 @@ public sealed class PgAlertRowSubjectTests
         var context = new AlertContext
         {
             Incidents = new[] { Report("H1", updateStock), Report("H2", updateOrders), Report("H3", updateLedger) }
-                .Select(DarlingWorker.BuildPgDeadlockIncident).ToList(),
+                .Select(row => DarlingWorker.BuildPgDeadlockIncident(row)).ToList(),
         };
 
         var rows = PerEventNotification.Split(context, maxPerCycle: 1)
@@ -154,7 +154,7 @@ public sealed class PgAlertRowSubjectTests
 
         /* The last message holds two reports. One has no victim statement, so a rule for the other does not cover the message. */
         context.Incidents = new[] { Report("H1", updateStock), Report("H2", updateOrders), Report("H3", null) }
-            .Select(DarlingWorker.BuildPgDeadlockIncident).ToList();
+            .Select(row => DarlingWorker.BuildPgDeadlockIncident(row)).ToList();
         var rest = PerEventNotification.Split(context, maxPerCycle: 1).Last();
         var rule = new MuteRule { ServerName = "pg1", MetricName = "Deadlocks Detected", QueryTextPattern = updateOrders };
         Assert.False(rule.MatchesAt(Parse(PerEventNotification.DetailText(context, "the alert's text", rest), "Deadlocks Detected"), Now));
