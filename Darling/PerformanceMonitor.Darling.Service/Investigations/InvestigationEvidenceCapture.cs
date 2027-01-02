@@ -45,6 +45,17 @@ public sealed partial class InvestigationEvidenceCapture
     /// <see cref="AlertEngine.SqlCpuBreachSamples"/> breaching one-minute samples, so this holds the whole breach and its lead-in.</summary>
     public static readonly TimeSpan BreachLeadIn = TimeSpan.FromMinutes(15);
 
+    /// <summary>How far back the deadlock and blocking sections reach. Their alerts count the rows collected in the last hour, so
+    /// these sections read the same hour by <c>collection_time</c> (#14634).</summary>
+    internal static readonly TimeSpan CountedAlertLeadIn = TimeSpan.FromHours(1);
+
+    private static TimeSpan LeadInOf(string section) =>
+        section is "deadlocks" or "blocking_chains" or "head_blocker" ? CountedAlertLeadIn : BreachLeadIn;
+
+    /// <summary>The <c>source</c> of a blocking row read from a blocked process report, and of one read from the DMV snapshots.</summary>
+    private const string BlockedReportSource = "blocked_process_report";
+    private const string DmvSnapshotSource = "dmv_snapshot";
+
     /// <summary>How far after the first alert the window reaches, for the sample that was in flight when it fired.</summary>
     public static readonly TimeSpan BreachTail = TimeSpan.FromMinutes(1);
 
@@ -148,8 +159,8 @@ public sealed partial class InvestigationEvidenceCapture
         ["jobs"] = new[] { "running_jobs" },
         ["waits"] = new[] { "wait_stats" },
         ["deadlocks"] = new[] { "deadlocks" },
-        ["blocking_chains"] = new[] { "blocked_process_report" },
-        ["head_blocker"] = new[] { "blocked_process_report" },
+        ["blocking_chains"] = new[] { "blocked_process_report", "dmv_blocking_snapshot" },
+        ["head_blocker"] = new[] { "blocked_process_report", "dmv_blocking_snapshot" },
         ["regression_targets"] = new[] { "query_store" },
         ["client_timeouts"] = new[] { AttentionWindowSql.CollectorName },
         ["tempdb"] = new[] { "tempdb_stats", "query_snapshots" },
@@ -397,7 +408,7 @@ LIMIT 10";
 
             /* #6002: each section reads the window around its own key's first alert, and its grace counts from that alert when
                it came after the open (a metric that joined later), so a joined family is judged on its own window. */
-            var from = anchor - BreachLeadIn;
+            var from = anchor - LeadInOf(section);
             var to = anchor + BreachTail;
             var graceStart = anchor > request.OpenedAtUtc ? anchor : request.OpenedAtUtc;
             var age = now - graceStart;
@@ -439,8 +450,8 @@ LIMIT 10";
                     var rows = await ReadSectionAsync(section, request, from, to, notRun, readToken).ConfigureAwait(false);
                     var scrubbed = ScrubRows(rows.Rows, readToken);
                     writes.Add(new InvestigationEvidenceWrite(section, "ready", rows.ReportXml is null
-                        ? EvidenceSectionFit.Fit(from, to, scrubbed, rows.DatabasesDropped, notRun)
-                        : EvidenceSectionFit.FitReportXml(from, to, scrubbed, rows.ReportXml)));
+                        ? EvidenceSectionFit.Fit(from, to, scrubbed, rows.DatabasesDropped, notRun, rows.RowsCut)
+                        : EvidenceSectionFit.FitReportXml(from, to, scrubbed, rows.ReportXml, notRun, rows.RowsCut)));
                 }
                 else
                 {
@@ -564,7 +575,7 @@ LIMIT 10";
 
     /// <summary>What one section read found: its ranked rows and, for <c>query_store</c> only, how many databases the cap left out.</summary>
     /// <remarks><c>blocking_chains</c> (#6002) also returns each row's report XML, aligned with the rows, for <see cref="EvidenceSectionFit.FitReportXml"/>.</remarks>
-    private sealed record SectionRead(List<JsonObject> Rows, int? DatabasesDropped = null, IReadOnlyList<string?>? ReportXml = null);
+    private sealed record SectionRead(List<JsonObject> Rows, int? DatabasesDropped = null, IReadOnlyList<string?>? ReportXml = null, int RowsCut = 0);
 
     /// <summary>The CPU each database burned in the window, the <c>query_store</c> section's own cost figure to rank by.</summary>
     internal static readonly string WindowCpuByDatabaseSql = $@"
@@ -600,9 +611,9 @@ GROUP BY database_name";
             "query_store" => await ReadQueryStoreAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false),
             "jobs" => new SectionRead(await ReadAsync(JobsSql, request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             "waits" => new SectionRead(await ReadWaitsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
-            "deadlocks" => new SectionRead(await ReadDeadlocksAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
+            "deadlocks" => await ReadDeadlocksAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false),
             "blocking_chains" => await ReadBlockingChainsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false),
-            "head_blocker" => new SectionRead(await ReadHeadBlockersAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
+            "head_blocker" => await ReadHeadBlockersAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false),
             "client_timeouts" => new SectionRead(await ReadClientTimeoutsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             "regression_targets" => new SectionRead(await ReadRegressionTargetsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             "tempdb" => new SectionRead(await ReadTempDbAsync(request.ServerId, from, to, cancellationToken, collectorsNotRun).ConfigureAwait(false)),

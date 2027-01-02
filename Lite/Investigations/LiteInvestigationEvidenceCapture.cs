@@ -57,6 +57,18 @@ public sealed class LiteInvestigationEvidenceCapture
     internal const int TempDbTimelineMaxRows = 20;
 
     public static readonly TimeSpan BreachLeadIn = TimeSpan.FromMinutes(15);
+
+    /// <summary>How far back the deadlock and blocking sections reach. Their alerts count the rows collected in the last hour, so
+    /// these sections read the same hour by <c>collection_time</c> (#14634).</summary>
+    internal static readonly TimeSpan CountedAlertLeadIn = TimeSpan.FromHours(1);
+
+    private static TimeSpan LeadInOf(string section) =>
+        section is "deadlocks" or "blocking_chains" or "head_blocker" ? CountedAlertLeadIn : BreachLeadIn;
+
+    /// <summary>The <c>source</c> of a blocking row read from a blocked process report, and of one read from the DMV snapshots.</summary>
+    private const string BlockedReportSource = "blocked_process_report";
+    private const string DmvSnapshotSource = "dmv_snapshot";
+
     public static readonly TimeSpan BreachTail = TimeSpan.FromMinutes(1);
     public static readonly TimeSpan PendingGrace = TimeSpan.FromMinutes(20);
     public const int SlowCollectorGraceMultiplier = 2;
@@ -120,8 +132,8 @@ public sealed class LiteInvestigationEvidenceCapture
         ["jobs"] = new[] { "running_jobs" },
         ["waits"] = new[] { "wait_stats" },
         ["deadlocks"] = new[] { "deadlocks" },
-        ["blocking_chains"] = new[] { "blocked_process_report" },
-        ["head_blocker"] = new[] { "blocked_process_report" },
+        ["blocking_chains"] = new[] { "blocked_process_report", "dmv_blocking_snapshot" },
+        ["head_blocker"] = new[] { "blocked_process_report", "dmv_blocking_snapshot" },
         ["regression_targets"] = new[] { "query_store" },
         ["client_timeouts"] = new[] { AttentionWindowSql.CollectorName },
         ["tempdb"] = new[] { "tempdb_stats", "query_snapshots" },
@@ -229,20 +241,39 @@ WHERE server_id = $1
 QUALIFY row_number() OVER (PARTITION BY database_name ORDER BY capture_time DESC) = 1
 ORDER BY database_name";
 
-    /* Each stored event once (StoredEventCopies): a later batch can store a copy of the same event again. The window
-       filter is the read's own, with no collection_time lower bound. */
+    /* Each stored event once (StoredEventCopies): a later batch can store a copy of the same event again. The window is on
+       collection_time, as the alert counts (#14634). */
+    private static readonly string DeadlocksInWindow = StoredEventCopies.Deadlocks(
+        "server_id = $1 AND collection_time <= $3 AND deadlock_graph_xml IS NOT NULL AND deadlock_graph_xml <> ''", collectedFrom: "$2");
+
+    /* The count is a scalar subquery: a window count would hold every graph of the window in memory. */
     internal static readonly string DeadlocksSql = @"
-SELECT deadlock_time, database_name, victim_process_id, deadlock_graph_xml
-FROM " + StoredEventCopies.Deadlocks(
-        "server_id = $1 AND deadlock_time > $2 AND deadlock_time <= $3 AND deadlock_graph_xml IS NOT NULL AND deadlock_graph_xml <> ''") + @" AS dl
+SELECT deadlock_time, database_name, victim_process_id, deadlock_graph_xml, (SELECT count(*) FROM " + DeadlocksInWindow + @" AS counted) AS deadlocks_in_window
+FROM " + DeadlocksInWindow + @" AS dl
 ORDER BY deadlock_time DESC
 LIMIT 10";
+
+    /// <summary>The pairs that count as blocking: not a session waiting on itself, and not two of the monitor's own sessions, which
+    /// the alert leaves out as well.</summary>
+    private const string AlertingPairSql =
+        PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql + " AND " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate;
 
     internal static readonly string BlockedReportsSql = @"
 SELECT event_time, database_name, blocked_spid, blocked_ecid, blocking_spid, blocking_ecid, wait_time_ms, wait_resource, lock_mode,
        contentious_object, blocked_sql_text, blocking_sql_text, blocked_login_name, blocking_login_name, blocked_host_name,
        blocking_host_name, blocking_client_app, blocking_status, blocked_process_report_xml, /*SCOPE:*/ AS session_scope
-FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time > $2 AND event_time <= $3 AND " + PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql) + @" AS ev
+FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND collection_time <= $3 AND " + AlertingPairSql, collectedFrom: "$2") + @" AS ev
+ORDER BY event_time DESC, wait_time_ms DESC
+LIMIT 500";
+
+    /// <summary>The waits of the DMV blocking snapshots in the window, in <see cref="BlockedReportsSql"/>'s columns and with its
+    /// parameters, filters and limit. A snapshot has no wait resource and no report XML.</summary>
+    internal static readonly string BlockingSnapshotsSql = @"
+SELECT event_time, database_name, blocked_spid, blocked_ecid, blocking_spid, blocking_ecid, wait_time_ms, CAST(NULL AS VARCHAR) AS wait_resource, lock_mode,
+       contentious_object, blocked_sql_text, blocking_sql_text, blocked_login_name, blocking_login_name, blocked_host_name,
+       blocking_host_name, blocking_client_app, blocking_status, CAST(NULL AS VARCHAR) AS blocked_process_report_xml, /*SCOPE:*/ AS session_scope
+FROM v_dmv_blocking_snapshots
+WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3 AND " + AlertingPairSql + @"
 ORDER BY event_time DESC, wait_time_ms DESC
 LIMIT 500";
 
@@ -477,7 +508,7 @@ ORDER BY collection_time DESC";
             if (settled.Contains(section))
                 continue;
 
-            var from = anchor - BreachLeadIn;
+            var from = anchor - LeadInOf(section);
             var to = anchor + BreachTail;
             var graceStart = anchor > request.OpenedAtUtc ? anchor : request.OpenedAtUtc;
             var age = now - graceStart;
@@ -506,8 +537,8 @@ ORDER BY collection_time DESC";
                     var rows = await ReadSectionAsync(section, request, from, to, notRun, readToken);
                     var scrubbed = ScrubRows(rows.Rows, readToken);
                     writes.Add(new LiteEvidenceWrite(section, "ready", rows.ReportXml is null
-                        ? EvidenceSectionFit.Fit(from, to, scrubbed, rows.DatabasesDropped, notRun)
-                        : EvidenceSectionFit.FitReportXml(from, to, scrubbed, rows.ReportXml)));
+                        ? EvidenceSectionFit.Fit(from, to, scrubbed, rows.DatabasesDropped, notRun, rows.RowsCut)
+                        : EvidenceSectionFit.FitReportXml(from, to, scrubbed, rows.ReportXml, notRun, rows.RowsCut)));
                 }
                 else
                 {
@@ -536,7 +567,7 @@ ORDER BY collection_time DESC";
         }
     }
 
-    private sealed record SectionRead(List<JsonObject> Rows, int? DatabasesDropped = null, IReadOnlyList<string?>? ReportXml = null);
+    private sealed record SectionRead(List<JsonObject> Rows, int? DatabasesDropped = null, IReadOnlyList<string?>? ReportXml = null, int RowsCut = 0);
 
     private async Task<T> WithConnectionAsync<T>(Func<DuckDBConnection, Task<T>> read, CancellationToken cancellationToken)
     {
@@ -614,9 +645,9 @@ ORDER BY collection_time DESC";
             "query_store" => await ReadQueryStoreAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false),
             "jobs" => new SectionRead(await ReadAsync("running_jobs", JobsSql, request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             "waits" => new SectionRead(await ReadAsync("wait_stats", WaitsSql, request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
-            "deadlocks" => new SectionRead(await ReadDeadlocksAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
+            "deadlocks" => await ReadDeadlocksAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false),
             "blocking_chains" => await ReadBlockingChainsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false),
-            "head_blocker" => new SectionRead(await ReadHeadBlockersAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
+            "head_blocker" => await ReadHeadBlockersAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false),
             "client_timeouts" => new SectionRead(await ReadClientTimeoutsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             "regression_targets" => new SectionRead(await ReadRegressionTargetsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             "tempdb" => new SectionRead(await ReadTempDbAsync(request.ServerId, from, to, cancellationToken, collectorsNotRun).ConfigureAwait(false)),
@@ -724,10 +755,11 @@ ORDER BY collection_time DESC";
 
     /// <summary>The <c>deadlocks</c> rows. Each graph goes through the statement filter whole before it is parsed or any statement is cut
     /// (#4348), and a graph the filter withholds whole says so on its row (<see cref="DeadlockRow"/>, #9873).</summary>
-    private Task<List<JsonObject>> ReadDeadlocksAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken) =>
+    private Task<SectionRead> ReadDeadlocksAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken) =>
         WithConnectionAsync(async connection =>
         {
             var rows = new List<JsonObject>();
+            var found = 0;
             using var command = Command(connection, DeadlocksSql, serverId, from, to);
             using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -735,9 +767,10 @@ ORDER BY collection_time DESC";
                 rows.Add(DeadlockRow(
                     reader.GetDateTime(0), reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2),
                     FilterXml(reader.GetString(3)) ?? ""));
+                found = Convert.ToInt32(reader.GetInt64(4));
             }
 
-            return rows;
+            return new SectionRead(rows, RowsCut: found - rows.Count);
         }, cancellationToken);
 
     /// <summary>One <c>deadlocks</c> row from the row's own columns and its graph AFTER the statement filter (#9873). A graph the
@@ -801,13 +834,24 @@ ORDER BY collection_time DESC";
     /// A document the filter only cut values out of is not that marker.</summary>
     private static bool IsWithheldWhole(string? filtered) => SensitiveStatements.IsWithheldPlan(filtered);
 
+    /// <summary>The window's waits that alert: the blocked-process reports, or the DMV snapshots when there is no report.</summary>
     private async Task<List<BlockedReport>> ReadBlockedReportsAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken)
     {
-        var sql = (await SessionScopeAsync(serverId).ConfigureAwait(false))(BlockedReportsSql);
-        return await WithConnectionAsync(async connection =>
+        var reports = await ReadBlockedRowsAsync(BlockedReportsSql, BlockedReportSource, serverId, from, to, cancellationToken).ConfigureAwait(false);
+        return reports.Count > 0
+            ? reports
+            : await ReadBlockedRowsAsync(BlockingSnapshotsSql, DmvSnapshotSource, serverId, from, to, cancellationToken).ConfigureAwait(false);
+    }
+
+    /* The plan acts on the snapshot view only: the report read looks back before the window for first copies, over its own view. */
+    private async Task<List<BlockedReport>> ReadBlockedRowsAsync(
+        string sql, string source, int serverId, DateTime from, DateTime to, CancellationToken cancellationToken)
+    {
+        var scoped = (await SessionScopeAsync(serverId).ConfigureAwait(false))(sql);
+        return await WithConnectionAsync(async (connection, plan) =>
         {
             var reports = new List<BlockedReport>();
-            using var command = Command(connection, sql, serverId, from, to);
+            using var command = Command(connection, plan.Apply(scoped), serverId, from, to);
             using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
@@ -816,11 +860,11 @@ ORDER BY collection_time DESC";
                 reports.Add(new BlockedReport(
                     reader.GetDateTime(0), S(1), I(2), I(3), I(4), I(5),
                     reader.IsDBNull(6) ? 0L : Convert.ToInt64(reader.GetValue(6), CultureInfo.InvariantCulture),
-                    S(7), S(8), S(9), S(10), S(11), S(12), S(13), S(14), S(15), S(16), S(17), S(18), reader.GetString(19)));
+                    S(7), S(8), S(9), S(10), S(11), S(12), S(13), S(14), S(15), S(16), S(17), S(18), reader.GetString(19), source));
             }
 
             return reports;
-        }, cancellationToken).ConfigureAwait(false);
+        }, [new ArchiveWindow("dmv_blocking_snapshots", "collection_time", from)], cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<SectionRead> ReadBlockingChainsAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken)
@@ -831,8 +875,9 @@ ORDER BY collection_time DESC";
             .GroupBy(r => (r.Blocked, r.Blocking))
             .Select(g => g.OrderByDescending(r => r.WaitMs).ThenByDescending(r => r.EventTime).First())
             .OrderByDescending(r => r.WaitMs).ThenBy(r => r.BlockedSpid).ThenBy(r => r.BlockingSpid).ThenBy(r => r.Scope, StringComparer.Ordinal)
-            .Take(SectionRows)
             .ToList();
+        var pairs = chains.Count;
+        chains = chains.Take(SectionRows).ToList();
         var rows = chains.ConvertAll(r => new JsonObject
         {
             ["event_time"] = Value(r.EventTime),
@@ -852,22 +897,25 @@ ORDER BY collection_time DESC";
             ["blocking_login_name"] = r.BlockingLogin,
             ["blocked_host_name"] = r.BlockedHost,
             ["blocking_host_name"] = r.BlockingHost,
+            ["source"] = r.Source,
             ["report_xml"] = null,
         });
-        return new SectionRead(rows, ReportXml: chains.ConvertAll(r => FilterXml(r.ReportXml)));
+        return new SectionRead(rows, ReportXml: chains.ConvertAll(r => FilterXml(r.ReportXml)), RowsCut: pairs - chains.Count);
     }
 
-    private async Task<List<JsonObject>> ReadHeadBlockersAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken)
+    private async Task<SectionRead> ReadHeadBlockersAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken)
     {
         var reports = await ReadBlockedReportsAsync(serverId, from, to, cancellationToken).ConfigureAwait(false);
         var blockedBy = BlockedBy(reports);
-        var heads = reports
+        var ranked = reports
             .GroupBy(r => HeadOf(r.Blocked, blockedBy))
             .Select(g => (Newest: reports.Where(r => r.Blocking == g.Key).OrderByDescending(r => r.EventTime).FirstOrDefault(),
                           Blocked: g.Count(),
                           MaxWait: g.Max(r => r.WaitMs)))
             .Where(h => h.Newest is not null && h.Newest.BlockingSpid != 0)
             .OrderByDescending(h => h.Blocked).ThenByDescending(h => h.MaxWait).ThenBy(h => h.Newest!.BlockingSpid).ThenBy(h => h.Newest!.Scope, StringComparer.Ordinal)
+            .ToList();
+        var heads = ranked
             .Take(SectionRows)
             .Select(h => (Newest: h.Newest!, h.Blocked, h.MaxWait,
                           /* #4348: the report goes through the statement filter whole before it is parsed. */
@@ -914,6 +962,7 @@ ORDER BY collection_time DESC";
                 ["statement_text"] = exact ? statement : process.InputBuffer ?? newest.BlockingSql,
                 ["input_buffer"] = process.InputBuffer,
                 ["report_time"] = Value(newest.EventTime),
+                ["source"] = newest.Source,
             };
             /* #9873: a report the filter withheld whole has no frame or input buffer to read, which would pass for a blocker with
                none. The row says the report was withheld. */
@@ -922,7 +971,7 @@ ORDER BY collection_time DESC";
             rows.Add(row);
         }
 
-        return rows;
+        return new SectionRead(rows, RowsCut: ranked.Count - heads.Count);
     }
 
     private async Task<List<JsonObject>> ReadRegressionTargetsAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken)
@@ -1092,12 +1141,12 @@ ORDER BY collection_time DESC";
         return objects;
     }
 
-    /// <summary>One blocked-process report as the two blocking sections read it. <c>Scope</c> is what its session ids are unique in (#13667).</summary>
+    /// <summary>One blocked-process report, or one wait of a DMV snapshot, as the two blocking sections read it. <c>Scope</c> is what its session ids are unique in (#13667).</summary>
     private sealed record BlockedReport(
         DateTime EventTime, string? Database, int BlockedSpid, int BlockedEcid, int BlockingSpid, int BlockingEcid, long WaitMs,
         string? WaitResource, string? LockMode, string? ContentiousObject, string? BlockedSql, string? BlockingSql,
         string? BlockedLogin, string? BlockingLogin, string? BlockedHost, string? BlockingHost, string? BlockingApp,
-        string? BlockingStatus, string? ReportXml, string Scope)
+        string? BlockingStatus, string? ReportXml, string Scope, string Source)
     {
         public (string Scope, int Spid) Blocked => (Scope, BlockedSpid);
 
