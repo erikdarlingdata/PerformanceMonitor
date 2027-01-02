@@ -10,6 +10,8 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Notifications;
@@ -142,5 +144,47 @@ public sealed class CostAlertCloseAfterRestartTests
         Assert.Contains("query_store", cleared.DetailText, StringComparison.Ordinal);
         Assert.DoesNotContain("majority", cleared.DetailText, StringComparison.Ordinal);
         Assert.Equal(Key, cleared.AlertKey);
+    }
+
+    /// <summary>A mute rule written from a cost alert's history row holds the server's id. It mutes that server's clear and next page.</summary>
+    [Theory]
+    [InlineData(7, null, true)]
+    [InlineData(8, null, false)]
+    [InlineData(null, "COST-SRV", true)]
+    public async Task AMuteRuleForTheServer_MutesTheClearAndTheNextPage(int? ruleServerId, string? ruleServerName, bool muted)
+    {
+        using var slack = new CapturingWebhookEndpoint();
+        var config = new DarlingConfig();
+        config.Webhooks.SlackUrl = slack.Url;
+        config.Webhooks.SlackSendResolutions = true;
+        var settings = new DarlingAlertSettings(config);
+        var rule = new MuteRule { ServerId = ruleServerId, ServerName = ruleServerName };
+        var ruleOn = false;
+        bool IsMuted(AlertMuteContext context) => ruleOn && rule.Matches(context);
+
+        var h = new DarlingSelfAlertTests.Harness { Now = T0.AddMinutes(1) };
+        var rows = new CapturingHistoryStore();
+        var webhooks = new WebhookAlertService(
+            settings, DarlingAlertDeliverer.Branding, NullLogger<WebhookAlertService>.Instance, rows);
+        var deliverer = new DarlingAlertDeliverer(
+            settings, rows, webhooks, NullLogger.Instance, isAlertMuted: IsMuted, utcNow: () => h.Now);
+        var evaluator = new DarlingSelfAlertEvaluator(h.Settings, deliverer, h.History, IsMuted, utcNow: () => h.Now);
+
+        await evaluator.ApplyCostRegressionsAsync(Rising(), Ct, Fine(0));
+        Assert.Single(slack.Bodies);
+
+        ruleOn = true;
+        h.Now = h.Now.AddMinutes(1);
+        await evaluator.ApplyCostRegressionsAsync(None, Ct, Fine(1_000));
+        var postsAfterTheClear = slack.Bodies.Count;
+
+        h.Now = h.Now.AddHours(2);
+        await evaluator.ApplyCostRegressionsAsync([Rising()[0] with { LatestMetricTime = T0.AddHours(2) }], Ct, Fine(0));
+
+        Assert.Equal(3, rows.Records.Count);
+        Assert.Equal(DarlingSelfAlertEvaluator.CostRegressionClearedTitle, rows.Records[1].MetricName);
+        Assert.Equal(DarlingSelfAlertEvaluator.CostRegressionMetric, rows.Records[2].MetricName);
+        Assert.Equal((muted, muted), (rows.Records[1].Muted, rows.Records[2].Muted));
+        Assert.Equal(muted ? 1 : 2, postsAfterTheClear);
     }
 }
