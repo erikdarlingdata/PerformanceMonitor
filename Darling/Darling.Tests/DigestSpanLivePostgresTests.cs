@@ -94,6 +94,20 @@ public sealed class DigestSpanLivePostgresTests
     }
 
     [Fact]
+    public async Task ARollupAfterALongGap_SaysThatOlderSweepsAreLeftOut()
+    {
+        await using var store = await Store.CreateAsync();
+        await store.SweepAsync(1, Morning.AddDays(-10).AddMinutes(-5));
+        Assert.Single(await store.RollupAsync(Morning.AddDays(-10)));
+
+        await store.SweepAsync(2, Morning.AddMinutes(-5));
+        Assert.Contains("7 days", Assert.Single(await store.RollupAsync(Morning)).DetailText, StringComparison.Ordinal);
+
+        await store.SweepAsync(3, Morning.AddDays(1).AddMinutes(-5));
+        Assert.DoesNotContain("7 days", Assert.Single(await store.RollupAsync(Morning.AddDays(1))).DetailText, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task TheFleetRollup_CountsEachSweepOnce_AcrossAFailedDelivery()
     {
         await using var store = await Store.CreateAsync();

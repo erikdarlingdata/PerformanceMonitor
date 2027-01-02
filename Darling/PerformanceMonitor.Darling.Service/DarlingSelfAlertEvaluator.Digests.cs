@@ -995,7 +995,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
-        var (shortMessage, detail) = RenderFleetSweepRollup(facts, spanStartUtc, spanEndUtc);
+        var (shortMessage, detail) = RenderFleetSweepRollup(
+            facts, spanStartUtc, spanEndUtc, startWasLimited: spanStartUtc == now - DocumentSpanLimit);
 
         /* #3580: stamped after the fire, and only on a delivery not reported failed — the digest's rule. */
         var delivery = await FireAsync(
@@ -1332,7 +1333,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         sb.Append(shortMessage).Append('.');
         sb.Append(string.Create(CultureInfo.InvariantCulture,
             $" This is a REPORT, not an incident: the once-a-day copy of what the monitor recorded"
-            + $" but did not page between {spanStartUtc:o} and {spanEndUtc:o}.{SpanLimitNote(spanStartUtc, spanEndUtc)}"
+            + $" but did not page between {spanStartUtc:o} and {spanEndUtc:o}.{SpanLimitNote(spanEndUtc - spanStartUtc >= DocumentSpanLimit)}"
             + $" Every item is already readable in get_alert_history (notification_type 'digest', with routing_reason)."
             + $" Nothing here waits on this digest: a condition that later meets its paging bar pages then, as its own alert."));
 
@@ -1570,9 +1571,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
         return end < earliest ? earliest : end;
     }
 
-    /// <summary>The sentence a document adds when its span is the longest one allowed, otherwise empty.</summary>
-    private static string SpanLimitNote(DateTime spanStartUtc, DateTime spanEndUtc) =>
-        spanEndUtc - spanStartUtc >= DocumentSpanLimit
+    /// <summary>The sentence a document adds when its span starts at the limit, otherwise empty.</summary>
+    private static string SpanLimitNote(bool startWasLimited) =>
+        startWasLimited
             ? string.Create(CultureInfo.InvariantCulture,
                 $" That is the limit of {DocumentSpanLimit.TotalDays:N0} days for one report: anything older since the last one is not in it.")
             : string.Empty;
@@ -1898,8 +1899,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <summary>
     /// Renders the rollup, pure and static. It states the covered window (#2506) and names the web feed as the record.
     /// </summary>
+    /// <param name="startWasLimited">The span starts at the limit. Its length cannot tell: it ends at the newest sweep, before now.</param>
     internal static (string ShortMessage, string Detail) RenderFleetSweepRollup(
-        FleetSweepRollupFacts facts, DateTime spanStartUtc, DateTime spanEndUtc)
+        FleetSweepRollupFacts facts, DateTime spanStartUtc, DateTime spanEndUtc, bool startWasLimited = false)
     {
         var shortMessage = string.Create(CultureInfo.InvariantCulture,
             $"Fleet sweep rollup: {facts.Sweeps} sweeps, {facts.Transitions.Count} band transitions,"
@@ -1912,7 +1914,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             $" This is a REPORT, not an incident. It is the fleet sweep's one channel post for the day (the web feed's"
             + $" Fleet Sweeps timeline is the workhorse at full cadence, and"
             + $" channel delivery is bounded at one daily rollup). It covers {spanStartUtc:o} to"
-            + $" {spanEndUtc:o}.{SpanLimitNote(spanStartUtc, spanEndUtc)} The sweep documents are the permanent record."));
+            + $" {spanEndUtc:o}.{SpanLimitNote(startWasLimited)} The sweep documents are the permanent record."));
 
         if (facts.NewestBands.Count > 0)
         {
