@@ -220,11 +220,31 @@ public static class ReportFailureAlert
     {
         ArgumentNullException.ThrowIfNull(group);
 
-        return group.IsKnown
+        var incident = group.IsKnown
             ? AlertFingerprint.ForKey(
                 serverName, AlertFingerprint.Report, group.DatabaseName + ":" + group.ReportPath,
                 new[] { group.ReportPath }, occurrenceCount: group.Failures.Count, database: group.DatabaseName)
             : null;
+        return incident is null
+            ? null
+            : incident with
+            {
+                DetailFields = MuteFields(group).Select(f => new AlertIncidentField(f.Label, f.Value)).ToList(),
+                MuteEvents = new[] { new AlertMuteEvent(group.DatabaseName, new[] { group.ReportPath }) },
+            };
+    }
+
+    /// <summary>The lines a mute form reads. A rule matches a part of the path, so a cut one carries no ellipsis.</summary>
+    private static List<(string Label, string Value)> MuteFields(ReportGroup group)
+    {
+        var fields = new List<(string Label, string Value)>();
+        if (!string.IsNullOrWhiteSpace(group.DatabaseName))
+        {
+            fields.Add(("Database", Cut(Fold(group.DatabaseName), DisplayMaxLength)));
+        }
+
+        fields.Add(("Query", Cut(Fold(group.ReportPath), DisplayMaxLength)));
+        return fields;
     }
 
     /// <summary>The mute context of one report: the rule's statement pattern is matched against the report's path.</summary>
@@ -312,13 +332,7 @@ public static class ReportFailureAlert
         };
 
         item.Fields.Add(("Report", Display(group.ReportPath)));
-        /* A mute form reads these two. A rule matches a part of the path, so a cut one carries no ellipsis. */
-        if (!string.IsNullOrWhiteSpace(group.DatabaseName))
-        {
-            item.Fields.Add(("Database", Cut(Fold(group.DatabaseName), DisplayMaxLength)));
-        }
-
-        item.Fields.Add(("Query", Cut(Fold(group.ReportPath), DisplayMaxLength)));
+        item.Fields.AddRange(MuteFields(group));
         item.Fields.Add(("Status", string.Join(", ", group.Statuses.Select(s =>
             group.Statuses.Count == 1 ? Display(s.Status, 60) : string.Create(CultureInfo.InvariantCulture, $"{Display(s.Status, 60)} {s.Count}")))));
         item.Fields.Add(("Failures", group.Failures.Count == 1

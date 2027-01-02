@@ -352,11 +352,13 @@ internal sealed class PgDeadlockAlert
 
     /// <summary>
     /// The database of the reports, which name none themselves: the only one whose counter rose in the window. Null while no sample
-    /// shows a rise after the newest report, since that deadlock can be of another database.
+    /// shows a rise after the newest report, and while the rises are fewer than the reports: a deadlock that the first sample after a
+    /// gap already counts shows no rise, and it can be of another database.
     /// </summary>
     private static string? DatabaseOfReports(
         IReadOnlyList<DarlingPgDeadlockReader.PgDeadlockRow> rows, IReadOnlyList<DarlingPgDeadlockReader.CounterRise> rises) =>
         rises.Count == 1 && !string.IsNullOrWhiteSpace(rises[0].Database) && rows.All(r => r.OccurredAtUtc <= rises[0].LastRiseUtc)
+        && rises[0].Deadlocks >= rows.Sum(r => (long)r.TimesSeen)
             ? rises[0].Database
             : null;
 
