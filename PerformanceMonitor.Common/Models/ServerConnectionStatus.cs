@@ -91,6 +91,9 @@ public class ServerConnectionStatus
     /// <summary>Whether this server is Google Cloud SQL for SQL Server (the gcloud_cloudsqladmin database exists, #13192).</summary>
     public bool IsCloudSql { get; set; }
 
+    /// <summary>Whether Always On availability groups are enabled (<c>SERVERPROPERTY('IsHadrEnabled')</c>), or null when unknown (#14704).</summary>
+    public bool? IsHadrEnabled { get; set; }
+
     /// <summary>
     /// Whether the connected login has access to msdb. (Lite)
     /// Used for gating collectors that query msdb system tables (e.g., running jobs).

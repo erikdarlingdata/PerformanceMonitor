@@ -167,6 +167,13 @@ public partial class RemoteCollectorService
             return 0;
         }
 
+        /* An interactive sign-in gets no background connection check, so its value can predate a restart and counts as unknown. */
+        var isHadrEnabled = AuthenticationTypes.RequiresInteractiveSignIn(server.AuthenticationType) ? null : status.IsHadrEnabled;
+        if (AlwaysOnOffRule.AnswerIsKnownEmpty(definition.Name, isHadrEnabled, target))
+        {
+            return 0;
+        }
+
         /* Watermark = the host store's latest already-collected value of the definition's time
            column (Darling reads Postgres here instead) — feeds server-side filters + client dedup. */
         DateTime? watermark;
