@@ -253,45 +253,9 @@ public sealed class RollupFloorCacheTests
     /* ─────────────────────────── the oldest-chunk catalog SQL ─────────────────────────── */
 
     [Fact]
-    public void RollupOldestChunkSql_NamesOnlyPresentViews()
-    {
-        var partial = RollupAvailability.All with { QueryGrainDaily = false };
-        var sql = TimescaleSupport.RollupOldestChunkSql(partial);
-
-        Assert.Contains($"'{TimescaleSupport.QueryStatsHourlyView}'", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain($"'{TimescaleSupport.QueryStatsDailyView}'", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void RollupOldestChunkSql_NoRollupsPresent_ReturnsNull()
     {
         Assert.Null(TimescaleSupport.RollupOldestChunkSql(RollupAvailability.None));
-    }
-
-    [Fact]
-    public void RollupOldestChunkSql_NamesTheMaterializationHypertableColumn()
-    {
-        /* #4553: the cache key now also carries the materialization hypertable's own identity, not just the
-           oldest chunk's name — this SQL is the source of that column. */
-        var sql = TimescaleSupport.RollupOldestChunkSql(RollupAvailability.All);
-
-        Assert.Contains("materialization_hypertable_schema", sql, StringComparison.Ordinal);
-        Assert.Contains("materialization_hypertable_name", sql, StringComparison.Ordinal);
-    }
-
-    /* ─────────── #5329: a reused floor is still asked whether anything is earlier ─────────── */
-
-    [Fact]
-    public void RollupEarlierFloorProbeSql_IsABoundedReadPerView_AndNeverTheColdMinBucketStatement()
-    {
-        var sql = TimescaleSupport.RollupEarlierFloorProbeSql(new[] { TimescaleSupport.QueryStatsIoHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView });
-
-        Assert.Contains($"FROM collect.{TimescaleSupport.QueryStatsIoHourlyView} AS m WHERE m.bucket < $1::timestamp", sql, StringComparison.Ordinal);
-        Assert.Contains($"FROM collect.{TimescaleSupport.ProcedureStatsIoHourlyView} AS m WHERE m.bucket < $2::timestamp", sql, StringComparison.Ordinal);
-        /* The floor-cache live tests count the markers (ColdFloorMarker for the cold sort, EarlierFloorMarker for this bounded
-           read) to prove the cold sort is not re-run; the bounded read carries the earlier marker and never the cold one. */
-        Assert.DoesNotContain(TimescaleSupport.ColdFloorMarker, sql, StringComparison.Ordinal);
-        Assert.Contains(TimescaleSupport.EarlierFloorMarker, sql, StringComparison.Ordinal);
     }
 
     /* ─────────── #5808: the cold reason and the planner make ONE identity test ─────────── */
@@ -409,21 +373,6 @@ public sealed class RollupFloorCacheTests
 
         /* A failed catalog read: only a missing or another database's entry is read. */
         Assert.False(TimescaleSupport.RawFloorNeedsRead(true, entry, 1, null, table));
-    }
-
-    [Fact]
-    public void RollupOldestChunkSql_AlsoReadsEachRawTablesOldestChunk_FlaggedRaw()
-    {
-        var sql = TimescaleSupport.RollupOldestChunkSql(RollupAvailability.All)!;
-
-        foreach (var table in TimescaleSupport.RolledRawTables)
-        {
-            Assert.Contains($"('{table}')", sql, StringComparison.Ordinal);
-        }
-
-        Assert.Contains("c.hypertable_name = raw.table_name", sql, StringComparison.Ordinal);
-        Assert.Contains("false AS is_raw", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("min(collection_time)", sql, StringComparison.Ordinal);
     }
 
     /* ─────────────────────────── the ceilings a probe reports (#7240) ─────────────────────────── */

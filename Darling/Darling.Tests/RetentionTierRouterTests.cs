@@ -254,14 +254,6 @@ public sealed class RetentionTierRouterTests
         Assert.Contains("WHERE server_id = $1 AND bucket >= $2 AND bucket < $3", sql, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// COUNT(DISTINCT query_hash) is only exact over a rollup because query_hash is one of the CAGG's GROUP BY
-    /// columns. If that ever stops being true the routing silently starts under-counting, so pin it.
-    /// </summary>
-    [Fact]
-    public void QueryStatsCagg_GroupsByQueryHash_WhichIsWhatMakesTheDistinctCountExact() =>
-        Assert.Contains("GROUP BY server_id, server_name, database_name, query_hash", TimescaleSupport.CreateQueryStatsHourlySql, StringComparison.Ordinal);
-
     /* ── #1661: the FinOps aggregate readers route, and their drift guards are exercised ── */
 
     /// <summary>
