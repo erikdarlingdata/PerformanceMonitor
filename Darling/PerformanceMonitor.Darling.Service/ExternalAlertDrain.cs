@@ -88,6 +88,7 @@ public sealed class ExternalAlertDrain
     /// <param name="isMuted">The mute check every family shares (<c>MuteRuleService.IsAlertMuted</c>).</param>
     /// <param name="resolveServer">Maps the submitted server name to a monitored server, or null when it is not registered.
     /// An unregistered name is kept as a label in the server_id 0 bucket.</param>
+    /// <param name="digestWindowReason">The digest rules' check (<c>MuteRuleService.DigestWindowReason</c>). Null holds nothing.</param>
     public ExternalAlertDrain(
         ExternalAlertStore store,
         Func<bool> alertsEnabled,
@@ -99,8 +100,10 @@ public sealed class ExternalAlertDrain
         string serviceInstance,
         ILogger logger,
         Func<DateTime>? utcNow = null,
-        Func<AlertResolution, AlertResolutionSendOptions, CancellationToken, Task>? deliverResolution = null)
+        Func<AlertResolution, AlertResolutionSendOptions, CancellationToken, Task>? deliverResolution = null,
+        Func<AlertMuteContext, string?>? digestWindowReason = null)
     {
+        _ = digestWindowReason;
         _deliverResolution = deliverResolution;
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _alertsEnabled = alertsEnabled ?? throw new ArgumentNullException(nameof(alertsEnabled));
