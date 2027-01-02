@@ -19,19 +19,6 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// Pins the viewer wave-2 SQL against the Darling store contract (no live Postgres needed):
-/// the two blocking reads whose XE-preferred/DMV-fallback merge runs through the SHARED
-/// <see cref="BlockedProcessReportMerge"/> on the shared row shape. The Queries read the absorbed
-/// top-50 grid used is now the full W1f-1 <c>TopQueriesSql</c> — its pins live in ViewerQueriesTests.
-/// </summary>
-public sealed class ViewerWave2SqlTests
-{
-    /* The W1c "deliberately skips the report XML" pin was removed in W1e: the widened Blocked Process
-       Reports grid needs blocked_process_report_xml (HasReportXml gates the per-row XML Save, and the
-       block-chain viewer reads it). ViewerBlockingDepthSqlTests now pins that the XML IS selected. */
-}
-
-/// <summary>
 /// The viewer's blocking rows ARE the shared alert row shape, so the XE-preferred/DMV-fallback
 /// dedup + re-cap semantics come from the one shared <see cref="BlockedProcessReportMerge"/> —
 /// exercised here through <see cref="ViewerBlockedProcessRow"/> lists exactly as the read path
