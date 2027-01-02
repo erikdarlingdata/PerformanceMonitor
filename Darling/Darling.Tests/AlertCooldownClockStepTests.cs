@@ -339,6 +339,13 @@ public sealed class DarlingSelfAlertClockStepTests
         public Task<DateTime?> GetDeliveredAtUtcAsync(string stateKey, CancellationToken cancellationToken) =>
             Task.FromResult(Stamps.TryGetValue(stateKey, out var at) ? at : (DateTime?)null);
 
+        public async Task RecordDeliveredSpanAsync(
+            string stateKey, DateTime deliveredAtUtc, string spanEndKey, DateTime spanEndUtc, CancellationToken cancellationToken)
+        {
+            await RecordDeliveredAtUtcAsync(stateKey, deliveredAtUtc, cancellationToken);
+            await RecordDeliveredAtUtcAsync(spanEndKey, spanEndUtc, cancellationToken);
+        }
+
         public Task RecordDeliveredAtUtcAsync(string stateKey, DateTime deliveredAtUtc, CancellationToken cancellationToken)
         {
             Stamps[stateKey] = deliveredAtUtc;

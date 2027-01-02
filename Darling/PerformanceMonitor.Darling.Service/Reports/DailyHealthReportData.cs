@@ -13,8 +13,13 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Service.Reports;
 
 /// <summary>One metric's alert count for a server over the report period (#7041). <paramref name="Held"/> is how many of those
-/// <paramref name="Count"/> rows were held back from paging and went to the Daily Digest instead (#7086).</summary>
-internal sealed record DailyHealthAlertCount(string Metric, int Count, int Held = 0);
+/// <paramref name="Count"/> rows were held back from paging and went to the Daily Digest instead (#7086).
+/// <paramref name="Metric"/> is the stored key and <paramref name="DisplayName"/> a custom rule's name (#14647).</summary>
+internal sealed record DailyHealthAlertCount(string Metric, int Count, int Held = 0, string? DisplayName = null)
+{
+    /// <summary>What a reader sees: the display name, or the metric when it has none.</summary>
+    public string Name => DisplayName ?? Metric;
+}
 
 /// <summary>A job that failed on a server in the period: how often, when it last failed, and the last message (#7041).</summary>
 internal sealed record DailyHealthFailedJob(string JobName, int Failures, DateTime LastFailureUtc, string? Message);

@@ -254,7 +254,7 @@ public class FleetSweepRollupTests
     /// <summary>Master-off delivers NOTHING — this apply is the one place the sweep feature touches a
     /// channel, so the gate here IS the feature's delivery contract — and the gate does not consume the
     /// interval. The firing twin is the catch-up contract: the first post after re-enable covers its
-    /// trailing day and STATES how many of its sweeps ran muted, so the operator is told there is history
+    /// span and STATES how many of its sweeps ran muted, so the operator is told there is history
     /// to read on the web feed rather than left to discover it.</summary>
     [Fact]
     public async Task TheRollup_IsMasterGated_AndTheFirstPostAfterReEnable_NamesTheMutedSweeps()
@@ -283,8 +283,7 @@ public class FleetSweepRollupTests
         var fired = Assert.Single(h.Deliverer.Outcomes);
         Assert.Contains("2 of the 3 covered sweeps ran with the alert master switch OFF", fired.DetailText, StringComparison.Ordinal);
         Assert.Contains("Delivery was off while they ran", fired.DetailText, StringComparison.Ordinal);
-        /* The trailing-day boundary is the whole catch-up contract: never a recap of older history. */
-        Assert.Contains("the trailing day only", fired.DetailText, StringComparison.Ordinal);
+        Assert.Contains($"{h.Now - DarlingSelfAlertEvaluator.FleetSweepRollupInterval:o}", fired.DetailText, StringComparison.Ordinal);
     }
 
     /// <summary>Muted through the SHARED seam, not a private decision — the digest's rule, restated for
