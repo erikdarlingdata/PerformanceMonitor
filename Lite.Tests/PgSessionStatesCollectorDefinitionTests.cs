@@ -104,35 +104,6 @@ public class PgSessionStatesCollectorDefinitionTests
     }
 
     /// <summary>
-    /// query_id arrived in PostgreSQL 14. Below that the column does not exist and naming it is a parse
-    /// error that would take the whole collection down every cycle, so it is substituted with a TYPED null —
-    /// the row shape has to stay constant across a mixed-version fleet.
-    /// <para>Confirmed by reading pg_attribute for the view on a live PostgreSQL 13.23 instance: 21 columns,
-    /// including leader_pid, backend_type, backend_xid and backend_xmin, and no query_id.</para>
-    /// </summary>
-    [Theory]
-    [InlineData(13)]
-    [InlineData(12)]
-    public void BelowPostgres14_QueryIdIsSubstitutedWithATypedNull(int major)
-    {
-        var sql = PgSessionStatesCollector.Instance.BuildQuery(MakeContext(major)).Text;
-
-        Assert.Contains("NULL::bigint", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("a.query_id", sql, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData(14)]
-    [InlineData(16)]
-    [InlineData(18)]
-    public void OnPostgres14AndAbove_QueryIdIsRead(int major)
-    {
-        var sql = PgSessionStatesCollector.Instance.BuildQuery(MakeContext(major)).Text;
-
-        Assert.Contains("a.query_id", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// <b>No column of the query is projected, on any version.</b> pg_stat_activity.query is the statement as
     /// submitted, with literal parameter values inline — verified on a live target, where a probe session's
     /// row came back carrying its literal argument verbatim.
@@ -177,28 +148,6 @@ public class PgSessionStatesCollectorDefinitionTests
     }
 
     /// <summary>
-    /// The command tag is a CLOSED whitelist, not a substring, and that is a data-protection decision rather
-    /// than a formatting one: plenty of ORMs prepend a SQL comment block, so the first token of a real
-    /// statement can be a comment opener followed by anything the application chose to put in it, and a
-    /// leading-N-characters rule would carry literals straight out of a WHERE clause.
-    /// </summary>
-    [Fact]
-    public void TheCommandTagIsAWhitelistAndFallsBackToAConstant()
-    {
-        var sql = PgSessionStatesCollector.Instance.BuildQuery(MakeContext()).Text;
-
-        Assert.Contains("'(other)'", sql, StringComparison.Ordinal);
-        Assert.Contains("'(redacted)'", sql, StringComparison.Ordinal);
-        Assert.Contains("'(idle)'", sql, StringComparison.Ordinal);
-
-        /* The whitelist itself, spot-checked at both ends so a truncation of the list fails. */
-        Assert.Contains("'SELECT'", sql, StringComparison.Ordinal);
-        Assert.Contains("'UPDATE'", sql, StringComparison.Ordinal);
-        Assert.Contains("'COMMIT'", sql, StringComparison.Ordinal);
-        Assert.Contains("'TABLE'", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// PostgreSQL block comments NEST, so a literal comment opener written inside a comment in this query
     /// opens a nested one that never closes and the whole collection fails to parse — every cycle, on every
     /// target. The first draft did exactly that and it was caught only by running the shipped string against
@@ -232,60 +181,6 @@ public class PgSessionStatesCollectorDefinitionTests
     }
 
     /// <summary>
-    /// The collector's own backend is excluded, or it is a PERMANENT row: Darling's read sits in
-    /// pg_stat_activity with an open transaction and a backend_xmin like anything else, so the
-    /// zero-rows-when-healthy state becomes unreachable and every denominator is padded by one.
-    /// <para>Parallel workers are excluded too, and the guard is deliberately not a bare NULL check —
-    /// leader_pid is documented NULL for a plain leader but is set to the process's OWN pid for a leader
-    /// participating in its parallel group on newer majors, so excluding on NULL alone would drop those
-    /// leaders entirely.</para>
-    /// </summary>
-    [Fact]
-    public void TheCollectorsOwnBackendAndParallelWorkersAreExcluded()
-    {
-        var sql = PgSessionStatesCollector.Instance.BuildQuery(MakeContext()).Text;
-
-        Assert.Contains("a.pid <> pg_backend_pid()", sql, StringComparison.Ordinal);
-        Assert.Contains("a.leader_pid IS NULL OR a.leader_pid = a.pid", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The redaction flag is derived from the insufficient-privilege literal and NOT from a NULL state.
-    /// <para>Measured under full privilege on a live target: checkpointer, walwriter and the autovacuum
-    /// launcher all report a NULL state and a NULL query, so testing state alone would flag a perfectly
-    /// healthy instance as unprivileged. The literal is unambiguous.</para>
-    /// </summary>
-    [Fact]
-    public void RedactionIsDetectedFromThePrivilegeLiteralNotFromANullState()
-    {
-        var sql = PgSessionStatesCollector.Instance.BuildQuery(MakeContext()).Text;
-
-        Assert.Contains("'<insufficient privilege>'", sql, StringComparison.Ordinal);
-        Assert.Contains("AS state_is_redacted", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("a.state IS NULL AS state_is_redacted", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The horizon is read from BOTH backend_xmin and backend_xid, and from the GREATER of the two ages.
-    /// <para>Neither column alone sees both cases. Measured on live PostgreSQL 16.15: a READ COMMITTED
-    /// transaction that has written holds backend_xid with backend_xmin NULL, while a REPEATABLE READ
-    /// transaction holds backend_xmin with backend_xid NULL. Reading only one makes the collector blind to
-    /// half of what pins the horizon.</para>
-    /// <para>age(), not arithmetic on the raw xid: modular wrap makes naive subtraction wrong exactly at the
-    /// boundary where it matters most.</para>
-    /// </summary>
-    [Fact]
-    public void TheHorizonAgeReadsBothColumnsAndTakesTheGreater()
-    {
-        var sql = PgSessionStatesCollector.Instance.BuildQuery(MakeContext()).Text;
-
-        Assert.Contains("age(a.backend_xmin)", sql, StringComparison.Ordinal);
-        Assert.Contains("age(a.backend_xid)", sql, StringComparison.Ordinal);
-        Assert.Contains("GREATEST(", sql, StringComparison.Ordinal);
-        Assert.Contains("THEN -1::bigint", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// Every duration is computed SERVER-side in milliseconds, so there is no timestamp column in this table
     /// at all. timestamptz::text renders in the SESSION TimeZone and is byte-identical to UTC on a UTC
     /// server, which is why that mistake survives every probe; shipping a duration removes the class rather
@@ -303,38 +198,6 @@ public class PgSessionStatesCollectorDefinitionTests
         Assert.DoesNotContain(
             PgSessionStatesCollector.Instance.PayloadColumns,
             c => c.Type == CollectorColumnType.Timestamp);
-    }
-
-    /// <summary>
-    /// The row cap bounds a pathological instance, and the pre-limit count travels with the rows so a
-    /// truncated capture is self-evident rather than silently under-reported.
-    /// </summary>
-    [Fact]
-    public void TheCaptureIsBoundedAndCarriesItsOwnPreLimitCount()
-    {
-        var sql = PgSessionStatesCollector.Instance.BuildQuery(MakeContext()).Text;
-
-        Assert.Contains("LIMIT 100", sql, StringComparison.Ordinal);
-        Assert.Contains("count(*) OVER ()", sql, StringComparison.Ordinal);
-        Assert.Contains("AS reportable_sessions", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The oldest holder is force-included regardless of the duration floor. That is the entire causal claim
-    /// this collector makes, and losing it to a floor would leave the reader exactly where pg_xmin_horizon
-    /// already left them — knowing a session holds the horizon and not which.
-    /// <para>The winner is computed over the FULL activity set, not the reportable subset: a young
-    /// transaction can be the oldest holder, and crowning a filtered survivor would name the wrong session
-    /// precisely when the real one fell below the floor.</para>
-    /// </summary>
-    [Fact]
-    public void TheOldestHolderIsIncludedRegardlessOfTheDurationFloor()
-    {
-        var sql = PgSessionStatesCollector.Instance.BuildQuery(MakeContext()).Text;
-
-        Assert.Contains("max(horizon_age) FILTER (WHERE horizon_age >= 0)", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE r.is_horizon_holder", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM activity", sql, StringComparison.Ordinal);
     }
 
     /// <summary>

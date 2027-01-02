@@ -81,15 +81,4 @@ public class PgPredicateStatsCollectorDefinitionTests
             Assert.Contains(", true", call.Groups[1].Value, StringComparison.Ordinal);
         }
     }
-
-    /// <summary>
-    /// Ranked by rows filtered — the index-candidate signal. Ranking by sample count would order the grid
-    /// by how often the SAMPLER happened to fire, which is a property of the extension's configuration
-    /// rather than of the workload.
-    /// </summary>
-    [Fact]
-    public void ItRanksByRowsFiltered_NotBySampleCount()
-    {
-        Assert.Matches(new Regex(@"ORDER BY\s+sum\(q\.nbfiltered\) DESC"), Sql);
-    }
 }

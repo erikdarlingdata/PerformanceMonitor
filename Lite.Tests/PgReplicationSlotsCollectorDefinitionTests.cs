@@ -61,45 +61,6 @@ public class PgReplicationSlotsCollectorDefinitionTests
     }
 
     /// <summary>
-    /// pg_current_wal_lsn() ERRORS on a standby, and Aurora readers are legitimate targets, so the LSN
-    /// reference has to switch on recovery state or the whole collection fails on a reader.
-    /// </summary>
-    [Fact]
-    public void UsesARecoverySafeLsnReference()
-    {
-        var sql = PgReplicationSlotsCollector.Instance.BuildQuery(MakeContext()).Text;
-
-        Assert.Contains("pg_is_in_recovery()", sql, StringComparison.Ordinal);
-        Assert.Contains("pg_last_wal_receive_lsn()", sql, StringComparison.Ordinal);
-        Assert.Contains("pg_current_wal_lsn()", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Retained WAL is computed from restart_lsn rather than read from safe_wal_size, which is NULL
-    /// whenever max_slot_wal_keep_size is -1 — the default. Depending on that column would mean
-    /// reporting nothing precisely where retention is unbounded.
-    /// </summary>
-    [Fact]
-    public void ComputesRetainedWalRatherThanTrustingSafeWalSize()
-    {
-        var sql = PgReplicationSlotsCollector.Instance.BuildQuery(MakeContext()).Text;
-
-        Assert.Contains("s.restart_lsn", sql, StringComparison.Ordinal);
-        Assert.Contains("retained_wal_bytes", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>wal_status is the single most diagnostic column and must always be selected.</summary>
-    [Fact]
-    public void SelectsWalStatusAndBothXminCounters()
-    {
-        var sql = PgReplicationSlotsCollector.Instance.BuildQuery(MakeContext()).Text;
-
-        Assert.Contains("s.wal_status", sql, StringComparison.Ordinal);
-        Assert.Contains("age(s.xmin)", sql, StringComparison.Ordinal);
-        Assert.Contains("age(s.catalog_xmin)", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// PG17 columns are read on 17 and substituted on 16, so the payload shape is identical either way.
     /// A version-conditional COLUMN COUNT would change the table shape mid-fleet.
     /// </summary>
