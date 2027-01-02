@@ -85,6 +85,28 @@ public sealed class AlertHistoryStoreFailureStreakTests : IClassFixture<SharedDu
         }
     }
 
+    /// <summary>An empty answer means the store has no row. A store that cannot be read throws, so the caller can try again.</summary>
+    [Fact]
+    public async Task AFailedReadOfTheSavedOccurrences_Throws_AndTheNextReadReturnsTheSavedRow()
+    {
+        const string occurrences = "config_incident_occurrences";
+        var store = new DuckDbAlertHistoryStore(_duckDb);
+        var at = new DateTime(2026, 7, 1, 6, 0, 0);
+        await store.SaveIncidentOccurrencesAsync(ServerId, "Owed Clears", new[] { ("clear", 1L, 1, at, at) });
+
+        await RenameAsync(occurrences, occurrences + "_hidden");
+        try
+        {
+            await Assert.ThrowsAnyAsync<Exception>(() => store.LoadIncidentOccurrencesAsync(ServerId, "Owed Clears"));
+        }
+        finally
+        {
+            await RenameAsync(occurrences + "_hidden", occurrences);
+        }
+
+        Assert.Equal("clear", Assert.Single(await store.LoadIncidentOccurrencesAsync(ServerId, "Owed Clears")).DedupKey);
+    }
+
     private async Task RenameAsync(string from, string to)
     {
         using var writeLock = _duckDb.AcquireWriteLock();

@@ -455,6 +455,32 @@ public sealed class QueryTagRollupLiveTests
         });
     }
 
+    /// <summary>The blocker of one wait changes from session 60 to 61. The blocked tag gets the wait once at its longest time, and each
+    /// blocker's tag gets the time it was reported with.</summary>
+    [Fact]
+    public async Task AWaitReportedUnderTwoBlockers_CountsOnceOnTheBlockedSide_AndOncePerBlockerOnTheCausedSide()
+    {
+        await WithStoreAsync(async c =>
+        {
+            await MapAsync(c, ServerOne, "caller", Caller("reportApp", "lg", "h", "db1"), await TagAsync(c, "Reports"));
+            await MapAsync(c, ServerOne, "caller", Caller("etlApp", "lg", "h", "db1"), await TagAsync(c, "Etl"));
+            await MapAsync(c, ServerOne, "caller", Caller("loadApp", "lg", "h", "db1"), await TagAsync(c, "Load"));
+            var start = DateTime.UtcNow.AddMinutes(-30);
+            for (var k = 1; k <= 4; k++)
+            {
+                await BlockedReportAsync(c, ServerOne, "reportApp", k <= 2 ? "etlApp" : "loadApp", start.AddSeconds(5 * k), 5_000L * k, 70, k <= 2 ? 60 : 61);
+            }
+
+            using var doc = await ReadAsync(c, "srv-one");
+            var blocking = Section(doc, "blocking_reports");
+            Assert.Equal(20_000, Figure(Row(blocking, "Reports").GetProperty("own"), "blocked_ms"));
+            Assert.Equal(1, Figure(Row(blocking, "Reports").GetProperty("own"), "blocked_reports"));
+            Assert.Equal(10_000, Figure(Row(blocking, "Etl").GetProperty("own"), "caused_ms"));
+            Assert.Equal(20_000, Figure(Row(blocking, "Load").GetProperty("own"), "caused_ms"));
+            Assert.Equal(2, Figure(blocking.GetProperty("total"), "caused_reports"));
+        });
+    }
+
     /// <summary>A session that waits for three holders has three rows in a DMV snapshot. Its own tag gets the wait once per snapshot,
     /// each holder's tag gets it in full, and a second snapshot of the same wait counts again.</summary>
     [Fact]

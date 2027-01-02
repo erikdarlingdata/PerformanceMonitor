@@ -586,11 +586,22 @@ public sealed class AlertEngineTests
         public Dictionary<(string Key, string Metric), Dictionary<string, IncidentOccurrenceState>> Occurrences { get; } = new();
         public List<(string Key, string Metric, int Count)> SavedOccurrences { get; } = new();
 
-        public Task<IReadOnlyDictionary<string, IncidentOccurrenceState>> LoadIncidentOccurrencesAsync(string serverKey, string metricName) =>
-            Task.FromResult<IReadOnlyDictionary<string, IncidentOccurrenceState>>(
+        /* How many of the next owed-clears loads throw, as a store that cannot be read does. */
+        public int FailOwedClearsLoads { get; set; }
+
+        public Task<IReadOnlyDictionary<string, IncidentOccurrenceState>> LoadIncidentOccurrencesAsync(string serverKey, string metricName)
+        {
+            if (metricName == AlertEngine.OwedClearsMetric && FailOwedClearsLoads > 0)
+            {
+                FailOwedClearsLoads--;
+                throw new InvalidOperationException("owed clears store read failed");
+            }
+
+            return Task.FromResult<IReadOnlyDictionary<string, IncidentOccurrenceState>>(
                 Occurrences.TryGetValue((serverKey, metricName), out var states)
                     ? states
                     : new Dictionary<string, IncidentOccurrenceState>(StringComparer.Ordinal));
+        }
 
 
         /* #3282: REAL persistence, not a no-op — the gate's whole point is that it survives a restart, and
@@ -6411,6 +6422,31 @@ public sealed class AlertEngineTests
         Assert.Equal("Heartbeat running 65m (limit 60m)", fired.ShortMessage);
         Assert.Equal(65d, fired.NumericCurrentValue);
         Assert.Equal(60d, fired.NumericThresholdValue);
+    }
+
+    /* ---------------- owed clears ---------------- */
+
+    [Fact]
+    public async Task OwedClears_AFailedReadOnTheFirstCheck_IsTriedAgain_AndTheClearGoesOutOnTheSecond()
+    {
+        var h = new Harness();
+        var ended = h.Now.AddMinutes(-10);
+        var owed = new AlertResolution(Key, "SQL01", "High CPU", "CPU Resolved", "SQL01: Total CPU back to 12%") { EndedUtc = ended };
+        h.StateStore.Occurrences[(Key, AlertEngine.OwedClearsMetric)] = new Dictionary<string, IncidentOccurrenceState>(StringComparer.Ordinal)
+        {
+            [System.Text.Json.JsonSerializer.Serialize(owed)] = new IncidentOccurrenceState(1, 1, ended, ended),
+        };
+        h.StateStore.FailOwedClearsLoads = 1;
+        var engine = h.Build();
+
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Empty(h.Resolutions);
+
+        h.Now = h.Now.AddMinutes(1);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        var sent = Assert.Single(h.Resolutions);
+        Assert.Equal("High CPU", sent.MetricName);
+        Assert.Equal(ended, sent.EndedUtc);
     }
 
     /* ---------------- failed jobs ---------------- */
