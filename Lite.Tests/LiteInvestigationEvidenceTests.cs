@@ -415,27 +415,69 @@ VALUES ({++_snapshotId}, '{Ts(at)}', '{Ts(at)}', {Server}, 'srv', 1, 'AppDb', {b
         Assert.Equal("dmv_snapshot", head["source"]!.GetValue<string>());
     }
 
+    /// <summary>The alert counts a snapshot wait beside the reports of other sessions, also when the report comes in after the alert.</summary>
+    [Theory]
+    [InlineData(-180)]
+    [InlineData(30)]
+    public async Task BlockingSections_HoldASnapshotWait_BesideAReportOfAnotherPair(int reportSecondsAfterAlert)
+    {
+        var reportAt = T0.AddSeconds(reportSecondsAfterAlert);
+        BlockedReportRow(reportAt, reportAt.AddSeconds(5), 70, 55);
+        BlockingSnapshotRow(T0.AddMinutes(-2), 80, 65, 99000);
+        var sections = await CapturedSectionsAsync("Blocking Detected");
+
+        Assert.Equal(new[] { (80, 65, 99000L, "dmv_snapshot"), (70, 55, 9000L, "blocked_process_report") },
+            sections["blocking_chains"]["rows"]!.AsArray().Select(r => (r!["blocked_spid"]!.GetValue<int>(), r["head_blocker_spid"]!.GetValue<int>(),
+                r["wait_time_ms"]!.GetValue<long>(), r["source"]!.GetValue<string>())).ToArray());
+        Assert.Equal(new[] { (65, "dmv_snapshot"), (55, "blocked_process_report") },
+            sections["head_blocker"]["rows"]!.AsArray().Select(r => (r!["spid"]!.GetValue<int>(), r["source"]!.GetValue<string>())).ToArray());
+    }
+
+    /// <summary>A snapshot in the report's minute is the same wait, and one in a later minute is another row of the same pair.</summary>
     [Fact]
-    public async Task BlockingSections_KeepToTheReports_AndNameASnapshotCollectorThatDidNotRun()
+    public async Task BlockingSections_KeepTheReportOfAPair_WithTheLongestWaitOfBothSources()
+    {
+        var minute = T0.AddMinutes(-10).AddSeconds(-T0.Second);
+        BlockedReportRow(minute.AddSeconds(10), minute.AddSeconds(15), 70, 55);
+        BlockingSnapshotRow(minute.AddSeconds(40), 70, 55, 99000);
+        BlockingSnapshotRow(minute.AddSeconds(100), 70, 55, 69000);
+        var sections = await CapturedSectionsAsync("Blocking Detected");
+
+        var chain = OnlyRow(sections["blocking_chains"]);
+        Assert.Equal((70, 99000L, "blocked_process_report"),
+            (chain["blocked_spid"]!.GetValue<int>(), chain["wait_time_ms"]!.GetValue<long>(), chain["source"]!.GetValue<string>()));
+        Assert.NotNull(chain["report_xml"]);
+        var head = OnlyRow(sections["head_blocker"]);
+        Assert.Equal((55, 2, 99000L, "blocked_process_report"), (head["spid"]!.GetValue<int>(), head["reports_in_chain"]!.GetValue<int>(),
+            head["max_wait_time_ms"]!.GetValue<long>(), head["source"]!.GetValue<string>()));
+    }
+
+    /// <summary>Either blocking collector can open the request, so either one's run is enough once the grace is over.</summary>
+    [Theory]
+    [InlineData("blocked_process_report", "dmv_blocking_snapshot")]
+    [InlineData("dmv_blocking_snapshot", "blocked_process_report")]
+    public async Task BlockingSections_AreReadyAfterTheGrace_WhenOneCollectorRan_AndNameTheOther(string ran, string notRun)
     {
         var opened = await Open("Blocking Detected", "blocking");
-        BlockedReportRow(T0.AddMinutes(-3), T0.AddMinutes(-2), 70, 55);
-        BlockingSnapshotRow(T0.AddMinutes(-2), 80, 65, 99000);
-        CollectorRan("blocked_process_report", T0.AddMinutes(2));
+        if (ran == "blocked_process_report")
+            BlockedReportRow(T0.AddMinutes(-3), T0.AddMinutes(-2), 70, 55);
+        else
+            BlockingSnapshotRow(T0.AddMinutes(-3), 70, 55, 99000);
+        CollectorRan(ran, T0.AddMinutes(2));
         _now = T0.AddMinutes(3);
         await Capture().CaptureOnceAsync(Ct);
         Assert.All(await _store.ReadEvidenceAsync(opened.RequestId, Ct), r => Assert.Equal("pending", r.State));
 
         _now = T0.AddMinutes(30);
         await Capture().CaptureOnceAsync(Ct);
-        var sections = (await _store.ReadEvidenceAsync(opened.RequestId, Ct)).ToDictionary(r => r.Section, r => JsonNode.Parse(r.ContentJson!)!);
+        var evidence = await _store.ReadEvidenceAsync(opened.RequestId, Ct);
+        Assert.Equal(2, evidence.Count);
+        Assert.All(evidence, r => Assert.Equal("ready", r.State));
+        var sections = evidence.ToDictionary(r => r.Section, r => JsonNode.Parse(r.ContentJson!)!);
         Assert.Equal(70, OnlyRow(sections["blocking_chains"])["blocked_spid"]!.GetValue<int>());
         Assert.Equal(55, OnlyRow(sections["head_blocker"])["spid"]!.GetValue<int>());
         Assert.All(sections.Values, section =>
-        {
-            Assert.Equal("blocked_process_report", OnlyRow(section)["source"]!.GetValue<string>());
-            Assert.Equal("dmv_blocking_snapshot", Assert.Single(section["collectors_not_run"]!.AsArray())!.GetValue<string>());
-        });
+            Assert.Equal(notRun, Assert.Single(section["collectors_not_run"]!.AsArray())!.GetValue<string>()));
     }
 
     [Fact]

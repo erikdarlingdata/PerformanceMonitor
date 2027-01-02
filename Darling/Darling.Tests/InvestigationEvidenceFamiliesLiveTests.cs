@@ -1022,16 +1022,64 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         });
     }
 
-    [Fact]
-    public async Task TheBlockingSections_KeepToTheReports_AndNameASnapshotCollectorThatDidNotRun()
+    /// <summary>The alert counts a snapshot wait beside the reports of other sessions, also when the report comes in after the alert.</summary>
+    [Theory]
+    [InlineData(-180)]
+    [InlineData(30)]
+    public async Task TheBlockingSections_HoldASnapshotWait_BesideAReportOfAnotherPair(int reportSecondsAfterAlert)
     {
         await RunAsync(async (setup, ct) =>
         {
-            await PlantBlockedReportAsync(setup.Connection, ct, AlertAt.AddMinutes(-3), BlockedProcessReport(blockingFrame: null), 70, 55);
+            await PlantBlockedReportAsync(setup.Connection, ct, AlertAt.AddSeconds(reportSecondsAfterAlert), BlockedProcessReport(blockingFrame: null), 70, 55);
             await PlantBlockingSnapshotAsync(setup.Connection, ct, AlertAt.AddMinutes(-2), 80, 65, 99000);
+            var evidence = await setup.Requests.ReadEvidenceAsync(await OpenBlockingAndCaptureAsync(setup, ct), ct);
+
+            Assert.Equal(new[] { (80, 65, 99000L, "dmv_snapshot"), (70, 55, 12000L, "blocked_process_report") },
+                Rows(evidence, "blocking_chains").Select(r => (r["blocked_spid"]!.GetValue<int>(), r["head_blocker_spid"]!.GetValue<int>(),
+                    r["wait_time_ms"]!.GetValue<long>(), r["source"]!.GetValue<string>())).ToArray());
+            Assert.Equal(new[] { (65, "dmv_snapshot"), (55, "blocked_process_report") },
+                Rows(evidence, "head_blocker").Select(r => (r["spid"]!.GetValue<int>(), r["source"]!.GetValue<string>())).ToArray());
+        });
+    }
+
+    /// <summary>A snapshot in the report's minute is the same wait, and one in a later minute is another row of the same pair.</summary>
+    [Fact]
+    public async Task TheBlockingSections_KeepTheReportOfAPair_WithTheLongestWaitOfBothSources()
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            var minute = AlertAt.AddMinutes(-10).AddSeconds(-AlertAt.Second);
+            await PlantBlockedReportAsync(setup.Connection, ct, minute.AddSeconds(10), BlockedProcessReport(blockingFrame: null), 70, 55);
+            await PlantBlockingSnapshotAsync(setup.Connection, ct, minute.AddSeconds(40), 70, 55, 99000);
+            await PlantBlockingSnapshotAsync(setup.Connection, ct, minute.AddSeconds(100), 70, 55, 69000);
+            var evidence = await setup.Requests.ReadEvidenceAsync(await OpenBlockingAndCaptureAsync(setup, ct), ct);
+
+            var chain = Assert.Single(Rows(evidence, "blocking_chains"));
+            Assert.Equal((70, 99000L, "blocked_process_report"),
+                (chain["blocked_spid"]!.GetValue<int>(), chain["wait_time_ms"]!.GetValue<long>(), chain["source"]!.GetValue<string>()));
+            Assert.NotNull(chain["report_xml"]);
+            var head = Assert.Single(Rows(evidence, "head_blocker"));
+            Assert.Equal((55, 2, 99000L, "blocked_process_report"), (head["spid"]!.GetValue<int>(), head["reports_in_chain"]!.GetValue<int>(),
+                head["max_wait_time_ms"]!.GetValue<long>(), head["source"]!.GetValue<string>()));
+            Assert.NotNull(head["input_buffer"]);
+        });
+    }
+
+    /// <summary>Either blocking collector can open the request, so either one's run is enough once the grace is over.</summary>
+    [Theory]
+    [InlineData("blocked_process_report", "dmv_blocking_snapshot")]
+    [InlineData("dmv_blocking_snapshot", "blocked_process_report")]
+    public async Task TheBlockingSections_AreReadyAfterTheGrace_WhenOneCollectorRan_AndNameTheOther(string ran, string notRun)
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            if (ran == "blocked_process_report")
+                await PlantBlockedReportAsync(setup.Connection, ct, AlertAt.AddMinutes(-3), BlockedProcessReport(blockingFrame: null), 70, 55);
+            else
+                await PlantBlockingSnapshotAsync(setup.Connection, ct, AlertAt.AddMinutes(-3), 70, 55, 99000);
             var requestId = (await setup.Requests.OpenOrJoinAsync(
                 Alert(InvestigationFamily.Blocking, AlertEngine.BlockingWatermarkMetric, AlertAt), ct)).RequestId!.Value;
-            await PlantRunAsync(setup.Connection, ct, "blocked_process_report", WindowEnd.AddSeconds(5));
+            await PlantRunAsync(setup.Connection, ct, ran, WindowEnd.AddSeconds(5));
             await setup.Capture.CaptureOnceAsync(ct);
             Assert.All(await setup.Requests.ReadEvidenceAsync(requestId, ct), r => Assert.Equal("pending", r.State));
 
@@ -1041,10 +1089,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
             Assert.Equal(70, Assert.Single(Rows(evidence, "blocking_chains"))["blocked_spid"]!.GetValue<int>());
             Assert.Equal(55, Assert.Single(Rows(evidence, "head_blocker"))["spid"]!.GetValue<int>());
             foreach (var section in new[] { "blocking_chains", "head_blocker" })
-            {
-                Assert.Equal("blocked_process_report", Rows(evidence, section)[0]["source"]!.GetValue<string>());
-                Assert.Equal("dmv_blocking_snapshot", Assert.Single(Content(evidence, section)["collectors_not_run"]!.AsArray())!.GetValue<string>());
-            }
+                Assert.Equal(notRun, Assert.Single(Content(evidence, section)["collectors_not_run"]!.AsArray())!.GetValue<string>());
         });
     }
 
