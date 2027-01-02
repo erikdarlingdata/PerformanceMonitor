@@ -7,11 +7,14 @@
  */
 
 using System;
+using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -56,15 +59,17 @@ public sealed class FirstRunFloorStore : IAsyncLifetime
             serverId, DarlingMcpTestData.Naive(Now.AddDays(-100)));
     }
 
-    public async Task LogAsync(int serverId, string collector, params double[] hoursBack)
+    public Task LogAsync(int serverId, string collector, params double[] hoursBack) => LogStatusAsync("SUCCESS", serverId, collector, hoursBack);
+
+    public async Task LogStatusAsync(string status, int serverId, string collector, params double[] hoursBack)
     {
         await using var connection = await DataSource!.OpenConnectionAsync(CancellationToken.None);
         foreach (var hours in hoursBack)
         {
             await DarlingMcpTestData.ExecAsync(connection, CancellationToken.None,
                 "INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) "
-                + "VALUES ($1, $2, 'first-run', $3, $4, 12, 'SUCCESS', 0)",
-                -1284600 - Interlocked.Increment(ref _logId), serverId, collector, DarlingMcpTestData.Naive(Now.AddHours(-hours)));
+                + "VALUES ($1, $2, 'first-run', $3, $4, 12, $5, 0)",
+                -1284600 - Interlocked.Increment(ref _logId), serverId, collector, DarlingMcpTestData.Naive(Now.AddHours(-hours)), status);
         }
     }
 
@@ -225,6 +230,41 @@ public sealed class DataWindowFloorFirstRunLiveTests : IClassFixture<FirstRunFlo
         var answer = Assert.IsType<JsonObject>(JsonNode.Parse(answered));
         Assert.True(answer["window_truncated"]?.GetValue<bool>());
         Assert.StartsWith(_store.Now.AddHours(-6).ToString("yyyy-MM-ddTHH:mm", System.Globalization.CultureInfo.InvariantCulture), answer["effective_start"]?.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    /* #14583: failed runs stored nothing, so a range that opens with them is cut at the first good run, and one with no good run is not covered. */
+    [Theory]
+    [InlineData(-1284613, true)]
+    [InlineData(-1284614, false)]
+    public async Task ARangeThatOpensWithFailedRuns_IsCut_AgainstDevPostgres(int serverId, bool laterRunsWork)
+    {
+        SkipWithoutStore();
+        var ct = TestContext.Current.CancellationToken;
+        var name = $"first-run-failed-{laterRunsWork}";
+        await _store.RegisterAsync(serverId, name);
+        await _store.LogAsync(serverId, "wait_stats", 250);
+        await _store.LogStatusAsync("ERROR", serverId, "deadlocks", [.. Enumerable.Range(49, 200).Select(h => (double)h)]);
+        await _store.LogStatusAsync(laterRunsWork ? "SUCCESS" : "ERROR", serverId, "deadlocks", [.. Enumerable.Range(0, 49).Select(h => (double)h)]);
+        if (laterRunsWork)
+        {
+            await using var connection = await _store.DataSource!.OpenConnectionAsync(ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collect.deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, victim_process_id, victim_sql_text, deadlock_graph_xml, database_name) "
+                + "VALUES ($1, $2, $3, $4, $2, 'process1', 'select 1', '<deadlock/>', 'testdb')",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(_store.Now.AddHours(-24)), serverId, name);
+        }
+
+        var root = Assert.IsType<JsonObject>(JsonNode.Parse(await DarlingMcpBlockingTools.GetDeadlocks(_store.DataSource!, name, 168, 10, cancellationToken: ct)));
+
+        if (laterRunsWork)
+        {
+            Assert.True(root["window_truncated"]?.GetValue<bool>());
+            Assert.StartsWith(_store.Now.AddHours(-48).ToString("yyyy-MM-ddTHH:mm", System.Globalization.CultureInfo.InvariantCulture), root["effective_start"]?.GetValue<string>(), StringComparison.Ordinal);
+            return;
+        }
+
+        Assert.NotEqual("empty", root["status"]?.GetValue<string>());
+        Assert.Null(await ProbeAsync(DataWindowFloor.Source.ForCollectorTable("deadlocks"), serverId));
     }
 
     private void SkipWithoutStore() =>

@@ -267,7 +267,7 @@ FROM generate_series({Literal(firstEventUtc)}, {Literal(lastEventUtc)}, INTERVAL
     /// whatever clock the process holds as the active one.</summary>
     private async Task<(bool Visible, string Text)> BannerForAsync(QueryWindowRelation relation, DateTime startUtc, DateTime endUtc, ServerClock? clock = null)
     {
-        var floor = await ServerTab.ReadBannerFloorAsync(Service(), relation, ServerId, startUtc, endUtc, serverClock: clock ?? ServerClock.Utc);
+        var floor = await Service().GetQueryWindowFloorAsync(relation, ServerId, startUtc, endUtc, clock ?? ServerClock.Utc);
         return StaTestThread.Run(() =>
         {
             var banner = new System.Windows.Controls.TextBlock();
@@ -606,6 +606,24 @@ FROM generate_series({Literal(firstEventUtc)}, {Literal(lastEventUtc)}, INTERVAL
         await SeedLogRunsAsync("dmv_blocking_snapshot", good, end, 60);
 
         var (visible, text) = await BannerForAsync(QueryWindowRelation.BlockedProcessReports, end.AddDays(-7), end);
+
+        Assert.True(visible);
+        Assert.Equal(Since(good), text);
+    }
+
+    /// <summary>#14583: the same for a grid with one source, whose runs failed from before the range. The Default Trace is read through the server's clock.</summary>
+    [Theory]
+    [InlineData(QueryWindowRelation.Deadlocks, "deadlocks")]
+    [InlineData(QueryWindowRelation.DefaultTraceEvents, "default_trace_events")]
+    public async Task TheFirstRunsOfTheRangeFailed_NamesTheFirstGoodRun(QueryWindowRelation relation, string collector)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var end = DateTime.UtcNow;
+        var good = end.AddDays(-2);
+        await SeedLogRunsAsync(collector, end.AddDays(-9), good.AddHours(-1), 60, "ERROR");
+        await SeedLogRunsAsync(collector, good, end, 60);
+
+        var (visible, text) = await BannerForAsync(relation, end.AddDays(-7), end);
 
         Assert.True(visible);
         Assert.Equal(Since(good), text);

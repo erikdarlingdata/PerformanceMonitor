@@ -331,7 +331,7 @@ public sealed class ViewerClutterAndMemoryPressureDataStartTests : IDisposable
         var wholeSql = DataWindowFloor.FloorSql([whole], DataWindowFloor.Scope.ServerId);
 
         Assert.Contains("FROM collect.collection_log AS f", scopedSql, StringComparison.Ordinal);
-        Assert.Contains("AND   f.collector_name = 'query_store'\n", scopedSql, StringComparison.Ordinal);
+        Assert.Contains("AND   f.collector_name = 'query_store'", scopedSql, StringComparison.Ordinal);
         Assert.True(
             scopedSql.IndexOf("f.collector_name = 'query_store'", StringComparison.Ordinal) < scopedSql.IndexOf("ORDER BY f.collection_time", StringComparison.Ordinal),
             "the collector filter bounds the lateral's read, so a server counts only by that collector's runs");

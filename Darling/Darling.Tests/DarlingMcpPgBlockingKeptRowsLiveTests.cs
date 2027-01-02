@@ -73,6 +73,7 @@ public sealed class DarlingMcpPgBlockingKeptRowsLiveTests
             Assert.False(hints.TryGetProperty("effective_start", out var start) && start.ValueKind != JsonValueKind.Null, root.ToString());
             Assert.False(root.TryGetProperty(read.Count, out _), root.ToString());
             Assert.False(hints.TryGetProperty(read.Count, out _), root.ToString());
+            Assert.Contains("2 successful captures", root.ToString(), StringComparison.Ordinal);
         });
     }
 
@@ -121,6 +122,8 @@ public sealed class DarlingMcpPgBlockingKeptRowsLiveTests
 
             Assert.Equal("unavailable", root.GetProperty("status").GetString());
             Assert.Equal(0, (root.TryGetProperty(read.Count, out _) ? root : root.GetProperty("hints")).GetProperty(read.Count).GetInt64());
+            Assert.Contains("the store still holds", root.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("Nothing was recorded", root.ToString(), StringComparison.Ordinal);
         });
     }
 

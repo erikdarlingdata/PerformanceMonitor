@@ -59,7 +59,7 @@ public sealed class RawRelationsDataStartLiveTests : IClassFixture<ScheduleFloor
     [InlineData("query_stats", "SUCCESS", false)]
     [InlineData("query_store_stats", "SUCCESS", true)]
     [InlineData("query_stats", "ERROR", true)]
-    public async Task AWindowInWhichTheCollectorStoredNothing_KeepsItsAnswer_AgainstDevPostgres(string table, string runStatus, bool firstRowLater)
+    public async Task AWindowInWhichTheCollectorStoredNothing_IsCoveredByAGoodRunOnly_AgainstDevPostgres(string table, string runStatus, bool firstRowLater)
     {
         await using var c = await OpenAsync();
         var (id, name) = await ServerAsync(c, createdDaysAgo: 100);
@@ -73,7 +73,8 @@ public sealed class RawRelationsDataStartLiveTests : IClassFixture<ScheduleFloor
         var start = Now.AddDays(-11);
         var floor = await ProbeAsync(table, id, start, Now.AddDays(-9));
 
-        Assert.NotNull(floor);
+        /* A failed run looked at nothing, so its window holds no coverage (#14583). */
+        Assert.Equal(runStatus == "SUCCESS", floor is not null);
         Assert.False(RawWindowFloor.IsTruncated(floor, start));
     }
 
