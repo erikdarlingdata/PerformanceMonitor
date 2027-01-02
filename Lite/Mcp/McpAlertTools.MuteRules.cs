@@ -50,6 +50,13 @@ public sealed partial class McpAlertTools
         return serverNames is not null && serverNames.TryGetValue(serverId, out name);
     }
 
+    /// <summary>The refusal for a name sent with an id it does not belong to, or null. A name that the id's own server has is fine, also when shared.</summary>
+    private static string? OtherServersName(int serverId, string? sentName, IReadOnlyDictionary<int, string>? serverNames) =>
+        Trimmed(sentName) is { } name && serverNames is not null
+        && !(serverNames.TryGetValue(serverId, out var own) && Same(own, name)) && serverNames.Values.Any(other => Same(other, name))
+            ? $"server_name '{name}' is the name of another server, not of server_id {serverId}. Send the one you mean, or only one of the two fields."
+            : null;
+
     private static string UnknownServerId(int serverId) =>
         $"server_id {serverId} is not a listed server. Use a server_id from list_servers, or leave it out to scope by server_name.";
 
@@ -149,15 +156,24 @@ public sealed partial class McpAlertTools
             }
 
             /* An id of no listed server would make a rule that mutes nothing. One that a stored rule has is a removed server's, not a typo. */
-            string? registeredName = null;
-            if (server_id is { } id && !KnownServer(id, serverNames, out registeredName))
+            string? storedName = Trimmed(server_name);
+            if (server_id is { } id && KnownServer(id, serverNames, out var registeredName))
             {
-                if (service.GetRules().FirstOrDefault(r => r.ServerId == id) is not { } sibling)
+                storedName = registeredName;
+            }
+            else if (server_id is not null)
+            {
+                if (service.GetRules().FirstOrDefault(r => r.ServerId == server_id) is not { } sibling)
                 {
-                    return Invalid("server_id", UnknownServerId(id));
+                    return Invalid("server_id", UnknownServerId(server_id.Value));
                 }
 
-                registeredName = sibling.ServerName;
+                storedName ??= sibling.ServerName;
+            }
+
+            if (server_id is { } keyedId && OtherServersName(keyedId, server_name, serverNames) is { } otherServer)
+            {
+                return Invalid("server_name", otherServer);
             }
 
             var rule = new MuteRule
@@ -166,7 +182,7 @@ public sealed partial class McpAlertTools
                 CreatedAtUtc = now,
                 ExpiresAtUtc = expiresAtUtc,
                 Reason = Trimmed(reason),
-                ServerName = Trimmed(server_name) ?? registeredName,
+                ServerName = storedName,
                 ServerId = server_id,
                 MetricName = Trimmed(metric_name),
                 DatabasePattern = Trimmed(database_pattern),
@@ -537,6 +553,26 @@ public sealed partial class McpAlertTools
                 }
 
                 changes.Add(("server_id", _ => { }));
+            }
+
+            var nameSent = changes.Exists(c => c.Field == "server_name");
+            if (merged.ServerId is { } mergedId && (nameSent || changes.Exists(c => c.Field == "server_id")))
+            {
+                if (nameSent && OtherServersName(mergedId, merged.ServerName, serverNames) is { } otherServer)
+                {
+                    return Invalid("server_name", otherServer);
+                }
+
+                if (KnownServer(mergedId, serverNames, out var registeredName))
+                {
+                    merged.ServerName = registeredName;
+                }
+
+                /* The name moved with the id, so the undo carries it too. */
+                if (!nameSent && !string.Equals(merged.ServerName, existing.ServerName, StringComparison.Ordinal))
+                {
+                    changes.Add(("server_name", _ => { }));
+                }
             }
 
             if (PatternScopeRefusal(merged, out var scopeParameter, existing) is { } scopeProblem)

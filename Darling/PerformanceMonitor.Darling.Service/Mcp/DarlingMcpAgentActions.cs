@@ -280,7 +280,7 @@ internal static class DarlingMcpAgentActions
                 var answer = await DarlingMcpAlertTools.CreateMuteRuleOver(new PgMuteRuleStore(connection, transaction), server_name, metric_name,
                     database_pattern, query_text_pattern, wait_type_pattern, job_name_pattern, WithSuffix(reason, action!), expires_at,
                     server_id, id => DarlingMcpAlertTools.MonitoredServerDisplayNameAsync(postgres, id), client_app_pattern,
-                    external_source, starts_at);
+                    external_source, starts_at, serverIdLookup: (name, ruleServerId) => DarlingMcpAlertTools.ServerIdForTypedNameAsync(postgres, name, ruleServerId));
                 RequireSuccess(answer);
                 return answer;
             }, ct);
@@ -377,7 +377,8 @@ internal static class DarlingMcpAgentActions
             {
                 await StillTheSameMuteAsync(connection, transaction, rule_id, before!, token);
                 var answer = await DarlingMcpAlertTools.UpdateMuteRuleCore(new PgMuteRuleStore(connection, transaction), rule_id, body!.ToJsonString(),
-                    id => DarlingMcpAlertTools.MonitoredServerDisplayNameAsync(postgres, id));
+                    id => DarlingMcpAlertTools.MonitoredServerDisplayNameAsync(postgres, id),
+                    (name, ruleServerId) => DarlingMcpAlertTools.ServerIdForTypedNameAsync(postgres, name, ruleServerId));
                 RequireSuccess(answer);
                 return answer;
             }, ct);

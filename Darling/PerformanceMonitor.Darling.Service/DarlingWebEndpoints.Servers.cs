@@ -1380,7 +1380,7 @@ public static partial class DarlingWebEndpoints
             {
                 "invalid" => StatusCodes.Status400BadRequest,
                 "not_found" => StatusCodes.Status404NotFound,
-                "already_exists" => StatusCodes.Status409Conflict,
+                "already_exists" or "conflict" => StatusCodes.Status409Conflict,
                 _ => successStatus,
             };
         }

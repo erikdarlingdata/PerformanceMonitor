@@ -166,6 +166,9 @@ export function isEmptyCreate(body) {
 export const EMPTY_CREATE_WARNING =
   "No server, metric or pattern is set. This rule will mute EVERY alert on EVERY server until it is paused, " +
   "deleted or expires. Create it anyway?";
+const EMPTY_EDIT_WARNING =
+  "No server, metric or pattern is left. This rule will mute EVERY alert on EVERY server until it is paused, " +
+  "deleted or expires. Save it anyway?";
 
 /** The PATCH body: ONLY the fields whose value differs from the stored rule. A field the user blanked is sent
  *  as an explicit null (the server clears it); an untouched field is not sent. `enabled` is never part of it —
@@ -207,7 +210,7 @@ export function interpretWrite(status, body) {
     return { kind: "invalid", field, message };
   }
   if (status >= 200 && status < 300) return { kind: "ok", rule: b.mute_rule || null, status: b.status || null };
-  return { kind: "error", message };
+  return { kind: status === 409 && b.status === "conflict" ? "changed" : "error", message };
 }
 
 /** Whether a rule's start is still ahead (#6231): the rule exists but does not apply yet. */
@@ -249,7 +252,8 @@ async function send(method, path, body) {
 }
 
 export const createRule = (body) => send("POST", "/api/mute-rules", body);
-const patchRule = (id, body) => send("PATCH", "/api/mute-rules/" + encodeURIComponent(id), body);
+/* `opened` is the rule as the form opened it: the server refuses the save when the stored rule differs from it. */
+const patchRule = (id, patch, opened) => send("PATCH", "/api/mute-rules/" + encodeURIComponent(id), { ...patch, opened });
 const setEnabled = (id, enabled) => send("PUT", "/api/mute-rules/" + encodeURIComponent(id) + "/enabled", { enabled });
 export const deleteRule = (id) => send("DELETE", "/api/mute-rules/" + encodeURIComponent(id));
 export const purgeExpiredRules = () => send("POST", "/api/mute-rules/purge-expired", {});
@@ -479,7 +483,8 @@ function formNode() {
   fields.push(fieldRow(EXPIRY, "Expires (local time; blank = never)", "datetime-local"));
   fields.push(scheduleNode());
   fields.push(actionNode());
-  const empty = form.mode === "create" && isEmptyCreate(formToCreateBody(form.values));
+  const empty = leavesNoFilter();
+  const editing = form.mode !== "create";
   return el("div", { class: "card mute-form" }, [
     el("h3", { text: form.mode === "create" ? "New mute rule" : "Edit mute rule" }),
     el("div", { class: "meta", text: "An alert must match every filled field. Blank fields match anything." }),
@@ -487,9 +492,9 @@ function formNode() {
     banner,
     exists,
     ...fields,
-    form.confirmEmpty && empty ? refusal(el("div", { class: "strip error", role: "alert", text: EMPTY_CREATE_WARNING })) : null,
+    form.confirmEmpty && empty ? refusal(el("div", { class: "strip error", role: "alert", text: editing ? EMPTY_EDIT_WARNING : EMPTY_CREATE_WARNING })) : null,
     el("div", { class: "form-actions" }, [
-      el("button", { class: "btn primary", type: "button", text: form.confirmEmpty && empty ? "Create anyway" : "Save", onClick: submit }),
+      el("button", { class: "btn primary", type: "button", text: form.confirmEmpty && empty ? (editing ? "Save anyway" : "Create anyway") : "Save", onClick: submit }),
       el("button", { class: "btn", type: "button", text: "Cancel", onClick: closeForm }),
     ]),
   ]);
@@ -609,26 +614,39 @@ function halfTyped() {
   return first !== null;
 }
 
+/** The body a create of these values sends. The id keys the rule only while the name is `idName`, the one that came with the id:
+ *  an edited name is a deliberate by-name rule. */
+function scopedBody(values, idName) {
+  const body = formToCreateBody(values);
+  if (body[SERVER_ID] !== undefined && (values.server_name || "").trim() !== (idName || "").trim()) delete body[SERVER_ID];
+  return body;
+}
+
+/** True when the save would make a rule that mutes every alert: a new rule without a filter, or an edit that takes the last one away. */
+function leavesNoFilter() {
+  if (form.mode === "create") return isEmptyCreate(scopedBody(form.values, form.idName));
+  const { original } = form;
+  const withId = (values) => scopedBody({ ...values, [SERVER_ID]: original[SERVER_ID] }, original.server_name);
+  return isEmptyCreate(withId(form.values)) && !isEmptyCreate(withId(valuesOf(original)));
+}
+
 async function submit() {
   const f = form;
   if (!f || halfTyped()) return;
   form.errors = {};
   form.banner = null;
   form.exists = null;
+  if (leavesNoFilter() && !form.confirmEmpty) {
+    form.confirmEmpty = true;
+    return drawRefused();
+  }
   let res;
   if (form.mode === "create") {
-    const body = formToCreateBody(form.values);
-    /* The id keys the rule only while the name is the one the row carried; an edited name is a deliberate by-name rule. */
-    if (body[SERVER_ID] !== undefined && (form.values.server_name || "").trim() !== (form.idName || "")) delete body[SERVER_ID];
-    if (isEmptyCreate(body) && !form.confirmEmpty) {
-      form.confirmEmpty = true;
-      return drawRefused();
-    }
-    res = await createRule(body);
+    res = await createRule(scopedBody(form.values, form.idName));
   } else {
     const patch = buildPatch(form.original, form.values);
     if (Object.keys(patch).length === 0) return closeForm();
-    res = await patchRule(form.id, patch);
+    res = await patchRule(form.id, patch, form.original);
   }
   if (res.kind === "ok") {
     if (form === f) closeForm();
@@ -641,4 +659,6 @@ async function submit() {
   else if (res.kind === "exists") form.exists = { id: res.existingId, message: res.message };
   else form.banner = res.message;
   drawRefused();
+  /* Reopening the rule takes its values from the list. */
+  if (res.kind === "changed" && live) await refreshList(live);
 }

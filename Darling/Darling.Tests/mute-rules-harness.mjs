@@ -161,6 +161,23 @@ const scenarios = {
     find(tree, (n) => { if (n.tag === "label" && holds(n)) fields.push(n.children[1].attrs["data-field"]); return false; });
     return { fields };
   },
+  /* A rule without a server that loses its last filter, then a save that the server refuses because the rule changed. */
+  editRefusals: async () => {
+    const bodies = [];
+    context.fetch = async (url, init) => {
+      bodies.push(JSON.parse(init.body));
+      return { status: 409, text: async () => JSON.stringify({ status: "conflict", message: "changed" }) };
+    };
+    const open = (over) => p.openShipped({ mode: "edit", id: "r1", original, values: { ...p.valuesOf(original), ...over } });
+    const count = async () => { await p.submit(); return bodies.length; };
+    open({ server_name: "", metric_name: "" });
+    const emptied = [await count(), await count()];
+    const before = bodies.length;
+    open({ reason: "now quiet" });
+    await p.submit();
+    const alert = find(vm.runInContext("formNode()", context), (n) => n.attrs && n.attrs.role === "alert");
+    return { emptied, keptFilterSent: bodies.length - before, body: bodies.at(-1), original, stillOpen: vm.runInContext("form !== null", context), alert: alert && alert.textContent };
+  },
   metricChoices: () => {
     p.openForm({ mode: "create", values: {} });
     const row = p.fieldRow("metric_name", "Metric", "text");
