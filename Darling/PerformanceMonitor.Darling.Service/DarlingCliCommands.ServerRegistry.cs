@@ -897,6 +897,11 @@ public static partial class DarlingCliCommands
                 ? $"  Login '{result.RoleName}' dropped."
                 : $"  Login '{result.RoleName}' was not dropped: it is missing, or it was not made by --add-alert-source, or the statements below drop it.");
             output.WriteLine($"  Removed with it: {CountText.Plural(result.RemovedRows, "queued alert row")}, {result.RemovedUndelivered} of them not yet delivered. Alerts it already sent stay in the alert history.");
+            if (result.ClosedAlerts > 0)
+            {
+                output.WriteLine($"  Closed {CountText.Plural(result.ClosedAlerts, "firing alert")} in the alert history. The Darling service sends the resolutions.");
+            }
+
             WriteEndedSessions(result, output);
         }
         else

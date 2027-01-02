@@ -51,8 +51,8 @@ public sealed partial class DarlingMcpAlertTools
         "expires_at is a different rule). The running service applies the rule on its next collection " +
         "sweep, when the write's config_version bump makes it reload its mute cache, so a matching alert " +
         "already mid-flight can still be delivered once. server_id keys the rule on that server's store id: it " +
-        "then matches only that server, whatever its name, and server_name only labels it (filled from the " +
-        "registry when omitted). Two servers can share a display name (a blank name falls back to the host), so " +
+        "then matches only that server, whatever its name, and server_name only labels it: the registered name " +
+        "is stored, and another server's name is refused. Two servers can share a display name (a blank name falls back to the host), so " +
         "server_id is the way to silence one of them. An id that is not a monitored server is refused. " +
         "REPEAT SCHEDULE (optional): recur_start and recur_end (24-hour HH:mm, both or neither, different) make the rule apply only inside a " +
         "daily window, read in recur_time_zone (an IANA id such as America/New_York, or a Windows id; omitted, the service host's own zone), " +
@@ -104,19 +104,28 @@ public sealed partial class DarlingMcpAlertTools
                 : WithCreateGateAsync(() => DarlingMcpAgentActions.CreateMuteAsync(agentSeat!, postgres, logger, agent_action, server_name, metric_name, database_pattern,
                 query_text_pattern, wait_type_pattern, job_name_pattern, reason, expires_at, server_id, client_app_pattern, external_source, starts_at))
             : CreateMuteRuleOver(new PgMuteRuleStore(postgres), server_name, metric_name, database_pattern, query_text_pattern,
-            wait_type_pattern, job_name_pattern, reason, expires_at, server_id, id => MonitoredServerDisplayNameAsync(postgres, id), client_app_pattern, external_source, starts_at, recur_days: recur_days, recur_start: recur_start, recur_end: recur_end, recur_time_zone: recur_time_zone, action: action);
+            wait_type_pattern, job_name_pattern, reason, expires_at, server_id, id => MonitoredServerDisplayNameAsync(postgres, id), client_app_pattern, external_source, starts_at, recur_days: recur_days, recur_start: recur_start, recur_end: recur_end, recur_time_zone: recur_time_zone, action: action,
+            serverIdLookup: (name, ruleServerId) => ServerIdForTypedNameAsync(postgres, name, ruleServerId));
 
     /// <summary>The refusal for a <c>server_id</c> no registered server has: a rule keyed on it would mute
     /// nothing while reading as if it muted something.</summary>
     private static string UnknownServerIdOutcome(int serverId) =>
         Outcome("invalid", $"server_id {serverId} is not a monitored server. Use a server_id from get_fleet_overview, or omit it to scope by server_name.");
 
-    /// <summary>The refusal when <paramref name="serverId"/> is not a registered server's id, else null. With no
-    /// lookup the id cannot be checked, so it is refused rather than trusted.</summary>
-    private static async Task<string?> UnknownServerIdAsync(int serverId, Func<int, Task<string?>>? serverNameLookup) =>
-        serverNameLookup is not null && await serverNameLookup(serverId) is not null
-            ? null
-            : UnknownServerIdOutcome(serverId);
+    /// <summary>The registered name of <paramref name="serverId"/>, the one a rule with that id stores: null when no server has the id,
+    /// or with no lookup to check it. <c>Refusal</c> is set when <paramref name="sentName"/> is another server's name.</summary>
+    private static async Task<(string? Name, string? Refusal)> RegisteredServerNameAsync(
+        int serverId, string? sentName, Func<int, Task<string?>>? serverNameLookup, Func<string, int, Task<int?>>? serverIdLookup)
+    {
+        if (!string.IsNullOrWhiteSpace(sentName) && serverIdLookup is not null
+            && await serverIdLookup(sentName.Trim(), serverId) is { } owner && owner != serverId)
+        {
+            return (null, Outcome("invalid",
+                $"server_name '{sentName.Trim()}' is the name of server_id {owner}, not of server_id {serverId}. Send the one you mean, or only one of the two fields. Nothing was written."));
+        }
+
+        return (serverNameLookup is null ? null : await serverNameLookup(serverId), null);
+    }
 
     /// <summary>The display name of the monitored server with this store id, or null when there is none. Reads the
     /// registry the fleet cards read (<c>servers</c>), disabled servers included: a silence for a server an operator
@@ -179,7 +188,7 @@ public sealed partial class DarlingMcpAlertTools
     /// <c>created_at_utc</c> (the #3306 clock) is the stored value.</para>
     /// </summary>
     internal static async Task<string> CreateMuteRuleCore(IMuteRuleStore store, string fieldsJson,
-        Func<int, Task<string?>>? serverNameLookup = null)
+        Func<int, Task<string?>>? serverNameLookup = null, Func<string, int, Task<int?>>? serverIdLookup = null)
     {
         try
         {
@@ -248,16 +257,21 @@ public sealed partial class DarlingMcpAlertTools
             }
 
             /* The web route creates through here, so a server_id in its body is held to the create tool's rule:
-               it must be a registered server's, and an omitted server_name is labelled from the registry. */
+               it must be a registered server's, and the stored name is the registered one. */
             if (rule.ServerId.HasValue)
             {
-                var label = serverNameLookup is null ? null : await serverNameLookup(rule.ServerId.Value);
+                var (label, otherServer) = await RegisteredServerNameAsync(rule.ServerId.Value, rule.ServerName, serverNameLookup, serverIdLookup);
+                if (otherServer is not null)
+                {
+                    return otherServer;
+                }
+
                 if (label is null)
                 {
                     return UnknownServerIdOutcome(rule.ServerId.Value);
                 }
 
-                rule.ServerName ??= label;
+                rule.ServerName = label;
             }
 
             var existing = await InsertUnlessDuplicateAsync(store, rule);
@@ -364,7 +378,7 @@ public sealed partial class DarlingMcpAlertTools
 
     /// <summary>
     /// purge_expired_mute_rules' body over the <see cref="IMuteRuleStore"/> seam (#6399), with the Viewer's Purge Expired selection
-    /// (<see cref="MuteRulePurge.SelectExpired"/>) and delete (<see cref="MuteRulePurge.DeleteByIdSql"/>).
+    /// (<see cref="MuteRulePurge.SelectExpired"/>). It reports only the picked rules that the store no longer holds.
     /// </summary>
     internal static async Task<string> PurgeExpiredMuteRulesCore(IMuteRuleStore store, DateTime nowUtc)
     {
@@ -382,6 +396,9 @@ public sealed partial class DarlingMcpAlertTools
             }
 
             await store.DeleteExpiredAsync(expired.Select(r => r.Id).ToList());
+            /* The store keeps a rule that was extended since it was picked. */
+            var kept = (await store.LoadAllAsync()).Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+            expired = expired.Where(r => !kept.Contains(r.Id)).ToList();
             return JsonSerializer.Serialize(new
             {
                 status = "purged",
@@ -512,7 +529,7 @@ public sealed partial class DarlingMcpAlertTools
         "send is left exactly as stored, and an EXPLICIT JSON null clears a field, the same clearing the " +
         "Viewer's edit dialog performs by blanking it, so {\"expires_at_utc\":null} makes a rule permanent and " +
         "{\"job_name_pattern\":null} stops constraining that dimension (external_source clears the same way: null " +
-        "makes the rule stop being limited to one source, and a blank string is refused). On a rule keyed by server_id, a new server_name sent without server_id also sets the id of that server, or clears it when no one monitored server has the name. Editable fields: server_name, server_id, " +
+        "makes the rule stop being limited to one source, and a blank string is refused). On a rule keyed by server_id, a new server_name sent without server_id also sets the id of that server, or clears it when no one monitored server has the name. With a server_id the registered name is stored, and another server's name is refused. Editable fields: server_name, server_id, " +
         "metric_name, external_source, database_pattern, query_text_pattern, wait_type_pattern, job_name_pattern, client_app_pattern, reason, " +
         "starts_at_utc (null clears it; it must stay before expires_at_utc), expires_at_utc (create_mute_rule's expires_at spelling is accepted as a write-only alias; send only " +
         "one), and the repeat schedule: recur_days (a list of day names such as [\"Mon\",\"Fri\"]; null means every day), recur_start and recur_end " +
@@ -550,6 +567,96 @@ public sealed partial class DarlingMcpAlertTools
             : UpdateMuteRuleCore(new PgMuteRuleStore(postgres), rule_id, changes_json, id => MonitoredServerDisplayNameAsync(postgres, id),
                 (name, ruleServerId) => ServerIdForTypedNameAsync(postgres, name, ruleServerId));
 
+    /// <summary>What a save answers when the rule changed after its form opened: the Viewer's words.</summary>
+    private const string MuteRuleChangedText = "Someone else changed or removed this rule, so nothing was saved. Close and reopen it.";
+
+    /// <summary>
+    /// The web page's edit: an update_mute_rule body that can also carry <c>opened</c>, the rule as the form opened it. With it, the stored
+    /// row is locked, compared and written in one transaction, so of two saves from the same opened rule the second is refused as <c>conflict</c>.
+    /// </summary>
+    internal static async Task<string> UpdateOpenedMuteRuleAsync(NpgsqlDataSource postgres, string ruleId, string requestJson)
+    {
+        Func<int, Task<string?>> serverNameLookup = id => MonitoredServerDisplayNameAsync(postgres, id);
+        Func<string, int, Task<int?>> serverIdLookup = (name, ruleServerId) => ServerIdForTypedNameAsync(postgres, name, ruleServerId);
+        try
+        {
+            JsonObject? body = null;
+            try
+            {
+                body = JsonNode.Parse(requestJson) as JsonObject;
+            }
+            catch (JsonException)
+            {
+                /* The core below answers a body that does not parse. */
+            }
+
+            if (body is null || !body.TryGetPropertyValue("opened", out var sent))
+            {
+                return await UpdateMuteRuleCore(new PgMuteRuleStore(postgres), ruleId, requestJson, serverNameLookup, serverIdLookup);
+            }
+
+            if (sent is not JsonObject opened)
+            {
+                return Outcome("invalid", "'opened' must be the mute rule as it was read (see get_mute_rules for the shape). Nothing was written.");
+            }
+
+            body.Remove("opened");
+            await using var connection = await postgres.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            var store = new PgMuteRuleStore(connection, transaction);
+            await store.LockServerAndMetricAsync(ruleId);
+            var answer = await UpdateMuteRuleCore(store, ruleId, body.ToJsonString(), serverNameLookup, serverIdLookup, opened);
+            if (DarlingWebEndpoints.MuteRuleEnvelopeStatus(answer) == 200)
+            {
+                await transaction.CommitAsync();
+            }
+
+            return answer;
+        }
+        catch (Exception ex)
+        {
+            return McpHelpers.FormatError("update_mute_rule", ex);
+        }
+    }
+
+    /// <summary>Gives each field the statement filter withheld from the browser its stored value, so it compares as equal:
+    /// nobody saw the text, and the page does not send a field that was not edited. A stored text that the filter lets
+    /// through is not the one that was withheld, so that field stays different.</summary>
+    private static void TakeWithheldFields(JsonObject opened, JsonObject stored)
+    {
+        foreach (var field in s_settingFields)
+        {
+            if (IsWithheld(opened[field]) && stored[field] is JsonValue value && value.TryGetValue(out string? text)
+                && SensitiveStatements.Text(text) == SensitiveStatements.PlaceholderText)
+            {
+                opened[field] = value.DeepClone();
+            }
+        }
+
+        static bool IsWithheld(JsonNode? shown) =>
+            shown is JsonValue value && value.TryGetValue(out string? text) && text == SensitiveStatements.PlaceholderText;
+    }
+
+    /// <summary>The settings in a rule's wire shape, read by the update's own parser. A blank or missing field is an unset one.</summary>
+    private static MuteRule? SettingsOf(JsonObject image, out string? error)
+    {
+        var settings = new JsonObject();
+        foreach (var field in s_settingFields)
+        {
+            if (image.TryGetPropertyValue(field, out var value) && value is not null
+                && !(value is JsonValue text && text.TryGetValue(out string? s) && string.IsNullOrWhiteSpace(s)))
+            {
+                settings[field] = value.DeepClone();
+            }
+        }
+
+        return MuteRuleAfterUpdate(new MuteRule(), settings, out error);
+    }
+
+    private static readonly string[] s_settingFields =
+        ((JsonObject)JsonSerializer.SerializeToNode(BuildMuteRulePayload(new MuteRule()), McpHelpers.JsonOptions)!)
+        .Select(field => field.Key).Except(["id", "enabled", "created_at_utc", "match_summary"]).ToArray();
+
     /// <summary>
     /// update_mute_rule's body over the <see cref="IMuteRuleStore"/> seam. The partial update is merged onto the stored rule
     /// and written by <see cref="IMuteRuleStore.UpdateAsync"/>, a full-row write, so a field not sent is restated at the value
@@ -558,9 +665,10 @@ public sealed partial class DarlingMcpAlertTools
     /// <para><c>enabled</c> is never written, so a concurrent set_mute_rule_enabled stands.
     /// An edit that changes nothing writes nothing and reports <c>unchanged</c> (ordinal, so a case-only edit
     /// counts). A rule deleted before the re-read reports the absence.</para>
+    /// <para>With <paramref name="opened"/>, a stored rule whose settings differ from it is a <c>conflict</c>. The caller holds the row lock.</para>
     /// </summary>
     internal static async Task<string> UpdateMuteRuleCore(IMuteRuleStore store, string ruleId, string changesJson,
-        Func<int, Task<string?>>? serverNameLookup = null, Func<string, int, Task<int?>>? serverIdLookup = null)
+        Func<int, Task<string?>>? serverNameLookup = null, Func<string, int, Task<int?>>? serverIdLookup = null, JsonObject? opened = null)
     {
         try
         {
@@ -606,6 +714,23 @@ public sealed partial class DarlingMcpAlertTools
                 return Outcome("not_found", $"No mute rule with id '{ruleId}'.");
             }
 
+            if (opened is not null)
+            {
+                /* The stored rule goes through its wire shape too, so both sides have the same precision. */
+                var storedImage = (JsonObject)JsonSerializer.SerializeToNode(BuildMuteRulePayload(existing), McpHelpers.JsonOptions)!;
+                TakeWithheldFields(opened, storedImage);
+                var openedRule = SettingsOf(opened, out var openedError);
+                if (openedRule is null)
+                {
+                    return Outcome("invalid", openedError!);
+                }
+
+                if (SettingsOf(storedImage, out _) is not { } storedRule || !MuteRuleService.SameSettings(storedRule, openedRule))
+                {
+                    return Outcome("conflict", MuteRuleChangedText);
+                }
+            }
+
             if (await AddServerIdForNewNameAsync(existing, body, serverIdLookup))
             {
                 (changes, _) = BuildMuteRuleUpdate(body);
@@ -643,10 +768,26 @@ public sealed partial class DarlingMcpAlertTools
                 return Outcome("invalid", mergedZoneProblem);
             }
 
-            if (merged.ServerId.HasValue && merged.ServerId != existing.ServerId
-                && await UnknownServerIdAsync(merged.ServerId.Value, serverNameLookup) is { } unknownServer)
+            var nameSent = changes.Any(c => c.Field == "server_name");
+            if (merged.ServerId is { } mergedId && (nameSent || changes.Any(c => c.Field == "server_id")))
             {
-                return unknownServer;
+                var (registeredName, otherServer) = await RegisteredServerNameAsync(mergedId, nameSent ? merged.ServerName : null, serverNameLookup, serverIdLookup);
+                if (otherServer is not null)
+                {
+                    return otherServer;
+                }
+
+                if (registeredName is null && mergedId != existing.ServerId)
+                {
+                    return UnknownServerIdOutcome(mergedId);
+                }
+
+                merged.ServerName = registeredName ?? merged.ServerName;
+                /* The name moved with the id, so the undo carries it too. */
+                if (!nameSent && !string.Equals(merged.ServerName, existing.ServerName, StringComparison.Ordinal))
+                {
+                    changes.Add(new MuteRuleFieldChange("server_name", r => r.ServerName = registeredName));
+                }
             }
 
             if (SameEditableFields(existing, merged))

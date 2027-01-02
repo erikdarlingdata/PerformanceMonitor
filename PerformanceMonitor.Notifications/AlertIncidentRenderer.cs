@@ -27,6 +27,9 @@ public static class AlertIncidentRenderer
     /// </summary>
     public const string DedupKeyFactName = "Dedup Key";
 
+    /// <summary>The fact name of an incident's event count, written only when it is above 1.</summary>
+    public const string OccurrencesFactName = "Occurrences";
+
     /// <summary>
     /// Sets <paramref name="context"/>.Incidents and appends one detail item per incident. No-op when
     /// there are no incidents. Call once from each alert builder after computing the incidents.
@@ -64,7 +67,7 @@ public static class AlertIncidentRenderer
         item.Fields.Add(("Involved Objects",
             incident.InvolvedObjects.Count > 0 ? string.Join(", ", incident.InvolvedObjects) : "(unresolved)"));
         if (incident.OccurrenceCount > 1)
-            item.Fields.Add(("Occurrences", incident.OccurrenceCount.ToString()));
+            item.Fields.Add((OccurrencesFactName, incident.OccurrenceCount.ToString()));
         /* #2216: the monotonic total, as its OWN fact rather than a correction to "Occurrences".
            Automation keys on the fact name (see class remarks), so redefining the existing one from
            a window gauge to a total would silently change what every current consumer reads — the

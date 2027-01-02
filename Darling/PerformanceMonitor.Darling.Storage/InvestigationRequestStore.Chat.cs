@@ -201,6 +201,9 @@ public interface ISlackChatStore
     /// <summary>Writes the once mark of a bot answer and says whether this call wrote it. The caller posts only on true.</summary>
     Task<bool> MarkChatAnswerOnceAsync(Guid? requestId, int? routeId, int? serverId, string answerKey, string onceKey, CancellationToken cancellationToken);
 
+    /// <summary>Takes back the once mark of an answer that did not go out, so it can be sent later.</summary>
+    Task ReleaseMarkAsync(string onceKey, CancellationToken cancellationToken);
+
     /// <summary>The threads with waiting messages, oldest message first.</summary>
     Task<IReadOnlyList<SlackWaitingThread>> WaitingThreadsAsync(int limit, CancellationToken cancellationToken);
 

@@ -487,7 +487,8 @@ public sealed partial class DarlingMcpAlertTools
         string? recur_start = null,
         string? recur_end = null,
         string? recur_time_zone = null,
-        string? action = null)
+        string? action = null,
+        Func<string, int, Task<int?>>? serverIdLookup = null)
     {
         try
         {
@@ -588,12 +589,17 @@ public sealed partial class DarlingMcpAlertTools
             }
 
             /* A server_id keys the rule on the store id; it must be a monitored server's, or the rule would mute
-               nothing and look like it muted something. server_name then only labels the rule, so an omitted
-               one is filled from the registry. Without a server_id the rule is name-keyed, as it always was. */
+               nothing and look like it muted something. server_name then only labels the rule, so the stored
+               one is the registered name. Without a server_id the rule is name-keyed, as it always was. */
             string? labelFromRegistry = null;
             if (server_id.HasValue)
             {
-                labelFromRegistry = serverNameLookup is null ? null : await serverNameLookup(server_id.Value);
+                (labelFromRegistry, var otherServer) = await RegisteredServerNameAsync(server_id.Value, server_name, serverNameLookup, serverIdLookup);
+                if (otherServer is not null)
+                {
+                    return otherServer;
+                }
+
                 if (labelFromRegistry is null)
                 {
                     return UnknownServerIdOutcome(server_id.Value);
@@ -609,7 +615,7 @@ public sealed partial class DarlingMcpAlertTools
                 ExpiresAtUtc = expiresAtUtc,
                 StartsAtUtc = startsAtUtc,
                 Reason = Trimmed(reason),
-                ServerName = Trimmed(server_name) ?? labelFromRegistry,
+                ServerName = labelFromRegistry ?? Trimmed(server_name),
                 ServerId = server_id,
                 MetricName = Trimmed(metric_name),
                 ExternalSource = externalSource,

@@ -939,6 +939,9 @@ public sealed partial class DarlingWorker : BackgroundService
        through. Loaded at start and on every control-plane reload (the table is on the config_version beacon); empty until then,
        which is the global threshold everywhere. */
     private DarlingThresholdOverrides _thresholdOverrides = new();
+
+    /// <summary>The threshold overrides in force.</summary>
+    internal DarlingThresholdOverrides ThresholdOverrides => _thresholdOverrides;
     /* #5366: the service's password key at run time, set once at start; null before it. */
     private DarlingPasswordKeyRuntime? _passwordKeyRuntime;
 
@@ -1025,6 +1028,10 @@ public sealed partial class DarlingWorker : BackgroundService
        current sparse per-collector schedule overrides. Both updated on startup and on each reload;
        read by the schedule-resolution path (TryConnectAsync / RunDueCollectorsAsync) and the reload. */
     private readonly ConfigVersionWatermark _configWatermark = new();
+
+    /* #14632: a load whose last read failed. The poll tries it again on each tick. Only the collection loop touches them. */
+    private bool _muteRulesOwed;
+    private bool _thresholdOverridesOwed;
 
     /// <summary>
     /// The config_version this process has APPLIED. Only a reload that applied something moves it: a reload that
@@ -1489,6 +1496,8 @@ public sealed partial class DarlingWorker : BackgroundService
        self-alerts inherit its delivery/cooldown/restart-replay. Held as a field because the connection
        edge fires from TryConnectAsync and the reconcile drops per-server state through it. */
     private DarlingSelfAlertEvaluator? _selfAlerts;
+
+    private TeardownResolutionSender? _teardownResolutions;
     /* The delta calculator, held for the same reason as _selfAlerts (#3540 A4): the reconcile-remove branch
        drops a departing server's baselines and pass window through it, so a server removed and re-added
        inside the gap policy's hour cannot subtract the new identity's counters from the old one's. Built

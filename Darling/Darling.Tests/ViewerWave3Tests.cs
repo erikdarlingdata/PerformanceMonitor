@@ -480,6 +480,80 @@ public sealed class ViewerWave3LivePostgresTests
         }
     }
 
+    /// <summary>#14649: Purge Expired reads a rule as expired, and someone extends it before the delete reaches it.</summary>
+    [Fact]
+    public async Task PurgeExpired_KeepsARuleThatIsExtendedBeforeTheDelete_AgainstDevPostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live purge test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteMuteRuleRowsAsync(connection, ct);
+        await using var watcher = new NpgsqlConnection(connectionString);
+        await watcher.OpenAsync(ct);
+        await using var viewer = new ViewerDataService(connectionString!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await viewer.InsertMuteRuleAsync(new MuteRule
+            {
+                Id = MuteRuleId,
+                Enabled = true,
+                CreatedAtUtc = DateTime.UtcNow.AddDays(-2),
+                ExpiresAtUtc = DateTime.UtcNow.AddHours(-1),
+                ServerName = MuteRuleServer,
+            });
+
+            /* The open transaction holds the row, so the purge reads the old end and its delete waits for the new one. */
+            await using (var extend = await connection.BeginTransactionAsync(ct))
+            {
+                using var update = new NpgsqlCommand(
+                    "UPDATE config.config_mute_rules SET expires_at_utc = (now() AT TIME ZONE 'UTC') + interval '1 day' WHERE id = $1",
+                    connection, extend);
+                update.Parameters.AddWithValue(MuteRuleId);
+                Assert.Equal(1, await update.ExecuteNonQueryAsync(ct));
+
+                var purge = viewer.PurgeExpiredMuteRulesAsync(ct);
+                Assert.True(await AnyBackendWaitsForAsync(watcher, connection.ProcessID, purge, ct));
+                await extend.CommitAsync(ct);
+                await purge;
+            }
+
+            Assert.Contains(await viewer.GetMuteRulesAsync(ct), r => r.Id == MuteRuleId);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteMuteRuleRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>Polls until a backend waits on a lock of <paramref name="holderPid"/>. False when the statement ends first.</summary>
+    private static async Task<bool> AnyBackendWaitsForAsync(
+        NpgsqlConnection watcher, int holderPid, Task statement, System.Threading.CancellationToken ct)
+    {
+        for (var i = 0; i < 600 && !statement.IsCompleted; i++)
+        {
+            using var command = new NpgsqlCommand(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND $1 = ANY (pg_blocking_pids(pid))", watcher);
+            command.Parameters.AddWithValue(holderPid);
+            if ((long)(await command.ExecuteScalarAsync(ct))! > 0)
+            {
+                return true;
+            }
+
+            await Task.Delay(50, ct);
+        }
+
+        return false;
+    }
+
     [Fact]
     public async Task AlertHistory_ReadsRecent_ExcludesDismissed_AgainstDevPostgres()
     {

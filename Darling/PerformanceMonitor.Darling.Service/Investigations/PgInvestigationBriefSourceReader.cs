@@ -238,7 +238,7 @@ FROM (
     FROM (SELECT r.*, COALESCE(r.reason ~ '" + AgentReasonSuffixPattern + @"', false) AS agent_written,
                  row_number() OVER (PARTITION BY COALESCE(r.reason ~ '" + AgentReasonSuffixPattern + @"', false) ORDER BY r.created_at_utc DESC) AS recency
           FROM config_mute_rules AS r
-          WHERE (r.server_name IS NULL OR r.server_name = $2)
+          WHERE (r.server_id = $1 OR (r.server_id IS NULL AND (r.server_name IS NULL OR lower(r.server_name) = lower($2))))
             AND r.created_at_utc >= $3) AS m
     WHERE NOT m.agent_written OR m.recency <= " + MaxAgentMuteRules + @"
     UNION ALL

@@ -85,6 +85,10 @@ public sealed class CustomAlertEvaluator
     /// sends whatever was left undelivered.</summary>
     private readonly ConcurrentDictionary<(long RuleId, int ServerId), DateTime> _retryAtUtc = new();
 
+    /// <summary>The definition each subject's state was last saved under. In memory only: after a restart an edit made before it
+    /// is not seen, and the open alert waits for data.</summary>
+    private readonly ConcurrentDictionary<(long RuleId, int ServerId), string> _evaluatedDefinitions = new();
+
     private DateTime _cacheRefreshedUtc = DateTime.MinValue;
 
     /// <summary>A parsed, enabled rule plus — for a tag-scoped rule (#3350) — the server-id set its tag currently
@@ -160,7 +164,7 @@ public sealed class CustomAlertEvaluator
     /// <summary>The <c>config_alert_log</c> / mute / cooldown key for a rule — the immutable id, never the
     /// name, so a rename does not orphan history or break mute rules.</summary>
     public static string MetricNameFor(long ruleId) =>
-        "Custom:" + ruleId.ToString(CultureInfo.InvariantCulture);
+        CustomAlertTeardown.MetricPrefix + ruleId.ToString(CultureInfo.InvariantCulture);
 
     /// <summary>An abuse bound on the description portion of the rendered <c>detail_text</c> (the column is
     /// unbounded text; the name has its own <see cref="CustomAlertRuleStore.MaxNameLength"/> bound).</summary>
@@ -194,7 +198,7 @@ public sealed class CustomAlertEvaluator
         /* #3464: master-switch gate. A custom rule fires into the same channels as the built-ins, which stop evaluating
            when alerts_enabled goes false (AlertEngine.EvaluateServerAsync), so without this a rule could page through a
            fleet-wide mute. Master-off means no rule load, no metric reads, no history rows, and the streak state frozen.
-           ReconcileStateAsync is not gated: it is state hygiene and writes history rows, never a channel. */
+           ReconcileStateAsync leaves a delivered alert open for the same reason, and closes it once alerts are back on. */
         if (!_alertsEnabled())
         {
             return;
@@ -319,6 +323,7 @@ public sealed class CustomAlertEvaluator
             var clearedState = await ApplyValueAsync(
                 row, def, serverId, displayName, now, nextDue, null, state, cancellationToken);
             await _stateStore.SaveAsync(row.Id, serverId, clearedState, cancellationToken);
+            _evaluatedDefinitions[(row.Id, serverId)] = row.DefinitionJson;
             return;
         }
 
@@ -328,7 +333,17 @@ public sealed class CustomAlertEvaluator
             // #3304: remember when this rule's unbroken no-data run began (earliest instant kept) so the
             // fleet-global health check can flag a rule that is armed but has produced no data for too long.
             _noDataSinceUtc.GetOrAdd(row.Id, now);
+            if (state.Persistence.Firing
+                && _evaluatedDefinitions.TryGetValue((row.Id, serverId), out var evaluated) && evaluated != row.DefinitionJson)
+            {
+                /* The open alert was raised by a definition that is gone, and the new one has no data that could clear it.
+                   The rule's version cannot tell this: a new name, description or expiry raises it too. */
+                await EndAlertAsync(row.Id, row.Name, serverId, displayName, state.FiredSeverity, TeardownReasonChanged);
+                state = CustomAlertRuleState.Fresh(row.Version);
+            }
+
             await _stateStore.SaveAsync(row.Id, serverId, state with { LastEvaluatedAt = now, NextDueAt = nextDue }, cancellationToken);
+            _evaluatedDefinitions[(row.Id, serverId)] = row.DefinitionJson;
             return;
         }
 
@@ -343,7 +358,20 @@ public sealed class CustomAlertEvaluator
                 ? null
                 : ct => ReadExtremeLabelAsync(_viewer, def, storageName, now, rollups, coverage, composedSeconds, _logger, ct, unregistered, serverIds));
 
-        await _stateStore.SaveAsync(row.Id, serverId, newState, cancellationToken);
+        try
+        {
+            await _stateStore.SaveAsync(row.Id, serverId, newState, cancellationToken);
+        }
+        catch (PostgresException ex) when (
+            ex.SqlState == PostgresErrorCodes.ForeignKeyViolation && newState.Persistence.Firing && !state.Persistence.Firing)
+        {
+            /* The rule was deleted during the send. The delete saw no firing state, so its closing row is written here. */
+            await WriteTeardownResolutionAsync(
+                _historyStore, _logger, row.Id, row.Name, serverId, displayName, CustomAlertTeardown.DeletedReasonFor(row.Id));
+            return;
+        }
+
+        _evaluatedDefinitions[(row.Id, serverId)] = row.DefinitionJson;
     }
 
     /// <summary>
@@ -430,7 +458,10 @@ public sealed class CustomAlertEvaluator
                 // FiredSeverity null (#4795), so it gets none.
                 if (state.FiredSeverity is not null)
                 {
-                    await DeliverResolveAsync(row, serverId, displayName, value);
+                    /* #10193: a clear on a window with no rows has no value to show. */
+                    var safeName = SanitizeDisplayText(row.Name, CustomAlertRuleStore.MaxNameLength);
+                    await DeliverResolveAsync(row.Id, safeName, serverId, displayName, string.Create(CultureInfo.InvariantCulture,
+                        $"{displayName}: {safeName} back within threshold ({(value is double measured ? $"now {AlertMetricClassifier.FormatMeasurement(measured)}" : "no rows in the window")})"));
                 }
 
                 newState = newState with { FiredSeverity = null };
@@ -915,18 +946,34 @@ public sealed class CustomAlertEvaluator
     /// <see cref="CustomAlertTeardown.JudgedRuleName"/>.</summary>
     internal static string JudgedRuleName(string safeName) => CustomAlertTeardown.JudgedRuleName(safeName);
 
-    private async Task DeliverResolveAsync(CustomAlertRule row, int serverId, string displayName, double? value)
+    /// <summary>
+    /// Ends the open alert of a rule that cannot clear it any more. A delivered alert's resolution is sent the way a natural clear is.
+    /// One that reached no channel (<paramref name="firedSeverity"/> null) is closed in the history only.
+    /// </summary>
+    private async Task EndAlertAsync(
+        long ruleId, string ruleName, int serverId, string displayName, string? firedSeverity, string reason)
     {
-        var metricName = MetricNameFor(row.Id);
+        if (firedSeverity is null || _deliverer is not IAlertResolutionSender)
+        {
+            await WriteTeardownResolutionAsync(_historyStore, _logger, ruleId, ruleName, serverId, displayName, reason);
+        }
+        else
+        {
+            var safeName = SanitizeDisplayText(ruleName, CustomAlertRuleStore.MaxNameLength);
+            await DeliverResolveAsync(ruleId, safeName, serverId, displayName, $"{displayName}: {JudgedRuleName(safeName)} resolved because {reason}");
+        }
+
+        _failedSends.RecordDelivered(MetricNameFor(ruleId), ServerKey(serverId));
+        _retryAtUtc.TryRemove((ruleId, serverId), out _);
+    }
+
+    /// <param name="safeName">The rule's name, sanitized: it becomes the history row's metric_name, and with
+    /// <paramref name="message"/> its detail_text, so a raw name would re-open the mute-pre-fill spoof.</param>
+    private async Task DeliverResolveAsync(long ruleId, string safeName, int serverId, string displayName, string message)
+    {
+        var metricName = MetricNameFor(ruleId);
         var serverKey = serverId.ToString(CultureInfo.InvariantCulture);
-        /* Same sanitization as the fire path: the resolution's Title becomes the history row's metric_name
-           and its Message becomes detail_text, so a crafted rule name must be newline-stripped + capped here
-           too or it re-opens the mute-pre-fill spoof on the recovery row. */
-        var safeName = SanitizeDisplayText(row.Name, CustomAlertRuleStore.MaxNameLength);
         var title = JudgedRuleName(safeName) + " Resolved";
-        /* #10193: a clear on a window with no rows has no value to show. */
-        var message = string.Create(CultureInfo.InvariantCulture,
-            $"{displayName}: {safeName} back within threshold ({(value is double now ? $"now {AlertMetricClassifier.FormatMeasurement(now)}" : "no rows in the window")})");
 
         /* The local log line keeps the name as typed (L4, #5360): it never leaves the machine. */
         _logger.LogInformation("{Line}", AlertFiringLog.Resolved(displayName, safeName + " Resolved", message));
@@ -957,6 +1004,12 @@ public sealed class CustomAlertEvaluator
     /// <summary>The reason a firing (rule, server) subject is force-resolved when the server has left the rule's
     /// scope, or has been removed from monitoring entirely (#3305).</summary>
     internal const string TeardownReasonOutOfScope = "the server is no longer in the rule's scope";
+
+    /// <summary>The reason an open alert ends when its rule was edited and the new definition gives no value.</summary>
+    internal const string TeardownReasonChanged = "the rule was changed";
+
+    /// <summary>The reason an open alert ends when its rule's stored definition cannot be read.</summary>
+    internal const string TeardownReasonBroken = "the rule cannot be read";
 
     /// <summary>The reason a firing (rule, server) subject is force-resolved when its rule has passed its expiry (#6235).</summary>
     internal const string TeardownReasonExpired = CustomAlertTeardown.ReasonExpired;
@@ -1043,6 +1096,14 @@ public sealed class CustomAlertEvaluator
             if (!liveIds.Contains(id))
             {
                 _provenRules.TryRemove(id, out _);
+            }
+        }
+
+        foreach (var subject in _evaluatedDefinitions.Keys)
+        {
+            if (!liveIds.Contains(subject.RuleId))
+            {
+                _evaluatedDefinitions.TryRemove(subject, out _);
             }
         }
 
@@ -1210,12 +1271,12 @@ public sealed class CustomAlertEvaluator
 
     /// <summary>
     /// Returns why one (rule, server) state row must be torn down (#3305, scope is tag-aware, #3350), or null to keep it.
-    /// A disabled rule's state is orphaned: its incident would never resolve. An enabled rule with no cached
-    /// <paramref name="definition"/> is left alone.
+    /// A disabled rule's state is orphaned: its incident would never resolve. So is that of a rule whose definition was read and
+    /// does not parse (<paramref name="ruleBroken"/>). Any other enabled rule with no cached <paramref name="definition"/> is left alone.
     /// </summary>
     internal static string? ClassifyStateTeardown(
         bool ruleEnabled, CustomAlertRuleDefinition? definition, IReadOnlySet<int>? tagServerIds,
-        int serverId, string? serverStorageName, bool ruleExpired = false)
+        int serverId, string? serverStorageName, bool ruleExpired = false, bool ruleBroken = false)
     {
         if (!ruleEnabled)
         {
@@ -1227,6 +1288,11 @@ public sealed class CustomAlertEvaluator
         if (ruleExpired)
         {
             return TeardownReasonExpired;
+        }
+
+        if (definition is null && ruleBroken)
+        {
+            return TeardownReasonBroken;
         }
 
         if (definition is null)
@@ -1245,8 +1311,8 @@ public sealed class CustomAlertEvaluator
     }
 
     /// <summary>
-    /// Force-resolves and cleans <c>custom_alert_state</c> for disabled rules and out-of-scope servers (#3305). Deleted
-    /// rules are handled by <see cref="ResolveAndDeleteRuleAsync"/>. Failures are isolated per row and load.
+    /// Ends the alerts and cleans <c>custom_alert_state</c> of disabled, expired and unreadable rules and out-of-scope servers (#3305).
+    /// Deleted rules are handled by <see cref="ResolveAndDeleteRuleAsync"/> and <see cref="TeardownResolutionSender"/>. Failures are isolated per row and load.
     /// </summary>
     /// <param name="monitoredServers">The current fleet by server id (storage name, display name). A server absent
     /// from it has left monitoring.</param>
@@ -1270,6 +1336,8 @@ public sealed class CustomAlertEvaluator
         }
 
         var parsedById = parsed.ToDictionary(p => p.Row.Id, p => p);
+        var brokenIds = _brokenRules.Select(b => b.RuleId).ToHashSet();
+        var alertsEnabled = _alertsEnabled();
 
         IReadOnlyList<CustomAlertStateRow> rows;
         try
@@ -1293,8 +1361,10 @@ public sealed class CustomAlertEvaluator
             var storageName = monitoredServers.TryGetValue(row.ServerId, out var server) ? server.StorageName : null;
             var parsedRule = parsedById.TryGetValue(row.RuleId, out var pr) ? pr : null;
             var reason = ClassifyStateTeardown(
-                row.RuleEnabled, parsedRule?.Definition, parsedRule?.TagServerIds, row.ServerId, storageName, row.RuleExpired);
-            if (reason is null)
+                row.RuleEnabled, parsedRule?.Definition, parsedRule?.TagServerIds, row.ServerId, storageName, row.RuleExpired,
+                brokenIds.Contains(row.RuleId));
+            /* With alerts off nothing is sent, so a delivered alert waits for its resolution. */
+            if (reason is null || (!alertsEnabled && row.Firing && row.FiredSeverity is not null))
             {
                 continue;
             }
@@ -1306,7 +1376,7 @@ public sealed class CustomAlertEvaluator
                     var serverName = monitoredServers.TryGetValue(row.ServerId, out var s)
                         ? s.DisplayName
                         : row.ServerId.ToString(CultureInfo.InvariantCulture);
-                    await WriteTeardownResolutionAsync(_historyStore, _logger, row.RuleId, row.RuleName, row.ServerId, serverName, reason);
+                    await EndAlertAsync(row.RuleId, row.RuleName, row.ServerId, serverName, row.FiredSeverity, reason);
                 }
 
                 await _stateStore.DeleteAsync(row.RuleId, row.ServerId, cancellationToken);

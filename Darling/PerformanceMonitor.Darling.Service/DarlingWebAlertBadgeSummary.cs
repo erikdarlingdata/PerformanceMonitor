@@ -24,7 +24,7 @@ namespace PerformanceMonitor.Darling.Service;
 /// <summary>
 /// The web sidebar's alert badge read, <c>get_alert_badge_summary</c> (#8551), web only with no MCP tool. Grouped in the
 /// store (<see cref="DarlingAlertReader.AlertBadgeGroupsSql"/>) so no row cap undercounts. "Actionable" means not muted,
-/// dismissed or a resolution. The server grant is <see cref="DarlingServerResolver.WebAllowedServerIds"/>.
+/// dismissed, held for the digest or a resolution. The server grant is <see cref="DarlingServerResolver.WebAllowedServerIds"/>.
 /// </summary>
 internal static class DarlingWebAlertBadgeSummary
 {

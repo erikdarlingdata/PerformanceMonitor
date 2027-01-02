@@ -1348,14 +1348,16 @@ public sealed partial class DarlingWorker
     /// <summary>
     /// The service's only route to <see cref="MuteRuleService.LoadAsync"/>, at startup and reload. A failed read keeps the cached
     /// rules, so suppression survives a store blip. A stale cache looks current, so the failure is logged and counted as a
-    /// swallowed alerting read (#3013, null server key), then swallowed.
+    /// swallowed alerting read (#3013, null server key), then swallowed. False, and owed, until a read succeeds.
     /// </summary>
-    private async Task LoadMuteRulesAsync(MuteRuleService muteRuleService)
+    internal async Task<bool> LoadMuteRulesAsync(MuteRuleService muteRuleService)
     {
         var readClock = Stopwatch.StartNew();
         try
         {
             await muteRuleService.LoadAsync();
+            _muteRulesOwed = false;
+            return true;
         }
         catch (Exception ex)
         {
@@ -1364,25 +1366,29 @@ public sealed partial class DarlingWorker
                 + "stay in force until a read succeeds: {Message}",
                 readClock.ElapsedMilliseconds, muteRuleService.GetRules().Count, ex.Message);
             _readFailures.RecordReadFailure(null, "mute-rule reload", readClock.ElapsedMilliseconds);
+            _muteRulesOwed = true;
+            return false;
         }
     }
 
     /// <summary>
     /// Reloads the threshold overrides (#5916). A failed read keeps the overrides already in force and is counted, as the
-    /// mute-rule reload is, so a store blip never drops a tuned threshold back to the global one.
+    /// mute-rule reload is, so a store blip never drops a tuned threshold back to the global one. False, and owed, until a read succeeds.
     /// </summary>
-    private async Task LoadThresholdOverridesAsync()
+    internal async Task<bool> LoadThresholdOverridesAsync()
     {
         var postgres = _postgres;
         if (postgres is null)
         {
-            return;
+            return true;
         }
 
         var readClock = Stopwatch.StartNew();
         try
         {
             await _thresholdOverrides.LoadAsync(postgres);
+            _thresholdOverridesOwed = false;
+            return true;
         }
         catch (Exception ex)
         {
@@ -1391,7 +1397,34 @@ public sealed partial class DarlingWorker
                 + "stay in force until a read succeeds: {Message}",
                 readClock.ElapsedMilliseconds, _thresholdOverrides.Count, ex.Message);
             _readFailures.RecordReadFailure(null, "threshold-override reload", readClock.ElapsedMilliseconds);
+            _thresholdOverridesOwed = true;
+            return false;
         }
+    }
+
+    /// <summary>
+    /// One control-plane poll: runs <paramref name="reload"/> when the version moved. When nothing was applied, tries the loads that
+    /// an earlier start or reload still owes, so a store blip costs one tick and not the time to the next config write (#14632).
+    /// True when a reload applied.
+    /// </summary>
+    internal async Task<bool> PollControlPlaneAsync(long? configVersion, Func<Task<long?>> reload, MuteRuleService muteRuleService)
+    {
+        if (await _configWatermark.ReloadIfBumpedAsync(configVersion, reload))
+        {
+            return true;
+        }
+
+        if (_muteRulesOwed)
+        {
+            await LoadMuteRulesAsync(muteRuleService);
+        }
+
+        if (_thresholdOverridesOwed)
+        {
+            await LoadThresholdOverridesAsync();
+        }
+
+        return false;
     }
 
     /// <summary>

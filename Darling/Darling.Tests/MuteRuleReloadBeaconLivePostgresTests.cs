@@ -105,6 +105,7 @@ VALUES ($1, TRUE, now() AT TIME ZONE 'UTC', 'reload-beacon trigger test')", rule
             CreatedAtUtc = DateTime.UtcNow,
             Reason = "mute_beacon_store_e2e_" + Guid.NewGuid().ToString("N"),
             MetricName = "Deadlocks Detected",
+            ExpiresAtUtc = DateTime.UtcNow.AddHours(1),
         };
 
         /* NOT transaction-scoped: the store opens its own connections from the data source, which is the
@@ -122,11 +123,15 @@ VALUES ($1, TRUE, now() AT TIME ZONE 'UTC', 'reload-beacon trigger test')", rule
                 "PgMuteRuleStore.InsertAsync names config_mute_rules unqualified and resolves it through "
                 + "search_path; the beacon not moving means it resolved somewhere the V117 trigger is not.");
 
+            /* #14649: the purge names a rule that was extended since it was picked. */
+            await store.DeleteExpiredAsync(new[] { rule.Id });
+            Assert.Contains(await store.LoadAllAsync(ct), r => r.Id == rule.Id);
+
             await store.DeleteAsync(rule.Id);
             var afterDelete = await BeaconAsync(connection, null, ct);
             Assert.True(afterDelete > afterInsert,
-                "PgMuteRuleStore.DeleteAsync must reach the triggered table too — delete_mute_rule and "
-                + "DeleteExpiredAsync are both this statement.");
+                "PgMuteRuleStore.DeleteAsync must reach the triggered table too: delete_mute_rule is "
+                + "this statement.");
 
             bodySucceeded = true;
         }

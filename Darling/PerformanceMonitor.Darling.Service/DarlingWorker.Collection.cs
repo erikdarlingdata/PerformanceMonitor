@@ -1217,7 +1217,14 @@ public sealed partial class DarlingWorker
             serviceInstance,
             _loggerFactory.CreateLogger<ExternalAlertDrain>(),
             /* #5825: an external alert's clear goes where its fire went, under the same setting as every clear. */
-            deliverResolution: (resolution, options, token) => deliverer.DeliverResolutionAsync(resolution, options, token));
+            deliverResolution: (resolution, options, token) => deliverer.DeliverResolutionAsync(resolution, options, token),
+            digestWindowReason: muteRuleService.DigestWindowReason);
+        _teardownResolutions = new TeardownResolutionSender(
+            new TeardownResolutionStore(postgres, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds),
+            alertsEnabled: () => alertSettings.AlertsEnabled,
+            deliverer,
+            (metric, serverName, serverKey, detail, severity, token) => deliverer.TryResolvePagerDutyAsync(metric, serverName, serverKey, detail, severity, token),
+            _loggerFactory.CreateLogger<TeardownResolutionSender>());
 
         /* #5654: the drain runs on its own 15-second loop, like the command loop, and is never awaited inside the fleet
            loop, so collection, the custom alerts and the self alerts do not wait on a channel send or a store lock. The
@@ -1248,8 +1255,8 @@ public sealed partial class DarlingWorker
                     investigationStore,
                     new PerformanceMonitor.Darling.Service.Chat.StoreSlackPressCommands(investigationPostgres, investigationStore, _logger),
                     slackBotPosts, _logger, dataDetail, () => alertSettings.TriageBaseUrl),
-                new PerformanceMonitor.Darling.Service.Chat.SlackMentionHandler(slackChat, slackBotPosts, () => alertSettings.NotificationRoutes, _logger)));
-        var slackChatSweep = new PerformanceMonitor.Darling.Service.Chat.SlackChatSweep(slackChat, slackBotPosts, () => alertSettings.NotificationRoutes, _logger);
+                new PerformanceMonitor.Darling.Service.Chat.SlackMentionHandler(slackChat, slackBotPosts, () => alertSettings.NotificationRoutes, _logger, throttle: slackThrottle)));
+        var slackChatSweep = new PerformanceMonitor.Darling.Service.Chat.SlackChatSweep(slackChat, slackBotPosts, () => alertSettings.NotificationRoutes, _logger, throttle: slackThrottle);
         var slackThreads = new PerformanceMonitor.Darling.Service.Chat.SlackThreadPass(
             investigationStore, investigationStore,
             new PerformanceMonitor.Darling.Service.Chat.SlackThreadPoster(
@@ -1446,8 +1453,10 @@ public sealed partial class DarlingWorker
             var configVersion = await configProvider.ReadConfigVersionAsync(stoppingToken);
             /* The watermark moves only after a reload applied, and takes the version that reload applied, so a failed
                reload is retried on the next tick (#2918). See the summary of ConfigVersionWatermark in DarlingWorker.cs. */
-            if (await _configWatermark.ReloadIfBumpedAsync(
-                configVersion, () => ReloadFromStoreAsync(configProvider, config, servers, muteRuleService, runner, stoppingToken)))
+            if (await PollControlPlaneAsync(
+                configVersion,
+                () => ReloadFromStoreAsync(configProvider, config, servers, muteRuleService, runner, stoppingToken),
+                muteRuleService))
             {
                 /* #2170: the reload swapped the knob into the live config; move the gate to match. Safe
                    here by construction — top of the sweep, and narrowing never preempts a running body.

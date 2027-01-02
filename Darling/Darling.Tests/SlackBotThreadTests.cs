@@ -11,6 +11,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
@@ -261,6 +262,26 @@ public sealed class SlackBotClientTests
     }
 }
 
+/// <summary>A Slack that fails each queued call with an exception of the HTTP stack, then takes every post.</summary>
+internal sealed class ScriptedSlack : HttpMessageHandler
+{
+    public Queue<Exception> Failures { get; } = new();
+    public int Calls { get; private set; }
+
+    public SlackBotClient Client() => new("xoxb-test-token", "http://127.0.0.1:9/api/", this);
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Calls++;
+        return Failures.TryDequeue(out var failure)
+            ? Task.FromException<HttpResponseMessage>(failure)
+            : Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true,\"channel\":\"C0BOT\",\"ts\":\"1700000000.00" + Calls.ToString("D4") + "\"}"),
+            });
+    }
+}
+
 /// <summary>
 /// #7656: what each thread post says. One escape helper covers every collected value, each post's free text follows
 /// <c>mcp.dataDetail</c> (<c>maskLiterals</c> masks it, <c>metadataOnly</c> leaves it out and keeps verdicts, states and links), and the
@@ -268,6 +289,28 @@ public sealed class SlackBotClientTests
 /// </summary>
 public sealed class SlackThreadPostsTests
 {
+    /* One base character with thousands of combining marks is one cluster, wider than a part. */
+    [Theory]
+    [InlineData("a", "\u0301", 2900, " end")]
+    [InlineData("abc", "\u0301", 2900, " end")]
+    [InlineData("abc", "\U0001D165", 2900, " end")]
+    [InlineData("&amp;", "\u0301", 2900, " end")]
+    [InlineData("```\nab", "\u0301", 2900, "\n```")]
+    public async Task ACharacterClusterWiderThanAPart_IsSplit_WithNothingLost(string head, string mark, int marks, string tail)
+    {
+        var text = head + string.Concat(Enumerable.Repeat(mark, marks)) + tail;
+
+        /* The bound ends the test when the split does not. */
+        var parts = await Task.Run(() => SlackThreadPosts.SplitEscaped(text, 2770, 2800)).WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.True(parts.Count > 1, "one part");
+        Assert.All(parts, p => Assert.InRange(p.Length, 1, 2800));
+        var strict = new System.Text.UTF8Encoding(false, throwOnInvalidBytes: true);
+        Assert.All(parts, p => Assert.True(strict.GetByteCount(p) > 0));
+        static string Bare(string s) => s.Replace("```", "", StringComparison.Ordinal).Replace("\n", "", StringComparison.Ordinal).Replace(" ", "", StringComparison.Ordinal);
+        Assert.Equal(Bare(text), Bare(string.Concat(parts)));
+    }
+
     private static readonly Guid RequestId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
     private const string Base = "https://dash.example.test:5443";
 
@@ -542,6 +585,43 @@ public sealed class SlackThreadPosterTests
         new(RequestId, threadOf ?? RequestId, RouteId: 7, ServerId: 3, BotChannel: channel, Practice: practice);
 
     private static SlackThreadPostContent Content(string text) => new(text, [new { type = "section", text = new { type = "mrkdwn", text } }]);
+
+    [Fact]
+    public async Task A_post_that_never_reaches_slack_is_tried_ten_times_and_then_keeps_its_mark()
+    {
+        var threads = new MemoryThreads();
+        using var slack = new ScriptedSlack();
+        for (var i = 0; i < 20; i++)
+        {
+            slack.Failures.Enqueue(new HttpRequestException(HttpRequestError.ConnectionError, "refused"));
+        }
+
+        var poster = new SlackThreadPoster(threads, slack.Client(), NullLogger<SlackThreadPoster>.Instance);
+        for (var i = 0; i < 12; i++)
+        {
+            await poster.PostAsync(Target(), SlackThreadPosts.RequestKey, Content("opened"), CancellationToken.None);
+        }
+
+        Assert.Equal(10, slack.Calls);
+        Assert.Single(threads.Marks);
+    }
+
+    [Fact]
+    public async Task A_post_slack_may_have_taken_keeps_its_mark()
+    {
+        Exception[] failures = [new TaskCanceledException("timeout", new TimeoutException()), new HttpRequestException(HttpRequestError.ResponseEnded, "broken")];
+        foreach (var failure in failures)
+        {
+            var threads = new MemoryThreads();
+            using var slack = new ScriptedSlack();
+            slack.Failures.Enqueue(failure);
+            var poster = new SlackThreadPoster(threads, slack.Client(), NullLogger<SlackThreadPoster>.Instance);
+
+            Assert.Equal(SlackThreadPostOutcome.Failed, await poster.PostAsync(Target(), SlackThreadPosts.RequestKey, Content("opened"), CancellationToken.None));
+            Assert.Equal(SlackThreadPostOutcome.AlreadyPosted, await poster.PostAsync(Target(), SlackThreadPosts.RequestKey, Content("opened"), CancellationToken.None));
+            Assert.Equal(1, slack.Calls);
+        }
+    }
 
     [Fact]
     public async Task A_practice_request_gets_no_thread_and_no_mark()
