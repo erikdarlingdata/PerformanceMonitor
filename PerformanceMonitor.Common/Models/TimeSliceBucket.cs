@@ -25,7 +25,7 @@ public class TimeSliceBucket
     public double TotalPhysicalReads { get; set; }
     public double TotalWrites { get; set; }
 
-    /// <summary>A blocking bucket that counts DMV snapshot rows, because no blocked process report answers for the window or for one of its databases.</summary>
+    /// <summary>A blocking bucket that counts DMV snapshot rows, because one of its minutes has no blocked process report (on Azure SQL Database, none for one of the databases). It can count reports too.</summary>
     public bool FromSnapshots { get; set; }
 
     /// <summary>The display value used by the slicer chart. Set by the caller based on sort column.</summary>

@@ -109,7 +109,7 @@ public sealed class ExportRunner
         // Every requested system_health table is produced by one pass over the store, so they
         // are pulled out of the per-table loop below and handled once, up front, in whatever
         // order they were requested.
-        var requestedSystemHealthTables = coreTables.Where(SystemHealthTables.All.Contains).ToArray();
+        var (requestedSystemHealthTables, otherCoreTables) = SplitSystemHealth(coreTables);
         if (requestedSystemHealthTables.Length > 0)
         {
             output.WriteLine($"Exporting {string.Join(", ", requestedSystemHealthTables)}...");
@@ -122,13 +122,8 @@ public sealed class ExportRunner
             }
         }
 
-        foreach (var table in coreTables)
+        foreach (var table in otherCoreTables)
         {
-            if (SystemHealthTables.All.Contains(table))
-            {
-                continue;
-            }
-
             output.WriteLine($"Exporting {table}...");
 
             if (table == DimensionTables.PlanShape)
@@ -297,6 +292,13 @@ public sealed class ExportRunner
     }
 
     /// <summary>
+    /// Splits the core tables in the order a run reads them: first every system_health table, all filled by one store read,
+    /// then the others one at a time. The run and --dry-run both use it.
+    /// </summary>
+    private static (string[] SystemHealth, string[] Others) SplitSystemHealth(string[] coreTables) =>
+        (coreTables.Where(SystemHealthTables.All.Contains).ToArray(), coreTables.Where(t => !SystemHealthTables.All.Contains(t)).ToArray());
+
+    /// <summary>
     /// Every `--also` name, then every optional-registry name in `--tables`, each once. The optional manifest is named by
     /// this set (<see cref="OutputPaths.ManifestFilePath(string, string, DateTime,
     /// DateTime, IReadOnlyCollection{string}, string?)"/>), so the scheduler rebuilds it from the arguments after an exit 3.
@@ -416,24 +418,26 @@ public sealed class ExportRunner
     {
         NpgsqlConnectionStringBuilder? connectionStringBuilder = null;
         var (coreTables, optionalNames) = SplitTables(options);
+        var (systemHealthTables, otherCoreTables) = SplitSystemHealth(coreTables);
+        var dryRunSql = new DryRunSql(options, DateTime.UtcNow);
 
-        foreach (var table in coreTables)
+        if (systemHealthTables.Length > 0)
+        {
+            output.WriteLine($"-- {string.Join(", ", systemHealthTables)}");
+            output.WriteLine(SystemHealthExporter.WindowSql);
+        }
+
+        foreach (var table in otherCoreTables)
         {
             output.WriteLine($"-- {table}");
 
             if (HourlyTables.All.Contains(table) || DimensionTables.All.Contains(table) || QueryStoreTables.All.Contains(table))
             {
-                foreach (var line in DryRunSql.Lines(table, options, DateTime.UtcNow))
+                foreach (var line in await dryRunSql.LinesAsync(table, ct).ConfigureAwait(false))
                 {
                     output.WriteLine(line);
                 }
 
-                continue;
-            }
-
-            if (SystemHealthTables.All.Contains(table))
-            {
-                output.WriteLine(SystemHealthExporter.WindowSql);
                 continue;
             }
 

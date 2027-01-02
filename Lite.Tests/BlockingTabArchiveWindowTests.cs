@@ -127,6 +127,26 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Ts(collected)}, {b
         Assert.Equal(new[] { 51, 61 }, rows.Select(r => r.BlockedSpid).OrderBy(s => s).ToArray());
     }
 
+    /// <summary>#14539: a report in the hot table leaves the archived snapshots of other minutes in the duration chart and the slicer.</summary>
+    [Fact]
+    public async Task DurationAndSlicer_AReportInTheHotTable_KeepsTheArchivedSnapshots()
+    {
+        var archived = Whole(NowUtc.AddDays(-10));
+        var recent = Whole(NowUtc.AddHours(-2));
+        await ExecuteAsync(
+            SnapshotRow(archived, 61, 62),
+            $@"INSERT INTO blocked_process_reports (blocked_report_id, collection_time, server_id, server_name, event_time, blocked_spid, blocking_spid, wait_time_ms)
+VALUES ({_nextId++}, {Ts(recent)}, {ServerId}, 'TestSrv', {Ts(recent)}, 51, 52, 7000)");
+        await ArchiveAsync(NowUtc.AddDays(-1));
+        var (start, end) = (Whole(NowUtc.AddDays(-12)), Whole(NowUtc));
+
+        var stats = await _service.GetBlockingDurationStatsAsync(ServerId, 0, start, end);
+        var slicer = await _service.GetBlockingSlicerDataAsync(ServerId, 0, start, end);
+
+        Assert.Equal([(5000L, "DMV snapshot"), (7000L, "blocked-process-report")], stats.Select(p => (p.TotalDurationMs, p.Source!)));
+        Assert.Equal([(5.0, true), (7.0, false)], slicer.Select(b => (b.TotalCpu, b.FromSnapshots)));
+    }
+
     private string RunRow(DateTime collected) =>
         $@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status)
 VALUES ({_nextId++}, {ServerId}, 'TestSrv', 'deadlocks', {Ts(collected)}, 5, 'SUCCESS')";

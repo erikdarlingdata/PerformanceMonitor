@@ -3121,9 +3121,9 @@ public partial class DuckDbInitializer : IDisposable
     /// <see cref="PrefetchParquetFilesSql"/> as the open completes, because the win-arm64 DuckDB library rejects the setting
     /// in <see cref="ConnectionString"/>.
     /// </summary>
-    private DuckDBConnection NewMainConnection()
+    private StoreConnection NewMainConnection()
     {
-        var connection = new DuckDBConnection(ConnectionString);
+        var connection = new StoreConnection(ConnectionString);
         connection.StateChange += (sender, e) =>
         {
             if (e.CurrentState == ConnectionState.Open && sender is DuckDBConnection opened)

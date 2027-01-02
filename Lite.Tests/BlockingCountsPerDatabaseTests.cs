@@ -181,27 +181,28 @@ public sealed class BlockingCountsPerDatabaseTests : IClassFixture<SharedDuckDbF
                 : new[] { "0|1|" + Snapshot, "1|2|" + Report, "2|1|" + Report, "3|1|" + Snapshot },
             trend.Select(p => $"{(p.Time - minute).TotalMinutes:0}|{p.Count}|{p.Source}"));
 
-        /* #14516: a narrower window before or after the reports holds no point the wider one lacks. */
-        foreach (var (from, to) in new[] { (-20, 1), (3, 4) })
-        {
-            var narrow = Assert.Single(await service.GetBlockingTrendAsync(ServerId, 0, minute.AddMinutes(from), minute.AddMinutes(to)));
-            Assert.Contains(trend, p => (p.Time, p.Count, p.Source) == (narrow.Time, narrow.Count, narrow.Source));
-        }
-
         /* minute | rows | total | longest | average | source */
         var stats = await service.GetBlockingDurationStatsAsync(ServerId, hoursBack: 2);
         Assert.Equal(
             azure
-                ? ["0|2|8000|4000|4000|" + Snapshot, "1|3|24000|12000|8000|" + Both, "2|1|6000|6000|6000|" + Report]
-                : new[] { "1|2|12000|6000|6000|" + Report, "2|1|6000|6000|6000|" + Report },
+                ? ["0|2|8000|4000|4000|" + Snapshot, "1|3|24000|12000|8000|" + Both, "2|1|6000|6000|6000|" + Report, "3|1|9000|9000|9000|" + Snapshot]
+                : new[] { "0|1|4000|4000|4000|" + Snapshot, "1|2|12000|6000|6000|" + Report, "2|1|6000|6000|6000|" + Report, "3|1|9000|9000|9000|" + Snapshot },
             stats.Select(p => $"{(p.Time - minute).TotalMinutes:0}|{p.EventCount}|{p.TotalDurationMs}|{p.MaxDurationMs}|{p.AvgDurationMs:0.##}|{p.Source}"));
+
+        /* #14516, #14539: a narrower window before or after the reports holds no point the wider one lacks. */
+        foreach (var (from, to) in new[] { (-20, 1), (3, 4) })
+        {
+            var narrow = Assert.Single(await service.GetBlockingTrendAsync(ServerId, 0, minute.AddMinutes(from), minute.AddMinutes(to)));
+            Assert.Contains(trend, p => (p.Time, p.Count, p.Source) == (narrow.Time, narrow.Count, narrow.Source));
+            Assert.Contains(Assert.Single(await service.GetBlockingDurationStatsAsync(ServerId, 0, minute.AddMinutes(from), minute.AddMinutes(to))), stats);
+        }
 
         /* minute | rows | seconds | blockers | blocked | databases, over a window short enough for one-minute buckets */
         var slicer = await service.GetBlockingSlicerDataAsync(ServerId, hoursBack: 1, fromDate: minute.AddMinutes(-5), toDate: minute.AddMinutes(10));
         Assert.Equal(
-            azure ? ["0|2|8|2|2|1", "1|3|24|2|2|2", "2|1|6|1|1|1"] : new[] { "1|2|12|1|1|1", "2|1|6|1|1|1" },
+            azure ? ["0|2|8|2|2|1", "1|3|24|2|2|2", "2|1|6|1|1|1", "3|1|9|1|1|1"] : new[] { "0|1|4|1|1|1", "1|2|12|1|1|1", "2|1|6|1|1|1", "3|1|9|1|1|1" },
             slicer.Select(b => $"{(b.BucketTime - minute).TotalMinutes:0}|{b.SessionCount}|{b.TotalCpu:0.##}|{b.TotalElapsed}|{b.TotalReads}|{b.TotalLogicalReads}"));
-        Assert.Equal(azure, slicer.Exists(b => b.FromSnapshots));
+        Assert.Equal([true, azure, false, true], slicer.Select(b => b.FromSnapshots));
     }
 
     /// <summary>A session that waits for several blockers counts once in each snapshot. Every blocker stays in the slicer's count.</summary>
