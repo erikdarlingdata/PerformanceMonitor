@@ -2512,7 +2512,7 @@ public sealed class McpQueryTools
         try
         {
             last = await dataService.GetLastSuccessfulCollectionAsync(serverId);
-            attempted = last.HasValue || await dataService.HasAnyCollectorRowAsync(serverId);
+            attempted = last.HasValue || await dataService.HasAnyCollectorRowAsync(serverId, windowEnd);
         }
         catch (Exception ex) when (!throwOnFailure && ex is not OperationCanceledException)
         {

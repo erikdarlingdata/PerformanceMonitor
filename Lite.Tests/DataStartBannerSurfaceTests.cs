@@ -181,14 +181,14 @@ public sealed class DataStartBannerSurfaceTests : IDisposable
     /// The collector's runs in collection_log, every <paramref name="everyMinutes"/> minutes from
     /// <paramref name="firstUtc"/> to <paramref name="lastUtc"/>, whether or not they stored a row.
     /// </summary>
-    private async Task SeedLogRunsAsync(string collector, DateTime firstUtc, DateTime lastUtc, int everyMinutes)
+    private async Task SeedLogRunsAsync(string collector, DateTime firstUtc, DateTime lastUtc, int everyMinutes, string status = "SUCCESS")
     {
         var connection = await _seed.ConnectionAsync();
         using var readLock = _duckDb.AcquireReadLock();
         using var cmd = connection.CreateCommand();
         cmd.CommandText = $@"
 INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
-SELECT {_nextId} + row_number() OVER (), {ServerId}, '{ServerName}', '{collector}', g.t, 12, 'SUCCESS', 0
+SELECT {_nextId} + row_number() OVER (), {ServerId}, '{ServerName}', '{collector}', g.t, 12, '{status}', 0
 FROM generate_series({Literal(firstUtc)}, {Literal(lastUtc)}, INTERVAL {everyMinutes} MINUTE) AS g(t)";
         _nextId += await cmd.ExecuteNonQueryAsync() + 1;
     }
@@ -267,7 +267,7 @@ FROM generate_series({Literal(firstEventUtc)}, {Literal(lastEventUtc)}, INTERVAL
     /// whatever clock the process holds as the active one.</summary>
     private async Task<(bool Visible, string Text)> BannerForAsync(QueryWindowRelation relation, DateTime startUtc, DateTime endUtc, ServerClock? clock = null)
     {
-        var floor = await Service().GetQueryWindowFloorAsync(relation, ServerId, startUtc, endUtc, clock ?? ServerClock.Utc);
+        var floor = await ServerTab.ReadBannerFloorAsync(Service(), relation, ServerId, startUtc, endUtc, serverClock: clock ?? ServerClock.Utc);
         return StaTestThread.Run(() =>
         {
             var banner = new System.Windows.Controls.TextBlock();
@@ -593,6 +593,22 @@ FROM generate_series({Literal(firstEventUtc)}, {Literal(lastEventUtc)}, INTERVAL
 
         Assert.True(visible);
         Assert.Equal(Since(started), text);
+    }
+
+    /// <summary>#14556: a failed snapshot run stored nothing, so the notice names the first good run after it.</summary>
+    [Fact]
+    public async Task BlockedProcessReports_TheOldestSnapshotRunFailed_NamesTheNextGoodRun()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var end = DateTime.UtcNow;
+        var good = end.AddDays(-2);
+        await SeedLogRunsAsync("dmv_blocking_snapshot", good.AddDays(-2), good.AddHours(-1), 60, "ERROR");
+        await SeedLogRunsAsync("dmv_blocking_snapshot", good, end, 60);
+
+        var (visible, text) = await BannerForAsync(QueryWindowRelation.BlockedProcessReports, end.AddDays(-7), end);
+
+        Assert.True(visible);
+        Assert.Equal(Since(good), text);
     }
 
     /// <summary>XE collection off, and a range the DMV collector covered from before its start: nothing is missing, no notice.</summary>

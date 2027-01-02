@@ -22,4 +22,10 @@ public static class CollectionAttemptSql
     /// success over: a server tried and refused for longer than the window has still been tried.</summary>
     public const string Attempted =
         "EXISTS (SELECT 1 FROM v_collection_log cl WHERE cl.server_id = s.server_id AND cl." + CollectionCycleRow.NotCycleRowSql + ")";
+
+    /// <summary><see cref="Attempted"/> as of the naive UTC instant in <c>$2</c>: a later attempt does not count (#14556). A null
+    /// <c>$2</c> counts every retained row.</summary>
+    public const string AttemptedBy =
+        "EXISTS (SELECT 1 FROM v_collection_log cl WHERE cl.server_id = s.server_id AND cl." + CollectionCycleRow.NotCycleRowSql
+        + " AND ($2::timestamp IS NULL OR cl.collection_time <= $2::timestamp))";
 }
