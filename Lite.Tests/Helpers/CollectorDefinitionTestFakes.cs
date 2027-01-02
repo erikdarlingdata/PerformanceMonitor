@@ -147,7 +147,9 @@ internal sealed class RecordingCollectorDeltaCalculator : ICollectorDeltaCalcula
         out int intervalSeconds, DateTime? collectionTime = null, int maxGapSeconds = 0)
     {
         intervalSeconds = IntervalByGroup.TryGetValue(collectorName, out var perGroup) ? perGroup : ReportedInterval;
-        return CalculateDelta(serverId, collectorName, key, currentValue, collectionTime, maxGapSeconds);
+        LastServerId = serverId;
+        Calls.Add((collectorName, key, currentValue, collectionTime, maxGapSeconds));
+        return currentValue * 10;
     }
 
     /// <summary>
