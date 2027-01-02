@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Linq;
 using System.Text.Json.Nodes;
 using PerformanceMonitor.Common;
 using Xunit;
@@ -75,5 +76,17 @@ public sealed class OfflineEmptyAnswerBoundaryTests
 
         Assert.Equal("unavailable", (string?)answer["status"]);
         Assert.False(answer.ContainsKey("collected_through_note"));
+    }
+
+    [Theory]
+    [InlineData("server_properties", "server_properties")]
+    [InlineData("server_properties,query_store_health", "query_store_health")]
+    [InlineData("server_properties,query_store_health,query_store", "query_store")]
+    [InlineData("ag_replica_states,ag_database_replica_states", "ag_database_replica_states,ag_replica_states")]
+    public void ASupportingCollector_IsKeptOnlyWhenItHoldsTheReadsData(string read, string kept)
+    {
+        var collectors = read.Split(',').ToHashSet();
+        PerformanceMonitor.Collectors.CollectorWatchRules.KeepDataCollectors(collectors);
+        Assert.Equal(kept.Split(','), collectors.Order(StringComparer.Ordinal));
     }
 }

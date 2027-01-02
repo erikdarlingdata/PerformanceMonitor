@@ -16,6 +16,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
@@ -45,9 +46,6 @@ internal static partial class McpOfflineAnswerFilter
 
     private static readonly ILookup<string, string> s_collectorsByTable =
         DuckDbSchemaGenerator.StoredCollectors.ToLookup(c => c.TargetTable, c => c.Name, StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>What a read of any database data asks to learn which databases are secondary copies. Its age does not date that data.</summary>
-    private static readonly string[] s_replicaScopeCollectors = ["ag_replica_states", "ag_database_replica_states"];
 
     /// <summary>The app's own records, and the collectors their reads ask only whether the range was watched. A later record is in the
     /// answer, so those collectors do not date it.</summary>
@@ -100,19 +98,20 @@ internal static partial class McpOfflineAnswerFilter
             return null;
         }
 
+        var hasLaterRecords = readOwnRecords && collectors.IsSubsetOf(s_coverageCollectors);
         var (start, end) = WindowOf(request);
-        if (await McpQueryTools.OfflineAnswerAsync(dataService, serverId, answer, start, end) is { } offline)
+        if (await McpQueryTools.OfflineAnswerAsync(dataService, serverId, answer, hasLaterRecords ? null : start, end) is { } offline)
         {
             return offline;
         }
 
-        return StatusOf(answer) == "empty" && !(readOwnRecords && collectors.IsSubsetOf(s_coverageCollectors)) && !McpQueryTools.SaysOffline(dataService, serverId, answer)
+        return StatusOf(answer) == "empty" && !hasLaterRecords && !McpQueryTools.SaysOffline(dataService, serverId, answer)
             && await dataService.GetCompleteToAsync(serverId, collectors, start) is { } newest
                 ? McpHelpers.WithNewestCollection(answer, newest, end)
                 : null;
     }
 
-    /// <summary>The collectors whose tables, archive views or built tables the statements read, and whether one read the collection log or the app's own records.</summary>
+    /// <summary>The collectors that hold the data the statements read, from their tables, archive views or built tables, and whether one read the collection log or the app's own records.</summary>
     private static (HashSet<string> Collectors, bool ReadLog, bool ReadOwnRecords) SourcesOf(IEnumerable<string> statements)
     {
         var collectors = new HashSet<string>(StringComparer.Ordinal);
@@ -125,11 +124,7 @@ internal static partial class McpOfflineAnswerFilter
             collectors.UnionWith(s_collectorsByTable[s_builtFrom.GetValueOrDefault(relation, relation)]);
         }
 
-        if (!collectors.IsSubsetOf(s_replicaScopeCollectors))
-        {
-            collectors.ExceptWith(s_replicaScopeCollectors);
-        }
-
+        CollectorWatchRules.KeepDataCollectors(collectors);
         return (collectors, readLog, readOwnRecords);
     }
 

@@ -24,6 +24,35 @@ public static class CollectorWatchRules
         CollectorScheduleDefaults.BlockingCollectors.Contains(collectorName) ? CollectorScheduleDefaults.BlockingCollectors[0] : collectorName;
 
     /// <summary>
+    /// Collectors a read asks to qualify what another collector stored: the engine, the databases in scope, a setting, a restart, a label.
+    /// The order matters, because one that only supports one read holds the data of another: what supports the most reads comes first (#14517).
+    /// </summary>
+    private static readonly string[][] s_supportingCollectors =
+    [
+        ["server_properties"],
+        ["ag_replica_states", "ag_database_replica_states", "dag_link_states", "dag_link_db_states"],
+        ["database_states"], ["agent_status"], ["server_config"], ["database_config"], ["database_size_stats"],
+        ["query_store_health"], ["query_store_forced_plans"], ["wait_stats"], ["memory_clerks"],
+        ["instance_cloud_state", "instance_cloud_metrics"],
+        ["pg_extension_availability"], ["pg_server_config"], ["pg_write_stats"], ["pg_database_size_stats"], ["pg_table_bloat_stats"],
+        ["pg_index_usage_stats"], ["pg_plan_capture_readiness"], ["pg_statement_stats"], ["pg_instance_cluster", "pg_instance_metrics"],
+    ];
+
+    /// <summary>Takes out of <paramref name="collectors"/> the ones that only support the read. A supporting collector that is all the
+    /// read asked holds its data and stays, so a set is never emptied.</summary>
+    public static void KeepDataCollectors(HashSet<string> collectors)
+    {
+        ArgumentNullException.ThrowIfNull(collectors);
+        foreach (var supporting in s_supportingCollectors)
+        {
+            if (!collectors.IsSubsetOf(supporting))
+            {
+                collectors.ExceptWith(supporting);
+            }
+        }
+    }
+
+    /// <summary>
     /// The time up to which an answer is complete (#14517), from the newest good run of each collector it read: the oldest feed among those
     /// that ran at or after <paramref name="windowStart"/>, where a feed is as new as the newest of its collectors. With none there, or no
     /// start, the newest of all. Null for no runs.

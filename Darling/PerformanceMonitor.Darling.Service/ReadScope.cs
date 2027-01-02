@@ -285,7 +285,7 @@ internal sealed class ReadScope
         }
     }
 
-    /// <summary>The texts of the statements run since <see cref="KeepStatementTexts"/>.</summary>
+    /// <summary>The texts of the statements run since <see cref="KeepStatementTexts"/>, without those of a store probe.</summary>
     internal string[] KeptStatementTexts()
     {
         lock (_statementGate)
@@ -471,7 +471,7 @@ internal sealed class ReadScope
         lock (_statementGate)
         {
             ordinal = ++_statementCount;
-            if (sql is not null)
+            if (sql is not null && !ComposeStoreAvailability.IsProbing)
             {
                 _statementTexts?.Add(sql);
             }

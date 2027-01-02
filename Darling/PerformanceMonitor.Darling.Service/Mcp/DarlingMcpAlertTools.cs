@@ -156,8 +156,10 @@ public sealed partial class DarlingMcpAlertTools
                         emptyHints)
                     : McpHelpers.Status("empty", $"No alerts found in the specified time range{filterSentence}.", emptyHints);
                 /* #7167: a server-scoped read of an offline server is missing data, not a clean history. The fleet-wide read has no one server to judge. */
+                /* The log can hold an alert raised after the last collection, so the offline answer names no collected-through time. */
                 return serverId is { } scopedServer
-                    ? await DarlingServerOfflineNote.EmptyAsync(postgres, scopedServer, scope, windowEnd, emptyPage, cancellationToken, since)
+                    ? await DarlingServerOfflineNote.EmptyAsync(postgres, scopedServer, scope, windowEnd,
+                        await DarlingServerOfflineNote.OrAddedAfterRangeAsync(postgres, scopedServer, since, windowEnd, emptyPage, cancellationToken), cancellationToken)
                     : emptyPage;
             }
 

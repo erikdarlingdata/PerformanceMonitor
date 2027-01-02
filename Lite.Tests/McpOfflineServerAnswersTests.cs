@@ -328,6 +328,45 @@ VALUES ($1, $2, $3, $4, 'AppDb', 0.8, 0.6, 'queries', 'path', 'hash', 'story', '
             Assert.True((string?)answer["status"] == "empty" && !answer.ContainsKey("newest_collection_at"), Short(answer));
             Assert.DoesNotContain("not in this answer yet", (string?)answer["message"], StringComparison.Ordinal);
         }
+
+        /* The server went offline before the finding was written. */
+        await ExecuteAsync("UPDATE collection_log SET collection_time = collection_time - to_hours(3) WHERE server_id = $1", id);
+        findings = await CallAsync("get_analysis_findings", server, ("hours_back", 4), ("root_fact", "NO_SUCH_FACT"));
+        Assert.Contains("LATER_FACT", findings.ToJsonString(), StringComparison.Ordinal);
+        foreach (var answer in new[] { findings, await CallAsync("get_alert_history", server, ("hours_back", 4)) })
+        {
+            Assert.True(SaysOffline(answer, server), Short(answer));
+            Assert.False(answer.ContainsKey("collected_through") || answer.ContainsKey("collected_through_note"), answer.ToJsonString());
+        }
+    }
+
+    /// <summary>The collectors that hold these reads' data ran a minute ago, and every other one, which a read can ask to qualify it, three hours ago.</summary>
+    [Fact]
+    public async Task AnEmptyAnswer_IsDatedByTheCollectorThatHoldsItsData_NotByAnOlderSupportingOne()
+    {
+        const string server = "OnlineSupporting";
+        var now = DateTime.UtcNow;
+        var id = await AddServerAsync(server, now.AddMinutes(-1));
+        await ExecuteAsync(@"
+UPDATE collection_log SET collection_time = collection_time - to_hours(3)
+WHERE server_id = $1 AND collector_name NOT IN ('deadlocks', 'trace_flags', 'plan_correction', 'pvs_stats', 'index_object_stats', 'query_stats', 'procedure_stats', 'query_store')", id);
+
+        var expected = now.AddMinutes(-1).ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
+        var wrong = new List<string>();
+        foreach (var tool in new[]
+        {
+            "get_deadlocks", "get_trace_flag_changes", "get_plan_corrections", "get_pvs_stats", "get_object_locking", "get_top_queries_by_cpu",
+            "get_top_procedures_by_cpu", "get_query_store_top", "get_query_store_regressions",
+        })
+        {
+            var answer = await CallAsync(tool, server);
+            if ((string?)answer["status"] != "empty" || (string?)answer["newest_collection_at"] is not { } at || !at.StartsWith(expected, StringComparison.Ordinal))
+            {
+                wrong.Add($"{tool}: {answer["newest_collection_at"]} {Short(answer)}");
+            }
+        }
+
+        Assert.True(wrong.Count == 0, string.Join("\n", wrong));
     }
 
     [Theory]

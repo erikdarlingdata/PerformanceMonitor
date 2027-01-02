@@ -322,6 +322,54 @@ FROM collect.servers WHERE server_name = $1", ct, server, DateTime.SpecifyKind(n
             Assert.True((string?)answer["status"] == "empty" && !answer.ContainsKey("newest_collection_at"), answer.ToJsonString());
             Assert.DoesNotContain("not in this answer yet", (string?)answer["message"], StringComparison.Ordinal);
         }
+
+        /* The server went offline before the finding was written. */
+        await _store.ExecuteAsync("UPDATE collect.collection_log SET collection_time = collection_time - interval '3 hours' WHERE server_name = $1", ct, server);
+        findings = await CallAsync("get_analysis_findings", server, ("hours_back", 4), ("root_fact", "NO_SUCH_FACT"));
+        Assert.Contains("LATER_FACT", findings.ToJsonString(), StringComparison.Ordinal);
+        foreach (var answer in new[] { findings, await CallAsync("get_alert_history", server, ("hours_back", 4)) })
+        {
+            Assert.True(SaysOffline(answer, server), answer.ToJsonString());
+            Assert.False(answer.ContainsKey("collected_through") || answer.ContainsKey("collected_through_note"), answer.ToJsonString());
+        }
+    }
+
+    /// <summary>The collectors that hold these reads' data ran a minute ago, and every other one, which a read can ask to qualify it, three hours ago.</summary>
+    [Fact]
+    public async Task AnEmptyAnswer_IsDatedByTheCollectorThatHoldsItsData_NotByAnOlderSupportingOne()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var wrong = new List<string>();
+        foreach (var (engine, holders, tools) in new (string, string[], string[])[]
+        {
+            (McpEveryReadStore.SqlServer,
+                ["query_store", "query_stats", "procedure_stats", "plan_correction", "job_history", "index_object_stats", "default_trace_events"],
+                ["get_query_store_top", "get_query_store_aborts", "get_query_store_duration_trend", "get_query_store_query_history", "get_top_queries_by_cpu",
+                    "get_top_procedures_by_cpu", "get_plan_corrections", "get_job_history", "get_object_locking", "get_default_trace_events"]),
+            (McpEveryReadStore.Postgres,
+                ["pg_deadlocks", "pg_database_stats", "pg_io_stats", "pg_log_events", "pg_function_stats", "pg_column_stats", "pg_plan_capture", "pg_wait_sampling",
+                    "pg_wait_insights", "pg_index_gaps", "pg_predicate_stats", "pg_instance_events"],
+                ["get_pg_deadlocks", "get_pg_io_stats", "get_pg_log_summary", "get_pg_top_functions", "get_pg_column_stats", "get_pg_plans", "get_pg_wait_sampling",
+                    "get_pg_index_gaps", "get_pg_index_candidates", "get_pg_instance_events"]),
+        })
+        {
+            var now = DateTime.UtcNow;
+            var server = await _store.AddServerLastCollectedAsync(engine, "supporting", now.AddMinutes(-1), ct);
+            await _store.ExecuteAsync(
+                "UPDATE collect.collection_log SET collection_time = collection_time - interval '3 hours' WHERE server_name = $1 AND collector_name <> ALL($2)", ct, server, holders);
+            var expected = now.AddMinutes(-1).ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
+            foreach (var tool in _store.Tools.Where(t => tools.Contains(t.Name)))
+            {
+                var answer = JsonNode.Parse((await _store.CallAsync(tool.Name, _store.Arguments(tool, server, 24, DateTime.UtcNow))).Text)!.AsObject();
+                if ((string?)answer["status"] != "empty" || (string?)answer["newest_collection_at"] is not { } at || !at.StartsWith(expected, StringComparison.Ordinal))
+                {
+                    wrong.Add($"{tool.Name}: {answer["newest_collection_at"]} {answer.ToJsonString()[..Math.Min(200, answer.ToJsonString().Length)]}");
+                }
+            }
+        }
+
+        Assert.True(wrong.Count == 0, string.Join("\n", wrong));
     }
 
     [Fact]

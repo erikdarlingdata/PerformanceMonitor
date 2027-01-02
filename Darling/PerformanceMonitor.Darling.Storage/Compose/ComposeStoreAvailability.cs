@@ -30,6 +30,11 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 internal static class ComposeStoreAvailability
 {
+    private static readonly AsyncLocal<bool> s_probing = new();
+
+    /// <summary>True while a probe runs. Its statements read every rollup, whatever the read that started it asks for.</summary>
+    internal static bool IsProbing => s_probing.Value;
+
     /// <summary>One probe's answer, and whether it is a measurement or the fallback a failed probe left
     /// (#3905): the compose panels read both alike, the daily summary may not.</summary>
     private readonly record struct ProbeAnswer(RollupAvailability Rollups, RollupCoverage Coverage, bool Failed);
@@ -154,9 +159,13 @@ internal static class ComposeStoreAvailability
         CancellationToken cancellationToken)
     {
         var answer = await GetAnswerAsync(postgres, probe, scope, cancellationToken);
-        return answer.Failed
-            ? await probe(postgres, cancellationToken)
-            : (answer.Rollups, answer.Coverage);
+        if (!answer.Failed)
+        {
+            return (answer.Rollups, answer.Coverage);
+        }
+
+        s_probing.Value = true;
+        return await probe(postgres, cancellationToken);
     }
 
     /// <summary>#8824: how long the daily-summary reader may use a store's measured gate after its own <see cref="ReprobeInterval"/>
@@ -430,6 +439,7 @@ internal static class ComposeStoreAvailability
         Func<DateTime> clock)
     {
         ProbeAnswer answer;
+        s_probing.Value = true;
         try
         {
             var (rollups, coverage) = await probe(postgres, CancellationToken.None);
