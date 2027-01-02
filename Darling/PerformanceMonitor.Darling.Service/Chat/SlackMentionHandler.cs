@@ -192,11 +192,9 @@ public sealed class SlackMentionHandler : ISlackEventHandlers
         var newest = await _store.NewestRequestAsync(thread, cancellationToken);
         var message = new SlackPersonMessage(inbound.Channel, inbound.Ts, inbound.ThreadTs!, thread.ThreadRequestId, person.PersonId, identity,
             SlackChatRules.BoundMessage(StripBotMentions(text, inbound.BotUserId), out var cut));
-        switch (await _store.SaveMessageAsync(message, cancellationToken))
+        var saved = await _store.SaveMessageAsync(message, cancellationToken);
+        switch (saved)
         {
-            case SlackPersonMessageSaved.Duplicate:
-                /* The same mention again (app_mention and message, or Slack's retry on the other connection): the first one acted. */
-                return;
             case SlackPersonMessageSaved.ThreadFull:
             case SlackPersonMessageSaved.PersonFull:
                 /* The waiting caps: the message is not kept, and the person is told once an hour. */
@@ -207,8 +205,15 @@ public sealed class SlackMentionHandler : ISlackEventHandlers
 
         if (cut)
         {
+            /* For a duplicate too: the try that saved the message can have lost the store before this answer, and the key holds the message's ts. */
             await AnswerOnceAsync(thread, SlackChatAnswers.MessageCutKind, SlackChatAnswers.MessageCut,
                 InvestigationRequestStore.ChatAnswerKey(SlackChatAnswers.MessageCutKind + ":" + inbound.Ts), cancellationToken);
+        }
+
+        if (saved == SlackPersonMessageSaved.Duplicate)
+        {
+            /* The same mention again (app_mention and message, or a retry): the message is saved, and the first try or the sweep acts on it. */
+            return;
         }
 
         var asker = new SlackAsker(person.PersonId, identity, level);
@@ -234,7 +239,7 @@ public sealed class SlackMentionHandler : ISlackEventHandlers
     }
 
     /// <inheritdoc />
-    /// <remarks>The answer has no once mark, because the mark is a write to the store that could not be reached.</remarks>
+    /// <remarks>The answer has no once mark, because the mark is a write to the store that could not be reached. The listener calls this once per mention.</remarks>
     public Task HandleLostMentionAsync(SlackInboundEvent inbound, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(inbound);
@@ -423,12 +428,13 @@ internal sealed class SlackChatAnswering(ISlackChatStore store, ISlackBotPosts p
                 /* Refused rather than left waiting: a waiting message would hold a slot of every later sweep's batch. */
                 logger.LogInformation("Slack mention opened no chat request in the thread of request {ThreadRequestId}: no route gives its alert an agent level; {Messages} message(s) are refused",
                     thread.ThreadRequestId, messages.Count);
+
+                /* The answer goes first: when the store is lost between the two, the message still waits and the sweep refuses it. */
+                await AnswerHourlyAsync(thread, SlackChatAnswers.AgentOffKind, SlackChatAnswers.AgentOff, now, cancellationToken);
                 foreach (var message in messages)
                 {
                     await store.RefuseMessageAsync(message, cancellationToken);
                 }
-
-                await AnswerHourlyAsync(thread, SlackChatAnswers.AgentOffKind, SlackChatAnswers.AgentOff, now, cancellationToken);
             }
             else if (outcome == SlackChatOpenOutcome.NothingWaiting)
             {

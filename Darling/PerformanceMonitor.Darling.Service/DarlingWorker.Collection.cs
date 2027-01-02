@@ -1243,10 +1243,10 @@ public sealed partial class DarlingWorker
         var slackBotPosts = new PerformanceMonitor.Darling.Service.Chat.SettingsSlackBotPosts(() => alertSettings.SlackBotToken);
         /* #7657: the Socket Mode listener's host reads the opened app-level token through this publication: a token set means listen,
            blank means off, and a change is seen on the host's next poll. The bot token learns the workspace id at connect, and the
-           routes decide which channels this store owns. */
+           routes' channels and those that hold a recent thread or card are the ones this store owns. */
         /* #7658: the buttons. The listener's handler acts on the cards the poster saved, on the owner connection: the proposal presses, a person's
            undo, a verdict and a note decision, each answered to the presser alone and each edited into the card once decided. */
-        /* #7659: the mentions. A mention of the bot in a request thread of this store's channels opens, joins or waits on a chat request through the
+        /* #7659: the mentions. A mention of the bot in a request thread of this store opens, joins or waits on a chat request through the
            owner connection; the bot's answers post through the same token as the threads. The chat sweep rides the event pass below. */
         var slackChat = new PerformanceMonitor.Darling.Service.Chat.StoreSlackChatCommands(investigationStore, _logger);
         _slackListenerState?.Publish(() => alertSettings.SlackAppToken, () => alertSettings.SlackBotToken, () => alertSettings.NotificationRoutes,

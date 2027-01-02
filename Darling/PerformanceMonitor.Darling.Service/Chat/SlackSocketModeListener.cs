@@ -63,6 +63,9 @@ public sealed class SlackSocketModeListener
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly Channel<QueuedEnvelope> _queue;
     private readonly SlackEventDedupe _dedupe = new();
+
+    /* Slack sends one mention as an app_mention and as a message, and both can be lost: the key has no event type. */
+    private readonly SlackEventDedupe _lostMentions = new(256);
     private readonly object _idsLock = new();
     private Task<bool>? _idsInFlight;
     private readonly bool[] _open;
@@ -551,6 +554,11 @@ public sealed class SlackSocketModeListener
 
     private async Task TellMentionLostAsync(SlackInboundEvent mention, CancellationToken cancellationToken)
     {
+        if (_lostMentions.Seen(mention.Channel + "|" + mention.Ts))
+        {
+            return;
+        }
+
         try
         {
             await _handlers.HandleLostMentionAsync(mention, cancellationToken);
