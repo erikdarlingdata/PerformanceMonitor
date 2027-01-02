@@ -378,6 +378,10 @@ WHERE server_id = $1 AND collector_name NOT IN ('deadlocks', 'trace_flags', 'pla
         const string server = "OnlineOwnTimes";
         var newest = DateTime.UtcNow.AddMinutes(-1);
         var id = await AddServerAsync(server, newest);
+        /* One idle interval, so the store holds the window and the answer stays empty. */
+        await ExecuteAsync(@"
+INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, last_execution_time, delta_execution_count, delta_worker_time, delta_elapsed_time)
+VALUES ($1, $2, $3, $4, 'QuietDb', '0xA1', '0xH1', $2, 0, 0, 0)", NextIds(), Naive(newest.AddHours(-23)), id, server);
         var age = 7200.0;
         foreach (var collector in DuckDbSchemaGenerator.StoredCollectors.Select(c => c.Name).Where(name => name != "query_stats"))
         {
