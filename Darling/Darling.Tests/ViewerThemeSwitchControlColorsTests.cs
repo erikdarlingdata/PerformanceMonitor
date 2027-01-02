@@ -125,7 +125,7 @@ public sealed class ViewerThemeSwitchControlColorsTests
         Same("text box text", on.Box.Foreground, "ForegroundBrush");
         Same("check mark", ((System.Windows.Shapes.Path)on.Check.Template.FindName("CheckMark", on.Check)).Stroke, "CheckMarkBrush");
         Same("toggle background", on.Toggle.Background, "ToggleButtonBackgroundBrush");
-        Same("tab text", on.Tab.Foreground, "ForegroundBrush");
+        Same("unselected tab text", on.Tab.Foreground, "ForegroundDimBrush");
         Same("plain text", on.Text.Foreground, "ForegroundBrush");
         if (on.Button.BorderThickness != (Thickness)theme["ButtonBorderThickness"])
         {
