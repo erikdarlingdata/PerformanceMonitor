@@ -110,7 +110,9 @@ internal sealed class PgPlanTreeWindow : Window
             ItemsSource = rows.Select(PgPlanTreeCell.From).ToList(),
         };
         var numeric = (Style)FindResource("NumericCell");
-        grid.Columns.Add(Column("Node", nameof(PgPlanTreeCell.Node), new DataGridLength(1, DataGridLengthUnitType.Star), null));
+        /* As wide as the longest name: the grid scrolls sideways when the other columns no longer fit. */
+        grid.Columns.Add(Column("Node", nameof(PgPlanTreeCell.Node), DataGridLength.Auto, null));
+        grid.Columns[0].MinWidth = 225;
         grid.Columns.Add(Column("Est. rows", nameof(PgPlanTreeCell.EstimatedRows), new DataGridLength(90), numeric));
         grid.Columns.Add(Column("Actual rows", nameof(PgPlanTreeCell.ActualRows), new DataGridLength(100), numeric));
         grid.Columns.Add(Column("Loops", nameof(PgPlanTreeCell.Loops), new DataGridLength(80), numeric));

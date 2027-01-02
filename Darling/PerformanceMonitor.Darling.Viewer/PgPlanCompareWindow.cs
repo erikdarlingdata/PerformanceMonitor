@@ -121,14 +121,15 @@ internal sealed class PgPlanCompareWindow : Window
         };
         var numeric = (Style)FindResource("NumericCell");
         grid.Columns.Add(Column("Mark", nameof(PgPlanCompareCell.Mark), new DataGridLength(70), null));
-        grid.Columns.Add(Column("Node", nameof(PgPlanCompareCell.Node), new DataGridLength(2, DataGridLengthUnitType.Star), null));
+        /* The text columns are as wide as their longest text: the grid scrolls sideways when the other columns no longer fit. */
+        grid.Columns.Add(Column("Node", nameof(PgPlanCompareCell.Node), DataGridLength.Auto, null));
         grid.Columns.Add(Column("Est. rows", nameof(PgPlanCompareCell.EstimatedRows), new DataGridLength(80), numeric));
         grid.Columns.Add(Column("Actual rows", nameof(PgPlanCompareCell.ActualRows), new DataGridLength(90), numeric));
         grid.Columns.Add(Column("Self (ms)", nameof(PgPlanCompareCell.SelfMs), new DataGridLength(80), numeric));
         grid.Columns.Add(Column("Shared hit", nameof(PgPlanCompareCell.SharedHit), new DataGridLength(85), numeric));
         grid.Columns.Add(Column("Shared read", nameof(PgPlanCompareCell.SharedRead), new DataGridLength(90), numeric));
         grid.Columns.Add(Column("Temp blocks", nameof(PgPlanCompareCell.Temp), new DataGridLength(90), numeric));
-        grid.Columns.Add(Column("What moved", nameof(PgPlanCompareCell.Change), new DataGridLength(2, DataGridLengthUnitType.Star), null));
+        grid.Columns.Add(Column("What moved", nameof(PgPlanCompareCell.Change), DataGridLength.Auto, null));
 
         var side = new DockPanel();
         DockPanel.SetDock(captionBlock, Dock.Top);

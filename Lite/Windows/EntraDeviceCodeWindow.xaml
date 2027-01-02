@@ -61,7 +61,8 @@
         <StackPanel Grid.Row="6" Orientation="Horizontal"
                     HorizontalAlignment="Right" Margin="0,14,0,0">
             <Button Content="_Copy code" Width="100" Margin="0,0,8,0" Click="CopyCode_Click"/>
-            <Button Content="_Open page" Width="100" Margin="0,0,8,0" Click="OpenPage_Click"/>
+            <Button Content="_Open page" Width="100" Margin="0,0,8,0" Click="OpenPage_Click"
+                    Style="{StaticResource AccentButton}"/>
             <!-- No IsCancel. On a MODELESS window that property routes through Window.OnDialogCancel,
                  whose dialog branch assigns DialogResult - which throws on a window that was never
                  shown with ShowDialog. Escape is wired in code-behind instead, so the button, the

@@ -263,6 +263,31 @@ public sealed class PgPlanCompareViewerTests
     }
 
     [Fact]
+    public void TheWindow_ShowsALongNodeNameWhole_OnBothSides()
+    {
+        const string plan = """
+            {"Plan": {"Node Type": "Index Scan", "Index Name": "orders_customer_id_created_at_idx", "Relation Name": "orders", "Alias": "orders",
+             "Startup Cost": 0.4, "Total Cost": 610.0, "Plan Rows": 110, "Plan Width": 16}}
+            """;
+
+        StaTestThread.Run(() =>
+        {
+            var window = new PgPlanCompareWindow("compare", plan, plan, "A", "B");
+            try
+            {
+                StaTestThread.ShowOffScreen(window);
+                var grids = Logical<DataGrid>(window).ToList();
+                Assert.Equal(2, grids.Count);
+                Assert.All(grids, PgPlanTreeWindowTests.AssertNodeNamesFit);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
+    [Fact]
     public void TheWindow_BuildsOneGridPerPlan_WhenBothPlansCompare_AndNoGridWhenOneHasNoText()
     {
         StaTestThread.Run(() =>
