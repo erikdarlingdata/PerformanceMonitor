@@ -1356,6 +1356,31 @@ internal static class McpHelpers
         return WithServerOfflineHint(answer);
     }
 
+    /// <summary>
+    /// #14517: an online server's <c>empty</c> <paramref name="answer"/>, changed in place to carry <c>newest_collection_at</c>: the time up to
+    /// which every collector the read used has succeeded. When the window ends later, the <c>message</c> ends with a sentence that names it,
+    /// unless the answer's window keys already say where its collector stopped. Any other status, and a range nobody watched, stays as it is.
+    /// </summary>
+    public static System.Text.Json.Nodes.JsonObject WithNewestCollection(
+        System.Text.Json.Nodes.JsonObject answer, DateTime newestUtc, DateTime windowEndUtc)
+    {
+        ArgumentNullException.ThrowIfNull(answer);
+        if (WordAt(answer, "status") != "empty" || SaysNothingWatched(answer))
+        {
+            return answer;
+        }
+
+        answer["newest_collection_at"] = FormatUtcInstant(newestUtc);
+        if (newestUtc < windowEndUtc && WatchOfAnswer(answer).WatchedToUtc is null)
+        {
+            var sentence = string.Create(CultureInfo.InvariantCulture,
+                $"Activity after the last collection at {newestUtc:yyyy-MM-dd'T'HH:mm:ss'Z'} is not in this answer yet.");
+            answer["message"] = $"{WordAt(answer, "message")?.TrimEnd()} {sentence}".TrimStart();
+        }
+
+        return answer;
+    }
+
     /// <summary><paramref name="answer"/> with <c>server_offline</c> set in its <c>hints</c>, beside the hints it has.</summary>
     public static System.Text.Json.Nodes.JsonObject WithServerOfflineHint(System.Text.Json.Nodes.JsonObject answer)
     {
