@@ -608,6 +608,10 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
         }
 
         var fire = TakeDeliveredFire(resolution);
+        if (resolution.ReachedNobody)
+        {
+            return record;
+        }
 
         /* #13586: an alert can fire on both sides of a restart. Memory holds the fires since it, and history gives the earlier
            ones that no clear has closed. With none in memory, history answers for all of them. */

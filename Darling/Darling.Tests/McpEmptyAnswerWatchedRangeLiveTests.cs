@@ -189,7 +189,7 @@ VALUES ($1, $2, $3, $4, $5, 1, 1, 'Regular', $2, 10, 1000, 1000, 1)",
             if (atItsEnd is not null)
             {
                 /* query_store reads back one hour at most, so the later run leaves a longer refusal partly unwatched. */
-                var readBack = readBackAfterIt && !(TimeSpan.FromMinutes(refusedMinutes) > CollectorWatchRules.MaxCatchup(collector));
+                var readBack = readBackAfterIt && !(TimeSpan.FromMinutes(refusedMinutes) > CollectorWatchRules.MaxCatchup(collector, azureSqlDatabase: false));
                 Assert.Equal(!readBack, json.Contains(" was watched, and nothing was found in it.", StringComparison.Ordinal));
                 Assert.DoesNotContain("refused then", json, StringComparison.Ordinal);
                 /* The run that says the collector is healthy is today's, so a past range does not quote its time. */

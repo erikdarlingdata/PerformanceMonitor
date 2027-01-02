@@ -71,6 +71,7 @@ public sealed partial class AlertEngine
             if (finding is not null)
             {
                 _activeRunnableQueueAlert[key] = true;
+                ConfirmStanding(key, RunnableQueueEvaluator.MetricName);
 
                 /* The reading is a rolling average, so a cooldown-elapsed re-ask against an unrefreshed store hands
                    back the SAME newest collection (Poison Wait's guard, same reasoning): a fire waits for a
@@ -209,7 +210,7 @@ public sealed partial class AlertEngine
             {
                 _activeRunnableQueueAlert[key] = false;
                 _runnableQueueEscalation.Close(key);
-                await ClearAsync(new AlertResolution(
+                await ClearTakenOverAsync(new AlertResolution(
                     key, serverName, RunnableQueueEvaluator.MetricName,
                     EscalationSeed.RunnableQueueClearedTitle,
                     string.Create(CultureInfo.InvariantCulture,
@@ -243,8 +244,9 @@ public sealed partial class AlertEngine
         }
 
         /* An alert that ended while the server was silenced has no clear row from before the start. */
-        var open = standing.NewestOpen() is not null
-            && !EndedBeforeThisSweep(key, RunnableQueueEvaluator.MetricName);
+        var fire = EndedBeforeThisSweep(key, RunnableQueueEvaluator.MetricName) ? null : standing.NewestOpen();
+        var open = fire is not null;
+        NoteIfOld(key, RunnableQueueEvaluator.MetricName, fire, now);
         _activeRunnableQueueAlert[key] = open;
         if (open)
         {
@@ -273,7 +275,7 @@ public sealed partial class AlertEngine
         _activeRunnableQueueAlert[key] = false;
         _runnableQueueEscalation.Close(key);
         _lastRunnableQueueEvaluation.TryRemove(key, out _);
-        await ClearAsync(new AlertResolution(
+        await ClearTakenOverAsync(new AlertResolution(
             key, serverName, RunnableQueueEvaluator.MetricName,
             EscalationSeed.RunnableQueueClearedTitle,
             readFailed ? string.Create(CultureInfo.InvariantCulture,
@@ -337,7 +339,7 @@ public sealed partial class AlertEngine
                     /* Runs evaluated inside the limit did not read the database, so the missing snapshots are not the whole reason. */
                     var noSnapshots = !_lastWaitPileupEvaluation.TryRemove(key, out var lastEvaluated)
                         || now - lastEvaluated >= TimeSpan.FromMinutes(WaitPileupEvaluator.StaleIncidentMinutes);
-                    await ClearAsync(new AlertResolution(
+                    await ClearTakenOverAsync(new AlertResolution(
                         key, serverName, WaitPileupEvaluator.MetricName,
                         WaitPileupEvaluator.ClearedTitle,
                         !noSnapshots ? UnreadWaitPileupMessage(serverName, standing ?? [], now) : string.Create(CultureInfo.InvariantCulture,
@@ -370,6 +372,7 @@ public sealed partial class AlertEngine
             if (findings.Count > 0)
             {
                 _openWaitPileup[key] = open;
+                ConfirmStanding(key, WaitPileupEvaluator.MetricName);
 
                 /* A cooldown-elapsed re-ask against an unrefreshed store hands back the same newest run: a fire waits for a newer one. */
                 bool hasFreshRun = !_lastWaitPileupRunTime.TryGetValue(key, out var lastRunTime) || reading.NewestRunTime > lastRunTime;
@@ -432,7 +435,7 @@ public sealed partial class AlertEngine
                 var unread = open.Count > 0 || unreadFromBefore;
                 _openWaitPileup.TryRemove(key, out _);
                 _waitPileupFromBefore.TryRemove(key, out _);
-                await ClearAsync(new AlertResolution(
+                await ClearTakenOverAsync(new AlertResolution(
                     key, serverName, WaitPileupEvaluator.MetricName,
                     WaitPileupEvaluator.ClearedTitle,
                     unread ? UnreadWaitPileupMessage(serverName, open, now) : string.Create(CultureInfo.InvariantCulture,
@@ -468,6 +471,7 @@ public sealed partial class AlertEngine
             return;
         }
 
+        NoteIfOld(key, WaitPileupEvaluator.MetricName, fire, now);
         _waitPileupFromBefore[key] = now;
         _lastWaitPileupAlert.TryAdd(key, fire.FireAtUtc);
         _lastWaitPileupRunTime.TryAdd(key, fire.FireAtUtc);
@@ -657,6 +661,7 @@ public sealed partial class AlertEngine
             if (finding is not null)
             {
                 _activeAttentionAlert[key] = true;
+                ConfirmStanding(key, AttentionEvaluator.MetricName);
                 _attentionStandingRate[key] = finding.RatePerMinute;
 
                 /* #13784: the judged samples of the covered span, each group at its own newest run. */
@@ -756,7 +761,7 @@ public sealed partial class AlertEngine
                 ForgetEventAlert(key, AttentionEvaluator.MetricName);
                 _activeAttentionAlert[key] = false;
                 _attentionEscalation.Close(key);
-                await ClearAsync(new AlertResolution(
+                await ClearTakenOverAsync(new AlertResolution(
                     key, serverName, AttentionEvaluator.MetricName,
                     EscalationSeed.ClientTimeoutsClearedTitle,
                     clear.Reason is { } unread
@@ -794,6 +799,7 @@ public sealed partial class AlertEngine
 
         var fire = EndedBeforeThisSweep(key, AttentionEvaluator.MetricName) ? null : standing.NewestOpen();
         _activeAttentionAlert[key] = fire is not null;
+        NoteIfOld(key, AttentionEvaluator.MetricName, fire, now);
         if (fire is not null)
         {
             _lastAttentionEvaluation[key] = now;
@@ -826,7 +832,7 @@ public sealed partial class AlertEngine
         _activeAttentionAlert[key] = false;
         _attentionEscalation.Close(key);
         _lastAttentionEvaluation.TryRemove(key, out _);
-        await ClearAsync(new AlertResolution(
+        await ClearTakenOverAsync(new AlertResolution(
             key, serverName, AttentionEvaluator.MetricName,
             EscalationSeed.ClientTimeoutsClearedTitle,
             overdue is not null ? $"{serverName}: Client Timeouts alert resolved - {overdue}"

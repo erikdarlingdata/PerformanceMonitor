@@ -117,6 +117,7 @@ public partial class RecommendationsTab : UserControl
         {
             RegisteredAtUtcLookup = serverId => Mcp.ServerResolver.RegisteredAtUtc(serverManager, serverId),
             EngineGatedLookup = (serverId, collector) => Mcp.McpEngineCapability.IsEngineGated(serverManager, serverId, collector),
+            LiveEngineEditionLookup = serverId => Mcp.McpEngineCapability.LiveEngineEditionOf(serverManager, serverId),
         };
         _historyProbe = new AnalysisService(_duckDb);
 

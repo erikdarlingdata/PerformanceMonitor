@@ -26,6 +26,44 @@ public sealed class CollectorWatchReaderLiveTests
     private const int ServerId = 129482;
     private const string ServerName = "WatchedSrv";
 
+    /// <summary>#14611: an Azure SQL Database holds about an hour of CPU samples, so a two hour gap there lost some.</summary>
+    [Fact]
+    public async Task ACpuGapOfTwoHours_IsCaughtUp_ExceptOnAnAzureSqlDatabase()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the watched-range live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        const string cpu = "cpu_utilization";
+        const int azure = ServerId + 1;
+        var end = DateTime.SpecifyKind(LiveClock.AnchoredEndNotAfterNow(), DateTimeKind.Utc);
+        foreach (var (server, edition) in new[] { (ServerId, 3), (azure, 5) })
+        {
+            await using var seed = store.CreateCommand($"""
+                INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, created_date, modified_date, sql_engine_edition)
+                VALUES ({server}, 'Cpu{server}', 'Cpu{server}', TRUE, $1 - interval '10 days', $1 - interval '10 days', {edition});
+                """);
+            seed.Parameters.AddWithValue(DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+            await seed.ExecuteNonQueryAsync(ct);
+
+            await using var runs = store.CreateCommand($"""
+                INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                SELECT {server} * 1000::bigint + m, {server}, 'Cpu{server}', '{cpu}', $1 - make_interval(mins => m), 10, 'SUCCESS', 0
+                FROM generate_series(0, 360) AS m
+                WHERE m <= 120 OR m >= 240
+                """);
+            runs.Parameters.AddWithValue(DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+            await runs.ExecuteNonQueryAsync(ct);
+        }
+
+        async Task<WatchKind> KindAsync(int server) =>
+            (await CollectorWatchReader.ReadAsync(store, server, null, cpu, end.AddHours(-6), end, ct))!.Judge().Kind;
+
+        Assert.Equal((WatchKind.AllClear, WatchKind.PartlyWatched), (await KindAsync(ServerId), await KindAsync(azure)));
+    }
+
     [Fact]
     public async Task ThePlantedLog_IsJudged_AndTheTrendsClaimOnlyWhatWasWatched()
     {

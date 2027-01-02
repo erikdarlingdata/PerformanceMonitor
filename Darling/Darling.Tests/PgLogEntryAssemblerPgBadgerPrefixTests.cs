@@ -109,4 +109,20 @@ public sealed class PgLogEntryAssemblerPgBadgerPrefixTests
         Assert.Equal("me@example.com", replication.UserName);
         Assert.Null(replication.DatabaseName);
     }
+
+    [Theory]
+    [InlineData("user=app_rw@orders:", "app_rw", "orders")]
+    [InlineData("[user=app_rw@orders]", "app_rw", "orders")]
+    [InlineData("user=app_rw@orders", "app_rw", "orders")]
+    [InlineData("user=app_rw,db=orders", "app_rw", "orders")]
+    [InlineData("user=me@example.com:,db=orders", "me@example.com:", "orders")]
+    [InlineData("user=app_rw@sales+eu", "app_rw@sales+eu", null)]
+    [InlineData("user=app_rw@sales/eu", "app_rw@sales/eu", null)]
+    [InlineData("user=app_rw@sales:eu:", "app_rw@sales:eu:", null)]
+    public void APairInTheUserField_EndsAtTheDelimiterThePrefixPutsAfterIt(string prefix, string user, string? database)
+    {
+        var entry = Only($"2026-09-29 10:15:00 UTC [4506]: {prefix} ERROR:  boom");
+
+        Assert.Equal((user, database), (entry.UserName, entry.DatabaseName));
+    }
 }

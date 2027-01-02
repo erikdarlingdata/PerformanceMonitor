@@ -33,7 +33,7 @@ public sealed record AlertResolution(
     string? Subject = null,
     bool NotRechecked = false)
 {
-    /// <summary>No alert of this incident reached anyone, so the clear is recorded and shown to nobody.</summary>
+    /// <summary>The clear is recorded and shown to nobody: no alert of this incident reached anyone, or it ended long ago, before this start.</summary>
     public bool ReachedNobody { get; init; }
 
     /// <summary>When the alert ended, for a clear that was held while the server was silenced.</summary>

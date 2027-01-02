@@ -283,13 +283,14 @@ internal static class ServerResolver
             .FirstOrDefault();
 
     /// <summary>
-    /// #7167: sets the two lookups the offline answer reads off a <see cref="LocalDataService"/> (when each server was added, and its name).
+    /// #7167: sets the lookups an empty or offline answer reads off a <see cref="LocalDataService"/>: when each server was added, its name and its engine.
     /// Every service an MCP empty-answer path builds calls this, so a read answers the same on any of them.
     /// </summary>
     internal static void WireOfflineLookups(LocalDataService dataService, ServerManager serverManager)
     {
         dataService.RegisteredAtUtcLookup = serverId => RegisteredAtUtc(serverManager, serverId);
         dataService.EngineGatedLookup = (serverId, collector) => McpEngineCapability.IsEngineGated(serverManager, serverId, collector);
+        dataService.LiveEngineEditionLookup = serverId => McpEngineCapability.LiveEngineEditionOf(serverManager, serverId);
         dataService.ServerDisplayNameLookup = serverId => DisplayNameByStorageId(serverManager, serverId);
     }
 

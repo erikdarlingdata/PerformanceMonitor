@@ -146,6 +146,17 @@ public sealed class WebReadReachTests
         }
     }
 
+    /// <summary>#14611: each view of get_finops has its own range, which the parameter's text gives, so no general range starts it.</summary>
+    [Fact]
+    public void GetFinOps_ServesNoGeneralHoursBackRange()
+    {
+        var tool = McpToolsListBudgetTests.BuildServedTools().Tools.Single(t => t.ProtocolTool.Name == "get_finops");
+        var served = tool.ProtocolTool.InputSchema.GetProperty("properties").GetProperty("hours_back").GetProperty("description").GetString()!;
+
+        Assert.DoesNotMatch(@"^\d+-\d+\.", served);
+        Assert.Contains("2160", served, StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// Review r1 M6, as moved by r3: no MCP tool states a reach its <see cref="WebReadReach"/> row does not hold, so raising or
     /// lowering a row cannot leave a description stating the old ceiling. The number is not typed in the <c>hours_back</c> parameter's
