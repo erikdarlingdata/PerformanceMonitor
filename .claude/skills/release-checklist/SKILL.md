@@ -161,16 +161,19 @@ Also open these windows before the cut, because the automated UI smoke run does 
 
 Covers the **desktop apps' own** upgrade via Velopack (`*-Setup.exe`) for **Lite** and the **Darling Viewer**.
 
-This step is a gate. Run it after step 10 opens the release PR and before step 11 tags the release. Run it on every release, even when the upgrade code did not change. Publishing notifies everyone who watches the repo, and the apps offer the new version in Help → About. A check after publishing finds a broken upgrade only after users can install it.
+This step blocks publishing. It needs the signed files of the draft, so run it when step 11 says so. Run it on every release, even when the upgrade code did not change. A check after publishing finds a broken upgrade only after users can install it.
 
-Before the cut, build each new Setup.exe from the release PR's head commit as `build.yml` does. Run `dotnet publish` for the self-contained build, then `vpk download` and `vpk pack` with the same arguments, except `-p`. In `build.yml`, `-p` points at the signed payload (`signed/Lite-Velopack`, `signed/DarlingViewer-Velopack`). Point it at the unsigned publish folder instead (`publish/Lite-velopack`, `publish/DarlingViewer-velopack`). These Setup.exe files are unsigned. Run each one on a clean Windows machine over the prior release's signed Setup.exe.
+Test the signed files that users will get. Download both Setup.exe files from the draft with an account that can write to the repo:
+```
+gh release download v{version} --pattern "*-Setup.exe" --dir {folder}
+```
 
-After publishing, repeat item 2 with the signed Setup.exe to confirm that signing changed nothing. That repeat is not the gate.
+Run each one on a clean Windows machine over the prior release's signed Setup.exe. The installed apps do not see a draft, so Help → About is tested after publishing.
 
 Test the upgrade over a **running** prior version:
 
 1. Install the prior release's Setup.exe, launch the app, and **minimize it to the tray** (leave it running).
-2. Run the new release's Setup.exe (and separately test Help → About → download → restart). Confirm the **new** version actually runs afterward — not the stale in-memory one.
+2. Run the new release's Setup.exe. Confirm the **new** version actually runs afterward — not the stale in-memory one.
 3. **Single-instance upgrade handoff (#1148):** with the old version running in the tray, launch the new build → expect the *"A previous version is still running — close it and continue?"* prompt → old closes → new takes over. A same-version relaunch should just surface the running window (no prompt). An older build launched over a newer one should surface the newer (no eviction).
 4. **Elevated case:** run the old version **as administrator**, launch the new one non-elevated → expect the *"Restart as administrator"* prompt; elevating completes the takeover. A *same-version* elevated instance should just surface (no UAC).
 5. Confirm Lite never closes the Darling Viewer and vice-versa (scoped by exe name).
@@ -180,6 +183,14 @@ Local proxy without a release: bump `<Version>`, rebuild, run over the old build
 ### 8a. Darling service install and upgrade (every release)
 
 Section 8 covers the desktop apps. This section covers the Darling service zip and the Linux tarball. They carry their own install and upgrade scripts, which a Velopack run never touches. A service install that works only on a clean machine is the shape that shipped broken in #5627. So none of this is optional, and the unit suites cannot stand in for it.
+
+**Before the tag**, run these on the head of the release PR:
+
+- All of (a).
+- The run of (b) from the oldest supported release, with a Darling zip built from that head.
+- All of (c), with the same zip.
+
+An unchecked box here blocks the tag. The rest of (b) and all of (d) need the files of the draft, which exist only after the tag. Step 11 lists them.
 
 Run the Windows items on a disposable machine or VM, and point them at a throwaway test instance. Keep the machine-neutral rule: no local instance names, hosts or credentials in anything you record. A cloud test instance gets its throwaway `SQL_TEST_PASSWORD`, as in section 5.
 
@@ -197,11 +208,11 @@ The legs take the last shipped release by themselves: each leg's log names it in
 
 #### (b) `upgrade-darling.ps1` over a real existing install
 
-Do the whole procedure twice: once from the last release, and once from the oldest release still supported.
+Do the whole procedure twice. The run from the oldest release still supported comes before the tag. The run from the last release uses the draft's zip and comes before publishing.
 
 - **Which release is the oldest supported:** the oldest `Darling/Darling.Tests/Fixtures/migration-ladder-v<version>.sql` in the tree. `MigrationUpgradeLadderLiveTests` climbs the current ladder over every fixture in that folder. Its `TheMostRecentRelease_HasALadderFixture` check keeps the newest shipped release in the set. So the oldest fixture is the oldest store the tests vouch for. Read the folder at release time, and do not copy a version number into this file. Deleting a fixture drops that release from support, so make it a deliberate decision and not a tidy-up.
 - **Set up the old install:** download that release's Darling zip and extract it to the folder that release documented. Early releases (3.3.0 among them) used `C:\PerformanceMonitorDarling`: under `C:\Program Files\` their managed PostgreSQL bootstrap fails with "Access to the path ... pg-runtime is denied". Early releases are also framework-dependent, so install the .NET 10 runtime first on a machine that has none. From an install under `C:\`, `upgrade-darling.ps1` refuses the in-place upgrade and prints the steps that move the install. Follow them, then run the upgrade. Write a `darling.json` that points at one throwaway test instance. Install it the way that release documented: its `install-darling.ps1`, or the manual steps in the README's "Upgrading from a build that predates the script" section when that release has no script. Let it collect for at least two cycles. Before upgrading, record `MAX(version)` from `darling_schema_version` and the account the service runs as. Also record the row counts of two or three `collect.*` tables.
-- **Upgrade:** extract the new release zip to a staging folder under `C:\Program Files\` that only administrators can write to. From an elevated PowerShell, run that copy's `upgrade-darling.ps1 -Source <staging folder>`. On one of the two runs, point `-Source` at the downloaded zip with `-Sha256` from the release page, so the hash path runs too. When the old release predates the script, the new zip's script still runs over it, because it finds the install through the registered service. If the README still tells those users to take the manual procedure, walk that once as well. Record which path worked.
+- **Upgrade:** extract the new release zip to a staging folder under `C:\Program Files\` that only administrators can write to. From an elevated PowerShell, run that copy's `upgrade-darling.ps1 -Source <staging folder>`. On the run with the draft's zip, point `-Source` at the downloaded zip. Take `-Sha256` from the draft's `SHA256SUMS.txt`, so the hash path runs too. When the old release predates the script, the new zip's script still runs over it, because it finds the install through the registered service. If the README still tells those users to take the manual procedure, walk that once as well. Record which path worked.
 - **Pass, at the script:** it exits 0 without a refusal. It prints that the SHA256 was verified (zip run), that `darling.json` is byte-identical, that the install manifest was written, and "Service is Running".
 - **Pass, 10 to 15 minutes later:** after "Service is Running." the script prints four steps, and the tester does them. The Viewer shows every monitored server Online. The collector cards show Failing 0. The service log has a "Postgres store ready (schema v<N>" line from this start. Once the checks pass, run the script again with `-MarkVerified`, which marks the newest upgrade run verified in the install's `upgrade-run.json` and does no upgrade. Run it after the five store checks below pass as well.
 
@@ -219,7 +230,7 @@ Do the whole procedure twice: once from the last release, and once from the olde
 
 #### (c) A fresh `install-darling.ps1` run
 
-Use a machine with no prior install and no `C:\ProgramData\PerformanceMonitorDarling` folder. Extract the release zip to `C:\Program Files\PerformanceMonitorDarling` and copy the zip's own `darling.sample.json` to `darling.json`. Point it at the test instance, and run `install-darling.ps1` from an elevated PowerShell.
+Use a machine with no prior install and no `C:\ProgramData\PerformanceMonitorDarling` folder. Extract the new Darling zip to `C:\Program Files\PerformanceMonitorDarling` and copy the zip's own `darling.sample.json` to `darling.json`. Point it at the test instance, and run `install-darling.ps1` from an elevated PowerShell.
 
 Pass means three things. The pre-flight `--test-connection` shows PASS for each server. The service is created on its virtual account and reaches Running. The same five store checks from (b) hold after 10 to 15 minutes. The install script does not print them, so run them from psql as (b) describes.
 
@@ -227,20 +238,20 @@ Then run `uninstall-darling.ps1`, with `-PurgeData` on a machine you will reuse 
 
 #### (d) The Linux tarball and the container image
 
-The release also attaches `PerformanceMonitorDarling-linux-x64-<version>.tar.gz`, `PerformanceMonitorDarling-compose-<version>.tar.gz` and `SHA256SUMS-linux.txt` (#6123). The `darling-linux` job in `build.yml` builds them. The tarball is a framework-dependent publish of the service, tarred with no wrapper folder. The compose archive is the `Darling/compose/` folder from git in one wrapper folder, with the `darling` image line changed from `:latest` to `:<version>`. The `darling-linux-publish` job uploads them and pushes `ghcr.io/erikdarlingdata/performancemonitor-darling`, tagged with the version and `latest`. It starts only after the Windows `build` job has passed, signature checks included (#5804), so the Linux assets reach the release some minutes after the Windows ones; a release whose Windows build failed has no Linux assets and no new image. The tarball waits as a workflow artifact for seven days, so a "Re-run failed jobs" within a week publishes it; after that use "Re-run all jobs".
+The release also attaches `PerformanceMonitorDarling-linux-x64-<version>.tar.gz`, `PerformanceMonitorDarling-compose-<version>.tar.gz` and `SHA256SUMS-linux.txt` (#6123). The `darling-linux` job in `build.yml` builds them. The tarball is a framework-dependent publish of the service, tarred with no wrapper folder. The compose archive is the `Darling/compose/` folder from git in one wrapper folder, with the `darling` image line changed from `:latest` to `:<version>`. The `darling-linux-publish` job uploads them to the draft. It also pushes `ghcr.io/erikdarlingdata/performancemonitor-darling` with the tag `<version>-draft` only. The `release-public` job sets `<version>` and `latest` after publishing. `darling-linux-publish` starts only after the Windows `build` job has passed, signature checks included (#5804). So the Linux files reach the draft some minutes after the Windows ones. A failed Windows build leaves no Linux files and no new image. The tarball waits as a workflow artifact for seven days, so a "Re-run failed jobs" within a week publishes it; after that use "Re-run all jobs".
 
 The tarball has `darling.service`, `install-darling.sh`, `upgrade-darling.sh` and `darling.linux.sample.json` in its root (#9688). The supported shapes are in the README's "Run on Linux" section. One is the compose stack, from the compose archive. The other is the tarball installed by `install-darling.sh` under the tarball's unit, with your own PostgreSQL. 
 
-The scripted Linux upgrade is `upgrade-darling.sh`. The release must check this by hand:
+The scripted Linux upgrade is `upgrade-darling.sh`. Check this by hand on the files of the draft, before publishing:
 
-- **Artifacts:** the tarball, the compose archive and `SHA256SUMS-linux.txt` are on the release, both checksums match, and the versioned and `latest` image tags exist.
-- **Fresh install, compose:** download `PerformanceMonitorDarling-compose-<version>.tar.gz` from the release, extract it, and bring the stack up from the folder it makes, on a fresh volume. Its compose file already names this release's own image tag (`:<version>`), so no edit is needed. Check that the `darling` service's `image:` line ends in `:<version>`, not `:latest`. Pass: `docker compose ps` shows the darling container healthy (not `unhealthy`). The log shows the config load and `Postgres store ready`. `collection_log` fills, as in the Windows checks.
+- **Artifacts:** the tarball, the compose archive and `SHA256SUMS-linux.txt` are on the draft, the checksums match, and the image tag `<version>-draft` exists.
+- **Fresh install, compose:** download `PerformanceMonitorDarling-compose-<version>.tar.gz` from the draft, extract it, and bring the stack up from the folder it makes, on a fresh volume. Its compose file names the image tag `:<version>`, which exists only after publishing. So give the draft image that name on the test machine first: `docker pull ghcr.io/erikdarlingdata/performancemonitor-darling:<version>-draft`, then `docker tag ghcr.io/erikdarlingdata/performancemonitor-darling:<version>-draft ghcr.io/erikdarlingdata/performancemonitor-darling:<version>`. Do not run `docker compose pull`. The compose file needs no edit. Check that the `darling` service's `image:` line ends in `:<version>`, not `:latest`. Pass: `docker compose ps` shows the darling container healthy (not `unhealthy`). The log shows the config load and `Postgres store ready`. `collection_log` fills, as in the Windows checks.
 - **Fresh install, systemd:** install `libgssapi-krb5-2`, extract the tarball to a staging folder and run its `install-darling.sh`. Fill `/etc/darling/darling.json` and its secret files for a throwaway PostgreSQL 16+ with TimescaleDB, and run the script again. Pass: the script exits `0`, the unit is active and the same store checks hold.
 - **Upgrade:** repeat each shape over a store the previous release created. For compose, keep the volume and recreate the container from this release's compose archive and image. For systemd, extract the new tarball to a staging folder and run its `upgrade-darling.sh`. It exits `0`, and `/opt/darling.previous` holds the old build. Pass: the service starts, the store migrates to the new top rung, and collection continues with the earlier rows still present.
 - **Oldest supported:** apply the same fixture rule as (b). If that release did not ship a Linux tarball, say so in the record and use the oldest release that did.
 - **Record:** the same fields as (b), plus the image digest or tarball checksum you tested.
 
-Put the outcome of (a) to (d) in the release's test record. An unchecked box blocks the tag.
+Put the outcome of (a) to (d) in the release's test record.
 
 ### 9. Nightly Build Verification
 
@@ -282,7 +293,7 @@ The release gets its own branch, `release/<version>` (for example `release/3.16.
 
 ### 11. Tag and Release
 
-Do not tag or publish until step 8 passes on the unsigned Setup.exe files from the release PR's head, which is the head of `release/<version>`. Publishing notifies watchers, so every check that can block the release runs before it.
+The release stays a draft until all its files are there and tested (#14302). Only people who can write to the repo see a draft. Do these steps in this order: tag, draft, build, approvals, tests, publish.
 
 After the release PR is merged to main:
 ```
@@ -291,18 +302,94 @@ git tag v{version}
 git push origin v{version}
 ```
 
-Then create the GitHub Release from the tag — `build.yml` triggers on `release: [published]` only (NOT `created`, and NOT on tag push alone). Publish a real release; do **not** use `--draft` (a draft fires only `created`, so the build/sign workflow won't run):
+Create the release as a draft:
 ```
-gh release create v{version} --title "v{version}" --notes "See CHANGELOG.md for details."
+gh release create v{version} --draft --verify-tag --title "v{version}" --notes "See CHANGELOG.md for details."
 ```
 
-The build workflow will then run, compile all artifacts, sign them (if SignPath is configured), and attach them to the release. It does not re-run the Lite or Darling test suites (#8756): the release PR's CI was that gate, and a test failure that first shows up after publishing is too late to stop anything. It runs no test step: the statement filter gate from step 4 already ran in the release PR's CI before the tag. Monitor at https://github.com/erikdarlingdata/PerformanceMonitor/actions
+Start the build on the tag. A tag push or a new draft does not start it. A run on a branch, or on a tag that has no draft release, fails before anything is signed:
+```
+gh workflow run build.yml --ref v{version}
+```
 
-SignPath blocks on **seven** approval requests, in the order the workflow submits them: **Lite** (zip), **Darling** (service + viewer apphost exes), **Darling Export** (the export tool's win-x64 folder, `DarlingExport` artifact configuration: every exe and dll), **Darling MSI**, **Lite (Velopack)**, **Darling Viewer (Velopack)**, and **the executables Velopack generates** — the Dashboard/Installer signing steps left with their artifacts. The MSI is its own request since the repository variable `DARLING_MSI_SIGNING` was set to 'true' (2026-10-23): the `Sign Darling MSI` step uses the `DarlingMsi` artifact configuration (the MSI file at the root) and is skipped if the variable is unset. The seventh (#3288) comes after `vpk pack` and carries both products in one request: each `Setup.exe`, and the root launcher and `Update.exe` inside each `Portable.zip`. It uses the `SignTemplate` artifact configuration, whose `**/*.exe` and `**/*.dll` includes both need `min-matches="0"` because the batch contains no dll. Two executables per product stay unsigned by design and only inside the `.nupkg` — `lib/app/<App>_ExecutionStub.exe` and `lib/app/Squirrel.exe` — because `releases.<channel>.json` records that package's SHA256 and the delta patches against those bytes; the release guard allowlists exactly those, keyed on the container as well as the path. The `Darling` artifact-configuration slug on signpath.io signs the two apphost exes (`PerformanceMonitor.Darling.Service.exe` at the root and `viewer/PerformanceMonitor.Darling.Viewer.exe`) and leaves the `PerformanceMonitor.*` / third-party dlls and `pg-runtime.zip` alone; if it ever goes missing the single `Sign Darling` step fails the release. The Darling zip (`PerformanceMonitorDarling-{version}.zip` — service at root with `pg-runtime.zip` beside the exe, viewer in `viewer\`) joins the release assets; the pg-runtime build downloads ~340MB on a cold cache (cached across re-releases on the fetch script's content hash). Verify the Darling zip is attached and listed in `SHA256SUMS.txt`, alongside the Lite zip/Setup.exe and the Viewer Setup.exe.
+The run compiles all artifacts, signs them and attaches them to the draft. It also pushes and signs the container image with the tag `<version>-draft`. Anyone can pull that tag. The last steps attest every file and check the draft against that attestation. They fail with the name of each file that is missing, unexpected or different. The commit must be on `main` or on a `release/*` branch, for a rehearsal tag (`-rc.<n>`) too. The run does not repeat the Lite or Darling test suites (#8756), because the release PR's CI was that gate. Monitor at https://github.com/erikdarlingdata/PerformanceMonitor/actions
+
+SignPath blocks on **seven** approval requests, in the order the workflow submits them: **Lite** (zip), **Darling** (service + viewer apphost exes), **Darling Export** (the export tool's win-x64 folder, `DarlingExport` artifact configuration: every exe and dll), **Darling MSI**, **Lite (Velopack)**, **Darling Viewer (Velopack)**, and **the executables Velopack generates** — the Dashboard/Installer signing steps left with their artifacts. The MSI is its own request since the repository variable `DARLING_MSI_SIGNING` was set to 'true' (2026-10-23): the `Sign Darling MSI` step uses the `DarlingMsi` artifact configuration (the MSI file at the root) and is skipped if the variable is unset. The seventh (#3288) comes after `vpk pack` and carries both products in one request: each `Setup.exe`, and the root launcher and `Update.exe` inside each `Portable.zip`. It uses the `SignTemplate` artifact configuration, whose `**/*.exe` and `**/*.dll` includes both need `min-matches="0"` because the batch contains no dll. Two executables per product stay unsigned by design and only inside the `.nupkg` — `lib/app/<App>_ExecutionStub.exe` and `lib/app/Squirrel.exe` — because `releases.<channel>.json` records that package's SHA256 and the delta patches against those bytes; the release guard allowlists exactly those, keyed on the container as well as the path. The `Darling` artifact-configuration slug on signpath.io signs the two apphost exes (`PerformanceMonitor.Darling.Service.exe` at the root and `viewer/PerformanceMonitor.Darling.Viewer.exe`) and leaves the `PerformanceMonitor.*` / third-party dlls and `pg-runtime.zip` alone; if it ever goes missing the single `Sign Darling` step fails the release. The Darling zip (`PerformanceMonitorDarling-{version}.zip` — service at root with `pg-runtime.zip` beside the exe, viewer in `viewer\`) joins the release assets; the pg-runtime build downloads ~340MB on every run. Verify the Darling zip is attached and listed in `SHA256SUMS.txt`, alongside the Lite zip/Setup.exe and the Viewer Setup.exe.
 
 Before you publish, check that the `Darling` artifact configuration on signpath.io signs all four scripts at the root of the Darling zip: `install-darling.ps1`, `upgrade-darling.ps1`, `uninstall-darling.ps1` and `darling-install-common.ps1`. The release stops when one comes back unsigned.
 
 Each request waits 3 hours for its approval. GitHub stops the whole job after 6 hours, so give all seven approvals on the day of the release. If the job fails, use **Re-run failed jobs**. The rerun asks only for the requests that were not signed yet, and always for the last one. SignPath accepts only the first 3 attempts of a run. If a signature check failed the job, fix the cause on signpath.io and delete the matching `signed-*` artifact of the run before the rerun. Without that, the rerun uses the same bad files again.
+
+After 3 attempts, start the build again with the same `gh workflow run` command. The new run asks for all seven approvals again.
+
+#### Test the draft, then publish
+
+Do not publish before the build is green and these tests pass. An unchecked box here blocks publishing:
+
+1. Run step 8 with the signed Setup.exe files of the draft.
+2. Compare the downloaded files with `SHA256SUMS.txt` and `SHA256SUMS-linux.txt`.
+3. Run 8a (b) from the last release, with the draft's Darling zip.
+4. Run all of 8a (d), with the draft's tarball and Compose archive.
+5. Last, right before you publish, check the files of the draft again. It needs `gh` with write access and no downloads of the packages:
+```
+pwsh .github/scripts/release-assets-complete.ps1 -Tag v{version} -Repository erikdarlingdata/PerformanceMonitor
+```
+
+If a test fails, do not publish. Fix the fault on `release/<version>` as step 10 describes. Then delete the draft and the tag, and start step 11 again:
+```
+gh release delete v{version} --cleanup-tag
+git tag -d v{version}
+```
+
+Delete the rejected image too. The first command prints the id of the version that has the tag `<version>-draft`. The token needs the `delete:packages` scope:
+```
+gh api --paginate "user/packages/container/performancemonitor-darling/versions?per_page=100" --jq '.[] | select(.metadata.container.tags | index("{version}-draft")) | .id'
+gh api --method DELETE user/packages/container/performancemonitor-darling/versions/<id>
+```
+
+If the build ran more than once, delete the untagged versions of the earlier runs on the package's page. The signed files stay downloadable as artifacts of the run until you delete it: `gh run delete <run id>`.
+
+Publish the draft with your own account, not from a workflow. An event that a workflow's own token causes starts no other workflow:
+```
+gh release edit v{version} --draft=false
+```
+
+For a maintenance release of an older version line, add `--latest=false`. Without it, GitHub makes that release the latest one, and `:latest` moves back to it. The summary of the build run prints the command with this option when the version is older than the latest release.
+
+Publishing starts `build.yml` a second time. That run checks the files and the signature of the image again. It sets the image tag `<version>` on the image you tested, and moves `:latest` only when GitHub's latest release is this version. When it is green, `darling-helm-release.yml` publishes the Helm chart.
+
+After publishing, check these:
+
+1. Both runs are green.
+2. The image tags `<version>` and `<version>-draft` have the same digest, and so has `:latest`. For a maintenance release, `:latest` has not moved. Do not delete `<version>-draft`: the tags are one package version, so `<version>` goes with it.
+3. The Helm chart of this version is published.
+4. In the prior version of each desktop app, Help → About → download → restart ends in the new version.
+
+#### If SignPath refuses the build
+
+SignPath can refuse a build that was started by hand. Then release through a prerelease. The current `build.yml` does not build when a release is published, so the older file must come back first.
+
+1. Delete the draft and the tag with the two commands above.
+2. On a branch from `release/<version>`, list every later change of the workflow and its test:
+```
+git log --oneline 9148dee07e..HEAD -- .github/workflows/build.yml Darling/Darling.Tests/LinuxReleasePublishOrderTests.cs
+```
+   Then put the older files back:
+```
+git checkout 9148dee07e -- .github/workflows/build.yml Darling/Darling.Tests/LinuxReleasePublishOrderTests.cs
+```
+   The checkout removes every change in that list. Put each one in again by hand, except the changes for #14302. Compare the diff with the list, then merge by PR.
+3. Merge `release/<version>` to `main` and tag again.
+4. Publish a prerelease. This starts the build and notifies watchers, but the apps and the `releases/latest` page do not offer it:
+```
+gh release create v{version} --prerelease --verify-tag --title "v{version}" --notes "See CHANGELOG.md for details."
+```
+5. Approve the seven requests, wait until `Build` is green, and run tests 1 to 4 above. Check 5 does not apply, because the older file attests only two of the files. The image has the tag `<version>` at once. On this path the `:latest` image and the Helm chart move before the tests.
+6. Make it the full release. This does not start the build again:
+```
+gh release edit v{version} --prerelease=false --latest
+```
+7. In the merge back to `dev`, keep the two files as they are on `dev`.
 
 #### Merge back to `dev`
 
@@ -314,9 +401,9 @@ After each release, make the two `Fixtures/saved-filter-columns.txt` files again
 
 Make the web page's file the same way, with the harness of `dev` and the pages of the tag (Node, no build). In a new empty folder `<old>`: `git archive v<version> Darling/PerformanceMonitor.Darling.Service/wwwroot/js | tar -x -C <old>`, then `node Darling/Darling.Tests/web-saved-filters-harness.mjs <old>/Darling/PerformanceMonitor.Darling.Service/wwwroot/js collect > Darling/Darling.Tests/Fixtures/saved-web-filters.txt`. Commit it in the same PR and empty `s_removedOnPurpose` in `SavedWebFiltersTests`.
 
-### 12. Publish the Darling docs to erikdarling.com (after the tag)
+### 12. Publish the Darling docs to erikdarling.com (after publishing)
 
-The site pages describe the latest release, never dev. Run this once the tag exists and the release build has finished. `tools/docs-site/README.md` has the details.
+The site pages describe the latest release, never dev. Run this after you publish the release. `tools/docs-site/README.md` has the details.
 
 1. From a checkout that has the tag, run `python tools/docs-site/publish_darling_docs.py --ref v{version} --credentials <the WordPress credentials file named in your local notes> --status publish`. It creates or updates the `darling-docs` page and its children from `docs/darling/` at the tag. Re-running is safe: it finds each page by slug and parent.
 2. Open two of the new pages (the parent `darling-docs` and one child such as `install`). Check that the first line names `v{version}`, that the links go to sibling pages and not to `.md` files, and that a table and a code block look right.

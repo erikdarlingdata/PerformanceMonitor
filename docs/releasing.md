@@ -37,8 +37,8 @@ Right after the release is tagged, bump `<Version>` in `Directory.Build.props` t
 ## 2. Cut time: previous release image, same volume (the literal operator path)
 
 Before publishing, run the PREVIOUS release's container against a fresh volume, let it initialize
-and collect for a few minutes, stop it, and start the RELEASE-CANDIDATE image **on the same
-volume**:
+and collect for a few minutes, stop it, and start the RELEASE-CANDIDATE image (`<rc>` is
+`<version>-draft`, the tag that the build run pushes) **on the same volume**:
 
 ```
 docker volume create pm-upgrade-check
