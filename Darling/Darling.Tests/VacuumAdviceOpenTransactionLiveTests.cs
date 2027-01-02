@@ -79,6 +79,25 @@ public sealed class VacuumAdviceOpenTransactionLiveTests
         Assert.NotNull(item.Sql);
     }
 
+    /// <summary>A table that autovacuum brings back under its line is past it again for two samples only, so a short transaction open now does not explain it.</summary>
+    [Fact]
+    public async Task ATransactionOlderThanARunOfTwoSamples_ChangesNothing()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live open transaction test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await SeedTableAsync(connection, "appdb", ct, [(70, 300_000L), (60, 100L), (50, 300_000L), (35, 100L), (20, 300_000L), (5, 300_000L)]);
+        await SeedSessionAsync(connection, 5, pid: 101, openMinutes: 16, horizonAge: 3, ct);
+
+        var item = Assert.Single(await ReadAsync(scratch.ConnectionString, ct));
+
+        Assert.Equal("per_table_trigger", item.Kind);
+        Assert.NotNull(item.Sql);
+    }
+
     private static async Task<IReadOnlyList<PgVacuumRecommendations.Recommendation>> ReadAsync(string connectionString, CancellationToken ct)
     {
         await using var dataSource = NpgsqlDataSource.Create(connectionString);
@@ -87,10 +106,11 @@ public sealed class VacuumAdviceOpenTransactionLiveTests
         return section.Result.Items;
     }
 
-    /// <summary>Under its line 60 minutes before the end, and past it in the four samples from 50 minutes on.</summary>
-    private static async Task SeedTableAsync(NpgsqlConnection connection, string database, CancellationToken ct)
+    /// <summary>By default under its line 60 minutes before the end, and past it in the four samples from 50 minutes on.</summary>
+    private static async Task SeedTableAsync(
+        NpgsqlConnection connection, string database, CancellationToken ct, (int Minutes, long Dead)[]? samples = null)
     {
-        foreach (var (minutes, dead) in new[] { (70, 300_000L), (60, 100L), (50, 300_000L), (35, 300_000L), (20, 300_000L), (5, 300_000L) })
+        foreach (var (minutes, dead) in samples ?? [(70, 300_000L), (60, 100L), (50, 300_000L), (35, 300_000L), (20, 300_000L), (5, 300_000L)])
         {
             await DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO pg_autovacuum_stats

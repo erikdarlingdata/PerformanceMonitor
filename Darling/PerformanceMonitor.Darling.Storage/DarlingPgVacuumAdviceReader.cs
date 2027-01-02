@@ -37,7 +37,7 @@ public static class DarlingPgVacuumAdviceReader
     /// The tables that fell behind: dead tuples above the sample's own <c>vacuum_threshold</c> (from the table's reloptions when set) in at
     /// least <c>$4</c> samples, with at least <c>$5</c> live rows at the newest sample, worst dead-to-trigger ratio first, at most <c>$6</c>.
     /// The collector stores a table only while it has pending work, so the sample count is the captures that found work.
-    /// <c>behind_since</c> is the first sample after the newest one that was not above the trigger, NULL when that is the newest sample.
+    /// <c>behind_since</c> is the first of the newest unbroken run of samples above the trigger, NULL when that run has fewer than <c>$4</c>.
     /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC, start exclusive).
     /// </summary>
     public const string TablesSql = """
@@ -57,9 +57,11 @@ public static class DarlingPgVacuumAdviceReader
         ),
         runs AS (
             SELECT s.*,
-                   min(collection_time) FILTER (WHERE last_not_behind IS NULL OR collection_time > last_not_behind)
-                       OVER (PARTITION BY database_name, schema_name, table_name) AS behind_since
+                   CASE WHEN count(*) FILTER (WHERE last_not_behind IS NULL OR collection_time > last_not_behind) OVER t >= $4
+                        THEN min(collection_time) FILTER (WHERE last_not_behind IS NULL OR collection_time > last_not_behind) OVER t
+                   END AS behind_since
             FROM s
+            WINDOW t AS (PARTITION BY database_name, schema_name, table_name)
         )
         SELECT database_name, schema_name, table_name, live_tuples, dead_tuples, vacuum_threshold,
                inserts_since_vacuum, insert_vacuum_threshold, samples::int, behind_samples::int, COALESCE(autovacuum_disabled, false),

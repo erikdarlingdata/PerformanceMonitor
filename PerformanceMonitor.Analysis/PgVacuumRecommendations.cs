@@ -141,7 +141,7 @@ public static class PgVacuumRecommendations
     /// <param name="LogRuns">The table's runs from the server log in the window (#12362 part B), or null when none were read.</param>
     /// <param name="VacuumMaxThreshold">The server's <c>autovacuum_vacuum_max_threshold</c> (PostgreSQL 18, -1 is off), or null when not
     /// stored. A table's own option is not stored.</param>
-    /// <param name="BehindSinceUtc">First sample of the newest unbroken run of samples above the trigger point, or null when the newest sample is not above it.</param>
+    /// <param name="BehindSinceUtc">First sample of the newest unbroken run of samples above the trigger point, or null when that run has fewer than <see cref="MinBehindSamples"/>.</param>
     /// <param name="OpenTransaction">The oldest open transaction of the table's own database that can keep dead rows, or null when none was read (#14569).</param>
     public sealed record TableBasis(
         string? Database, string? Schema, string? Table, long LiveTuples, long DeadTuples, long VacuumThreshold,
