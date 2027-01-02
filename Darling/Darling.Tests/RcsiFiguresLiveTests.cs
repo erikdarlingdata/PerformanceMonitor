@@ -43,7 +43,7 @@ public sealed class RcsiFiguresLiveTests
     private static Task ExecAsync(NpgsqlConnection connection, CancellationToken ct, string sql, params object?[] values) =>
         DarlingMcpTestData.ExecAsync(connection, ct, sql, values);
 
-    private static async Task SeedConfigAsync(NpgsqlConnection c, CancellationToken ct, DateTime end, string db)
+    private static async Task SeedConfigAsync(NpgsqlConnection c, CancellationToken ct, DateTime end, string db, double hoursFromEnd = -1)
     {
         await ExecAsync(c, ct, @"
 INSERT INTO database_config
@@ -63,7 +63,7 @@ VALUES ($1, $2, $3, $4, $5,
         FALSE, FALSE, FALSE, 'NOTHING', 'CHECKSUM',
         60, 'DISABLED', FALSE,
         FALSE, FALSE)",
-            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddHours(-1)), ServerId, ServerName, db);
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddHours(hoursFromEnd)), ServerId, ServerName, db);
     }
 
     /// <summary>One blocked-process report per wait: each gets its own blocked spid, so each is its own wait.</summary>
@@ -83,7 +83,8 @@ VALUES ($1, $2, $3, $4, $2, 5000, 900, $5, 'suspended', $6, $7)",
             "INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, deadlock_graph_xml, database_name) VALUES ($1,$2,$3,$4,$2,$5,$6)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, "<deadlock-list><deadlock /></deadlock-list>", db);
 
-    private static async Task<AnalysisFinding> DrillDownAsync(NpgsqlDataSource postgres, DateTime end, CancellationToken ct)
+    private static async Task<AnalysisFinding> DrillDownAsync(
+        NpgsqlDataSource postgres, DateTime end, CancellationToken ct, IReadOnlySet<string>? secondaryDatabases = null)
     {
         var context = new AnalysisContext
         {
@@ -93,6 +94,7 @@ VALUES ($1, $2, $3, $4, $2, 5000, 900, $5, 'suspended', $6, $7)",
             TimeRangeEnd = DarlingMcpTestData.Naive(end),
             ServerUtcOffset = TimeSpan.Zero,
             CancellationToken = ct,
+            SecondaryReplicaDatabases = secondaryDatabases,
         };
         var finding = new AnalysisFinding
         {
@@ -101,6 +103,10 @@ VALUES ($1, $2, $3, $4, $2, 5000, 900, $5, 'suspended', $6, $7)",
         await new PgDrillDownCollector(postgres).EnrichFindingsAsync([finding], context);
         return finding;
     }
+
+    private static string?[] Databases(AnalysisFinding finding) =>
+        JsonSerializer.SerializeToElement(finding.DrillDown!["config_issues"]).EnumerateArray()
+            .Select(r => r.GetProperty("database").GetString()).Order().ToArray();
 
     private static JsonElement Row(AnalysisFinding finding, string database)
     {
@@ -150,9 +156,7 @@ VALUES ($1, $2, $3, $4, $2, 5000, 900, $5, 'suspended', $6, $7)",
 
             var finding = await DrillDownAsync(postgres, end, ct);
 
-            var names = JsonSerializer.SerializeToElement(finding.DrillDown!["config_issues"]).EnumerateArray()
-                .Select(r => r.GetProperty("database").GetString()).Order().ToArray();
-            Assert.Equal(["DeadlockDb", "OneWaitDb", "OutDb", "QuietDb", "ReadDb", "SchemaDb", "WriteDb"], names);
+            Assert.Equal(["DeadlockDb", "OneWaitDb", "OutDb", "QuietDb", "ReadDb", "SchemaDb", "WriteDb"], Databases(finding));
 
             var read = Row(finding, "ReadDb");
             Assert.Equal(12, read.GetProperty("rcsi_blocking_events").GetInt32());
@@ -203,6 +207,44 @@ VALUES ($1, $2, $3, $4, $2, 5000, 900, $5, 'suspended', $6, $7)",
             Assert.Equal(2, target.Figures.Deadlocks);
             Assert.Equal(75, target.Figures.ReaderWriterPct);
             Assert.NotNull(FactRemediation.BuildRcsiAction(finding));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+            await scratch.DisposeAsync();
+        }
+    }
+
+    /// <summary>The capture in the window holds WindowDb and CopyDb, the one an hour after its end holds LaterDb alone. The list
+    /// names the window's databases, and a database held only as a secondary copy is still left out of it.</summary>
+    [Fact]
+    public async Task TheList_ReadsTheCaptureOfTheWindow_NotOneStoredAfterItsEnd()
+    {
+        var baseConnectionString = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live RCSI figures tests.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+            var end = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddHours(-2);
+            await SeedConfigAsync(connection, ct, end, "WindowDb");
+            await SeedConfigAsync(connection, ct, end, "CopyDb");
+            await SeedConfigAsync(connection, ct, end, "LaterDb", hoursFromEnd: 1);
+
+            Assert.Equal(["CopyDb", "WindowDb"], Databases(await DrillDownAsync(postgres, end, ct)));
+            var secondary = new HashSet<string>(StringComparer.Ordinal) { "CopyDb" };
+            Assert.Equal(["WindowDb"], Databases(await DrillDownAsync(postgres, end, ct, secondary)));
+            Assert.Equal(["LaterDb"], Databases(await DrillDownAsync(postgres, end.AddHours(1), ct)));
 
             bodySucceeded = true;
         }
