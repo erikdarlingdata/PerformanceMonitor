@@ -728,18 +728,24 @@ public sealed class DarlingQueryStoreRegressionsLiveTests
             await SeedAsync(connection, ct, baseNow.AddMinutes(-30), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 1, queryId: 4);
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE query_store_stats SET query_text = $2 WHERE server_id = $1 AND query_id = 4",
                 ServerId, "/* " + QueryStoreSelfStatement.Marker + " */ SELECT 1");
+            /* #14177: a query id first compiled after its baseline runs is another statement, so it has no baseline. */
+            await SeedAsync(connection, ct, baseNow.AddDays(-3), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 2, queryId: 5);
+            await SeedAsync(connection, ct, baseNow.AddMinutes(-30), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 1, queryId: 5);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO query_store_text (server_id, database_name, query_id, query_sql_text, last_seen, first_compiled) VALUES ($1, $2, 5, 'SELECT 5', $3, $3)",
+                ServerId, Db, DarlingMcpTestData.Naive(baseNow.AddHours(-1)));
             var newQueries = Root(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, ServerName, 24));
             Assert.Equal("empty", newQueries.GetProperty("status").GetString());
-            Assert.Equal(2, newQueries.GetProperty("hints").GetProperty("queries_without_baseline").GetInt64());
+            Assert.Equal(3, newQueries.GetProperty("hints").GetProperty("queries_without_baseline").GetInt64());
             Assert.Equal(0, newQueries.GetProperty("hints").GetProperty("databases_not_compared").GetArrayLength());
-            Assert.Contains("2 queries that ran in this window had no completed run in the baseline", newQueries.GetProperty("message").GetString()!, StringComparison.Ordinal);
+            Assert.Contains("3 queries that ran in this window had no completed run in the baseline", newQueries.GetProperty("message").GetString()!, StringComparison.Ordinal);
             Assert.Contains("get_query_store_top", newQueries.GetProperty("message").GetString()!, StringComparison.Ordinal);
 
             /* A database that first ran in the window: named, and the all-clear is limited to the others. */
             await SeedAsync(connection, ct, baseNow.AddMinutes(-30), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 1, queryId: 1, database: "QsNewDb");
             var newDatabase = Root(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, ServerName, 24));
             Assert.Equal("empty", newDatabase.GetProperty("status").GetString());
-            Assert.Equal(3, newDatabase.GetProperty("hints").GetProperty("queries_without_baseline").GetInt64());
+            Assert.Equal(4, newDatabase.GetProperty("hints").GetProperty("queries_without_baseline").GetInt64());
             Assert.Equal("QsNewDb", Assert.Single(newDatabase.GetProperty("hints").GetProperty("databases_not_compared").EnumerateArray()).GetString());
             Assert.Contains("nothing in it was compared: QsNewDb.", newDatabase.GetProperty("message").GetString()!, StringComparison.Ordinal);
             Assert.DoesNotContain("this is the all-clear", newDatabase.GetProperty("message").GetString()!, StringComparison.Ordinal);
@@ -841,6 +847,7 @@ SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, 'query_store', $3, 12, $4, 5, $5 FR
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM query_store_stats WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM query_store_text WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config_monitored_servers WHERE server_id = $1", ServerId);
