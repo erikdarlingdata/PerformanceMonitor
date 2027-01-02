@@ -247,13 +247,14 @@ public class ArchiveService
          notification_routes            : user choice (#5750), PK route_id; the destinations are in Credential Manager,
                                           keyed by route id, so restoring the rows verbatim keeps them wired.
          notification_route_key_leftovers : names of Credential Manager keys still to be deleted (#14137), PK key_name.
-         investigation_requests / _request_alerts / _reports / _report_corrections / _journal / investigation_notes /
+         investigation_requests / _request_alerts / _reports / _report_corrections / _journal / _evidence / investigation_notes /
          agent_environment_profiles : Level 1 investigations (#5820). The requests are what the route limits count
                                           and the journal holds the once keys, so an empty pair would reopen and
                                           re-journal; the reports, the approved notes and the profiles are answers and
                                           a person's choices. They reference each other by request_id only (a correction by its report_id), and all
-                                          seven are kept together, so the verbatim restore keeps them consistent; their
-                                          max + 1 ids continue from the restored rows.
+                                          are kept together, so the verbatim restore keeps them consistent; their
+                                          max + 1 ids continue from the restored rows. The evidence is kept up to a share of
+                                          the reset point (KeptEvidenceRequestsSql).
          agent_identities / agent_permission_changes / agent_alert_marks : the user's marks, the grant changes with what was
                                           announced, and when each standing alert went out (#14085).
        The restore is BY NAME: ALTER-added columns (watermark_time, v31) sit last on old stores while the fresh
@@ -281,11 +282,40 @@ public class ArchiveService
         "investigation_report_corrections",
         "investigation_journal",
         "investigation_notes",
+        "investigation_evidence",
         "agent_environment_profiles",
         "agent_identities",
         "agent_permission_changes",
         "agent_alert_marks"
     ];
+
+    /// <summary>The reset point whose share bounds the evidence a reset keeps (<see cref="HotStoreResetLimit.KeptEvidenceBytes"/>).</summary>
+    internal HotStoreResetLimit HotStoreReset { get; set; } = HotStoreResetLimit.Current;
+
+    /* #14624: the requests whose evidence the copy keeps: open and claimed first, then the newest, whole requests only, up to the
+       first one that passes the limit. strlen counts bytes, length counts characters. */
+    private static string KeptEvidenceRequestsSql(long maxBytes) => string.Create(CultureInfo.InvariantCulture, $@"
+CREATE TEMP TABLE kept_evidence_requests AS
+SELECT request_id
+FROM (
+    SELECT r.request_id,
+           SUM(e.bytes) OVER (ORDER BY r.state IN ('open', 'claimed') DESC, r.opened_at DESC, r.request_id ROWS UNBOUNDED PRECEDING) AS running_bytes
+    FROM investigation_requests AS r
+    JOIN (SELECT request_id, SUM(coalesce(strlen(content), 0)) AS bytes FROM investigation_evidence GROUP BY request_id) AS e
+      ON e.request_id = r.request_id
+) AS sized
+WHERE running_bytes <= {maxBytes}");
+
+    /* What the copy of a preserved table reads. A request whose evidence is not kept takes a null evidence_state, as one that was
+       never captured: a closed one is not captured again, an open one is. */
+    private static string PreservedRowsSql(string table) => table switch
+    {
+        "investigation_evidence" =>
+            "SELECT * FROM investigation_evidence WHERE request_id IN (SELECT request_id FROM kept_evidence_requests)",
+        "investigation_requests" =>
+            "SELECT * REPLACE (CASE WHEN request_id IN (SELECT request_id FROM kept_evidence_requests) THEN evidence_state END AS evidence_state) FROM investigation_requests",
+        _ => $"SELECT * FROM {table}"
+    };
 
     /* The alert engine and the Alert History page write this table without the CollectionResetGate, so the reset exports it under the
        same lock that deletes the database (#13366). */
@@ -3352,10 +3382,17 @@ COPY (
                             await checkpointCmd.ExecuteNonQueryAsync(CancellationToken.None);
                         }
 
+                        using (var keptCmd = copyConnection.CreateCommand())
+                        {
+                            keptCmd.CommandText = KeptEvidenceRequestsSql(HotStoreReset.KeptEvidenceBytes);
+                            await keptCmd.ExecuteNonQueryAsync(CancellationToken.None);
+                        }
+
                         foreach (var table in PreservedConfigTables)
                         {
+                            var rowsSql = PreservedRowsSql(table);
                             using var countCmd = copyConnection.CreateCommand();
-                            countCmd.CommandText = $"SELECT COUNT(*) FROM {table}";
+                            countCmd.CommandText = $"SELECT COUNT(*) FROM ({rowsSql})";
                             var rowCount = Convert.ToInt64(await countCmd.ExecuteScalarAsync(CancellationToken.None));
                             if (rowCount == 0) continue;
 
@@ -3363,7 +3400,7 @@ COPY (
                             await WithRaisedCopyMemoryLimit(copyConnection, async () =>
                             {
                                 using var exportCmd = copyConnection.CreateCommand();
-                                exportCmd.CommandText = $"COPY (SELECT * FROM {table}) TO '{EscapeSqlPath(preservePath)}' ({ParquetCompaction.ArchiveCopyOptions})";
+                                exportCmd.CommandText = $"COPY ({rowsSql}) TO '{EscapeSqlPath(preservePath)}' ({ParquetCompaction.ArchiveCopyOptions})";
                                 await exportCmd.ExecuteNonQueryAsync();
                             });
                             preservedFiles[table] = preservePath;

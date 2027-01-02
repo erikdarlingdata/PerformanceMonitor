@@ -51,14 +51,14 @@ public sealed partial class DuckDbInvestigationStore
     public static string EvidenceReadyOnceKey(Guid requestId) =>
         "evidence_ready:" + requestId.ToString("D", CultureInfo.InvariantCulture);
 
-    /* Requests inside the capture horizon that are open or claimed, or whose evidence is not final. The scope (which metrics
+    /* Requests inside the capture horizon that are open or claimed, or that still have a pending section. The scope (which metrics
        bring which sections) and the missing-section test are the caller's, in C#: DuckDB has no unnest-join shape worth the
-       text, and the horizon keeps this to a few hundred rows at most. */
+       text. A closed request with nothing pending must stay out, or 500 of them use up the limit (#14624). */
     internal const string EvidenceCandidatesSql = @"
 SELECT r.request_id, r.server_id, r.server_name, r.family, r.first_metric, r.first_alert_at, r.opened_at, r.state, r.evidence_state
 FROM investigation_requests AS r
 WHERE r.opened_at >= $1
-  AND (r.state IN ('open', 'claimed') OR r.evidence_state IS NULL OR r.evidence_state = 'pending'
+  AND (r.state IN ('open', 'claimed')
        OR EXISTS (SELECT 1 FROM investigation_evidence AS e WHERE e.request_id = r.request_id AND e.state = 'pending'))
 ORDER BY r.opened_at, r.request_id
 LIMIT 500";

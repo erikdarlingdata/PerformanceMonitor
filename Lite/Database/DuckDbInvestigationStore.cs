@@ -435,7 +435,8 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
         "investigation_reports",
         "investigation_report_corrections",
         "investigation_journal",
-        "investigation_notes"
+        "investigation_notes",
+        "investigation_evidence"
     ];
 
     /// <summary>Refuses a write that adds a row while a restore is pending (#14604): a max + 1 id taken from an emptied table makes the
