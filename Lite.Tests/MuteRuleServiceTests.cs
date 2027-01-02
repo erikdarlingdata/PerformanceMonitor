@@ -29,7 +29,7 @@ public class MuteRuleServiceTests
         /// <summary>#3354: when set, the READ faults the way a store blip makes it fault.</summary>
         public bool ThrowOnLoad { get; set; }
 
-        /// <summary>#4889: when set, UPDATE / SET-ENABLED / DELETE fault the way a refused store write does.</summary>
+        /// <summary>#4889: when set, UPDATE / SET-ENABLED / DELETE / PURGE fault the way a refused store write does.</summary>
         public bool ThrowOnWrite { get; set; }
 
         public FakeMuteRuleStore(bool throwOnInsert = false) => _throwOnInsert = throwOnInsert;
@@ -59,7 +59,7 @@ public class MuteRuleServiceTests
 
         public Task SetEnabledAsync(string ruleId, bool enabled) => ThrowOnWrite ? throw new InvalidOperationException("write boom") : Task.CompletedTask;
         public Task DeleteAsync(string ruleId) => ThrowOnWrite ? throw new InvalidOperationException("write boom") : Task.CompletedTask;
-        public Task DeleteExpiredAsync(IReadOnlyList<string> expiredIds) => Task.CompletedTask;
+        public Task DeleteExpiredAsync(IReadOnlyList<string> expiredIds) => ThrowOnWrite ? throw new InvalidOperationException("write boom") : Task.CompletedTask;
     }
 
     private static MuteRule NewRule(string id) => new()
@@ -171,6 +171,24 @@ public class MuteRuleServiceTests
         var saved = await service.SetRuleEnabledAsync("rule-1", false);
         Assert.False(saved);
         Assert.True(Assert.Single(service.GetRules()).Enabled);
+    }
+
+    [Fact]
+    public async Task PurgeExpiredRulesAsync_PersistFails_ExpiredRuleStaysInCache()
+    {
+        var store = new FakeMuteRuleStore();
+        var service = new MuteRuleService(store, new AppLoggerAdapter<MuteRuleService>());
+        var expired = NewRule("expired");
+        expired.ExpiresAtUtc = DateTime.UtcNow.AddHours(-1);
+        await service.AddRuleAsync(expired);
+
+        store.ThrowOnWrite = true;
+        Assert.Equal(0, await service.PurgeExpiredRulesAsync());
+        Assert.Equal("expired", Assert.Single(service.GetRules()).Id);
+
+        store.ThrowOnWrite = false;
+        Assert.Equal(1, await service.PurgeExpiredRulesAsync());
+        Assert.Empty(service.GetRules());
     }
 
     /// <summary>
