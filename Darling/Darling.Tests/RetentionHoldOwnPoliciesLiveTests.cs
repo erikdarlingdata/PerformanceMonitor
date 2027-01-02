@@ -35,7 +35,8 @@ public sealed class RetentionHoldOwnPoliciesLiveTests
         await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        Assert.SkipWhen(!await TimescaleSupport.TryEnableAsync(connection, null, ct), "The retention hold read needs TimescaleDB.");
+        var hasTimescale = await TimescaleSupport.TryEnableAsync(connection, null, ct);
+        Assert.SkipWhen(!hasTimescale, "The retention hold read needs TimescaleDB.");
         await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         foreach (var table in new[] { "collect.held_own", "public.held_foreign" })
