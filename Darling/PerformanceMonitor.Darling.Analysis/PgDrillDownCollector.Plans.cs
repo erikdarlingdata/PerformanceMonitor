@@ -269,14 +269,23 @@ LIMIT 1";
 
     /// <summary>
     /// The statement of a suggestion whose query used the most CPU, with that cost. Without any cost it is the statement with the
-    /// highest impact.
+    /// highest impact. The cost is the one of the index's own database: the same query text has one hash in every database. A query
+    /// that only ran from other databases gets the cost of the one where it used the most CPU.
     /// </summary>
-    private static (PlanAdvisoryAggregator.RequestingStatement Statement, MissingIndexQueryCost? Cost) CostliestQuery(
-        PlanAdvisoryAggregator.MissingIndexRequest request, IReadOnlyDictionary<string, MissingIndexQueryCost>? costs) =>
-        request.Statements
-            .Select(s => (Statement: s, Cost: s.QueryHash is { } hash ? costs?.GetValueOrDefault(hash) : null))
+    internal static (PlanAdvisoryAggregator.RequestingStatement Statement, MissingIndexQueryCost? Cost) CostliestQuery(
+        PlanAdvisoryAggregator.MissingIndexRequest request, IReadOnlyList<MissingIndexQueryCost>? costs)
+    {
+        return request.Statements
+            .Select(s => (Statement: s, Cost: CostOf(s.QueryHash)))
             .OrderByDescending(s => s.Cost?.CpuMs ?? -1)
             .First();
+
+        MissingIndexQueryCost? CostOf(string? hash)
+        {
+            var ofQuery = costs?.Where(c => c.QueryHash == hash).ToList() ?? [];
+            return ofQuery.Find(c => string.Equals(c.Database, request.Index.Database, StringComparison.OrdinalIgnoreCase)) ?? ofQuery.FirstOrDefault();
+        }
+    }
 
     private static double? Rounded(double? value) => value is { } v ? Math.Round(v, 1) : null;
 

@@ -2610,7 +2610,6 @@ WITH cost AS
         CASE WHEN {wanted} THEN u.query_hash END AS query_hash,
         SUM(u.executions) AS executions,
         SUM(u.cpu_time_us) AS cpu_time_us,
-        SUM(u.elapsed_time_us) AS elapsed_time_us,
         SUM(u.logical_reads) AS logical_reads
     FROM
     (
@@ -2619,10 +2618,10 @@ WITH cost AS
     GROUP BY 1, 2
 )
 SELECT
+    c.database_name,
     c.query_hash,
     c.executions::BIGINT AS runs,
     c.cpu_time_us::DOUBLE PRECISION / 1000.0 AS cpu_ms,
-    c.elapsed_time_us::DOUBLE PRECISION / 1000.0 AS elapsed_ms,
     c.logical_reads::DOUBLE PRECISION AS logical_reads,
     (SELECT SUM(a.cpu_time_us) FROM cost AS a)::DOUBLE PRECISION / 1000.0 AS all_cpu_ms
 FROM cost AS c
@@ -2647,7 +2646,7 @@ ORDER BY c.cpu_time_us DESC, c.database_name";
             var costs = await ReadMissingIndexQueryCostsAsync(context, hashes);
             context.MissingIndexQueryCosts = costs;
 
-            if (costs.Values.MaxBy(c => c.CpuMs) is not { CpuMs: > 0 } costliest)
+            if (details.MissingIndexes.Select(i => PgDrillDownCollector.CostliestQuery(i, costs).Cost).MaxBy(c => c?.CpuMs) is not { CpuMs: > 0 } costliest)
                 return;
 
             missingIndex.Metadata["query_cpu_ms"] = costliest.CpuMs;
@@ -2665,7 +2664,7 @@ ORDER BY c.cpu_time_us DESC, c.database_name";
         }
     }
 
-    private async Task<Dictionary<string, MissingIndexQueryCost>> ReadMissingIndexQueryCostsAsync(AnalysisContext context, string[] hashes)
+    private async Task<List<MissingIndexQueryCost>> ReadMissingIndexQueryCostsAsync(AnalysisContext context, string[] hashes)
     {
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, context.CancellationToken);
@@ -2686,19 +2685,19 @@ ORDER BY c.cpu_time_us DESC, c.database_name";
             AddMidParameters(command, span);
         command.Parameters.AddWithValue(hashes);
 
-        var costs = new Dictionary<string, MissingIndexQueryCost>(StringComparer.Ordinal);
+        var costs = new List<MissingIndexQueryCost>();
         await using (var reader = await command.ExecuteReaderAsync(context.CancellationToken))
         {
             while (await reader.ReadAsync(context.CancellationToken))
             {
-                var cpuMs = reader.GetDouble(2);
+                var cpuMs = reader.GetDouble(3);
                 var allCpuMs = reader.GetDouble(5);
 
-                // The rows come most CPU first, so the first row of a hash is its costliest database.
-                costs.TryAdd(reader.GetString(0), new MissingIndexQueryCost(
-                    reader.IsDBNull(1) ? null : reader.GetInt64(1),
+                costs.Add(new MissingIndexQueryCost(
+                    reader.IsDBNull(0) ? null : reader.GetString(0),
+                    reader.GetString(1),
+                    reader.IsDBNull(2) ? null : reader.GetInt64(2),
                     cpuMs,
-                    reader.IsDBNull(3) ? null : reader.GetDouble(3),
                     reader.IsDBNull(4) ? null : reader.GetDouble(4),
                     allCpuMs > 0 ? cpuMs / allCpuMs : 0));
             }

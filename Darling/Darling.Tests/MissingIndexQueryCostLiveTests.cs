@@ -35,7 +35,7 @@ public sealed class MissingIndexQueryCostLiveTests
     private static readonly string s_costlyPlan = PlanAdvisoryMissingIndexQueriesTests.Plan(CostlyHash, "SELECT costly", "c_costly", 20);
     private static readonly string s_cheapPlan = PlanAdvisoryMissingIndexQueriesTests.Plan(CheapHash, "SELECT cheap", "c_cheap", 99);
 
-    private sealed record Row(string Database, string Hash, string? Plan, long? CpuUs, long Runs, long Reads, int IntervalSeconds = 60);
+    private sealed record Row(string Database, string Hash, string? Plan, long? CpuUs, long Runs, long Reads, int IntervalSeconds = 60, string PlanKey = "plan");
 
     [Fact]
     public async Task CostlyQueryWithTheLowerImpact_ComesFirstWithItsShare()
@@ -82,6 +82,24 @@ public sealed class MissingIndexQueryCostLiveTests
         Assert.All(new[] { "runs", "avg_cpu_ms", "avg_reads", "cpu_share_percent" },
             name => Assert.Equal(JsonValueKind.Null, rows[1].GetProperty(name).ValueKind));
         Assert.Equal(3_000, fact.Metadata["query_cpu_ms"], 6);
+    }
+
+    /// <summary>One query text has one hash in every database, and each database's index is shown with that database's own cost.</summary>
+    [Fact]
+    public async Task SameQueryInTwoDatabases_EachIndexHasItsOwnDatabasesCost()
+    {
+        var otherPlan = PlanAdvisoryMissingIndexQueriesTests.Plan(CostlyHash, "SELECT costly", "c_costly", 20, database: "DbB");
+        var (fact, rows) = await RunPassAsync(
+        [
+            new("DbC", CostlyHash, null, 5_000_000, 500, 500),
+            new("db", CostlyHash, s_costlyPlan, 1_000_000, 10, 100),
+            new("DbB", CostlyHash, otherPlan, 4_000_000, 20, 400, PlanKey: "other"),
+        ]);
+
+        Assert.Equal(["DbB", "db"], rows.Select(r => r.GetProperty("database").GetString()));
+        Assert.Equal([20L, 10L], rows.Select(r => r.GetProperty("runs").GetInt64()));
+        Assert.Equal([40.0, 10.0], rows.Select(r => r.GetProperty("cpu_share_percent").GetDouble()));
+        Assert.Equal(20, fact.Metadata["query_runs"]);
     }
 
     /// <summary>Seeds the rows, runs the fact pass and the MISSING_INDEX drill-down, and returns the fact and the detail rows.</summary>
@@ -132,8 +150,8 @@ VALUES ($1, $2, $3, 'MissingIndexCostSrv', $4, $5, $6, $7, $8, $9, $10, $11, $12
         command.Parameters.AddWithValue(ServerId);
         command.Parameters.AddWithValue(row.Database);
         command.Parameters.AddWithValue(row.Hash);
-        command.Parameters.AddWithValue(row.Hash + "-plan");
-        command.Parameters.AddWithValue(row.Hash + "-handle");
+        command.Parameters.AddWithValue($"{row.Hash}-{row.PlanKey}");
+        command.Parameters.AddWithValue($"{row.Hash}-{row.PlanKey}-handle");
         command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)row.Plan ?? DBNull.Value);
         command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Bigint, (object?)row.CpuUs ?? DBNull.Value);
         command.Parameters.AddWithValue(row.Runs);
