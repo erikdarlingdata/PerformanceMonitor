@@ -277,7 +277,7 @@ public sealed class DarlingPostmasterOwnershipTests
         }
     }
 
-    private static string Tools(string script) => ReadRepoFile("Darling", "tools", script);
+    private static string Tools(string script) => ReadToolScript(script);
 
     /// <summary>
     /// The recovery actions the scripts give the service: restart after 60 seconds on every failure, reset after a day, set only when
@@ -289,52 +289,50 @@ public sealed class DarlingPostmasterOwnershipTests
     [Fact]
     public void ServiceRecovery_IsSetOnlyWhenTheServiceHasNone_AndAFailureIsOnlyAWarning()
     {
-        foreach (var script in new[] { "install-darling.ps1", "upgrade-darling.ps1" })
-        {
-            var source = Tools(script);
-            var lines = RunWindowsPowerShell(
-                ExtractFunction(source, "Test-DarlingServiceHasRecoveryActions") + "\n"
-                + ExtractFunction(source, "Set-DarlingServiceRecovery") + "\n"
-                + """
-                  function Bytes([int[]]$types) {
-                      $b = New-Object System.Collections.Generic.List[byte]
-                      foreach ($v in @(86400, 0, 0, $types.Count, 20)) { $b.AddRange([BitConverter]::GetBytes([int]$v)) }
-                      foreach ($t in $types) { $b.AddRange([BitConverter]::GetBytes([int]$t)); $b.AddRange([BitConverter]::GetBytes([int]60000)) }
-                      $b.ToArray()
-                  }
-                  'none=' + (Test-DarlingServiceHasRecoveryActions 'x' { param($n) $null })
-                  'allNoAction=' + (Test-DarlingServiceHasRecoveryActions 'x' { param($n) Bytes @(0,0,0) })
-                  'restart=' + (Test-DarlingServiceHasRecoveryActions 'x' { param($n) Bytes @(1,1,1) })
-                  'rebootOnly=' + (Test-DarlingServiceHasRecoveryActions 'x' { param($n) Bytes @(0,0,2) })
+        const string script = "darling-install-common.ps1";
+        var source = Tools(script);
+        var lines = RunWindowsPowerShell(
+            ExtractFunction(source, "Test-DarlingServiceHasRecoveryActions") + "\n"
+            + ExtractFunction(source, "Set-DarlingServiceRecovery") + "\n"
+            + """
+              function Bytes([int[]]$types) {
+                  $b = New-Object System.Collections.Generic.List[byte]
+                  foreach ($v in @(86400, 0, 0, $types.Count, 20)) { $b.AddRange([BitConverter]::GetBytes([int]$v)) }
+                  foreach ($t in $types) { $b.AddRange([BitConverter]::GetBytes([int]$t)); $b.AddRange([BitConverter]::GetBytes([int]60000)) }
+                  $b.ToArray()
+              }
+              'none=' + (Test-DarlingServiceHasRecoveryActions 'x' { param($n) $null })
+              'allNoAction=' + (Test-DarlingServiceHasRecoveryActions 'x' { param($n) Bytes @(0,0,0) })
+              'restart=' + (Test-DarlingServiceHasRecoveryActions 'x' { param($n) Bytes @(1,1,1) })
+              'rebootOnly=' + (Test-DarlingServiceHasRecoveryActions 'x' { param($n) Bytes @(0,0,2) })
 
-                  $script:calls = @()
-                  $ok = { param($a) $script:calls += ,$a; 0 }
-                  $set = Set-DarlingServiceRecovery 'PerformanceMonitor Darling' { param($n) $false } $ok 6>&1
-                  'setCalls=' + $script:calls.Count
-                  'setArgs=' + ($script:calls[0] -join ' ')
-                  'setOk=' + ($set | Where-Object { $_ -is [bool] })
+              $script:calls = @()
+              $ok = { param($a) $script:calls += ,$a; 0 }
+              $set = Set-DarlingServiceRecovery 'PerformanceMonitor Darling' { param($n) $false } $ok 6>&1
+              'setCalls=' + $script:calls.Count
+              'setArgs=' + ($script:calls[0] -join ' ')
+              'setOk=' + ($set | Where-Object { $_ -is [bool] })
 
-                  $script:calls = @()
-                  $kept = Set-DarlingServiceRecovery 'PerformanceMonitor Darling' { param($n) $true } $ok 6>&1
-                  'keptCalls=' + $script:calls.Count
-                  'keptOk=' + ($kept | Where-Object { $_ -is [bool] })
+              $script:calls = @()
+              $kept = Set-DarlingServiceRecovery 'PerformanceMonitor Darling' { param($n) $true } $ok 6>&1
+              'keptCalls=' + $script:calls.Count
+              'keptOk=' + ($kept | Where-Object { $_ -is [bool] })
 
-                  $failed = Set-DarlingServiceRecovery 'PerformanceMonitor Darling' { param($n) $false } { param($a) 5 } 6>&1
-                  'failedOk=' + ($failed | Where-Object { $_ -is [bool] })
-                  'failedWarns=' + (($failed | Out-String) -match 'could not set the recovery actions')
-                  $threw = Set-DarlingServiceRecovery 'PerformanceMonitor Darling' { param($n) throw 'boom' } $ok 6>&1
-                  'threwOk=' + ($threw | Where-Object { $_ -is [bool] })
-                  """);
+              $failed = Set-DarlingServiceRecovery 'PerformanceMonitor Darling' { param($n) $false } { param($a) 5 } 6>&1
+              'failedOk=' + ($failed | Where-Object { $_ -is [bool] })
+              'failedWarns=' + (($failed | Out-String) -match 'could not set the recovery actions')
+              $threw = Set-DarlingServiceRecovery 'PerformanceMonitor Darling' { param($n) throw 'boom' } $ok 6>&1
+              'threwOk=' + ($threw | Where-Object { $_ -is [bool] })
+              """);
 
-            Assert.Equal(
-                [
-                    "none=False", "allNoAction=False", "restart=True", "rebootOnly=True",
-                    "setCalls=1",
-                    "setArgs=failure PerformanceMonitor Darling reset= 86400 actions= restart/60000/restart/60000/restart/60000",
-                    "setOk=True", "keptCalls=0", "keptOk=True", "failedOk=False", "failedWarns=True", "threwOk=False",
-                ],
-                lines);
-        }
+        Assert.Equal(
+            [
+                "none=False", "allNoAction=False", "restart=True", "rebootOnly=True",
+                "setCalls=1",
+                "setArgs=failure PerformanceMonitor Darling reset= 86400 actions= restart/60000/restart/60000/restart/60000",
+                "setOk=True", "keptCalls=0", "keptOk=True", "failedOk=False", "failedWarns=True", "threwOk=False",
+            ],
+            lines);
     }
 
     /// <summary>
@@ -347,63 +345,61 @@ public sealed class DarlingPostmasterOwnershipTests
     [Fact]
     public void LeftoverStore_IsStoppedWithThisRuntimesPgCtl_OnlyWhenItIsThisInstallsOwn()
     {
-        foreach (var script in new[] { "upgrade-darling.ps1", "uninstall-darling.ps1" })
+        const string script = "darling-install-common.ps1";
+        var folder = Directory.CreateTempSubdirectory("darling-12009-leftover-").FullName;
+        try
         {
-            var folder = Directory.CreateTempSubdirectory("darling-12009-leftover-").FullName;
-            try
-            {
-                var runtime = Path.Combine(folder, "pg-runtime");
-                Directory.CreateDirectory(Path.Combine(runtime, "pgsql", "bin"));
-                File.WriteAllText(Path.Combine(runtime, "pgsql", "bin", "pg_ctl.exe"), "");
-                var other = Path.Combine(folder, "pg-runtime-other", "pgsql", "bin", "postgres.exe");
-                var own = Path.Combine(runtime, "pgsql", "bin", "postgres.exe");
-                var lines = RunWindowsPowerShell(
-                    ExtractFunction(Tools(script), "Stop-DarlingLeftoverStore") + "\n"
-                    + $"$runtime = '{runtime}'\n$data = '{Path.Combine(folder, "store", "pg")}'\n"
-                    + $"$script:alive = @([pscustomobject]@{{ ProcessId = 1; Path = '{own}' }}, [pscustomobject]@{{ ProcessId = 2; Path = '{other}' }})\n"
-                    + """
-                      $get = { $script:alive }
-                      $script:pgCtl = @()
-                      $stops = { param($exe, $a) $script:pgCtl += ,@($exe, $a); $script:alive = @($script:alive | Where-Object { $_.ProcessId -ne 1 }); 0 }
+            var runtime = Path.Combine(folder, "pg-runtime");
+            Directory.CreateDirectory(Path.Combine(runtime, "pgsql", "bin"));
+            File.WriteAllText(Path.Combine(runtime, "pgsql", "bin", "pg_ctl.exe"), "");
+            var other = Path.Combine(folder, "pg-runtime-other", "pgsql", "bin", "postgres.exe");
+            var own = Path.Combine(runtime, "pgsql", "bin", "postgres.exe");
+            var lines = RunWindowsPowerShell(
+                ExtractFunction(Tools(script), "Stop-DarlingLeftoverStore") + "\n"
+                + $"$runtime = '{runtime}'\n$data = '{Path.Combine(folder, "store", "pg")}'\n"
+                + $"$script:alive = @([pscustomobject]@{{ ProcessId = 1; Path = '{own}' }}, [pscustomobject]@{{ ProcessId = 2; Path = '{other}' }})\n"
+                + """
+                  $get = { $script:alive }
+                  $script:pgCtl = @()
+                  $stops = { param($exe, $a) $script:pgCtl += ,@($exe, $a); $script:alive = @($script:alive | Where-Object { $_.ProcessId -ne 1 }); 0 }
 
-                      $script:alive = @($script:alive | Where-Object { $_.ProcessId -eq 2 })
-                      'otherFolderOnly=' + (Stop-DarlingLeftoverStore $runtime $data 2 $get $stops 6>$null)
-                      'otherFolderPgCtlCalls=' + $script:pgCtl.Count
+                  $script:alive = @($script:alive | Where-Object { $_.ProcessId -eq 2 })
+                  'otherFolderOnly=' + (Stop-DarlingLeftoverStore $runtime $data 2 $get $stops 6>$null)
+                  'otherFolderPgCtlCalls=' + $script:pgCtl.Count
 
-                      $script:alive = @([pscustomobject]@{ ProcessId = 1; Path = (Join-Path $runtime 'pgsql\bin\postgres.exe') }, [pscustomobject]@{ ProcessId = 2; Path = 'D:\elsewhere\postgres.exe' })
-                      'ownStopped=' + (Stop-DarlingLeftoverStore $runtime $data 2 $get $stops 6>$null)
-                      'ownPgCtlCalls=' + $script:pgCtl.Count
-                      'ownPgCtlArgs=' + ($script:pgCtl[0][1] -join ' ')
-                      'otherSurvived=' + ($script:alive | ForEach-Object { $_.ProcessId })
+                  $script:alive = @([pscustomobject]@{ ProcessId = 1; Path = (Join-Path $runtime 'pgsql\bin\postgres.exe') }, [pscustomobject]@{ ProcessId = 2; Path = 'D:\elsewhere\postgres.exe' })
+                  'ownStopped=' + (Stop-DarlingLeftoverStore $runtime $data 2 $get $stops 6>$null)
+                  'ownPgCtlCalls=' + $script:pgCtl.Count
+                  'ownPgCtlArgs=' + ($script:pgCtl[0][1] -join ' ')
+                  'otherSurvived=' + ($script:alive | ForEach-Object { $_.ProcessId })
 
-                      $script:alive = @([pscustomobject]@{ ProcessId = 1; Path = (Join-Path $runtime 'pgsql\bin\postgres.exe') })
-                      $stubborn = { param($exe, $a) 0 }
-                      $said = Stop-DarlingLeftoverStore $runtime $data 1 $get $stubborn 6>&1
-                      'stubborn=' + ($said | Where-Object { $_ -is [string] -and $_ -in @('none', 'stopped', 'remaining') })
-                      'stubbornSaysHowToStop=' + (($said | Out-String) -match 'Stop it by hand')
+                  $script:alive = @([pscustomobject]@{ ProcessId = 1; Path = (Join-Path $runtime 'pgsql\bin\postgres.exe') })
+                  $stubborn = { param($exe, $a) 0 }
+                  $said = Stop-DarlingLeftoverStore $runtime $data 1 $get $stubborn 6>&1
+                  'stubborn=' + ($said | Where-Object { $_ -is [string] -and $_ -in @('none', 'stopped', 'remaining') })
+                  'stubbornSaysHowToStop=' + (($said | Out-String) -match 'Stop it by hand')
 
-                      # The real call, to a program that writes to stderr and exits nonzero, as pg_ctl does when the server is already on its way out.
-                      $ErrorActionPreference = 'Stop'
-                      Copy-Item "$env:SystemRoot\System32\curl.exe" (Join-Path $runtime 'pgsql\bin\pg_ctl.exe') -Force
-                      $script:looks = 0
-                      $leaving = { $script:looks++; if ($script:looks -lt 3) { [pscustomobject]@{ ProcessId = 1; Path = (Join-Path $runtime 'pgsql\bin\postgres.exe') } } }
-                      'stderrThenGone=' + (Stop-DarlingLeftoverStore $runtime $data 5 $leaving 6>$null)
-                      """);
+                  # The real call, to a program that writes to stderr and exits nonzero, as pg_ctl does when the server is already on its way out.
+                  $ErrorActionPreference = 'Stop'
+                  Copy-Item "$env:SystemRoot\System32\curl.exe" (Join-Path $runtime 'pgsql\bin\pg_ctl.exe') -Force
+                  $script:looks = 0
+                  $leaving = { $script:looks++; if ($script:looks -lt 3) { [pscustomobject]@{ ProcessId = 1; Path = (Join-Path $runtime 'pgsql\bin\postgres.exe') } } }
+                  'stderrThenGone=' + (Stop-DarlingLeftoverStore $runtime $data 5 $leaving 6>$null)
+                  """);
 
-                Assert.Equal(
-                    [
-                        "otherFolderOnly=none", "otherFolderPgCtlCalls=0",
-                        "ownStopped=stopped", "ownPgCtlCalls=1",
-                        "ownPgCtlArgs=stop -D " + Path.Combine(folder, "store", "pg") + " -m fast -w -t 2",
-                        "otherSurvived=2",
-                        "stubborn=remaining", "stubbornSaysHowToStop=True", "stderrThenGone=stopped",
-                    ],
-                    lines);
-            }
-            finally
-            {
-                Directory.Delete(folder, recursive: true);
-            }
+            Assert.Equal(
+                [
+                    "otherFolderOnly=none", "otherFolderPgCtlCalls=0",
+                    "ownStopped=stopped", "ownPgCtlCalls=1",
+                    "ownPgCtlArgs=stop -D " + Path.Combine(folder, "store", "pg") + " -m fast -w -t 2",
+                    "otherSurvived=2",
+                    "stubborn=remaining", "stubbornSaysHowToStop=True", "stderrThenGone=stopped",
+                ],
+                lines);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
         }
     }
 }

@@ -26,7 +26,7 @@ namespace Darling.Tests;
 [Trait("Platform", "Windows")]
 public class DarlingInstallerConfigStepTests
 {
-    private static string InstallScript => ReadRepoFile(Path.Combine("Darling", "tools", "install-darling.ps1"));
+    private static string InstallScript => ReadToolScript("install-darling.ps1");
 
     /// <summary>
     /// #6468: a first install writes a darling.json that the service accepts with no edit. The file the installer writes is read by
@@ -130,27 +130,25 @@ public class DarlingInstallerConfigStepTests
     public void GetDarlingShortcutPaths_UsesTheNamedFolders_AndSkipsOneThatDoesNotResolve()
     {
         const string StandIn = "{ param($name) switch ($name) { 'CommonDesktopDirectory' { 'C:\\Users\\Public\\Desktop' } 'CommonPrograms' { 'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs' } 'Desktop' { 'C:\\Users\\the-admin\\Desktop' } 'Programs' { 'C:\\Users\\the-admin\\Start Menu\\Programs' } default { '' } } }";
-        foreach (var script in new[] { "install-darling.ps1", "uninstall-darling.ps1" })
-        {
-            var source = ReadRepoFile(Path.Combine("Darling", "tools", script));
-            var answers = RunWindowsPowerShell(
-                ExtractFunction(source, "Get-DarlingShortcutPaths") + "\n"
-                + $"Get-DarlingShortcutPaths @('CommonDesktopDirectory', 'CommonPrograms', 'Desktop', 'Programs', 'Nowhere') {StandIn}\n"
-                + $"'--'\n"
-                + $"Get-DarlingShortcutPaths @('Nowhere') {StandIn}\n"
-                + "'end'\n");
+        const string script = "darling-install-common.ps1";
+        var source = ReadToolScript(script);
+        var answers = RunWindowsPowerShell(
+            ExtractFunction(source, "Get-DarlingShortcutPaths") + "\n"
+            + $"Get-DarlingShortcutPaths @('CommonDesktopDirectory', 'CommonPrograms', 'Desktop', 'Programs', 'Nowhere') {StandIn}\n"
+            + $"'--'\n"
+            + $"Get-DarlingShortcutPaths @('Nowhere') {StandIn}\n"
+            + "'end'\n");
 
-            Assert.Equal(
-                [
-                    @"C:\Users\Public\Desktop\Darling Viewer.lnk",
-                    @"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Darling Viewer.lnk",
-                    @"C:\Users\the-admin\Desktop\Darling Viewer.lnk",
-                    @"C:\Users\the-admin\Start Menu\Programs\Darling Viewer.lnk",
-                    "--",
-                    "end",
-                ],
-                answers);
-        }
+        Assert.Equal(
+            [
+                @"C:\Users\Public\Desktop\Darling Viewer.lnk",
+                @"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Darling Viewer.lnk",
+                @"C:\Users\the-admin\Desktop\Darling Viewer.lnk",
+                @"C:\Users\the-admin\Start Menu\Programs\Darling Viewer.lnk",
+                "--",
+                "end",
+            ],
+            answers);
     }
 
     /// <summary>

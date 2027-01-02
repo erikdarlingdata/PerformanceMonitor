@@ -264,6 +264,7 @@ public sealed class DarlingUpgradePreflightTests
         try
         {
             var patched = Path.Combine(folder, "upgrade-darling.ps1");
+            File.Copy(PathTo("Darling", "tools", "darling-install-common.ps1"), Path.Combine(folder, "darling-install-common.ps1"));
             File.WriteAllText(patched, script.Replace(ElevationTest, "if ($false) {", StringComparison.Ordinal), new UTF8Encoding(false));
             return Run(ScriptWrapper(mode, scriptArguments, patched, setup, sourceArgument), host);
         }

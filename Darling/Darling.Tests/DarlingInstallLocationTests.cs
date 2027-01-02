@@ -42,8 +42,8 @@ namespace Darling.Tests;
 /// </summary>
 public class DarlingInstallLocationTests
 {
-    private static string InstallScript => ReadRepoFile(Path.Combine("Darling", "tools", "install-darling.ps1"));
-    private static string UpgradeScript => ReadRepoFile(Path.Combine("Darling", "tools", "upgrade-darling.ps1"));
+    private static string InstallScript => ReadToolScript("install-darling.ps1");
+    private static string UpgradeScript => ReadToolScript("upgrade-darling.ps1");
 
     /// <summary>
     /// The guard must run before anything that changes machine state. A check that fires after the Event
@@ -533,22 +533,6 @@ function Get-CimInstance {
     }
 
     /// <summary>
-    /// #4034: <c>Lock-DarlingInstallTree</c> ships twice, in install-darling.ps1 (a fresh install) and
-    /// upgrade-darling.ps1 (every install made before it existed, closed at its next upgrade). Neither script can
-    /// import the other, since each runs from wherever its zip was extracted, so the copies are compared byte for
-    /// byte: a fix made to one and not the other would leave half the installs open.
-    /// </summary>
-    [Fact]
-    public void TheInstallTreeLock_ShipsIdenticallyInTheInstallAndUpgradeScripts()
-    {
-        var upgrade = ReadRepoFile(Path.Combine("Darling", "tools", "upgrade-darling.ps1"));
-
-        Assert.Equal(InstallTreeLockBlock(InstallScript), InstallTreeLockBlock(upgrade));
-        /* The account the lock is handed comes from the same lookup in both, for the same reason. */
-        Assert.Equal(ExtractFunction(InstallScript, "Get-DarlingServiceLogonName"), ExtractFunction(upgrade, "Get-DarlingServiceLogonName"));
-    }
-
-    /// <summary>
     /// #4052, from a PowerShell 5.1 run on a standalone Windows 11 box (the live lock test above runs the lock as
     /// TrustedInstaller, which is trusted everywhere, so it cannot see these):
     /// <list type="bullet">
@@ -563,7 +547,7 @@ function Get-CimInstance {
     [Fact]
     public void TheNarrowedLock_KeepsTheServiceOnItsConfig_AndHandsTheKeyFolderOverAsAName()
     {
-        var upgrade = ReadRepoFile(Path.Combine("Darling", "tools", "upgrade-darling.ps1"));
+        var upgrade = ReadToolScript("upgrade-darling.ps1");
         var lockText = ExtractFunction(InstallScript, "Lock-DarlingInstallTree");
         var helper = ExtractFunction(InstallScript, "Get-DarlingExtraServiceWriteDirectories");
 
@@ -580,37 +564,6 @@ function Get-CimInstance {
     }
 
     /// <summary>
-    /// #4043: the pre-lock writable-extraction check ships twice for the same reason the lock itself does -
-    /// install-darling.ps1 checks the install root before 1b2 ever runs, upgrade-darling.ps1 checks a folder
-    /// -Source before it copies that folder's content over the (already locked) install root, and neither
-    /// script can import the other's copy. Compared byte for byte so a fix to one does not silently miss the
-    /// other.
-    /// </summary>
-    [Fact]
-    public void ThePreLockWritableExtractionCheck_ShipsIdenticallyInTheInstallAndUpgradeScripts()
-    {
-        var upgrade = ReadRepoFile(Path.Combine("Darling", "tools", "upgrade-darling.ps1"));
-
-        Assert.Equal(ExtractFunction(InstallScript, "Get-UntrustedWriteGrantees"), ExtractFunction(upgrade, "Get-UntrustedWriteGrantees"));
-        Assert.Equal(ExtractFunction(InstallScript, "Get-DarlingPreLockTrustedSids"), ExtractFunction(upgrade, "Get-DarlingPreLockTrustedSids"));
-        Assert.Equal(ExtractFunction(InstallScript, "Get-LocalAdministratorsDirectMemberSids"), ExtractFunction(upgrade, "Get-LocalAdministratorsDirectMemberSids"));
-        Assert.Equal(ExtractFunction(InstallScript, "Resolve-DarlingServiceAccountSid"), ExtractFunction(upgrade, "Resolve-DarlingServiceAccountSid"));
-        Assert.Equal(ExtractFunction(InstallScript, "Get-DarlingPreLockTrustedSidsForRerun"), ExtractFunction(upgrade, "Get-DarlingPreLockTrustedSidsForRerun"));
-
-        /* #5627: the service-written list, its two tests, the service SIDs, the path helper they use and the text builders. */
-        foreach (var name in new[]
-        {
-            "Get-DarlingServiceSids", "Get-DarlingServiceWrittenNames", "Test-DarlingServiceWrittenFileName",
-            "Get-DarlingFileNameCount", "Initialize-DarlingNativeOwner", "Get-DarlingCanonicalPath", "Get-DarlingSegmentsBelowRoot", "Test-DarlingServiceWrittenPath", "Get-DarlingServiceWrittenRootFiles", "Test-PathIsAtOrUnder", "Get-DarlingConfiguredPathsUnder",
-            "Get-DarlingNewFolderPhrase", "Get-DarlingExistingInstallSteps", "Get-DarlingFreshFolderAdvice",
-            "Get-DarlingRefusalAdvice", "Get-DarlingBackupFileFindingNames", "Get-DarlingBackupFileAdvice", "Test-DarlingSamePath", "Get-DarlingInstallRootFromService",
-        })
-        {
-            Assert.Equal(ExtractFunction(InstallScript, name), ExtractFunction(upgrade, name));
-        }
-    }
-
-    /// <summary>
     /// #5627: the service SIDs derive ONLY this product's own service SID, from its service name, and the base trusted
     /// set derives none. No other NT SERVICE SID, and no NT SERVICE authority as a whole, may ever join either. Both
     /// scripts hand the service name on whether or not the service is registered.
@@ -618,7 +571,7 @@ function Get-CimInstance {
     [Fact]
     public void TheServiceSids_DeriveOnlyTheProductsOwnServiceSid_AndTheBaseSetDerivesNone()
     {
-        var upgrade = ReadRepoFile(Path.Combine("Darling", "tools", "upgrade-darling.ps1"));
+        var upgrade = ReadToolScript("upgrade-darling.ps1");
 
         foreach (var script in new[] { InstallScript, upgrade })
         {
@@ -654,7 +607,7 @@ function Get-CimInstance {
     [Fact]
     public void TheSourceBuildChecks_TrustNoServiceAccount()
     {
-        var upgrade = ReadRepoFile(Path.Combine("Darling", "tools", "upgrade-darling.ps1"));
+        var upgrade = ReadToolScript("upgrade-darling.ps1");
 
         Assert.Contains("$sourceTrusted = @(Get-DarlingPreLockTrustedSids)", upgrade, StringComparison.Ordinal);
         Assert.Contains("$sumsFolderWritable = @(Get-UntrustedWriteGrantees $sourceRoot $sourceTrusted -Recurse)", upgrade, StringComparison.Ordinal);
@@ -698,7 +651,7 @@ function Get-CimInstance {
     [Fact]
     public void TheExistingInstallRefusal_GivesTheNumberedSteps_AndAFreshFolderKeepsTheFreshWording()
     {
-        var upgrade = ReadRepoFile(Path.Combine("Darling", "tools", "upgrade-darling.ps1"));
+        var upgrade = ReadToolScript("upgrade-darling.ps1");
 
         var probe = new StringBuilder();
         AppendStepFunctions(probe);
@@ -1113,13 +1066,11 @@ function Get-CimInstance {
     // #9686: The powershell.exe rows start powershell.exe, and the pwsh rows build their test folder from $env:TEMP, which only Windows sets.
     [Trait("Platform", "Windows")]
     [Theory]
-    [InlineData("install-darling.ps1", "powershell.exe")]
-    [InlineData("upgrade-darling.ps1", "powershell.exe")]
-    [InlineData("install-darling.ps1", "pwsh")]
-    [InlineData("upgrade-darling.ps1", "pwsh")]
+    [InlineData("darling-install-common.ps1", "powershell.exe")]
+    [InlineData("darling-install-common.ps1", "pwsh")]
     public void TheServiceWrittenFileName_RefusesANameWindowsFolds_AndTheNameAndPathTestsAgree(string scriptName, string shell)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName));
+        var script = ReadToolScript(scriptName);
         var probe = new StringBuilder();
         probe.AppendLine(ExtractFunction(script, "Get-UntrustedWriteGrantees"));
         AppendPathHelpers(probe, script);
@@ -1171,11 +1122,10 @@ function Get-CimInstance {
     /// <c>New-Object</c> is the part most likely to differ between them).
     /// </summary>
     [Theory]
-    [InlineData("install-darling.ps1", "pwsh")]
-    [InlineData("upgrade-darling.ps1", "pwsh")]
+    [InlineData("darling-install-common.ps1", "pwsh")]
     public void TheWalksDeDuplication_TreatsTheSamePathInTwoCasesAsOneFinding(string scriptName, string shell)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName));
+        var script = ReadToolScript(scriptName);
         var seenLine = ExtractLine(script, "$seen = New-Object 'System.Collections.Generic.HashSet[string]'");
         var uniqueLine = ExtractLine(script, "$unique = @(foreach ($found in $result)");
         Assert.Contains("OrdinalIgnoreCase", seenLine, StringComparison.Ordinal);
@@ -1216,8 +1166,7 @@ function Get-CimInstance {
     // #9686: Starts powershell.exe to run the lines taken from the Windows install and upgrade scripts, and only Windows has it.
     [Trait("Platform", "Windows")]
     [Theory]
-    [InlineData("install-darling.ps1", "powershell.exe")]
-    [InlineData("upgrade-darling.ps1", "powershell.exe")]
+    [InlineData("darling-install-common.ps1", "powershell.exe")]
     public void TheWalksDeDuplication_TreatsTheSamePathInTwoCasesAsOneFinding_UnderWindowsPowerShell(string scriptName, string shell)
         => TheWalksDeDuplication_TreatsTheSamePathInTwoCasesAsOneFinding(scriptName, shell);
 
@@ -1341,11 +1290,10 @@ function Get-CimInstance {
     // #9686: Starts powershell.exe or cmd.exe to run the Windows install and deploy scripts, and only Windows has them.
     [Trait("Platform", "Windows")]
     [Theory]
-    [InlineData("install-darling.ps1")]
-    [InlineData("upgrade-darling.ps1")]
+    [InlineData("darling-install-common.ps1")]
     public void TheRefusalAdvice_PutsTheBackupNoteAheadOfTheStandardAdvice_OnlyWhenEveryFindingIsABackup(string scriptName)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName));
+        var script = ReadToolScript(scriptName);
         var probe = new StringBuilder();
         AppendStepFunctions(probe, script);
         probe.AppendLine("""
@@ -1568,7 +1516,7 @@ function Get-CimInstance {
     [Fact]
     public void TheBackupPrefix_HasOneDefinitionPerLanguage_AndTheSameText()
     {
-        var upgrade = ReadRepoFile(Path.Combine("Darling", "tools", "upgrade-darling.ps1"));
+        var upgrade = ReadToolScript("upgrade-darling.ps1");
 
         foreach (var script in new[] { InstallScript, upgrade })
         {
@@ -1613,13 +1561,11 @@ function Get-CimInstance {
     // #9686: The powershell.exe rows start powershell.exe, and the pwsh rows build their test folder from $env:TEMP, which only Windows sets.
     [Trait("Platform", "Windows")]
     [Theory]
-    [InlineData("install-darling.ps1", "powershell.exe")]
-    [InlineData("upgrade-darling.ps1", "powershell.exe")]
-    [InlineData("install-darling.ps1", "pwsh")]
-    [InlineData("upgrade-darling.ps1", "pwsh")]
+    [InlineData("darling-install-common.ps1", "powershell.exe")]
+    [InlineData("darling-install-common.ps1", "pwsh")]
     public void TheFileNameCount_IsOneForAPlainFile_AndSeesAHardLinkHeldOpenWithNoReadSharing(string scriptName, string shell)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName));
+        var script = ReadToolScript(scriptName);
         var probe = new StringBuilder();
         probe.AppendLine(ExtractFunction(script, "Get-UntrustedWriteGrantees"));
         AppendPathHelpers(probe, script);
@@ -1843,13 +1789,11 @@ function Get-CimInstance {
     // #9686: The powershell.exe rows start powershell.exe, and the pwsh rows need the Windows system folder ([Environment]::SystemDirectory), which is empty off Windows.
     [Trait("Platform", "Windows")]
     [Theory]
-    [InlineData("install-darling.ps1", "powershell.exe")]
-    [InlineData("upgrade-darling.ps1", "powershell.exe")]
-    [InlineData("install-darling.ps1", "pwsh")]
-    [InlineData("upgrade-darling.ps1", "pwsh")]
+    [InlineData("darling-install-common.ps1", "powershell.exe")]
+    [InlineData("darling-install-common.ps1", "pwsh")]
     public void TheInstallTreeLock_ReportsAnyHardLinkedFileWithAnUntrustedGrant_AndLeavesItsPermissionsAlone(string scriptName, string shell)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName));
+        var script = ReadToolScript(scriptName);
         var probe = new StringBuilder();
         AppendServiceWrittenList(probe, script);
         probe.AppendLine(ExtractFunction(script, "Lock-DarlingInstallTree"));
@@ -1936,11 +1880,10 @@ function Get-CimInstance {
     /// object itself (not what a link points to), reads the count from that handle and sets the owner on it.
     /// </summary>
     [Theory]
-    [InlineData("install-darling.ps1")]
-    [InlineData("upgrade-darling.ps1")]
+    [InlineData("darling-install-common.ps1")]
     public void TheInstallTreeLockOwnerStep_SetsTheOwnerPerObjectOnTheCountedHandle_AndHasNoSubtreeCall(string scriptName)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName));
+        var script = ReadToolScript(scriptName);
         var lockText = ExtractFunction(script, "Lock-DarlingInstallTree");
         Assert.DoesNotContain("/setowner \"*$($adminsSid.Value)\"", lockText, StringComparison.Ordinal);
         Assert.DoesNotContain("$adminsSid.Value)\" /T", lockText, StringComparison.Ordinal);
@@ -1978,13 +1921,11 @@ function Get-CimInstance {
     // #9686: The powershell.exe rows start powershell.exe, and the pwsh rows build their test folder from $env:TEMP, which only Windows sets.
     [Trait("Platform", "Windows")]
     [Theory]
-    [InlineData("install-darling.ps1", "powershell.exe")]
-    [InlineData("upgrade-darling.ps1", "powershell.exe")]
-    [InlineData("install-darling.ps1", "pwsh")]
-    [InlineData("upgrade-darling.ps1", "pwsh")]
+    [InlineData("darling-install-common.ps1", "powershell.exe")]
+    [InlineData("darling-install-common.ps1", "pwsh")]
     public void TheNativeOwnerStep_SetsAPlainFileAndAFolder_AndLeavesAHardLinkedFileAlone(string scriptName, string shell)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName));
+        var script = ReadToolScript(scriptName);
         var probe = new StringBuilder();
         probe.AppendLine(ExtractFunction(script, "Initialize-DarlingNativeOwner"));
         probe.AppendLine("""
@@ -2067,13 +2008,11 @@ function Get-CimInstance {
     // #9686: The powershell.exe rows start powershell.exe, and the pwsh rows build their test folder from $env:TEMP, which only Windows sets.
     [Trait("Platform", "Windows")]
     [Theory]
-    [InlineData("install-darling.ps1", "powershell.exe")]
-    [InlineData("upgrade-darling.ps1", "powershell.exe")]
-    [InlineData("install-darling.ps1", "pwsh")]
-    [InlineData("upgrade-darling.ps1", "pwsh")]
+    [InlineData("darling-install-common.ps1", "powershell.exe")]
+    [InlineData("darling-install-common.ps1", "pwsh")]
     public void TheInstallTreeLock_GivesAdministratorsTheOwnerOfPlainFilesAndFolders_AndLeavesAHardLinkedFilesOwner(string scriptName, string shell)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName));
+        var script = ReadToolScript(scriptName);
         var probe = new StringBuilder();
         AppendServiceWrittenList(probe, script);
         probe.AppendLine(ExtractFunction(script, "Lock-DarlingInstallTree"));
@@ -2156,11 +2095,10 @@ function Get-CimInstance {
     // #9686: Starts powershell.exe or cmd.exe to run the Windows install and deploy scripts, and only Windows has them.
     [Trait("Platform", "Windows")]
     [Theory]
-    [InlineData("install-darling.ps1")]
-    [InlineData("upgrade-darling.ps1")]
+    [InlineData("darling-install-common.ps1")]
     public void TheInstallTreeLock_LeavesAKeyFileTheVerbAlreadySecured_AsItWas(string scriptName)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName));
+        var script = ReadToolScript(scriptName);
         var probe = new StringBuilder();
         AppendServiceWrittenList(probe, script);
         probe.AppendLine(ExtractFunction(script, "Lock-DarlingInstallTree"));
@@ -2273,14 +2211,12 @@ function Get-CimInstance {
     // #9686: The powershell.exe rows start powershell.exe, and the pwsh rows build their test folder from $env:TEMP, which only Windows sets.
     [Trait("Platform", "Windows")]
     [Theory]
-    [InlineData("install-darling.ps1", "powershell.exe")]
-    [InlineData("upgrade-darling.ps1", "powershell.exe")]
-    [InlineData("install-darling.ps1", "pwsh")]
-    [InlineData("upgrade-darling.ps1", "pwsh")]
+    [InlineData("darling-install-common.ps1", "powershell.exe")]
+    [InlineData("darling-install-common.ps1", "pwsh")]
     public void TheNativeOwnerStep_ChangesNothingOutsideTheRoot_AndGivesEveryOtherOutcomeItsOwnResult(string scriptName, string shell)
     {
         TokenPrivilegeProbe.SkipWhenAnyEnabled();
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName));
+        var script = ReadToolScript(scriptName);
         var probe = new StringBuilder();
         probe.AppendLine(ExtractFunction(script, "Initialize-DarlingNativeOwner"));
         probe.AppendLine(OwnerStepProbeHead);
@@ -2340,13 +2276,11 @@ function Get-CimInstance {
     // #9686: The powershell.exe rows start powershell.exe, and the pwsh rows build their test folder from $env:TEMP, which only Windows sets.
     [Trait("Platform", "Windows")]
     [Theory]
-    [InlineData("install-darling.ps1", "powershell.exe")]
-    [InlineData("upgrade-darling.ps1", "powershell.exe")]
-    [InlineData("install-darling.ps1", "pwsh")]
-    [InlineData("upgrade-darling.ps1", "pwsh")]
+    [InlineData("darling-install-common.ps1", "powershell.exe")]
+    [InlineData("darling-install-common.ps1", "pwsh")]
     public void TheNativeOwnerStep_OpensANameEndingInADot_AsThatName_NotAsTheNameWithoutIt(string scriptName, string shell)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName));
+        var script = ReadToolScript(scriptName);
         var probe = new StringBuilder();
         probe.AppendLine(ExtractFunction(script, "Initialize-DarlingNativeOwner"));
         probe.AppendLine(OwnerStepProbeHead);
@@ -2384,14 +2318,12 @@ function Get-CimInstance {
     // #9686: The powershell.exe rows start powershell.exe, and the pwsh rows read the Windows identity (WindowsPrincipal), which only Windows has.
     [Trait("Platform", "Windows")]
     [Theory]
-    [InlineData("install-darling.ps1", "powershell.exe")]
-    [InlineData("upgrade-darling.ps1", "powershell.exe")]
-    [InlineData("install-darling.ps1", "pwsh")]
-    [InlineData("upgrade-darling.ps1", "pwsh")]
+    [InlineData("darling-install-common.ps1", "powershell.exe")]
+    [InlineData("darling-install-common.ps1", "pwsh")]
     public void TheNativeOwnerStep_PutsThePrivilegesBackAsItFoundThem(string scriptName, string shell)
     {
         TokenPrivilegeProbe.SkipWhenAnyEnabled();
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName));
+        var script = ReadToolScript(scriptName);
         var probe = new StringBuilder();
         probe.AppendLine(ExtractFunction(script, "Initialize-DarlingNativeOwner"));
         probe.AppendLine("""
@@ -2439,13 +2371,11 @@ function Get-CimInstance {
     // #9686: The powershell.exe rows start powershell.exe, and the pwsh rows build their test folder from $env:TEMP, which only Windows sets.
     [Trait("Platform", "Windows")]
     [Theory]
-    [InlineData("install-darling.ps1", "powershell.exe")]
-    [InlineData("upgrade-darling.ps1", "powershell.exe")]
-    [InlineData("install-darling.ps1", "pwsh")]
-    [InlineData("upgrade-darling.ps1", "pwsh")]
+    [InlineData("darling-install-common.ps1", "powershell.exe")]
+    [InlineData("darling-install-common.ps1", "pwsh")]
     public void TheInstallTreeLock_LeavesAnOutsideFolderAlone_AndListsANameEndingInADotWithoutActingOnIt(string scriptName, string shell)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName));
+        var script = ReadToolScript(scriptName);
         var probe = new StringBuilder();
         AppendServiceWrittenList(probe, script);
         probe.AppendLine(ExtractFunction(script, "Lock-DarlingInstallTree"));
@@ -2505,13 +2435,11 @@ function Get-CimInstance {
     // #9686: The powershell.exe rows start powershell.exe, and the pwsh rows build their test folder from $env:TEMP, which only Windows sets.
     [Trait("Platform", "Windows")]
     [Theory]
-    [InlineData("install-darling.ps1", "powershell.exe")]
-    [InlineData("upgrade-darling.ps1", "powershell.exe")]
-    [InlineData("install-darling.ps1", "pwsh")]
-    [InlineData("upgrade-darling.ps1", "pwsh")]
+    [InlineData("darling-install-common.ps1", "powershell.exe")]
+    [InlineData("darling-install-common.ps1", "pwsh")]
     public void TheInstallTreeLock_StillFixesAndChecksAnObjectWhoseOwnerCouldNotBeSet(string scriptName, string shell)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName));
+        var script = ReadToolScript(scriptName);
         var lockText = ExtractFunction(script, "Lock-DarlingInstallTree");
         var privilegeCall = "$ownerReady = [DarlingNativeOwner]::EnablePrivileges()";
         Assert.Contains(privilegeCall, lockText, StringComparison.Ordinal);
@@ -2556,13 +2484,11 @@ function Get-CimInstance {
     // #9686: The powershell.exe rows start powershell.exe, and the pwsh rows build their test folder from $env:TEMP, which only Windows sets.
     [Trait("Platform", "Windows")]
     [Theory]
-    [InlineData("install-darling.ps1", "powershell.exe")]
-    [InlineData("upgrade-darling.ps1", "powershell.exe")]
-    [InlineData("install-darling.ps1", "pwsh")]
-    [InlineData("upgrade-darling.ps1", "pwsh")]
+    [InlineData("darling-install-common.ps1", "powershell.exe")]
+    [InlineData("darling-install-common.ps1", "pwsh")]
     public void TheInstallTreeLock_TreatsTwoNamesThatDifferOnlyInCaseAsTwoObjects(string scriptName, string shell)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName));
+        var script = ReadToolScript(scriptName);
         var lockText = ExtractFunction(script, "Lock-DarlingInstallTree");
         var privilegeCall = "$ownerReady = [DarlingNativeOwner]::EnablePrivileges()";
         var probe = new StringBuilder();
@@ -2610,11 +2536,10 @@ function Get-CimInstance {
     /// link; and the per-path reset has no /T. The lock and the native class are the same text in both scripts.
     /// </summary>
     [Theory]
-    [InlineData("install-darling.ps1")]
-    [InlineData("upgrade-darling.ps1")]
+    [InlineData("darling-install-common.ps1")]
     public void TheOwnerStepAdvice_NamesThePrivileges_GivesHardLinksTheirOwnLine_AndDropsTheTreeWideReset(string scriptName)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName)).Replace("\r\n", "\n");
+        var script = ReadToolScript(scriptName).Replace("\r\n", "\n");
         var lockText = ExtractFunction(script, "Lock-DarlingInstallTree");
         Assert.Contains("this elevated session does not hold SeTakeOwnershipPrivilege and SeBackupPrivilege (see whoami /priv); a policy may have removed them from Administrators", lockText, StringComparison.Ordinal);
         Assert.DoesNotContain("run elevated", lockText, StringComparison.Ordinal);
@@ -2638,7 +2563,7 @@ function Get-CimInstance {
     [Fact]
     public void TheUpgradeStagingFolderComment_SaysTheOwnerStepTurnsItsPrivilegesOnItself()
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", "upgrade-darling.ps1")).Replace("\r\n", "\n");
+        var script = ReadToolScript("upgrade-darling.ps1").Replace("\r\n", "\n");
         Assert.DoesNotContain("already relies on", script, StringComparison.Ordinal);
         Assert.Contains("owner step, which changes objects this process did not create, turns on\n# SeTakeOwnershipPrivilege and SeBackupPrivilege itself.", script, StringComparison.Ordinal);
     }
@@ -2650,11 +2575,10 @@ function Get-CimInstance {
     /// below a UNC root still gives its names.
     /// </summary>
     [Theory]
-    [InlineData("install-darling.ps1", "pwsh")]
-    [InlineData("upgrade-darling.ps1", "pwsh")]
+    [InlineData("darling-install-common.ps1", "pwsh")]
     public void TheSegmentsBelowRoot_ChecksEveryNameOfAUncPath_TheServerAndShareToo(string scriptName, string shell)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName));
+        var script = ReadToolScript(scriptName);
         var probe = new StringBuilder();
         AppendPathHelpers(probe, script);
         probe.AppendLine("""
@@ -2696,8 +2620,7 @@ function Get-CimInstance {
     // #9686: Starts powershell.exe to run the lines taken from the Windows install and upgrade scripts, and only Windows has it.
     [Trait("Platform", "Windows")]
     [Theory]
-    [InlineData("install-darling.ps1", "powershell.exe")]
-    [InlineData("upgrade-darling.ps1", "powershell.exe")]
+    [InlineData("darling-install-common.ps1", "powershell.exe")]
     public void TheSegmentsBelowRoot_ChecksEveryNameOfAUncPath_TheServerAndShareToo_UnderWindowsPowerShell(string scriptName, string shell)
         => TheSegmentsBelowRoot_ChecksEveryNameOfAUncPath_TheServerAndShareToo(scriptName, shell);
 
@@ -3664,7 +3587,7 @@ function Get-CimInstance {
     [Fact]
     public void ProtectDarlingStagingFolder_LocksTheFolderToSystemAndAdministratorsOnly()
     {
-        var upgrade = ReadRepoFile(Path.Combine("Darling", "tools", "upgrade-darling.ps1"));
+        var upgrade = ReadToolScript("upgrade-darling.ps1");
         var probe = new StringBuilder();
         probe.AppendLine(ExtractFunction(upgrade, "Protect-DarlingStagingFolder"));
         probe.AppendLine("""
@@ -3716,7 +3639,7 @@ function Get-CimInstance {
     [Fact]
     public void ProtectDarlingStagingFolder_StripsExplicitEntriesAlreadyOnTheFolder()
     {
-        var upgrade = ReadRepoFile(Path.Combine("Darling", "tools", "upgrade-darling.ps1"));
+        var upgrade = ReadToolScript("upgrade-darling.ps1");
         var probe = new StringBuilder();
         probe.AppendLine(ExtractFunction(upgrade, "Protect-DarlingStagingFolder"));
         probe.AppendLine("""
@@ -3756,16 +3679,15 @@ function Get-CimInstance {
     /// skip. <c>Get-ChildItem -ErrorAction SilentlyContinue</c> used to drop it, and nothing under it reached the
     /// checks, so a tree hiding a swapped binary behind a folder that refuses listing read as clean. The running
     /// account is denied List Folder on one child and trusted everywhere else, so the one thing the walk can say
-    /// about that child is that it could not look inside. Both scripts, since each ships its own copy.</summary>
+    /// about that child is that it could not look inside.</summary>
     // #9686: Starts powershell.exe or cmd.exe to run the Windows install and deploy scripts, and only Windows has them.
     [Trait("Platform", "Windows")]
     [Theory]
-    [InlineData("install-darling.ps1")]
-    [InlineData("upgrade-darling.ps1")]
+    [InlineData("darling-install-common.ps1")]
     public void ThePreLockWritableExtractionCheck_ReportsAFolderItCannotList_RatherThanSkippingIt(string scriptName)
     {
         TokenPrivilegeProbe.SkipWhenAnyEnabled();
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName));
+        var script = ReadToolScript(scriptName);
         var probe = new StringBuilder();
         probe.AppendLine(ExtractFunction(script, "Get-UntrustedWriteGrantees"));
         AppendPathHelpers(probe, script);
@@ -3806,7 +3728,7 @@ function Get-CimInstance {
     [Fact]
     public void TheSha256SumsSidecarIsReadOnlyAfterItsFolderPassesTheRecursiveCheck()
     {
-        var upgrade = ReadRepoFile(Path.Combine("Darling", "tools", "upgrade-darling.ps1"));
+        var upgrade = ReadToolScript("upgrade-darling.ps1");
         const string read = "Get-Content -LiteralPath $sums";
 
         var check = upgrade.IndexOf("$sumsFolderWritable = @(Get-UntrustedWriteGrantees $sourceRoot $sourceTrusted -Recurse)", StringComparison.Ordinal);
@@ -3855,7 +3777,7 @@ function Get-CimInstance {
             });
 
         AssertRunsFirst(
-            ReadRepoFile(Path.Combine("Darling", "tools", "upgrade-darling.ps1")),
+            ReadToolScript("upgrade-darling.ps1"),
             "upgrade-darling.ps1",
             "$writableRecords = @(Get-UntrustedWriteGrantees $InstallRoot $preLockTrusted.Trusted -AsRecords -Recurse -ServiceSids $preLockTrusted.ServiceSids -ServiceDirectories",
             new[]
@@ -4711,13 +4633,11 @@ function Get-CimInstance {
     // #9686: The powershell.exe rows start powershell.exe, and the pwsh rows build their test folder from $env:TEMP, which only Windows sets.
     [Trait("Platform", "Windows")]
     [Theory]
-    [InlineData("install-darling.ps1", "powershell.exe")]
-    [InlineData("upgrade-darling.ps1", "powershell.exe")]
-    [InlineData("install-darling.ps1", "pwsh")]
-    [InlineData("upgrade-darling.ps1", "pwsh")]
+    [InlineData("darling-install-common.ps1", "powershell.exe")]
+    [InlineData("darling-install-common.ps1", "pwsh")]
     public void TheWalkAndThePathTests_AnswerTheSameForARootInShortFormWithATrailingBackslashOrInOtherCase(string scriptName, string shell)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName));
+        var script = ReadToolScript(scriptName);
         var probe = new StringBuilder();
         probe.AppendLine(ExtractFunction(script, "Get-UntrustedWriteGrantees"));
         AppendPathHelpers(probe, script);
@@ -4828,11 +4748,10 @@ function Get-CimInstance {
     /// this one pins that the lock, which needs an elevated account to run, goes through the same helper.
     /// </summary>
     [Theory]
-    [InlineData("install-darling.ps1")]
-    [InlineData("upgrade-darling.ps1")]
+    [InlineData("darling-install-common.ps1")]
     public void TheLockAndTheWalk_PutTheRootAndEveryPathInTheCanonicalLongSpellingBeforeComparing(string scriptName)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName));
+        var script = ReadToolScript(scriptName);
         var lockText = ExtractFunction(script, "Lock-DarlingInstallTree");
         Assert.Contains("$rootCanonical = Get-DarlingCanonicalPath $root", lockText, StringComparison.Ordinal);
         Assert.Contains("$root = $rootCanonical", lockText, StringComparison.Ordinal);
@@ -4858,13 +4777,11 @@ function Get-CimInstance {
     // #9686: The powershell.exe rows start powershell.exe, and the pwsh rows build their test folder from $env:TEMP, which only Windows sets.
     [Trait("Platform", "Windows")]
     [Theory]
-    [InlineData("install-darling.ps1", "powershell.exe")]
-    [InlineData("upgrade-darling.ps1", "powershell.exe")]
-    [InlineData("install-darling.ps1", "pwsh")]
-    [InlineData("upgrade-darling.ps1", "pwsh")]
+    [InlineData("darling-install-common.ps1", "powershell.exe")]
+    [InlineData("darling-install-common.ps1", "pwsh")]
     public void TheSameFolderTestAndTheAtOrUnderTest_AnswerTheSameForAFolderInShortFormWithATrailingBackslashOrInOtherCase(string scriptName, string shell)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName));
+        var script = ReadToolScript(scriptName);
         var probe = new StringBuilder();
         probe.AppendLine(ExtractFunction(script, "Get-DarlingCanonicalPath"));
         probe.AppendLine(ExtractFunction(script, "Test-DarlingSamePath"));
@@ -4964,13 +4881,11 @@ function Get-CimInstance {
     // #9686: The powershell.exe rows start powershell.exe, and the pwsh rows build their test folder from $env:TEMP, which only Windows sets.
     [Trait("Platform", "Windows")]
     [Theory]
-    [InlineData("install-darling.ps1", "powershell.exe")]
-    [InlineData("upgrade-darling.ps1", "powershell.exe")]
-    [InlineData("install-darling.ps1", "pwsh")]
-    [InlineData("upgrade-darling.ps1", "pwsh")]
+    [InlineData("darling-install-common.ps1", "powershell.exe")]
+    [InlineData("darling-install-common.ps1", "pwsh")]
     public void TheConfiguredPaths_DoNotLookUpAValueThatNamesANetworkShare_AndMarkTheListIncomplete(string scriptName, string shell)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName));
+        var script = ReadToolScript(scriptName);
         var probe = new StringBuilder();
         probe.AppendLine(ExtractFunction(script, "Get-DarlingCanonicalPath"));
         probe.AppendLine(ExtractFunction(script, "Test-PathIsAtOrUnder"));
@@ -5032,7 +4947,7 @@ function Get-CimInstance {
     [InlineData("pwsh")]
     public void TheUpgrade_ReadsAnExtendedLengthOrDeviceSpellingOfTheInstallRootAndSourceAsTheSameFolder(string shell)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", "upgrade-darling.ps1"));
+        var script = ReadToolScript("upgrade-darling.ps1");
         var probe = new StringBuilder();
         foreach (var name in new[] { "Get-DarlingCanonicalPath", "Test-DarlingSamePath", "Convert-ExtendedLengthPath", "Get-DarlingOrdinaryPath", "Resolve-DarlingUserPath" })
         {
@@ -5104,13 +5019,11 @@ function Get-CimInstance {
     // #9686: The powershell.exe rows start powershell.exe, and the pwsh rows compare drive-letter paths with backslashes, which are paths on Windows only.
     [Trait("Platform", "Windows")]
     [Theory]
-    [InlineData("install-darling.ps1", "powershell.exe")]
-    [InlineData("upgrade-darling.ps1", "powershell.exe")]
-    [InlineData("install-darling.ps1", "pwsh")]
-    [InlineData("upgrade-darling.ps1", "pwsh")]
+    [InlineData("darling-install-common.ps1", "powershell.exe")]
+    [InlineData("darling-install-common.ps1", "pwsh")]
     public void TheSameFolderTestAndTheAtOrUnderTest_KeepTheirAnswerWhenNeitherPathCanBeWorkedOut(string scriptName, string shell)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName));
+        var script = ReadToolScript(scriptName);
         var probe = new StringBuilder();
         probe.AppendLine(ExtractFunction(script, "Get-DarlingCanonicalPath"));
         probe.AppendLine(ExtractFunction(script, "Test-DarlingSamePath"));
@@ -5179,7 +5092,7 @@ function Get-CimInstance {
     [InlineData("pwsh")]
     public void TheUpgrade_ReadsAJunctionToTheInstallFolderAsTheInstallFolder(string shell)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", "upgrade-darling.ps1"));
+        var script = ReadToolScript("upgrade-darling.ps1");
         var probe = new StringBuilder();
         Assert.Contains("if (Test-DarlingSameFolderIdentity $runningFrom $InstallRoot) {", script, StringComparison.Ordinal);
         Assert.Contains("if (-not $sourceIsZip -and (Test-DarlingSameFolderIdentity $sourceRoot $InstallRoot)) {", script, StringComparison.Ordinal);
@@ -5236,7 +5149,7 @@ function Get-CimInstance {
     [InlineData("pwsh")]
     public void TheUpgrade_RefusesARunningScriptAndASourceThatReachTheInstallFolderThroughAJunction(string shell)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", "upgrade-darling.ps1"));
+        var script = ReadToolScript("upgrade-darling.ps1");
         var start = script.IndexOf("if (Test-DarlingSamePath $runningFrom $InstallRoot) {", StringComparison.Ordinal);
         Assert.True(start >= 0, "upgrade-darling.ps1 no longer has the self-overwrite refusal (#5673)");
         var end = script.IndexOf("\nif ($sourceIsZip) {", start, StringComparison.Ordinal);
@@ -5305,7 +5218,7 @@ function Get-CimInstance {
     [InlineData("pwsh")]
     public void TheInstaller_ReadsAJunctionIntoAProfileFolderAsUnderTheProfile(string shell)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", "install-darling.ps1"));
+        var script = ReadToolScript("install-darling.ps1");
         var start = script.IndexOf("$resolvedRoot = Get-DarlingResolvedFolder $classifyRoot", StringComparison.Ordinal);
         Assert.True(start >= 0, "install-darling.ps1 no longer resolves the install folder before the profile check (#5673)");
         var end = script.IndexOf("\n}", start, StringComparison.Ordinal) + 2;
@@ -5376,7 +5289,7 @@ function Get-CimInstance {
     [InlineData("pwsh")]
     public void TheUpgrade_ReadsAJunctionToTheRegisteredFolderAsTheRegisteredFolder(string shell)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", "upgrade-darling.ps1"));
+        var script = ReadToolScript("upgrade-darling.ps1");
         var start = script.IndexOf("elseif (-not (Test-DarlingSamePath $registeredRoot $InstallRoot)", StringComparison.Ordinal);
         Assert.True(start >= 0, "upgrade-darling.ps1 no longer has the registered-folder refusal (#5673)");
         var end = script.IndexOf("\n}", start, StringComparison.Ordinal) + 2;
@@ -5433,11 +5346,10 @@ function Get-CimInstance {
     /// run with another separator from a Windows run.
     /// </summary>
     [Theory]
-    [InlineData("install-darling.ps1")]
-    [InlineData("upgrade-darling.ps1")]
+    [InlineData("darling-install-common.ps1")]
     public void TheCanonicalPath_TrimsAndJoinsWithTheRuntimesSeparator(string scriptName)
     {
-        var script = ReadRepoFile(Path.Combine("Darling", "tools", scriptName));
+        var script = ReadToolScript(scriptName);
         var body = ExtractFunction(script, "Get-DarlingCanonicalPath");
 
         Assert.DoesNotContain("TrimEnd('\\')", body, StringComparison.Ordinal);
@@ -5461,16 +5373,6 @@ function Get-CimInstance {
         {
             probe.AppendLine(ExtractFunction(script, name));
         }
-    }
-
-    /// <summary>The #4034 block, its explaining comment included, exactly as a script ships it.</summary>
-    private static string InstallTreeLockBlock(string script)
-    {
-        var start = script.IndexOf("# Lock the install tree against ordinary users (#4034).", StringComparison.Ordinal);
-        Assert.True(start >= 0, "a Darling script no longer carries the #4034 install-tree lock");
-        var function = script.IndexOf("function Lock-DarlingInstallTree", start, StringComparison.Ordinal);
-        ExtractBracedBlockAt(script, script.IndexOf('{', function), out var end);
-        return script.Substring(start, end - start + 1);
     }
 
     /// <summary>Returns the single line of <paramref name="script"/> containing <paramref name="marker"/>,

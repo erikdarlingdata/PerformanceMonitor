@@ -40,7 +40,7 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class DarlingDeployRollbackRetentionTests
 {
-    private static string DeployScript => ReadRepoFile(Path.Combine("Darling", "tools", "upgrade-darling.ps1"));
+    private static string DeployScript => ReadToolScript("upgrade-darling.ps1");
 
     /// <summary>
     /// The shared case table. Both the script's predicate and the service's run over it, and both are also
