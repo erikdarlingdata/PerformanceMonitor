@@ -47,7 +47,7 @@ public sealed class ViewerBlockingRowsLiveTests
             FROM collect.{table} AS r
             CROSS JOIN generate_series(1, $1) AS n
             CROSS JOIN LATERAL jsonb_populate_record(r, jsonb_build_object(
-                'collection_id', r.collection_id + n, '{timeColumn}', r.{timeColumn} - n * INTERVAL '1 second', '{idColumn}', {idValue})) AS copy
+                '{timeColumn}', r.{timeColumn} - n * INTERVAL '1 second', '{idColumn}', {idValue})) AS copy
             """, connection);
         command.Parameters.AddWithValue(count);
         Assert.Equal(count, await command.ExecuteNonQueryAsync(ct));

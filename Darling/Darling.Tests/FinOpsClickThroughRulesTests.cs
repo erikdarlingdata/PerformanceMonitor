@@ -133,6 +133,20 @@ public class FinOpsClickThroughRulesTests
     }
 
     [Fact]
+    public void ServerInventoryIdleCount_IsNull_WithoutCoverage_InBothTheRawAndTheRoutedStatement()
+    {
+        // The raw statement joins idle_dbs to idle_coverage (an inner join), so an uncovered server has no idle_dbs row and its count is NULL.
+        Assert.Contains("JOIN idle_coverage ic ON ic.server_id = s.server_id", DarlingFinOpsInventoryReader.ServerMetricsSql, StringComparison.Ordinal);
+        // One EXISTS probe per complete day and server (#5492), at least $4 of them, not a COUNT(DISTINCT) over every raw row of 7 days.
+        Assert.Contains("WHERE has_sample) >= $4", DarlingFinOpsInventoryReader.ServerMetricsSql, StringComparison.Ordinal);
+        Assert.Contains("SELECT EXISTS (SELECT 1", DarlingFinOpsInventoryReader.ServerMetricsSql, StringComparison.Ordinal);
+        Assert.DoesNotContain("COUNT(DISTINCT CAST(collection_time AS DATE))", DarlingFinOpsInventoryReader.ServerMetricsSql, StringComparison.Ordinal);
+        // The complete days only (the day starts stop at $5 - 1 day, today at 00:00 exclusive), and the oldest sample at or before the 7-day cutoff ($2).
+        Assert.Contains("CAST($5 AS timestamp) - INTERVAL '1 day'", DarlingFinOpsInventoryReader.ServerMetricsSql, StringComparison.Ordinal);
+        Assert.Contains("o.collection_time <= $2", DarlingFinOpsInventoryReader.ServerMetricsSql, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void HealthScore_IsADash_WithoutACpuSample()
     {
         /* The fleet read gives a server with no CPU sample no score at all (the figure the grid and the tool read). */
