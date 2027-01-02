@@ -1239,9 +1239,10 @@ internal static class McpHelpers
     private static string? WordAt(System.Text.Json.Nodes.JsonObject? node, string key) =>
         node?[key] is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<string>(out var word) ? word : null;
 
-    /// <summary><c>empty</c>, or the <c>unavailable</c> <see cref="WatchedStatus"/> writes for it, so a more exact reason can still replace it.</summary>
+    /// <summary><c>empty</c>, or the <c>unavailable</c> <see cref="WatchedStatus"/> writes for it, so a more exact reason can still replace it.
+    /// An offline server's answer already has its reason.</summary>
     private static bool IsEmptyOrUnwatched(System.Text.Json.Nodes.JsonObject node) =>
-        WordAt(node, "status") is { } word && (word == "empty" || (word == "unavailable" && SaysNothingWatched(node)));
+        WordAt(node, "status") is { } word && (word == "empty" || (word == "unavailable" && SaysNothingWatched(node) && node["hints"]?["server_offline"] is null));
 
     /// <summary>The first words of <see cref="CollectedThroughSentence"/>; a client or a product's own check can tell the answer by them.</summary>
     public const string CollectedThroughOpening = "Nothing was recorded through the last collection at ";

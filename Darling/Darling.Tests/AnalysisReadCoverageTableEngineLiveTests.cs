@@ -43,6 +43,16 @@ public sealed class AnalysisReadCoverageTableEngineLiveTests
     {
         await RunAsync(async (postgres, analysisService, ct) =>
         {
+            await using (var runs = postgres.CreateCommand(@"
+INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT (SELECT COALESCE(MAX(log_id), 0) FROM collect.collection_log) + n, s.server_id, s.server_name, 'pg_database_stats',
+       (now() AT TIME ZONE 'UTC') - n * interval '5 minutes', 12, 'SUCCESS', 1
+FROM collect.servers AS s CROSS JOIN generate_series(0, 300) AS n WHERE s.server_name = $1"))
+            {
+                runs.Parameters.Add(new NpgsqlParameter { Value = PgServerName });
+                await runs.ExecuteNonQueryAsync(ct);
+            }
+
             var json = await DarlingMcpTools.GetAnalysisFindings(analysisService, postgres, PgServerName, 24, cancellationToken: ct);
             using var doc = JsonDocument.Parse(json);
             Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());

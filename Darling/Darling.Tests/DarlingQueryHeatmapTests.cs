@@ -621,7 +621,7 @@ SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, 'query_stats', $3, 12, 'SUCCESS', 0
             Assert.Equal("unavailable", root.GetProperty("status").GetString());
             var message = root.GetProperty("message").GetString()!;
             Assert.StartsWith(ServerName + " is offline: ", message, StringComparison.Ordinal);
-            Assert.DoesNotContain("Widen hours_back", message, StringComparison.Ordinal);
+            Assert.Contains(McpHelpers.ReadAnsweredOpening, message, StringComparison.Ordinal);
 
             bodySucceeded = true;
         }

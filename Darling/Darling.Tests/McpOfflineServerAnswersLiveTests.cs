@@ -319,37 +319,6 @@ FROM collect.servers CROSS JOIN generate_series(0, 1) AS n WHERE server_name = $
         Assert.False(unwatched.ContainsKey("newest_collection_at"), unwatched.ToJsonString());
     }
 
-    [Fact]
-    public async Task TEMP_WhichCollectorSetsEachToolsTime()
-    {
-        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
-        var ct = TestContext.Current.CancellationToken;
-        var lines = new List<string>();
-        foreach (var engine in new[] { McpEveryReadStore.SqlServer, McpEveryReadStore.Postgres })
-        {
-            var now = DateTime.UtcNow;
-            var server = await _store.AddServerLastCollectedAsync(engine, "probe", now, ct);
-            var names = PerformanceMonitor.Collectors.CollectorCatalog.All.Select(c => c.Name).ToList();
-            for (var i = 0; i < names.Count; i++)
-            {
-                await _store.ExecuteAsync("UPDATE collect.collection_log SET collection_time = collection_time - $3 * interval '1 second' WHERE server_name = $1 AND collector_name = $2", ct, server, names[i], (i + 1) * 10);
-            }
-
-            foreach (var tool in _store.Tools.Where(t => t.Takes("server_name")))
-            {
-                var answer = await _store.CallAsync(tool.Name, _store.Arguments(tool, server, 4, DateTime.UtcNow));
-                if (answer.Status == "empty")
-                {
-                    var at = (string?)JsonNode.Parse(answer.Text)!["newest_collection_at"];
-                    var i = at is null ? 0 : (int)Math.Round((now - DateTime.Parse(at, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind)).TotalSeconds / 10);
-                    lines.Add($"PROBE {tool.Name}={(at is null ? "none" : i >= 1 && i <= names.Count ? names[i - 1] : "?" + i)}");
-                }
-            }
-        }
-
-        Assert.Fail(string.Join("\n", lines));
-    }
-
     private Task SeedOneConfigCaptureAsync(string server, DateTime capturedUtc, System.Threading.CancellationToken ct) =>
         _store.ExecuteAsync(@"
 INSERT INTO collect.server_config (config_id, capture_time, server_id, server_name, configuration_name, value_configured, value_in_use, is_dynamic, is_advanced)

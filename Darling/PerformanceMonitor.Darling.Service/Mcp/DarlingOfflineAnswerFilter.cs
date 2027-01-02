@@ -40,6 +40,9 @@ internal static partial class DarlingOfflineAnswerFilter
     private static readonly ILookup<string, string> s_collectorsByTable =
         CollectorCatalog.All.ToLookup(c => c.TargetTable, c => c.Name, StringComparer.Ordinal);
 
+    /// <summary>What a read of any database data asks to learn which databases are secondary copies. Its age does not date that data.</summary>
+    private static readonly string[] s_replicaScopeCollectors = ["ag_replica_states", "ag_database_replica_states"];
+
     [GeneratedRegex(@"\b(?:FROM|JOIN)\s+(?:ONLY\s+)?(?:collect\.)?(?:v_)?(\w+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex RelationRead();
 
@@ -118,6 +121,11 @@ internal static partial class DarlingOfflineAnswerFilter
         {
             readLog |= relation == CollectionLog;
             collectors.UnionWith(s_collectorsByTable[RollupSuffix().Replace(relation, string.Empty)]);
+        }
+
+        if (!collectors.IsSubsetOf(s_replicaScopeCollectors))
+        {
+            collectors.ExceptWith(s_replicaScopeCollectors);
         }
 
         return (collectors, readLog);

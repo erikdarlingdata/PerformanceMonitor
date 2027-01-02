@@ -529,13 +529,13 @@ public sealed class DarlingMcpToolsTests
             }
 
             /* ---- the #1224 miss vocabulary: a registered server with no findings returns
-                    the shared "empty" Status envelope. */
+                    the shared Status envelope: unavailable, because no collector run watched the range. */
             var emptyJson = await DarlingMcpTools.GetAnalysisFindings(
                 analysisService, postgres, EmptyServerName, 24);
 
             using (var doc = JsonDocument.Parse(emptyJson))
             {
-                Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+                Assert.Equal("unavailable", doc.RootElement.GetProperty("status").GetString());
                 Assert.Contains("analyze_server", doc.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
             }
 
