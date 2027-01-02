@@ -161,6 +161,15 @@ public static partial class ReproScriptBuilder
             warnings.Add($"Variables in query without values: {string.Join(", ", unresolvedVars)}. These may be local variables: fill in values before executing.");
         }
 
+        var assignedOnly = VariableReferenceScanner.ScanAssignedOnly(cleanedQuery)
+            .Except(parameters.Select(p => p.Name), StringComparer.OrdinalIgnoreCase)
+            .Except(headerNames, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (assignedOnly.Count > 0)
+        {
+            warnings.Add($"Variables to declare: {string.Join(", ", assignedOnly)}. The query only assigns to {(assignedOnly.Count == 1 ? "it, so it needs" : "them, so they need")} a declaration but no value.");
+        }
+
         /* A database name has no legitimate reason to contain a control character or Unicode line/paragraph
            separator, so the USE line is skipped entirely rather than emitted with an embedded line break that
            a line-based batch splitter (unlike the bracket-aware ones this project ships) would read as its

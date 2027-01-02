@@ -264,6 +264,16 @@ public sealed class AlertNotebookTableCatalogTests
         Assert.True(missing.Length == 0, "read cells whose viz gets no fields from the shared catalog: " + string.Join("; ", missing));
     }
 
+    /* #14563: report rows and DMV snapshot rows count differently, so a Custom Views panel names its source as the built-in chart does. */
+    [Fact]
+    public void ABlockingStatsCell_NamesTheSourceThatAnswered()
+    {
+        var resolved = ResolveCells([ReadCellOf("table", "get_blocking_stats"), ReadCellOf("line", "get_blocking_stats")]);
+
+        Assert.All(resolved, cell => Assert.Equal("source", cell.GetProperty("sourceKey").GetString()));
+        Assert.Equal("count_note", resolved[0].GetProperty("noteKey").GetString());
+    }
+
     [Fact]
     public void ACollectorCostCell_ResolvesToTheFleetPartWithoutACollectorName_AndThePerCollectorPartWithOne()
     {

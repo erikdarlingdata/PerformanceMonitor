@@ -53,6 +53,7 @@ public sealed partial class ViewerDataService
     internal async ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)> GetRollupAvailabilityAsync(
         IReadOnlyCollection<string>? inlineViews, CancellationToken cancellationToken)
     {
+        cancellationToken = ViewerReadScope.Effective(cancellationToken);
         if (_rollupsProbed && DateTime.UtcNow - _rollupProbeAtUtc < RollupReprobeInterval)
         {
             return (_rollups, _rollupCoverage);

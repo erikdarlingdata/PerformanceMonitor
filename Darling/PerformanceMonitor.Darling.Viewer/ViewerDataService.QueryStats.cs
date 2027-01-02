@@ -1058,12 +1058,13 @@ public sealed partial class ViewerDataService
         int serverId, DateTime startUtc, DateTime endUtc, Func<NpgsqlConnection, NpgsqlTransaction, DateTime, DateTime, Task<T>> read, CancellationToken cancellationToken)
         where T : class
     {
+        cancellationToken = ViewerReadScope.Effective(cancellationToken);
         if (QueryStatsHostHourly.PlanMid(startUtc, endUtc, DateTime.UtcNow) is not var (midStart, midEnd))
         {
             return null;
         }
 
-        await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
         if (await QueryStatsHostHourly.UsableMidEndAsync(connection, transaction, serverId, midStart, midEnd, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken) is not DateTime usableEnd)
         {
