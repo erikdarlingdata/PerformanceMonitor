@@ -1730,12 +1730,14 @@ internal sealed class FakeMuteRuleStore : IMuteRuleStore
         return Task.CompletedTask;
     }
 
+    /// <summary>Runs before <see cref="DeleteExpiredAsync"/> deletes, so a test can extend a rule the purge already picked.</summary>
+    internal Action? BeforeDeleteExpired { get; set; }
+
+    /// <summary>Like the shared contract, deletes only the given rules that are still expired.</summary>
     public Task DeleteExpiredAsync(IReadOnlyList<string> expiredIds)
     {
-        foreach (var id in expiredIds)
-        {
-            Remove(id);
-        }
+        BeforeDeleteExpired?.Invoke();
+        _rows.RemoveAll(r => r.IsExpired && expiredIds.Contains(r.Id));
 
         return Task.CompletedTask;
     }
@@ -2943,6 +2945,27 @@ public sealed class WebMuteRuleEndpointFlowTests
         /* DELETE /api/mute-rules/{id} closes the loop. */
         Assert.Equal("deleted", DarlingMcpTestData.StatusOf(await DarlingMcpAlertTools.DeleteMuteRuleCore(store, id)));
         Assert.Equal(0, store.Count);
+    }
+
+    [Fact]
+    public async Task APurge_ReportsOnlyTheRulesItDeleted()
+    {
+        static MuteRule Expired(string id) => new() { Id = id, MetricName = "High CPU", ExpiresAtUtc = DateTime.UtcNow.AddHours(-1) };
+        var store = new FakeMuteRuleStore().Seed(Expired("gone")).Seed(Expired("extended"));
+        store.BeforeDeleteExpired = () =>
+        {
+            var extended = Expired("extended");
+            extended.ExpiresAtUtc = DateTime.UtcNow.AddDays(1);
+            store.Remove("extended");
+            store.Seed(extended);
+        };
+
+        var answer = JsonNode.Parse(await DarlingMcpAlertTools.PurgeExpiredMuteRulesCore(store, DateTime.UtcNow))!;
+
+        Assert.Equal("purged", (string?)answer["status"]);
+        Assert.Equal(1, (int)answer["count"]!);
+        Assert.Equal("gone", (string?)Assert.Single(answer["previous"]!.AsArray())!["id"]);
+        Assert.NotNull(store.Row("extended"));
     }
 
     /// <summary>

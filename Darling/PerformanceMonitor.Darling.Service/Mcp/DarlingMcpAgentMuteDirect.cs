@@ -389,7 +389,8 @@ SELECT EXISTS (
         {
             var answer = await DarlingMcpAlertTools.CreateMuteRuleOver(new PgMuteRuleStore(connection, transaction), server_name, metric_name,
                 database_pattern, query_text_pattern, wait_type_pattern, job_name_pattern, StoredReason(reason!, agentId), expires_at, server_id,
-                id => DarlingMcpAlertTools.MonitoredServerDisplayNameAsync(postgres, id), client_app_pattern, external_source, null, now, action: action);
+                id => DarlingMcpAlertTools.MonitoredServerDisplayNameAsync(postgres, id), client_app_pattern, external_source, null, now, action: action,
+                serverIdLookup: (name, ruleServerId) => DarlingMcpAlertTools.ServerIdForTypedNameAsync(postgres, name, ruleServerId));
             MuteRule? created = null;
             if (StatusOf(answer) == "created")
             {
@@ -478,7 +479,8 @@ SELECT EXISTS (
                 return (Refusal(RepeatRefusal()), null, null);
 
             var answer = await DarlingMcpAlertTools.UpdateMuteRuleCore(new PgMuteRuleStore(connection, transaction), rule_id, body.ToJsonString(),
-                id => DarlingMcpAlertTools.MonitoredServerDisplayNameAsync(postgres, id));
+                id => DarlingMcpAlertTools.MonitoredServerDisplayNameAsync(postgres, id),
+                (name, ruleServerId) => DarlingMcpAlertTools.ServerIdForTypedNameAsync(postgres, name, ruleServerId));
             return (answer, before, after);
         }, "updated", ct);
     }
