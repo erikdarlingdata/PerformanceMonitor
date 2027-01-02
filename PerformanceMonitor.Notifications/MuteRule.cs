@@ -609,6 +609,7 @@ public class AlertMuteContext
         string? database = null, waitType = null, jobName = null;
         var queries = new List<string?>();
         System.Text.StringBuilder? queryBuilder = null;
+        var showsOneOfSeveral = heading.StartsWith("Blocking chain (x", StringComparison.Ordinal);
 
         foreach (var line in lines)
         {
@@ -642,6 +643,12 @@ public class AlertMuteContext
                    mute dialog pre-fills (the same first-wins rule as Database). */
                 FlushQuery(ref queryBuilder, queries);
                 ClientAppName = trimmed.Substring("Client Application: ".Length).Trim();
+            }
+            else if (trimmed.StartsWith(AlertIncidentRenderer.OccurrencesFactName + ": ", StringComparison.Ordinal)
+                || trimmed.StartsWith(BlockingIncidentGrouper.BlockersLabel + ": ", StringComparison.Ordinal))
+            {
+                FlushQuery(ref queryBuilder, queries);
+                showsOneOfSeveral = true;
             }
             else if (TryExtractQueryValue(trimmed, out var qv))
             {
@@ -678,6 +685,14 @@ public class AlertMuteContext
             || heading.StartsWith("Deadlock Victim", StringComparison.Ordinal))
         {
             events.Add(new AlertMuteEvent(database, queries, waitType, jobName));
+
+            /* #14663: the item shows one sample of several events. The text cannot describe the others, except that the
+               waits of one blocking incident share its database (BlockingIncidentGrouper.IdentityKey). */
+            if (showsOneOfSeveral)
+            {
+                var isBlocking = metricName is OpenEngineAlerts.BlockingDetectedMetric or OpenEngineAlerts.BlockingWaitTimeMetric;
+                events.Add(new AlertMuteEvent(isBlocking ? database : null));
+            }
         }
     }
 

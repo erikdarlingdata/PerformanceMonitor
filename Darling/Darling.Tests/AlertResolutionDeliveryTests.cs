@@ -832,9 +832,9 @@ public sealed class AlertResolutionDeliveryTests
         Assert.Contains("SalesB", Assert.Single(slack.Bodies), StringComparison.Ordinal);
     }
 
-    /// <summary>#14641: the card shows three sessions. A fourth that no rule covers still reaches somebody.</summary>
+    /// <summary>#14641: the card shows three sessions. A fourth that no rule covers is sent by itself, without the muted ones.</summary>
     [Fact]
-    public async Task PerEvent_AnUncoveredSessionThatNoMessageShows_SendsTheLastMessage()
+    public async Task PerEvent_AnUncoveredSessionThatNoMessageShows_IsSentByItself()
     {
         using var slack = new CapturingWebhookEndpoint();
         var rule = new MuteRule { DatabasePattern = "SalesA" };
@@ -843,8 +843,11 @@ public sealed class AlertResolutionDeliveryTests
         await rig.Deliverer.DeliverAsync(
             LongQueries(LongQuery(71, "SalesA"), LongQuery(72, "SalesA"), LongQuery(73, "SalesA"), LongQuery(74, "SalesB")), TestContext.Current.CancellationToken);
 
-        Assert.Single(slack.Bodies);
-        Assert.Equal(new[] { true, true, false }, rig.History.Records.Select(r => r.Muted));
+        var page = Assert.Single(slack.Bodies);
+        Assert.Contains("SalesB", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("SalesA", page, StringComparison.Ordinal);
+        Assert.Equal(new[] { true, true, true, false }, rig.History.Records.Select(r => r.Muted));
+        Assert.Contains("Database: SalesB", rig.History.Records[^1].DetailText, StringComparison.Ordinal);
     }
 
     /// <summary>#14641: deadlocks on the same objects share a message. Each PostgreSQL deadlock report has its own.</summary>

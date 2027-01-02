@@ -51,7 +51,7 @@ public readonly record struct MuteJudgment(bool Muted, AlertHold? Hold)
 
     /// <summary>
     /// Splits an alert for Per-event mode and judges each message on the events of its own incidents (#14641). When the rules
-    /// silence every message but not an event that no message shows, the last message is sent.
+    /// silence every message but not an event that no message shows, a message of its own names that event.
     /// </summary>
     /// <param name="onCheckFailed">Told of a check that threw. That check silences nothing.</param>
     public static List<JudgedMessage> JudgeSplit(
@@ -65,10 +65,11 @@ public readonly record struct MuteJudgment(bool Muted, AlertHold? Hold)
         });
 
         if (judged.Count > 0 && judged.TrueForAll(m => m.Judgment.Silenced)
-            && source.MuteEventsOutsideIncidents is { } unshown
-            && unshown.Any(e => !JudgeSafely(() => ContextForEvents(null, new[] { e })).Silenced))
+            && source.MuteEventsOutsideIncidents?.Where(e => !JudgeSafely(() => ContextForEvents(null, new[] { e })).Silenced).ToList()
+                is { Count: > 0 } uncovered)
         {
-            judged[^1] = judged[^1] with { Judgment = default };
+            var message = PerEventNotification.ForUnshownEvents(source, uncovered);
+            judged.Add(new JudgedMessage(message, AlertDetailText.Flatten(message.Context), default));
         }
 
         return judged;

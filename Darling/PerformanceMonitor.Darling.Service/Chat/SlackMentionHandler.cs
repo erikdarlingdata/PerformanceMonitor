@@ -62,18 +62,21 @@ public static class SlackChatAnswers
 public sealed class SlackMentionHandler : ISlackEventHandlers
 {
     private readonly ISlackChatStore _store;
-    private readonly ISlackBotPosts _posts;
+    private readonly SlackChatAnswering _answers;
     private readonly Func<IReadOnlyList<NotificationRoute>> _routes;
     private readonly ILogger _logger;
     private readonly Func<DateTime> _utcNow;
 
-    public SlackMentionHandler(ISlackChatStore store, ISlackBotPosts posts, Func<IReadOnlyList<NotificationRoute>> routes, ILogger logger, Func<DateTime>? utcNow = null)
+    /// <param name="throttle">Where a 429's block is recorded, shared with the thread posts. A new one when null.</param>
+    public SlackMentionHandler(ISlackChatStore store, ISlackBotPosts posts, Func<IReadOnlyList<NotificationRoute>> routes, ILogger logger, Func<DateTime>? utcNow = null,
+        SlackPostThrottle? throttle = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
-        _posts = posts ?? throw new ArgumentNullException(nameof(posts));
+        ArgumentNullException.ThrowIfNull(posts);
         _routes = routes ?? throw new ArgumentNullException(nameof(routes));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _utcNow = utcNow ?? (static () => DateTime.UtcNow);
+        _answers = new SlackChatAnswering(_store, posts, _logger, throttle ?? new SlackPostThrottle(), _utcNow);
     }
 
     /// <summary>The event type of a mention.</summary>
@@ -217,7 +220,7 @@ public sealed class SlackMentionHandler : ISlackEventHandlers
                 await AnswerOnceAsync(thread, SlackChatAnswers.WaitingKind, SlackChatAnswers.Waiting, WaitingKey(newest!.RequestId), cancellationToken);
                 return;
             default:
-                await SlackChatAnswering.OpenAsync(_store, _posts, _logger, route, thread, newest?.RequestId ?? thread.ThreadRequestId, [asker], [message], now,
+                await _answers.OpenAsync(route, thread, newest?.RequestId ?? thread.ThreadRequestId, [asker], [message], now,
                     answerCaps: true, cancellationToken);
                 return;
         }
@@ -226,23 +229,36 @@ public sealed class SlackMentionHandler : ISlackEventHandlers
     /* A refusal (outside a thread, an old thread, no grant, the waiting caps): the shared one, with the mention's channel, ts and event as the journal detail. */
     private Task RefuseAsync(Guid? requestId, int? routeId, int? serverId, string channel, string threadTs, string actor, string identity, string kind, string text,
         SlackInboundEvent inbound, DateTime now, CancellationToken cancellationToken) =>
-        SlackChatAnswering.RefuseAsync(_store, _posts, _logger, requestId, routeId, serverId, channel, threadTs, actor, identity, kind, text,
+        _answers.RefuseAsync(requestId, routeId, serverId, channel, threadTs, actor, identity, kind, text,
             inbound.Channel, inbound.Ts, inbound.ThreadTs, inbound.EventType, now, cancellationToken);
 
     /// <summary>The acknowledgement's key: once per request in play, so a later request in the same thread gets its own first acknowledgement.</summary>
     private static string WaitingKey(Guid inPlay) => InvestigationRequestStore.ChatAnswerKey(SlackChatAnswers.WaitingKind + ":" + inPlay.ToString("D"));
 
     private Task<bool> AnswerOnceAsync(SlackChatThread thread, string kind, string text, string answerKey, CancellationToken cancellationToken) =>
-        SlackChatAnswering.AnswerOnceAsync(_store, _posts, _logger, thread.ThreadRequestId, thread.RouteId, thread.ServerId, kind, text, thread.ChannelId, thread.ThreadTs,
-            SlackThreadPosts.OnceKey(thread.ThreadRequestId, answerKey), cancellationToken, answerKey);
+        _answers.AnswerOnceAsync(new SlackChatAnswer(thread.ThreadRequestId, thread.RouteId, thread.ServerId, kind, text, thread.ChannelId, thread.ThreadTs,
+            SlackThreadPosts.OnceKey(thread.ThreadRequestId, answerKey), answerKey), cancellationToken);
 
     private static string? Text(JsonObject node, string name) =>
         node[name] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 }
 
+/// <summary>One answer of the bot in a thread: what it says and where, with the journal keys of its once mark.</summary>
+internal sealed record SlackChatAnswer(Guid? RequestId, int? RouteId, int? ServerId, string Kind, string Text, string Channel, string ThreadTs, string OnceKey, string AnswerKey);
+
 /// <summary>#7659: what the mention handler and the sweep share: a once-marked answer in a thread, a refusal, and the open of a chat request under the caps.</summary>
-internal static class SlackChatAnswering
+internal sealed class SlackChatAnswering(ISlackChatStore store, ISlackBotPosts posts, ILogger logger, SlackPostThrottle throttle, Func<DateTime> utcNow)
 {
+    /// <summary>The longest wait after which the service itself sends an answer that did not go out. After a longer one the mark is
+    /// released and nothing is sent until the person writes again.</summary>
+    public static readonly TimeSpan LongestRetryWait = TimeSpan.FromSeconds(30);
+
+    /// <summary>The wait before the next try when no connection to Slack opened.</summary>
+    private static readonly TimeSpan NotSentWait = TimeSpan.FromSeconds(10);
+
+    /// <summary>How many times one answer is tried again.</summary>
+    private const int RetryLimit = 3;
+
     /// <summary>The event word a refusal journals when the sweep, not a Slack event, refused the message.</summary>
     public const string SweepEvent = "sweep";
 
@@ -251,18 +267,14 @@ internal static class SlackChatAnswering
     /// only when it answered, so a channel member cannot drive posts or journal rows by repeating. The mark is written before the send. The
     /// journal row is the no-text one of a message that opened nothing, and never holds a person_id, since the asker check reads that key.
     /// </summary>
-    public static async Task RefuseAsync(ISlackChatStore store, ISlackBotPosts posts, ILogger logger, Guid? requestId, int? routeId, int? serverId,
+    public async Task RefuseAsync(Guid? requestId, int? routeId, int? serverId,
         string channel, string threadTs, string actor, string identity, string kind, string text, string messageChannel, string messageTs, string? messageThreadTs,
         string eventType, DateTime now, CancellationToken cancellationToken)
     {
         var answerKey = InvestigationRequestStore.ChatAnswerKey(kind + ":" + identity + ":" + now.ToString("yyyyMMddHH", CultureInfo.InvariantCulture));
         var onceKey = "slack_thread:refusal:" + channel + ":" + answerKey;
-        if (!await AnswerOnceAsync(store, posts, logger, requestId, routeId, serverId, kind, text, channel, threadTs, onceKey, cancellationToken, answerKey))
-        {
-            return;
-        }
-
-        await store.JournalPersonMessageAsync(requestId, routeId, serverId, actor, kind, new JsonObject
+        await AnswerOnceAsync(new SlackChatAnswer(requestId, routeId, serverId, kind, text, channel, threadTs, onceKey, answerKey), cancellationToken,
+            answered: () => store.JournalPersonMessageAsync(requestId, routeId, serverId, actor, kind, new JsonObject
         {
             ["identity"] = identity,
             ["channel"] = messageChannel,
@@ -270,32 +282,95 @@ internal static class SlackChatAnswering
             ["thread_ts"] = messageThreadTs,
             ["event"] = eventType,
             ["outcome"] = kind,
-        }, InvestigationRequestStore.PersonMessageOnceKey(messageChannel, messageTs), cancellationToken);
+        }, InvestigationRequestStore.PersonMessageOnceKey(messageChannel, messageTs), cancellationToken));
     }
 
-    /// <summary>Marks the answer once (the mark is written before the send, as every bot post is) and posts it as a reply in the thread. False when
-    /// another pass or service already answered.</summary>
-    public static async Task<bool> AnswerOnceAsync(ISlackChatStore store, ISlackBotPosts posts, ILogger logger, Guid? requestId, int? routeId, int? serverId,
-        string kind, string text, string channel, string threadTs, string onceKey, CancellationToken cancellationToken, string? answerKey = null)
+    /// <summary>Marks the answer once (the mark is written before the send, as every bot post is) and posts it as a reply in the thread, then runs
+    /// <paramref name="answered"/> when Slack took it. False when another pass or service already answered, or when Slack did not take the answer.
+    /// After a 429 or a failed connect the mark is released and, with <paramref name="retry"/>, the answer is sent after a short wait.</summary>
+    public async Task<bool> AnswerOnceAsync(SlackChatAnswer answer, CancellationToken cancellationToken, bool retry = true, Func<Task>? answered = null)
     {
-        answerKey ??= InvestigationRequestStore.ChatAnswerKey(kind);
-        if (!await store.MarkChatAnswerOnceAsync(requestId, routeId, serverId, answerKey, onceKey, cancellationToken))
+        var (sent, retryIn) = await TryAnswerAsync(answer, answered, cancellationToken);
+        if (retry && retryIn is TimeSpan wait && wait <= LongestRetryWait)
         {
-            return false;
+            /* Not awaited: the listener runs one handler at a time, so a wait here would hold every later mention and button press. */
+            _ = RetryAsync(answer, answered, wait, cancellationToken);
         }
 
-        var result = await posts.PostAsync(channel, text, [new { type = "section", text = new { type = "mrkdwn", text } }], threadTs, cancellationToken);
+        return sent;
+    }
+
+    private async Task RetryAsync(SlackChatAnswer answer, Func<Task>? answered, TimeSpan wait, CancellationToken cancellationToken)
+    {
+        try
+        {
+            TimeSpan? retryIn = wait;
+            for (var i = 0; i < RetryLimit && retryIn is TimeSpan next && next <= LongestRetryWait; i++)
+            {
+                await Task.Delay(next, cancellationToken);
+                (_, retryIn) = await TryAnswerAsync(answer, answered, cancellationToken);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            /* Stopped. */
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Slack chat answer {Kind} could not be sent again", answer.Kind);
+        }
+    }
+
+    /* One try. RetryIn is set when the answer certainly did not go out, and no mark is left then. */
+    private async Task<(bool Sent, TimeSpan? RetryIn)> TryAnswerAsync(SlackChatAnswer answer, Func<Task>? answered, CancellationToken cancellationToken)
+    {
+        var now = DateTime.SpecifyKind(utcNow(), DateTimeKind.Utc);
+        if (throttle.BlockedUntil(answer.Channel, now) is DateTime until)
+        {
+            return (false, until - now);
+        }
+
+        if (!await store.MarkChatAnswerOnceAsync(answer.RequestId, answer.RouteId, answer.ServerId, answer.AnswerKey, answer.OnceKey, cancellationToken))
+        {
+            return (false, null);
+        }
+
+        var result = await posts.PostAsync(answer.Channel, answer.Text, [new { type = "section", text = new { type = "mrkdwn", text = answer.Text } }],
+            answer.ThreadTs, cancellationToken);
         if (!result.Ok)
         {
-            logger.LogWarning("Slack chat answer {Kind} was not delivered: {Error}", kind, result.Error);
+            logger.LogWarning("Slack chat answer {Kind} was not delivered: {Error}", answer.Kind, result.Error);
         }
 
-        return true;
+        if (!result.Ok && (result.RateLimited || result.NotSent))
+        {
+            var wait = result.RateLimited ? result.RetryAfter ?? SlackThreadPoster.DefaultRetryAfter : NotSentWait;
+            if (result.RateLimited)
+            {
+                throttle.Block(answer.Channel, DateTime.SpecifyKind(utcNow(), DateTimeKind.Utc) + wait);
+            }
+
+            await store.ReleaseMarkAsync(answer.OnceKey, cancellationToken);
+            return (false, wait);
+        }
+
+        if (!result.Ok)
+        {
+            /* Slack rejected the post, or may have it: the mark stays, so it is not sent again. */
+            return (false, null);
+        }
+
+        if (answered is not null)
+        {
+            await answered();
+        }
+
+        return (true, null);
     }
 
     /// <summary>Opens a chat request for <paramref name="messages"/>: the caps first (over one, the messages wait and, with <paramref name="answerCaps"/>,
     /// the bot says so once an hour), then the store's open under the route lock, which checks them again. An open wakes the agents' long poll.</summary>
-    public static async Task<SlackChatOpenOutcome> OpenAsync(ISlackChatStore store, ISlackBotPosts posts, ILogger logger, NotificationRoute route, SlackChatThread thread,
+    public async Task<SlackChatOpenOutcome> OpenAsync(NotificationRoute route, SlackChatThread thread,
         Guid parentRequestId, IReadOnlyList<SlackAsker> askers, IReadOnlyList<SlackPersonMessage> messages, DateTime now, bool answerCaps, CancellationToken cancellationToken)
     {
         var counts = await store.ChatCountsAsync(thread.ThreadRequestId, thread.RouteId, now, cancellationToken);
@@ -332,8 +407,8 @@ internal static class SlackChatAnswering
             var kind = outcome == SlackChatOpenOutcome.ThreadCap ? SlackChatAnswers.OverCapKind : SlackChatAnswers.RouteCapKind;
             var text = outcome == SlackChatOpenOutcome.ThreadCap ? SlackChatAnswers.OverCap : SlackChatAnswers.RouteCap;
             var answerKey = InvestigationRequestStore.ChatAnswerKey(kind + ":" + now.ToString("yyyyMMddHH", CultureInfo.InvariantCulture));
-            await AnswerOnceAsync(store, posts, logger, thread.ThreadRequestId, thread.RouteId, thread.ServerId, kind, text, thread.ChannelId, thread.ThreadTs,
-                SlackThreadPosts.OnceKey(thread.ThreadRequestId, answerKey), cancellationToken, answerKey);
+            await AnswerOnceAsync(new SlackChatAnswer(thread.ThreadRequestId, thread.RouteId, thread.ServerId, kind, text, thread.ChannelId, thread.ThreadTs,
+                SlackThreadPosts.OnceKey(thread.ThreadRequestId, answerKey), answerKey), cancellationToken);
         }
 
         return outcome.Value;
@@ -347,7 +422,7 @@ internal static class SlackChatAnswering
 public sealed class SlackChatSweep
 {
     private readonly ISlackChatStore _store;
-    private readonly ISlackBotPosts _posts;
+    private readonly SlackChatAnswering _answers;
     private readonly Func<IReadOnlyList<NotificationRoute>> _routes;
     private readonly ILogger _logger;
     private readonly Func<DateTime> _utcNow;
@@ -355,13 +430,16 @@ public sealed class SlackChatSweep
     /// <summary>The most threads one sweep opens for.</summary>
     public const int BatchSize = 50;
 
-    public SlackChatSweep(ISlackChatStore store, ISlackBotPosts posts, Func<IReadOnlyList<NotificationRoute>> routes, ILogger logger, Func<DateTime>? utcNow = null)
+    /// <param name="throttle">Where a 429's block is recorded, shared with the thread posts. A new one when null.</param>
+    public SlackChatSweep(ISlackChatStore store, ISlackBotPosts posts, Func<IReadOnlyList<NotificationRoute>> routes, ILogger logger, Func<DateTime>? utcNow = null,
+        SlackPostThrottle? throttle = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
-        _posts = posts ?? throw new ArgumentNullException(nameof(posts));
+        ArgumentNullException.ThrowIfNull(posts);
         _routes = routes ?? throw new ArgumentNullException(nameof(routes));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _utcNow = utcNow ?? (static () => DateTime.UtcNow);
+        _answers = new SlackChatAnswering(_store, posts, _logger, throttle ?? new SlackPostThrottle(), _utcNow);
     }
 
     /// <summary>One sweep. Answers how many chat requests opened and how many offline answers posted. Throws what the store throws.</summary>
@@ -460,18 +538,20 @@ public sealed class SlackChatSweep
                 continue;
             }
 
-            if (await SlackChatAnswering.OpenAsync(_store, _posts, _logger, route, thread, newest?.RequestId ?? thread.ThreadRequestId, askers, granted, now,
+            if (await _answers.OpenAsync(route, thread, newest?.RequestId ?? thread.ThreadRequestId, askers, granted, now,
                     answerCaps: false, cancellationToken) == SlackChatOpenOutcome.Opened)
             {
                 opened++;
             }
         }
 
+        /* An offline answer that did not go out needs no retry of its own: the next sweep reads the request again. */
         var offline = 0;
+        var offlineKey = InvestigationRequestStore.ChatAnswerKey(SlackChatAnswers.OfflineKind);
         foreach (var chat in await _store.UnclaimedChatRequestsAsync(now - SlackChatRules.OfflineAfter, cancellationToken))
         {
-            if (await SlackChatAnswering.AnswerOnceAsync(_store, _posts, _logger, chat.RequestId, chat.RouteId, chat.ServerId, SlackChatAnswers.OfflineKind, SlackChatAnswers.Offline,
-                    chat.ChannelId, chat.ThreadTs, SlackThreadPosts.OnceKey(chat.RequestId, InvestigationRequestStore.ChatAnswerKey(SlackChatAnswers.OfflineKind)), cancellationToken))
+            if (await _answers.AnswerOnceAsync(new SlackChatAnswer(chat.RequestId, chat.RouteId, chat.ServerId, SlackChatAnswers.OfflineKind, SlackChatAnswers.Offline,
+                    chat.ChannelId, chat.ThreadTs, SlackThreadPosts.OnceKey(chat.RequestId, offlineKey), offlineKey), cancellationToken, retry: false))
             {
                 offline++;
             }
@@ -486,7 +566,7 @@ public sealed class SlackChatSweep
     {
         await _store.RefuseMessageAsync(message, cancellationToken);
         var actor = message.PersonId is long personId ? "person:" + personId.ToString(CultureInfo.InvariantCulture) : message.Identity;
-        await SlackChatAnswering.RefuseAsync(_store, _posts, _logger, thread.ThreadRequestId, thread.RouteId, thread.ServerId, thread.ChannelId, thread.ThreadTs, actor,
+        await _answers.RefuseAsync(thread.ThreadRequestId, thread.RouteId, thread.ServerId, thread.ChannelId, thread.ThreadTs, actor,
             message.Identity, kind, text, message.ChannelId, message.Ts, message.ThreadTs, SlackChatAnswering.SweepEvent, now, cancellationToken);
     }
 }

@@ -219,6 +219,9 @@ public static class BlockingIncidentGrouper
     /// <summary>The card field that says the head blocker was asleep with an open transaction (#13880).</summary>
     public const string BlockerStateLabel = "Blocker State";
 
+    /// <summary>The card field that counts the blockers of one wait, when it has several. The card shows one of them.</summary>
+    public const string BlockersLabel = "Blockers";
+
     /// <summary>True for a session that was asleep and held at least one open transaction.</summary>
     public static bool IsIdleInTransaction(string? status, int? openTransactionCount) =>
         openTransactionCount > 0 && string.Equals(status?.Trim(), "sleeping", StringComparison.OrdinalIgnoreCase);
@@ -235,7 +238,8 @@ public static class BlockingIncidentGrouper
         long MaxWaitMs,
         AlertIncident Incident,
         string? BlockerState = null,
-        string? WaitType = null);
+        string? WaitType = null,
+        int? BlockerCount = null);
 
     private static readonly Regex s_stringLiteral = new("'(?:[^']|'')*'", RegexOptions.Compiled);
     private static readonly Regex s_numericLiteral = new(@"\b\d+(\.\d+)?\b", RegexOptions.Compiled);
@@ -321,9 +325,10 @@ public static class BlockingIncidentGrouper
             /* #3330: the report of the sample on the card. A DMV-snapshot sample has none, so the group's first report
                stands in, and never one of another incident. */
             var blockerState = BlockerState(heads.FirstOrDefault(), representative);
+            int? blockerCount = waitCount == 1 && rows.Count > 1 ? rows.Count : null;
             var enriched = incident with
             {
-                DetailFields = BlockingDetail(representative, blockerState, cutStatement ?? Truncate),
+                DetailFields = BlockingDetail(representative, blockerState, blockerCount, cutStatement ?? Truncate),
                 Database = IncidentDatabaseHelpers.NormalizeDatabase(representative.Database),
                 Attachment = rows.Prepend(representative).Select(r => r.Attachment).FirstOrDefault(a => a is { IsComplete: true }),
                 MuteEvents = rows.Select(r => new AlertMuteEvent(r.Database, new[] { r.BlockedQuery, r.BlockingQuery })).ToList(),
@@ -332,7 +337,7 @@ public static class BlockingIncidentGrouper
             groups.Add(new BlockingGroup(
                 representative.Database, representative.ContentiousObject,
                 representative.BlockedQuery, representative.BlockingQuery,
-                waitCount, minWait, maxWait, enriched, blockerState, WaitTypeText(representative.LockMode)));
+                waitCount, minWait, maxWait, enriched, blockerState, WaitTypeText(representative.LockMode), blockerCount));
         }
 
         groups.Sort((a, b) => b.OccurrenceCount.CompareTo(a.OccurrenceCount));
@@ -450,7 +455,7 @@ public static class BlockingIncidentGrouper
 
     // Forensic detail for a blocking incident's per-event card (#1141): the representative chain's
     // database, contentious object, the blocked/blocking query pair (truncated), and lock mode or wait type.
-    private static List<AlertIncidentField> BlockingDetail(BlockedEvent e, string? blockerState, Func<string, string> cut)
+    private static List<AlertIncidentField> BlockingDetail(BlockedEvent e, string? blockerState, int? blockerCount, Func<string, string> cut)
     {
         var f = new List<AlertIncidentField>();
         if (!string.IsNullOrWhiteSpace(e.Database)) f.Add(new AlertIncidentField("Database", e.Database!));
@@ -458,6 +463,7 @@ public static class BlockingIncidentGrouper
         if (!string.IsNullOrWhiteSpace(e.BlockedQuery)) f.Add(new AlertIncidentField("Blocked Query", cut(e.BlockedQuery!)));
         if (!string.IsNullOrWhiteSpace(e.BlockingQuery)) f.Add(new AlertIncidentField("Blocking Query", cut(e.BlockingQuery!)));
         if (blockerState is not null) f.Add(new AlertIncidentField(BlockerStateLabel, blockerState));
+        if (blockerCount is { } blockers) f.Add(new AlertIncidentField(BlockersLabel, blockers.ToString(System.Globalization.CultureInfo.InvariantCulture)));
         if (WaitTypeText(e.LockMode) is { } waitType) f.Add(new AlertIncidentField(WaitTypeLabel, waitType));
         else if (!string.IsNullOrWhiteSpace(e.LockMode)) f.Add(new AlertIncidentField("Lock Mode", e.LockMode!));
         return f;
@@ -586,10 +592,8 @@ public static class DeadlockIncidentGrouper
                 muteEvents[key].Add(e.MuteEvent);
             }
 
-            /* #3330: the first COMPLETE graph in the group, not the representative's. Same rule the blocking
-               arm uses, so the two arms cannot diverge on a producer that supplies the graph unevenly —
-               here that is a distinction without a difference (an event with no graph has no objects and
-               never reached this line), which is exactly why one rule is cheaper than two. */
+            /* #3330: the group's first complete graph, whichever event the card shows. The blocking side prefers the
+               report of the sample on the card, then the group's first. */
             if (attachments.GetValueOrDefault(key) is null && e.Attachment is { IsComplete: true })
             {
                 attachments[key] = e.Attachment;

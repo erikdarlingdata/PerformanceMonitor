@@ -567,6 +567,47 @@ public sealed class SlackThreadPassTests
     }
 
     [Fact]
+    public async Task AReplyInAThreadOfTheRoutesEarlierChannel_WaitsForThatChannelsBlock_NotForTheRoutesOwn()
+    {
+        const string earlier = "C0EARLIER";
+        var store = new MemoryStore();
+        store.Threads[R1] = new SlackRequestThread(R1, earlier, "1700000000.000001");
+        store.Rows.Add(Row(2, "claimed", R1, claimNo: 1));
+        var posts = new QueuePosts();
+        var now = Now;
+        var (pass, throttle) = Pass(store, posts, () => now);
+
+        throttle.Block(earlier, Now.AddSeconds(30));
+        Assert.Equal(0, await pass.RunOnceAsync(CancellationToken.None));
+        Assert.Empty(posts.Posts);
+        Assert.Empty(store.Marks);
+
+        now = Now.AddSeconds(31);
+        throttle.Block(Channel, Now.AddSeconds(90));
+        Assert.Equal(1, await pass.RunOnceAsync(CancellationToken.None));
+        Assert.Equal(earlier, Assert.Single(posts.Posts).Channel);
+    }
+
+    [Fact]
+    public async Task AParentThatCannotReachSlack_IsPostedByTheNextPass_WithEveryLaterRowInItsThread()
+    {
+        var store = new MemoryStore();
+        store.Rows.Add(Row(1, "opened", R1, actor: "service", reason: "CPU"));
+        store.Rows.Add(Row(2, "claimed", R1, claimNo: 1));
+        /* A real connect to a port where nothing listens: the HTTP stack itself names the failure. */
+        var unreachable = new SlackBotClient("xoxb-test-token", "http://127.0.0.1:9/api/");
+        var queue = new QueuePosts();
+        queue.Results.Enqueue(await unreachable.PostAsync(Channel, "x", null, null, CancellationToken.None));
+        var (pass, _) = Pass(store, queue, () => Now);
+
+        Assert.Equal(0, await pass.RunOnceAsync(CancellationToken.None));
+        Assert.Empty(store.Marks);
+
+        Assert.Equal(2, await pass.RunOnceAsync(CancellationToken.None));
+        Assert.Equal(store.Threads[R1].ThreadTs, queue.Posts[^1].ThreadTs);
+    }
+
+    [Fact]
     public async Task A429_WithNoRetryAfter_WaitsTheDefault()
     {
         var store = new MemoryStore();

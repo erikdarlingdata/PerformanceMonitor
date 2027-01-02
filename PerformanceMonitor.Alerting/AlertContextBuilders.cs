@@ -76,6 +76,8 @@ public static class AlertContextBuilders
                 item.Fields.Add(("Blocking Query", TruncateStatement(g.BlockingQuery)));
             if (g.BlockerState is not null)
                 item.Fields.Add((BlockingIncidentGrouper.BlockerStateLabel, g.BlockerState));
+            if (g.BlockerCount is { } blockers)
+                item.Fields.Add((BlockingIncidentGrouper.BlockersLabel, blockers.ToString(CultureInfo.InvariantCulture)));
             if (g.WaitType is not null)
                 item.Fields.Add((BlockingIncidentGrouper.WaitTypeLabel, g.WaitType));
             item.Fields.Add(("Wait Range", g.Incident.WaitRange ?? g.MaxWaitMs.ToString()));
@@ -165,8 +167,10 @@ public static class AlertContextBuilders
         /* Deadlocks the fingerprint cannot see (no parseable objects) would vanish entirely under the
            incident-only rendering, so they keep the standalone victim item — the #1140 rule that "the
            builder still displays them", now scoped to exactly the events that need it. */
-        context.MuteEventsOutsideIncidents = parsed.Where(p => p.Objects.Count == 0).Select(p => DeadlockMuteEvent(p.Databases, p.Row)).ToList();
-        foreach (var p in parsed.Where(p => p.Objects.Count == 0).Take(3))
+        const int maxVictims = 3;
+        var victims = parsed.Where(p => p.Objects.Count == 0).ToList();
+        context.MuteEventsOutsideIncidents = victims.Select(p => DeadlockMuteEvent(p.Databases, p.Row)).ToList();
+        foreach (var p in victims.Take(maxVictims))
         {
             var item = new AlertDetailItem
             {
@@ -187,6 +191,15 @@ public static class AlertContextBuilders
                 item.Fields.Add(party);
 
             context.Details.Add(item);
+        }
+
+        if (victims.Count > maxVictims)
+        {
+            context.Details.Add(new AlertDetailItem
+            {
+                Heading = $"+{victims.Count - maxVictims} more deadlock {(victims.Count - maxVictims == 1 ? "victim" : "victims")}",
+                Fields = new()
+            });
         }
 
         /* #1140: fingerprint each deadlock by its sorted involved-object set, across ALL deadlocks in
