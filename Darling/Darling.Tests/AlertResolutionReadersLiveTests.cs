@@ -60,9 +60,9 @@ INSERT INTO config_alert_log
      alert_sent, notification_type, send_error, muted, dismissed, detail_text, context_json,
      resolution_sent_at, resolution_channels, resolution_outcome)
 VALUES ($1, $2, $3, $4, 97, 90, TRUE, 'webhook', NULL, FALSE, FALSE, NULL, NULL, NULL, NULL, NULL),
-       ($5, $2, $3, $6, 12, 90, TRUE, 'email+webhook', NULL, FALSE, FALSE, NULL, NULL, $5, 'Slack,Email', 'sent')",
+       ($5, $2, $3, $6, 12, 90, TRUE, 'email+webhook', NULL, FALSE, FALSE, NULL, $7, $5, 'Slack,Email', 'sent')",
             DarlingMcpTestData.Naive(now.AddMinutes(-2)), ServerId, ServerName, FireMetric,
-            DarlingMcpTestData.Naive(sentAt), ResolutionMetric);
+            DarlingMcpTestData.Naive(sentAt), ResolutionMetric, $"{{\"Resolves\":\"{FireMetric}\"}}");
         return sentAt;
     }
 
@@ -109,9 +109,10 @@ VALUES ($1, $2, $3, $4, 97, 90, TRUE, 'webhook', NULL, FALSE, FALSE, NULL, NULL,
                     System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal));
             Assert.Equal("Slack,Email", resolution.GetProperty("resolution_channels").GetString());
             Assert.Equal("sent", resolution.GetProperty("resolution_outcome").GetString());
+            Assert.Equal(FireMetric, resolution.GetProperty("resolves_metric_name").GetString());
 
             var fire = alerts.Single(a => a.GetProperty("metric_name").GetString() == FireMetric);
-            foreach (var field in new[] { "resolution_sent_at", "resolution_channels", "resolution_outcome" })
+            foreach (var field in new[] { "resolution_sent_at", "resolution_channels", "resolution_outcome", "resolves_metric_name" })
             {
                 Assert.True(fire.TryGetProperty(field, out var value), field + " is missing from the fire row");
                 Assert.Equal(JsonValueKind.Null, value.ValueKind);

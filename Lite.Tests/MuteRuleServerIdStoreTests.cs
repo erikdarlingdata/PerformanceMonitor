@@ -165,6 +165,21 @@ public sealed class MuteRuleServerIdStoreTests : IDisposable
         Assert.Equal((true, otherServerMuted), Muted(service));
     }
 
+    /// <summary>#14614: an ended alert's row is stored under its closing title, which no alert has.</summary>
+    [Fact]
+    public void MuteThisAlert_OnAnEndedAlertsRow_SilencesTheAlertItEnds()
+    {
+        var row = new AlertHistoryRow
+        {
+            ServerId = ServerA, ServerName = SharedName, StoredServerName = SharedName,
+            MetricName = "CPU Resolved", ContextJson = $"{{\"Resolves\":\"{Metric}\"}}",
+        };
+
+        var rule = SaveFrom(() => new MuteRuleDialog(AlertsHistoryTab.MuteContextFor(row)));
+
+        Assert.True(rule.MatchesAt(new AlertMuteContext { ServerName = SharedName, ServerId = ServerA, MetricName = Metric }, DateTime.UtcNow));
+    }
+
     [Fact]
     public async Task ASnooze_SilencesTheAlertsOwnServerOnly()
     {

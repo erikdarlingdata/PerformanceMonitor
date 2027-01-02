@@ -55,6 +55,8 @@ const scenarios = {
   bodies: () => ({
     engine: bodyFor(alertRow({})),
     engineDetail: bodyFor(alertRow({ metric_name: "Long-Running Query", detail_text: "  Database: Sales\n  Wait Type: LCK_M_X" })),
+    /* #14614: the row of an ended alert, whose detail holds a job the alert's own metric does not carry. */
+    ended: bodyFor(alertRow({ metric_name: "Long-Running Queries Cleared", resolves_metric_name: "Long-Running Query", detail_text: "  Database: Sales\n  Job Name: Nightly" })),
     self: bodyFor(alertRow({ server_id: 0, server_name: "Display", stored_server_name: "Monitor Store", metric_name: "Disk Pressure" })),
   }),
   prefill: () => ({

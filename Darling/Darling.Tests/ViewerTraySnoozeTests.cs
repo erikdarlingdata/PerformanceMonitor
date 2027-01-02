@@ -34,7 +34,7 @@ public sealed class ViewerTraySnoozeTests
 {
     private static readonly DateTime T0 = new(2026, 9, 18, 7, 22, 53, DateTimeKind.Utc);
 
-    private static ViewerAlertRow Row(string serverName, string metric, string? detail = null, bool muted = false) => new()
+    private static ViewerAlertRow Row(string serverName, string metric, string? detail = null, bool muted = false, string? contextJson = null) => new()
     {
         AlertTime = T0,
         ServerId = 7,
@@ -46,6 +46,7 @@ public sealed class ViewerTraySnoozeTests
         NotificationType = AlertDelivery.ChannelNoneConfigured,
         Muted = muted,
         DetailText = detail,
+        ContextJson = contextJson,
     };
 
     /* ---------------- the rule the Snooze writes ---------------- */
@@ -221,6 +222,18 @@ public sealed class ViewerTraySnoozeTests
             NotificationType = AlertDelivery.ChannelNoneConfigured,
         };
         Assert.Null(fleet.ToMuteContext().ServerId);
+    }
+
+    /// <summary>#14614: a mute made from an ended alert's row covers the alert itself, and a mute on the alert covers the row of its end.</summary>
+    [Fact]
+    public void ToMuteContext_OfAnEndedAlertsRow_NamesTheAlertItEnds()
+    {
+        var ended = Row("SQL01", "Blocking Cleared", contextJson: "{\"Resolves\":\"Blocking Detected\"}").ToMuteContext();
+        var made = new MuteRule { ServerName = ended.ServerName, ServerId = ended.ServerId, MetricName = ended.MetricName };
+        var alert = new AlertMuteContext { ServerName = "SQL01", ServerId = 7, MetricName = "Blocking Detected" };
+
+        Assert.True(made.MatchesAt(alert, T0));
+        Assert.True(new MuteRule { MetricName = "Blocking Detected" }.MatchesAt(ended, T0));
     }
 
     [Fact]
