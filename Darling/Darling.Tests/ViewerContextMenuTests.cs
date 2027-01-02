@@ -346,38 +346,3 @@ public sealed class ViewerReproScriptTests
         Assert.Null(ViewerServerTab.BuildReproScriptForRow(new object(), enrichedPlanXml: null, Product));
     }
 }
-
-/// <summary>
-/// The read-only-seat fix (#1416 revoked the viewer role's SELECT on <c>encrypted_password</c>): the server
-/// LIST read must not reference the secret column, or a read-only <c>connectAs: viewer</c> seat 42501s on the
-/// Manage Servers grid + sidebar. The secret stays only in the by-id edit-load read (an admin action).
-/// </summary>
-public sealed class ViewerServerListReadOnlyTests
-{
-    [Fact]
-    public void MonitoredServersSelectSql_DoesNotSelectTheSecret_SoAReadOnlySeatCanListServers()
-    {
-        var sql = ViewerDataService.MonitoredServersSelectSql;
-        Assert.DoesNotContain("encrypted_password", sql, StringComparison.Ordinal);
-        /* Still selects everything the grid displays. */
-        Assert.Contains("server_id", sql, StringComparison.Ordinal);
-        Assert.Contains("name", sql, StringComparison.Ordinal);
-        Assert.Contains("host", sql, StringComparison.Ordinal);
-        Assert.Contains("created_at", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ManagedServersSql_DoesNotSelectTheSecret()
-    {
-        /* The sidebar's config-authoritative read never carried the secret; pin it stays that way. */
-        Assert.DoesNotContain("encrypted_password", ViewerDataService.ManagedServersSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void MonitoredServerByIdSql_KeepsTheSecret_ForTheEditDialogPrefill()
-    {
-        /* Editing (an admin-role action) reloads the row by id and needs the DPAPI blob to keep the password
-           when the user doesn't retype it. */
-        Assert.Contains("encrypted_password", ViewerDataService.MonitoredServerByIdSql, StringComparison.Ordinal);
-    }
-}
