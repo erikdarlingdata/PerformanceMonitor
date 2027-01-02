@@ -583,6 +583,13 @@ public sealed class StoreSelfMetricsTests
             $"{o.Name} names the checkpointer's longest-sync columns, but only the checkpointer row carries them"));
     }
 
+    /// <summary>The figures the job history row takes from the sweep's time need a recorded job run, which no row test has (#14673).</summary>
+    [Fact]
+    public void JobHistoryInsertSql_TakesItsTimesFromTheSweep_NotFromTheServersClock()
+    {
+        Assert.DoesNotContain("now()", StoreSelfMetrics.JobHistoryInsertSql, StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// The sweep END TO END against a real TimescaleDB (#2136) — the drift-catcher the SQL pins alone
     /// cannot be: every INSERT the sweep runs must agree with the columns the migrations created, and the
