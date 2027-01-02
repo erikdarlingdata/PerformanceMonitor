@@ -24,10 +24,10 @@ public sealed class MutePrefillPairingTests
         return Assert.Single(h.Deliverer.Outcomes);
     }
 
-    private static MuteRule FormRule(AlertOutcome fired)
+    private static MuteRule FormRule(AlertOutcome fired, string? storedText = null)
     {
         var form = new AlertMuteContext { ServerName = fired.ServerName, MetricName = fired.MetricName };
-        form.PopulateFromDetailText(fired.DetailText, fired.MetricName);
+        form.PopulateFromDetailText(storedText ?? fired.DetailText, fired.MetricName);
         var query = form.SeedQueryTextPattern(SensitiveStatements.Text);
         return new MuteRule
         {
@@ -133,7 +133,9 @@ public sealed class MutePrefillPairingTests
     [InlineData(" ")]
     public async Task ALongRunningQueryWhoseTextFillsNothing_KeepsItsWaitType(string query)
     {
-        var rule = FormRule(await Fire(Sessions(("Sales", query, "PAGEIOLATCH_SH"))));
+        var fired = await Fire(Sessions(("Sales", query, "PAGEIOLATCH_SH")));
+        /* The alert's text as it was stored before the filter was on. */
+        var rule = FormRule(fired, fired.DetailText!.Replace("-- statement text withheld (#4348)", query, StringComparison.Ordinal));
 
         Assert.Null(rule.QueryTextPattern);
         Assert.Equal("PAGEIOLATCH_SH", rule.WaitTypePattern);
