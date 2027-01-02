@@ -180,6 +180,27 @@ public sealed class MuteRuleServerIdStoreTests : IDisposable
         Assert.True(rule.MatchesAt(new AlertMuteContext { ServerName = SharedName, ServerId = ServerA, MetricName = Metric }, DateTime.UtcNow));
     }
 
+    /// <summary>#14614: the row of an ended per-database alert names its database only in the context JSON.</summary>
+    [Theory]
+    [InlineData("Database State", "Sales", "Sales")]
+    [InlineData("Forced Plan Failing", "forceplan:Sales:2026:41:7", "Sales:2026")]
+    public void MuteThisAlert_OnAnEndedAlertsRow_SilencesItsDatabaseOnly(string metric, string subject, string database)
+    {
+        var stored = PerformanceMonitor.Alerting.AlertResolutionRecords.BuildResolutionRecord(
+            new PerformanceMonitor.Alerting.AlertResolution("101", SharedName, metric, metric + " Resolved", "back to normal", subject));
+        var row = new AlertHistoryRow
+        {
+            ServerId = ServerA, ServerName = SharedName, StoredServerName = SharedName,
+            MetricName = stored.MetricName, DetailText = stored.DetailText, ContextJson = stored.ContextJson,
+        };
+
+        var rule = SaveFrom(() => new MuteRuleDialog(AlertsHistoryTab.MuteContextFor(row)));
+
+        AlertMuteContext Fire(string name) => new() { ServerName = SharedName, ServerId = ServerA, MetricName = metric, DatabaseName = name };
+        Assert.True(rule.MatchesAt(Fire(database), DateTime.UtcNow));
+        Assert.False(rule.MatchesAt(Fire("Other"), DateTime.UtcNow));
+    }
+
     [Fact]
     public async Task ASnooze_SilencesTheAlertsOwnServerOnly()
     {

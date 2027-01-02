@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using Npgsql;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -32,8 +33,8 @@ public sealed class AlertResolutionReadersLiveTests
 {
     private const int ServerId = -582512;
     private const string ServerName = "lane5825-readers";
-    private const string FireMetric = "High CPU";
-    private const string ResolutionMetric = "CPU Resolved";
+    private const string FireMetric = "Database State";
+    private const string ResolutionMetric = "Database State Resolved";
 
     private static string RequireLivePostgres()
     {
@@ -62,7 +63,9 @@ INSERT INTO config_alert_log
 VALUES ($1, $2, $3, $4, 97, 90, TRUE, 'webhook', NULL, FALSE, FALSE, NULL, NULL, NULL, NULL, NULL),
        ($5, $2, $3, $6, 12, 90, TRUE, 'email+webhook', NULL, FALSE, FALSE, NULL, $7, $5, 'Slack,Email', 'sent')",
             DarlingMcpTestData.Naive(now.AddMinutes(-2)), ServerId, ServerName, FireMetric,
-            DarlingMcpTestData.Naive(sentAt), ResolutionMetric, $"{{\"Resolves\":\"{FireMetric}\"}}");
+            DarlingMcpTestData.Naive(sentAt), ResolutionMetric,
+            AlertResolutionRecords.BuildResolutionRecord(
+                new AlertResolution("k", ServerName, FireMetric, ResolutionMetric, "back to normal", "Sales")).ContextJson!);
         return sentAt;
     }
 
@@ -110,9 +113,10 @@ VALUES ($1, $2, $3, $4, 97, 90, TRUE, 'webhook', NULL, FALSE, FALSE, NULL, NULL,
             Assert.Equal("Slack,Email", resolution.GetProperty("resolution_channels").GetString());
             Assert.Equal("sent", resolution.GetProperty("resolution_outcome").GetString());
             Assert.Equal(FireMetric, resolution.GetProperty("resolves_metric_name").GetString());
+            Assert.Equal("Sales", resolution.GetProperty("resolves_database").GetString());
 
             var fire = alerts.Single(a => a.GetProperty("metric_name").GetString() == FireMetric);
-            foreach (var field in new[] { "resolution_sent_at", "resolution_channels", "resolution_outcome", "resolves_metric_name" })
+            foreach (var field in new[] { "resolution_sent_at", "resolution_channels", "resolution_outcome", "resolves_metric_name", "resolves_database" })
             {
                 Assert.True(fire.TryGetProperty(field, out var value), field + " is missing from the fire row");
                 Assert.Equal(JsonValueKind.Null, value.ValueKind);

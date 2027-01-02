@@ -7,6 +7,7 @@
  */
 
 using System;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Notifications;
 using Xunit;
@@ -234,6 +235,26 @@ public sealed class ViewerTraySnoozeTests
 
         Assert.True(made.MatchesAt(alert, T0));
         Assert.True(new MuteRule { MetricName = "Blocking Detected" }.MatchesAt(ended, T0));
+    }
+
+    /// <summary>#14614: the row of an ended per-database alert names its database only in the context JSON.</summary>
+    [Theory]
+    [InlineData("Database State", "Sales", "Sales")]
+    [InlineData("Forced Plan Failing", "forceplan:Sales:2026:41:7", "Sales:2026")]
+    [InlineData("Forced Plan Failing", "forceplan:Sales:7", null)]
+    public void ToMuteContext_OfAnEndedAlertsRow_KeepsTheDatabaseOfTheAlert(string metric, string subject, string? database)
+    {
+        var stored = AlertResolutionRecords.BuildResolutionRecord(
+            new AlertResolution("7", "SQL01", metric, metric + " Resolved", "SQL01: back to normal", subject));
+        var ended = Row("SQL01", stored.MetricName, stored.DetailText, contextJson: stored.ContextJson).ToMuteContext();
+        Assert.Equal(database, ended.DatabaseName);
+        if (database is null) return;
+
+        var made = new MuteRule { ServerName = ended.ServerName, ServerId = ended.ServerId, MetricName = ended.MetricName, DatabasePattern = ended.DatabaseName };
+        AlertMuteContext Fire(string name) => new() { ServerName = "SQL01", ServerId = 7, MetricName = metric, DatabaseName = name };
+        Assert.True(made.MatchesAt(Fire(database), T0));
+        Assert.False(made.MatchesAt(Fire("Other"), T0));
+        Assert.True(made.MatchesAt(ended, T0));
     }
 
     [Fact]
