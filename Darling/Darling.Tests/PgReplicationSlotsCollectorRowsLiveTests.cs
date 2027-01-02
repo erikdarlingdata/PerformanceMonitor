@@ -78,13 +78,16 @@ public sealed class PgReplicationSlotsCollectorRowsLiveTests
     private static async Task<NpgsqlConnection> OpenWithStandInsAsync(ScratchPostgres scratch, CancellationToken ct)
     {
         var connection = await OpenAsync(scratch, ct);
+        /* A view, because a table cannot have a column named xmin. */
         await ExecuteAsync(connection, """
             CREATE SCHEMA stand_in;
-            CREATE TABLE stand_in.pg_replication_slots (LIKE pg_catalog.pg_replication_slots);
-            INSERT INTO stand_in.pg_replication_slots (slot_name, slot_type, active, temporary, restart_lsn, wal_status, safe_wal_size, xmin, catalog_xmin)
-            VALUES ('c_bounded', 'logical', true, false, '0/8000', 'reserved', 777, NULL, '30'),
-                   ('b_unbounded', 'physical', false, false, '0/1000', 'extended', NULL, '20', '30'),
-                   ('a_lost', 'physical', false, false, NULL, 'lost', NULL, NULL, NULL);
+            CREATE VIEW stand_in.pg_replication_slots AS
+            SELECT s.*
+            FROM jsonb_array_elements('[
+                {"slot_name": "c_bounded", "slot_type": "logical", "active": true, "temporary": false, "restart_lsn": "0/8000", "wal_status": "reserved", "safe_wal_size": 777, "catalog_xmin": "30"},
+                {"slot_name": "b_unbounded", "slot_type": "physical", "active": false, "temporary": false, "restart_lsn": "0/1000", "wal_status": "extended", "xmin": "20", "catalog_xmin": "30"},
+                {"slot_name": "a_lost", "slot_type": "physical", "active": false, "temporary": false, "wal_status": "lost"}]') AS j (slot)
+            CROSS JOIN jsonb_populate_record(NULL::pg_catalog.pg_replication_slots, j.slot) AS s;
             CREATE TABLE stand_in.wal (in_recovery boolean, written pg_lsn, received pg_lsn, replayed pg_lsn);
             CREATE FUNCTION stand_in.pg_is_in_recovery() RETURNS boolean LANGUAGE sql AS 'SELECT in_recovery FROM stand_in.wal';
             CREATE FUNCTION stand_in.pg_last_wal_receive_lsn() RETURNS pg_lsn LANGUAGE sql AS 'SELECT received FROM stand_in.wal';
