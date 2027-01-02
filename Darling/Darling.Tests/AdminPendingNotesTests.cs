@@ -355,6 +355,8 @@ public sealed class AdminPendingNotesTests
         Assert.Equal(listReadsAfter, result.GetProperty("listReadsAfter").GetInt32());
         Assert.Equal(new[] { "/api/investigation-notes/7/approve" }, result.GetProperty("writes").EnumerateArray().Select(w => w.GetString()).ToArray());
         Assert.Equal(rowsBefore, string.Join("|", result.GetProperty("rowsBefore").EnumerateArray().Select(w => w.GetString())));
+        /* Note 9 has expired, so it can only be rejected. */
+        Assert.Equal(rowsBefore + "|9", string.Join("|", result.GetProperty("rejectsBefore").EnumerateArray().Select(w => w.GetString())));
         Assert.Equal(rowsAfter, string.Join("|", result.GetProperty("rowsAfter").EnumerateArray().Select(w => w.GetString())));
         Assert.Equal(new[] { status }, result.GetProperty("status").EnumerateArray().Select(w => w.GetString()).ToArray());
     }

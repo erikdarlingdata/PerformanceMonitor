@@ -393,13 +393,17 @@ WHERE event = 'note_rejected' AND actor = 'person:tester' AND request_id = '{rej
             await ExecAsync(owner,
                 "INSERT INTO config.investigation_notes (metric_name, note_text, author, state, decided_at, decided_by) " +
                 "VALUES ('CPU', 'written by a person', 'person:erin', 'approved', now(), 'person:erin')", ct);
+            await ExecAsync(owner,
+                "INSERT INTO config.investigation_notes (metric_name, note_text, author, created_at, expires_at) " +
+                "VALUES ('CPU', 'too old', 'agent:agent-a', now() + interval '1 minute', now() - interval '1 minute')", ct);
 
             var list = await Send("GET", "/api/investigation-notes/pending?all=true", null);
 
             Assert.Equal(200, list.Status);
             var notes = list.Body!["notes"]!.AsArray();
-            Assert.Equal(3, (int)list.Body["notes_returned"]!);
+            Assert.Equal(4, (int)list.Body["notes_returned"]!);
             Assert.Equal("pending", (string)notes[0]!["state"]!);
+            Assert.Equal("too old", (string)Assert.Single(notes, n => (string)n!["state"]! == "expired")!["note_text"]!);
             Assert.Equal("blocking", (string)notes[0]!["family"]!);
             Assert.Equal("blocking", (string)Assert.Single(notes, n => (string)n!["state"]! == "rejected")!["family"]!);
             Assert.Null(Assert.Single(notes, n => (string)n!["note_text"]! == "written by a person")!["family"]);
