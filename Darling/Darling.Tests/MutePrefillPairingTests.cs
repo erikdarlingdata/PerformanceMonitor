@@ -15,8 +15,6 @@ namespace Darling.Tests;
 /// <summary>#14631: the values "Mute This Alert" fills in belong to one event, so the rule made from them mutes that event's alert.</summary>
 public sealed class MutePrefillPairingTests
 {
-    private const string LongQuery = "Long-Running Query";
-
     private static async Task<AlertOutcome> Fire(Action<Harness> arrange, MuteRule? rule = null)
     {
         var h = new Harness { IsMuted = rule is null ? null : rule.Matches };
