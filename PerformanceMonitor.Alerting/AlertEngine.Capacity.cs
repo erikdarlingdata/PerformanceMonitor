@@ -1188,6 +1188,7 @@ public sealed partial class AlertEngine
             readClock.Restart();
             if (breached.Count > 0)
             {
+                ConfirmStanding(key, "Version Store (PVS)");
                 var worst = breached[0];
                 /* #7068: a heading holds whole percents, so ToldLevels sets the exact level where nothing moved. The cooldown
                    stamp is seeded only when no breached database is new to the row, so a new one is not held back. */

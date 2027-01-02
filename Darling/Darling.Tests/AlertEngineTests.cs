@@ -9384,7 +9384,7 @@ public sealed class AlertEngineTests
                 h.Settings.WaitPileupEnabled = true;
                 a.WaitPileup = stands is not { } piled
                     ? WaitPileupWindow.Empty
-                    : new WaitPileupWindow(runs, piled ? runs.ConvertAll(r => new WaitPileupCount(r, "LCK_M_X", "Db", 50)) : []);
+                    : new WaitPileupWindow(runs, piled ? runs.ConvertAll(r => new WaitPileupCount(r.AddSeconds(-2), "CLR_MANUAL_EVENT", "Db", 50)) : []);
                 break;
             case AttentionEvaluator.MetricName:
                 h.Settings.ClientTimeoutsEnabled = true;
@@ -9408,7 +9408,9 @@ public sealed class AlertEngineTests
         Assert.Equal(metric, page.MetricName);
         h.Deliverer.Outcomes.Clear();
 
-        var fire = new AlertHistoryFire(h.Now - age, page.NumericCurrentValue ?? 0, page.Context is null ? null : AlertContextSerializer.Serialize(page.Context));
+        var context = page.Context is null ? null : AlertContextSerializer.Serialize(page.Context);
+        var fire = new AlertHistoryFire(
+            h.Now - age, page.NumericCurrentValue ?? 0, page.Subject is null ? context : AlertResolutionRecords.FireContextJson(context, page.Subject));
         h.OpenFireReader = (q, _) => Task.FromResult(q.MetricName == metric ? AlertHistoryStanding.Of(fire) : AlertHistoryStanding.Empty);
         var engine = h.Build();
         if (metric is "Database File Growth" or "Poison Wait" or RunnableQueueEvaluator.MetricName or WaitPileupEvaluator.MetricName or AttentionEvaluator.MetricName)
