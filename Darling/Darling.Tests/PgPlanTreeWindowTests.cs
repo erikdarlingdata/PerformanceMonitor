@@ -96,8 +96,9 @@ public sealed class PgPlanTreeWindowTests
                 FontWeight = cell.FontWeight, FontStyle = cell.FontStyle, FontStretch = cell.FontStretch,
             };
             whole.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            Assert.True(cell.ActualWidth >= whole.DesiredSize.Width - 1,
-                $"'{cell.Text}' needs {whole.DesiredSize.Width} and has {cell.ActualWidth}");
+            /* DesiredSize is limited to the room the cell gives. ActualWidth is the whole text even when it is cut. */
+            var room = cell.DesiredSize.Width - cell.Margin.Left - cell.Margin.Right;
+            Assert.True(room >= whole.DesiredSize.Width - 1, $"'{cell.Text}' needs {whole.DesiredSize.Width} and has {room}");
         }
     }
 
