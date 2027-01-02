@@ -172,6 +172,25 @@ public sealed class AlertResolutionDeliveryTests
         Assert.Equal(resolution.Title, rig.History.Records[^1].MetricName);
     }
 
+    /// <summary>A clear that is marked as only recorded writes its row and sends nothing, also when its fire was delivered.</summary>
+    [Fact]
+    public async Task AClearThatIsOnlyRecorded_SendsNothing_AfterADeliveredFire()
+    {
+        using var slack = new CapturingWebhookEndpoint();
+        var config = new DarlingConfig();
+        config.Webhooks.SlackUrl = slack.Url;
+        config.Webhooks.SlackSendResolutions = true;
+        var rig = Rig.Build(config);
+
+        await rig.FireAsync();
+        await rig.Deliverer.DeliverResolutionAsync(
+            CpuResolution() with { ReachedNobody = true }, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Single(slack.Bodies);
+        Assert.Equal("CPU Resolved", rig.History.Records[^1].MetricName);
+        Assert.Null(rig.History.Records[^1].ResolutionOutcome);
+    }
+
     /// <summary>A clear whose alert had no delivered fire sends nothing: here the fire was muted, so nothing went out,
     /// and the clear stays a <c>none</c> row. A clear with no fire at all is the same.</summary>
     [Fact]

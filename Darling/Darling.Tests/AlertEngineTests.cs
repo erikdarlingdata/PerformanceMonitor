@@ -9462,7 +9462,7 @@ public sealed class AlertEngineTests
         "Database File Growth", "Poison Wait", RunnableQueueEvaluator.MetricName, WaitPileupEvaluator.MetricName, AttentionEvaluator.MetricName,
     };
 
-    /// <summary>#14601: after a start, an alert whose condition is gone sends its clear, but not when its page is over 7 days old.</summary>
+    /// <summary>#14601: after a start, an alert whose condition is gone sends its clear. When its page is over 7 days old the clear is only recorded.</summary>
     [Theory]
     [MemberData(nameof(TakenOverAlerts))]
     public async Task OpenPageFromBeforeTheStart_ConditionGone_ClearsOnlyWhenRecent(string metric)
@@ -9476,7 +9476,8 @@ public sealed class AlertEngineTests
             }
 
             Assert.Empty(h.Deliverer.Outcomes);
-            Assert.True(clears == h.Resolutions.Count, $"{metric}, page {age.TotalHours} hours old: {h.Resolutions.Count} clears");
+            var clear = Assert.Single(h.Resolutions);
+            Assert.True((clears == 0) == clear.ReachedNobody, $"{metric}, page {age.TotalHours} hours old: shown {!clear.ReachedNobody}");
         }
     }
 

@@ -64,7 +64,8 @@ public sealed partial class AlertEngine
     private void ConfirmStanding(string key, string metric, string? subject = null) =>
         _oldUnconfirmed[(key, metric, subject)] = false;
 
-    /// <summary><see cref="ClearAsync"/>, but silent for an old alert whose condition never stood in this process.</summary>
+    /// <summary><see cref="ClearAsync"/>, but for an old alert whose condition never stood in this process it only writes the history
+    /// row. Without that row every later start would take a new breach for the old, already told one.</summary>
     private async Task ClearTakenOverAsync(AlertResolution resolution, bool suppressed, DateTime now, CancellationToken ct)
     {
         var id = (resolution.ServerKey, resolution.MetricName, resolution.Subject);
@@ -72,6 +73,7 @@ public sealed partial class AlertEngine
         {
             /* The old fire must not answer for a later alert that reached nobody. */
             _clearedSinceStart[id] = true;
+            await NotifyResolutionAsync(resolution with { ReachedNobody = true }, ct);
             return;
         }
 
