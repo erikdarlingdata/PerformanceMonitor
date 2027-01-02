@@ -260,6 +260,8 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
         await life.SampleAsync(20, ("appdb", 7), ("otherdb", 3));
         await life.SampleAsync(6, ("appdb", 9), ("otherdb", 3 + otherRise));
         await life.ReportAsync(10, "FIRSTREPORT", "update a set x = 1");
+        /* The collector can store one report at each read of the log. */
+        await life.ReportAsync(10, "FIRSTREPORT", "update a set x = 1");
         await life.ReportAsync(newestReportMinutesAgo, "SECONDREPORT", "delete from b where y = 2");
         await life.LogRunAsync("pg_deadlocks", 1, "SUCCESS", null);
         await life.PassAsync();
