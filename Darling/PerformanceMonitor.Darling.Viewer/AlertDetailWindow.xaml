@@ -6,14 +6,12 @@
         WindowStartupLocation="CenterOwner"
         Icon="EDD.ico"
         ResizeMode="CanResizeWithGrip"
-        Background="{DynamicResource BackgroundLightBrush}"
+        Background="{DynamicResource BackgroundBrush}"
         Foreground="{DynamicResource ForegroundBrush}">
     <!-- Copied from Lite's AlertDetailWindow (Lite/Windows/AlertDetailWindow.xaml) for the W2a Alert
          History parity: the modal alert detail the grid opens on double-click / View Details, replacing
-         the shell's inline detail pane (Lite has no inline pane, only this window). Dark-styled via the
-         shared ViewerDarkTheme dictionary (closer than the app theme) with the same inline dark palette
-         MainWindow uses; the DynamicResource theme keys Lite used are inlined because the viewer's dark
-         dictionary keys them differently. -->
+         the shell's inline detail pane (Lite has no inline pane, only this window). The grid styles
+         come from the shared ViewerDarkTheme dictionary, every other style from the app theme. -->
     <Window.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>

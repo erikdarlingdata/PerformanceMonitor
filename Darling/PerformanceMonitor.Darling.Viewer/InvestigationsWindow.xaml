@@ -7,7 +7,7 @@
         WindowStartupLocation="CenterOwner"
         Icon="EDD.ico"
         ResizeMode="CanResizeWithGrip"
-        Background="{DynamicResource BackgroundLightBrush}"
+        Background="{DynamicResource BackgroundBrush}"
         Foreground="{DynamicResource ForegroundBrush}">
     <!-- #5632 Phase A: the Level 1 investigations an agent route hands to the operator's own agent. Requests with their
          brief, alerts, report and journal (Close with a reason); notes a brief may carry (approve, reject or write one);
@@ -55,7 +55,7 @@
                             <ComboBoxItem Content="Closed" Tag="closed"/>
                             <ComboBoxItem Content="Expired" Tag="expired"/>
                         </ComboBox>
-                        <Button Content="Re_fresh" Width="80" Height="26" Margin="8,0,0,0" Click="Refresh_Click"/>
+                        <Button Content="Re_fresh" Width="80" Height="28" Margin="8,0,0,0" Click="Refresh_Click"/>
                     </StackPanel>
 
                     <DataGrid Grid.Row="1" Grid.Column="0" x:Name="RequestsGrid"
@@ -116,7 +116,7 @@
                     <StackPanel x:Name="CloseRequestPanel" Grid.Row="2" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,8,0,0">
                         <TextBlock Text="Reason:" VerticalAlignment="Center" Margin="0,0,8,0"/>
                         <TextBox x:Name="CloseReasonBox" Width="420" AutomationProperties.Name="Close reason"/>
-                        <Button Content="_Close Request" Width="110" Height="26" Margin="8,0,0,0" Click="CloseRequest_Click"/>
+                        <Button Content="_Close Request" Width="110" Height="28" Margin="8,0,0,0" Click="CloseRequest_Click"/>
                         <TextBlock x:Name="CloseReasonLimitText" VerticalAlignment="Center" Margin="8,0,0,0" Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     </StackPanel>
                 </Grid>
@@ -146,7 +146,7 @@
                             <ComboBoxItem Content="30 days" Tag="30"/>
                             <ComboBoxItem Content="90 days" Tag="90"/>
                         </ComboBox>
-                        <Button Content="Refres_h" Width="80" Height="26" Margin="8,0,0,0" Click="Refresh_Click"/>
+                        <Button Content="Refres_h" Width="80" Height="28" Margin="8,0,0,0" Click="Refresh_Click"/>
                         <TextBlock x:Name="FeedbackWindowText" VerticalAlignment="Center" Margin="12,0,0,0"
                                    Foreground="{DynamicResource ForegroundMutedBrush}"/>
                         <TextBlock x:Name="FeedbackTruncatedText" VerticalAlignment="Center" Margin="12,0,0,0"
@@ -232,7 +232,7 @@
                             </Grid.ColumnDefinitions>
                             <TextBox Grid.Column="0" x:Name="FeedbackCommentBox" MinHeight="44" MaxHeight="90" TextWrapping="Wrap" AcceptsReturn="True"
                                      VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Feedback comment"/>
-                            <Button Grid.Column="1" Content="Record Fee_dback" Width="110" Height="26" Margin="8,0,0,0" VerticalAlignment="Top" Click="SaveFeedback_Click"/>
+                            <Button Grid.Column="1" Content="Record Fee_dback" Width="110" Height="28" Margin="8,0,0,0" VerticalAlignment="Top" Click="SaveFeedback_Click"/>
                         </Grid>
                         <TextBlock x:Name="FeedbackCommentLimitText" Grid.Row="2" Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     </Grid>
@@ -267,8 +267,8 @@
                         </DataGrid.Columns>
                     </DataGrid>
                     <StackPanel x:Name="DecideNotePanel" Grid.Row="2" Orientation="Horizontal" Margin="0,8,0,0">
-                        <Button Content="_Approve" Width="80" Height="26" Margin="0,0,8,0" Click="ApproveNote_Click"/>
-                        <Button Content="Re_ject" Width="80" Height="26" Click="RejectNote_Click"/>
+                        <Button Content="_Approve" Width="80" Height="28" Margin="0,0,8,0" Click="ApproveNote_Click"/>
+                        <Button Content="Re_ject" Width="80" Height="28" Click="RejectNote_Click"/>
                     </StackPanel>
                     <Grid x:Name="WriteNotePanel" Grid.Row="3" Margin="0,10,0,0">
                         <Grid.RowDefinitions>
@@ -287,7 +287,7 @@
                         <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,6,0,0">
                             <TextBox x:Name="NoteTextBox" Width="760" Height="54" TextWrapping="Wrap" AcceptsReturn="True"
                                      AutomationProperties.Name="Note text"/>
-                            <Button Content="_Write Note" Width="100" Height="26" Margin="8,0,0,0" VerticalAlignment="Top" Click="WriteNote_Click"/>
+                            <Button Content="_Write Note" Width="100" Height="28" Margin="8,0,0,0" VerticalAlignment="Top" Click="WriteNote_Click"/>
                         </StackPanel>
                         <TextBlock x:Name="NoteLimitText" Grid.Row="2" Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     </Grid>
@@ -328,7 +328,7 @@
                     <TextBox Grid.Row="3" x:Name="ProfileTextBox" TextWrapping="Wrap" AcceptsReturn="True"
                              VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Profile text"/>
                     <StackPanel x:Name="SaveProfilePanel" Grid.Row="4" Orientation="Horizontal" Margin="0,8,0,0">
-                        <Button Content="_Save Profile" Width="100" Height="26" Click="SaveProfile_Click"/>
+                        <Button Content="_Save Profile" Width="100" Height="28" Click="SaveProfile_Click"/>
                         <TextBlock x:Name="ProfileLimitText" VerticalAlignment="Center" Margin="8,0,0,0" Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     </StackPanel>
                     <StackPanel x:Name="ProfileTheirsPanel" Grid.Row="4" Margin="0,8,0,0" Visibility="Collapsed">

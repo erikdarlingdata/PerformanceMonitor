@@ -4,13 +4,13 @@
         Title="Collection History" Height="600" Width="1100"
         WindowStartupLocation="CenterOwner"
         Icon="EDD.ico"
-        Background="{DynamicResource BackgroundLightBrush}"
+        Background="{DynamicResource BackgroundBrush}"
         Foreground="{DynamicResource ForegroundBrush}">
     <!-- Copied from Lite's Windows/CollectionLogWindow.xaml for the W1i copy-parity port: the
          per-collector collection-history drill the Collection Health "Health Summary" grid opens on
          double-click. Purely data-driven; the one behavioral change is the data call is repointed to
          ViewerDataService.GetCollectionLogByCollectorAsync (Postgres). Dark-styled via the shared
-         ViewerDarkTheme resource dictionary (DarkGrid + implicit control styles), with a local
+         ViewerDarkTheme resource dictionary (DarkGrid + centered text), with a local
          right-align NumericCell (Lite's shipped style lives in a dictionary the viewer windows don't
          merge). Copy/Export delegate to the shared PerformanceMonitor.Ui DataGridExport. -->
     <Window.Resources>

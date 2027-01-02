@@ -7,7 +7,7 @@
         Icon="EDD.ico"
         TextOptions.TextFormattingMode="Display"
         UseLayoutRounding="True"
-        Background="{DynamicResource BackgroundLightBrush}"
+        Background="{DynamicResource BackgroundBrush}"
         Foreground="{DynamicResource ForegroundBrush}">
     <!-- #12273: one PostgreSQL queryid in one window, opened by a double-click on a PostgreSQL grid row that carries the id.
          Shaped on QueryStatsHistoryWindow: the shared ViewerDarkTheme dictionary, a header, a chart and grids. Each part of the answer

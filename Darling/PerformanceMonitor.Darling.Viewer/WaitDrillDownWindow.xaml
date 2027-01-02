@@ -5,7 +5,7 @@
         Title="Wait Drill-Down" Width="1400" Height="700"
         WindowStartupLocation="CenterOwner"
         Icon="EDD.ico"
-        Background="{DynamicResource BackgroundLightBrush}"
+        Background="{DynamicResource BackgroundBrush}"
         Foreground="{DynamicResource ForegroundBrush}">
     <!-- Ported from Lite's Windows/WaitDrillDownWindow.xaml (the Wait Stats "Show Queries With <wait>"
          drill-down). Same three classified views (correlated / uncapturable / chain / filtered) driving the

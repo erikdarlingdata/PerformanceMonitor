@@ -357,7 +357,6 @@
                             CornerRadius="3"
                             TextElement.Foreground="{DynamicResource ForegroundBrush}">
                         <ScrollViewer x:Name="PART_ContentHost"
-                                      Background="{DynamicResource BackgroundDarkBrush}"
                                       Margin="{TemplateBinding Padding}"
                                       Foreground="{DynamicResource ForegroundBrush}"/>
                     </Border>
@@ -463,9 +462,10 @@
                         </ContentPresenter>
                         <TextBox x:Name="PART_EditableTextBox"
                                  Style="{x:Null}"
-                                 HorizontalAlignment="Left" VerticalAlignment="Center"
+                                 HorizontalAlignment="Stretch" VerticalAlignment="Center"
                                  Margin="6,4,23,4" Focusable="True"
                                  Background="Transparent" Foreground="{DynamicResource ForegroundBrush}"
+                                 CaretBrush="{DynamicResource ForegroundBrush}"
                                  Visibility="Hidden" BorderThickness="0" IsReadOnly="{TemplateBinding IsReadOnly}"/>
                         <Popup x:Name="Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}"
                                AllowsTransparency="True" Focusable="False" PopupAnimation="Slide">

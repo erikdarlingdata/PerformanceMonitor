@@ -19,11 +19,10 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #6452: the CLOSED box of a ComboBox shows what the open list shows. The Viewer's own ComboBox template
-/// (ViewerDarkTheme.xaml) left the item-template selector out of its selection box, so a combo bound to a record with a
-/// DisplayMemberPath showed the record's type name ("ServerChoice { ServerId = ..."), and it had no PART_EditableTextBox, so an
-/// IsEditable combo (the Metric box in Add Known Pattern) was blank. The tests build the real dialog, and then every ComboBox
-/// template the Viewer ships (the three app themes and the dialog dictionary), and read the text the closed box actually shows.
+/// #6452: the CLOSED box of a ComboBox shows what the open list shows. A template without the
+/// item-template selector on its selection box shows a record's type name ("ServerChoice { ServerId = ...") for a combo with a
+/// DisplayMemberPath, and one without PART_EditableTextBox shows a blank IsEditable combo (the Metric box in Add Known Pattern).
+/// The tests build the real dialog, and then the ComboBox template of each of the three app themes, and read the closed box.
 /// </summary>
 [Collection("application-theme")] // #8395: changes the application-scope theme
 public sealed class ViewerComboSelectionBoxTests
@@ -88,7 +87,6 @@ public sealed class ViewerComboSelectionBoxTests
         new object[] { "Themes/DarkTheme.xaml" },
         new object[] { "Themes/LightTheme.xaml" },
         new object[] { "Themes/CoolBreezeTheme.xaml" },
-        new object[] { "ViewerDarkTheme.xaml" },
     };
 
     private static void Host(ComboBox combo, string themeSource)

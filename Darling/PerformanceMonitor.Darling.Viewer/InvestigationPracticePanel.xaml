@@ -32,7 +32,7 @@
                 <ComboBoxItem Content="90 days" Tag="90"/>
                 <ComboBoxItem Content="365 days" Tag="365"/>
             </ComboBox>
-            <Button Content="Refresh" Width="80" Height="26" Margin="8,0,0,0" Click="PracticeRefresh_Click"/>
+            <Button Content="Refresh" Width="80" Height="28" Margin="8,0,0,0" Click="PracticeRefresh_Click"/>
             <TextBlock x:Name="PracticeStatusText" VerticalAlignment="Center" Margin="12,0,0,0" TextWrapping="Wrap"
                        Foreground="{DynamicResource ForegroundMutedBrush}"/>
         </StackPanel>
@@ -49,7 +49,7 @@
         </DataGrid>
 
         <StackPanel Grid.Row="3" x:Name="StartPracticePanel" Orientation="Horizontal" Margin="0,6,0,6">
-            <Button Content="Start Practice Request" Width="170" Height="26" Click="StartPractice_Click"/>
+            <Button Content="Start Practice Request" Width="170" Height="28" Click="StartPractice_Click"/>
             <TextBlock VerticalAlignment="Center" Margin="12,0,0,0" Foreground="{DynamicResource ForegroundMutedBrush}"
                        Text="Opens a practice request for the selected case; an agent on the same route can claim it."/>
         </StackPanel>

@@ -8,7 +8,7 @@
         Icon="EDD.ico"
         TextOptions.TextFormattingMode="Display"
         UseLayoutRounding="True"
-        Background="{DynamicResource BackgroundLightBrush}"
+        Background="{DynamicResource BackgroundBrush}"
         Foreground="{DynamicResource ForegroundBrush}">
     <!-- Ported from Lite's Windows/QueryStatsHistoryWindow.xaml (the Top Queries per-row double-click
          history window): the selected query's metric trend chart + a filterable grid of its per-collection

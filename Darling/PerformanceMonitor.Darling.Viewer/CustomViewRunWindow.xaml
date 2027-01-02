@@ -6,7 +6,7 @@
         WindowStartupLocation="CenterOwner"
         Icon="EDD.ico"
         ResizeMode="CanResizeWithGrip"
-        Background="{DynamicResource BackgroundLightBrush}"
+        Background="{DynamicResource BackgroundBrush}"
         Foreground="{DynamicResource ForegroundBrush}">
     <!-- Runs a saved Custom View from the viewer (#6390 S6): its composed panels go through ComposePanelRunner.RunComposedPanelCoreAsync
          (Storage), the call the web's /api/compose/run makes. A v1 read panel is not run; it says to open the web dashboard. -->
