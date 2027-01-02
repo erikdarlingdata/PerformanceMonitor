@@ -469,13 +469,14 @@ ORDER BY j.journal_id
 LIMIT $3";
 
     /* #6003, D8: requests that expired with no agent holding them, or that ran out of claims, journaled after $1, whose fallback has not been
-       sent. */
+       sent. An expired request still takes the report of its last claim, and a reported one needs no fallback. */
     internal const string UnclaimedExpiriesSql = @"
 SELECT r.request_id, r.route_id, r.server_id, r.server_name, r.family, r.first_metric, r.opened_at, j.event_time, j.event
 FROM config.investigation_journal AS j
 JOIN config.investigation_requests AS r ON r.request_id = j.request_id
 WHERE j.event IN ('expired', 'claims_exhausted')
   AND j.event_time > $1
+  AND r.state <> 'reported'
   AND r.practice_of IS NULL
   AND (r.held_window_id IS NULL OR r.hold_released_at IS NOT NULL)
   AND (j.event = 'claims_exhausted' OR COALESCE((j.detail ->> 'unclaimed')::boolean, false))

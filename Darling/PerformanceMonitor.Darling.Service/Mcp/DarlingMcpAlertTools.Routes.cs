@@ -219,10 +219,10 @@ public sealed partial class DarlingMcpAlertTools
 
     [DarlingToolAccess(ToolAccess.Write)]
     [McpServerTool(Name = "set_notification_route_fallback"), Description(
-        "Sets or clears a notification route's fallback route. Changes shared alert configuration the service delivers on: an investigation request on this route that expires with no agent holding it goes to the fallback route's human channels first (before the route's own channels and the self-monitor alert). Moves no destination. Served only under mcp.allowWrites or a named operator token." +
+        "Sets or clears a notification route's fallback route. Changes shared alert configuration the service delivers on: an investigation request on this route that expires with no agent holding it, or runs out of claims without a report, goes to the fallback route's human channels first (before the route's own channels and the self-monitor alert). Moves no destination. Served only under mcp.allowWrites or a named operator token." +
         "<<GUIDE>>" +
         "Sets (or clears) fallback_route_id on the notification route route_id (ids from get_notification_routes). When an " +
-        "investigation request opened by this route expires with no agent holding it, it is posted to the fallback route's " +
+        "investigation request opened by this route expires with no agent holding it, or runs out of claims without a report, it is posted to the fallback route's " +
         "email, Teams and Slack channels first; with no fallback it goes to this route's own human channels, and with none " +
         "of those to the 'Investigation Not Picked Up' self-alert. Pass a fallback_route_id to set it, or omit it to clear. " +
         "A route cannot be its own fallback and the fallback must be an existing route: either is refused with " +

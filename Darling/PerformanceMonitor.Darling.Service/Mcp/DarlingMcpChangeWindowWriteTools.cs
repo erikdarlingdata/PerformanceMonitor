@@ -99,7 +99,7 @@ public sealed class DarlingMcpChangeWindowWriteTools
 
     [DarlingToolAccess(ToolAccess.Write)]
     [McpServerTool(Name = "clear_change_window"), Description(
-        "Clears a CHANGE WINDOW now: it holds nothing that opens after this moment. Every request the window still holds is released at once and reaches the request runner and wait_for_investigation_requests as a hold_released event. Changes shared investigation configuration. " +
+        "Clears a CHANGE WINDOW now: it holds nothing that opens after this moment. Every request the window still holds is released at once, and one that is not over reaches the request runner and wait_for_investigation_requests as a hold_released event. Changes shared investigation configuration. " +
         "<<GUIDE>>" +
         "window_id is the id declare_change_window answered. Clearing sets the window's cleared_at to now and releases the requests the window held; a request that opens later is not held, and the close summary still covers what the window held before. " +
         "A window that is already cleared, or whose tail has ended, answers already_cleared or already_closed and writes nothing (not an error). An unknown id answers not_found. reason is required. " +
@@ -324,14 +324,17 @@ ORDER BY window_id LIMIT 1";
 SELECT server_ids, starts_at, ends_at, declared_by, cleared_at
 FROM config.investigation_change_windows WHERE window_id = $1 FOR UPDATE";
 
-    /* Releases every request the window holds, and journals one hold_released event for each (the once key keeps it to one), the event that
-       brings a request into wait_for_investigation_requests and the route's delivery. $1 window, $2 now. Answers the route of each request released. */
+    /* Releases every request the window holds, so none reads as held after the clear. Only one an agent can still work on gets a hold_released
+       event (once per request), which brings it into wait_for_investigation_requests and the route's delivery. $1 window, $2 now. Answers the
+       route of each request with an event. */
     private static readonly string ReleaseOnClearSql = @"
 WITH released AS (
     UPDATE config.investigation_requests
     SET hold_released_at = $2
     WHERE held_window_id = $1 AND hold_released_at IS NULL
-    RETURNING request_id, route_id, server_id, first_metric
+    RETURNING request_id, route_id, server_id, first_metric,
+              expires_at > $2 AND ((state = 'open' AND claim_count < 3)
+                                   OR (state = 'claimed' AND (claim_count < 3 OR lease_until >= $2))) AS live
 ),
 journaled AS (
     INSERT INTO config.investigation_journal (event_time, request_id, route_id, server_id, event, actor, reason, detail, once_key)
@@ -339,9 +342,10 @@ journaled AS (
            jsonb_build_object('window_id', $1::bigint, 'metric', r.first_metric),
            'hold_released:' || r.request_id::text
     FROM released AS r
+    WHERE r.live
     ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING
 )
-SELECT route_id FROM released";
+SELECT route_id FROM released WHERE live";
 
     private const string ClearSql = "UPDATE config.investigation_change_windows SET cleared_at = $2 WHERE window_id = $1";
 

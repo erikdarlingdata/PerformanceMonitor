@@ -104,7 +104,7 @@ An agent route (a notification route set to investigate) gets one signed post fo
 
 Each event is posted at most once. Darling writes the event's delivery mark before it sends, so a post that fails is logged and not sent again. A route with no generic URL gets no post. A post that answers with a redirect is not followed. Your receiver should still keep each `webhook-id` it accepted, as described above.
 
-When a request expires and no agent was working on it, Darling tells a person instead, once. It tries these in order and uses the first that applies:
+When a request expires with no agent holding it, or runs out of claims without a report, Darling tells a person instead, once. It tries these in order and uses the first that applies:
 
 1. The agent route's fallback route, when it is enabled and has email, Teams or Slack set.
 2. The agent route's own email, Teams and Slack.

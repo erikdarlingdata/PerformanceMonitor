@@ -260,7 +260,9 @@ internal static class DarlingMcpInvestigationEvents
         {
             var found = (await rows(opened.Select(r => r.RequestId).ToArray(), serverId, cancellationToken))
                 .ToDictionary(r => r.RequestId);
-            var matched = opened.Where(r => found.ContainsKey(r.RequestId)).ToList();
+            /* A release can be read after its request ended, and an ended request is not an opening. */
+            var matched = opened.Where(r => found.TryGetValue(r.RequestId, out var row)
+                && (r.Event is InvestigationEvents.Opened || row.State is "open" or "claimed")).ToList();
             if (matched.Count > 0)
             {
                 var data = new JsonArray(matched.Select(r => (JsonNode?)DarlingMcpInvestigationTools.WithHeldBy(found[r.RequestId])).ToArray());

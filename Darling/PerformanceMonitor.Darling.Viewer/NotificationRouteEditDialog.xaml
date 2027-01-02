@@ -212,7 +212,7 @@
                     <!-- #6036: the route an expired investigation request goes to first (D8 of #5632 Phase C). -->
                     <TextBlock Grid.Row="4" Grid.Column="0" Text="Fallback route" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,8,6"/>
                     <ComboBox Grid.Row="4" Grid.Column="1" x:Name="FallbackRouteCombo" Width="320" HorizontalAlignment="Left" Margin="0,0,0,6"
-                              ToolTip="Where an investigation request goes when it expires with no agent holding it: the fallback route's email, Teams and Slack channels. None: this route's own channels, then the Investigation Not Picked Up alert. Never this route itself."/>
+                              ToolTip="Where an investigation request goes when it expires with no agent holding it, or runs out of claims without a report: the fallback route's email, Teams and Slack channels. None: this route's own channels, then the Investigation Not Picked Up alert. Never this route itself."/>
                 </Grid>
 
                 <CheckBox Grid.Row="12" x:Name="EnabledCheckBox" Content="Enabled" IsChecked="True" Margin="0,4,0,8"
