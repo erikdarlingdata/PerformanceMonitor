@@ -12,6 +12,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using Xunit;
 
@@ -370,6 +371,39 @@ FROM collect.servers WHERE server_name = $1", ct, server, DateTime.SpecifyKind(n
         }
 
         Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+    }
+
+    /// <summary>Every collector last ran at its own time. The answer is dated by the oldest of <paramref name="holders"/>, which is listed first,
+    /// whether the other collectors ran later or earlier.</summary>
+    [Theory]
+    [InlineData(McpEveryReadStore.Postgres, "get_pg_query_detail", "pg_statement_stats", true, "queryid", "12345")]
+    [InlineData(McpEveryReadStore.SqlServer, "get_query_store_clutter", "query_store_health,query_store", true, "database_name", "AppDb")]
+    [InlineData(McpEveryReadStore.Postgres, "get_pg_index_gaps", "pg_index_gaps", false, "database_name", "AppDb")]
+    [InlineData(McpEveryReadStore.Postgres, "get_pg_index_candidates", "pg_index_gaps,pg_predicate_stats", false, "database_name", "AppDb")]
+    [InlineData(McpEveryReadStore.Postgres, "get_pg_top_functions", "pg_function_stats", false, "database_name", "AppDb")]
+    [InlineData(McpEveryReadStore.SqlServer, "get_cpu_by_database", "query_stats", false, "hours_back", 4)]
+    public async Task AnEmptyAnswer_IsDatedByTheCollectorsItIsAbout_WhenEveryCollectorRanAtItsOwnTime(
+        string engine, string tool, string holders, bool othersRanLater, string argument, object value)
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var newest = DateTime.UtcNow.AddMinutes(-1);
+        var server = await _store.AddServerLastCollectedAsync(engine, "own-" + tool, newest, ct);
+        var own = holders.Split(',');
+        var others = CollectorCatalog.All.Select(c => c.Name).Except(own).ToArray();
+        double OwnAge(int index) => (othersRanLater ? 1800 : 60) + 600 * (own.Length - 1 - index);
+        await _store.ExecuteAsync(@"
+UPDATE collect.collection_log AS l SET collection_time = l.collection_time - make_interval(secs => a.age)
+FROM unnest($2::text[], $3::float8[]) AS a(name, age)
+WHERE l.server_name = $1 AND l.collector_name = a.name", ct, server,
+            own.Concat(others).ToArray(),
+            own.Select((_, i) => OwnAge(i)).Concat(others.Select((_, i) => (othersRanLater ? 0 : 7200) + i * 5.0)).ToArray());
+
+        var answer = await CallAsync(tool, server, (argument, value));
+
+        Assert.True((string?)answer["status"] == "empty", answer.ToJsonString());
+        Assert.StartsWith(newest.AddSeconds(-OwnAge(0)).ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture),
+            (string?)answer["newest_collection_at"], StringComparison.Ordinal);
     }
 
     [Fact]
