@@ -73,7 +73,7 @@ public sealed class AlertServerEndTests
         await engine.EvaluateServerAsync(snapshot, Ct);
 
         var end = engine.EndServerAsync(snapshot.ServerKey, snapshot.ServerName, Ct);
-        await ending.Task.WaitAsync(Ct);
+        await Task.WhenAny(ending.Task, end);
         var sweep = engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot(), Ct);
         Assert.False(sweep.IsCompleted);
         release.SetResult();
