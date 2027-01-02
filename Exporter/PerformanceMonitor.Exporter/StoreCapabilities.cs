@@ -8,11 +8,13 @@ namespace PerformanceMonitor.Exporter;
 /// </summary>
 public static class StoreCapabilities
 {
+    /// <summary>The query <see cref="HasQueryStoreStatsAsync"/> sends, also printed by --dry-run.</summary>
+    public const string HasQueryStoreStatsSql =
+        "/* darling-export:capability.query_store_stats */ SELECT 1 FROM information_schema.tables WHERE table_schema = 'collect' AND table_name = 'query_store_stats'";
+
     public static async Task<bool> HasQueryStoreStatsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        await using var command = new NpgsqlCommand(
-            "/* darling-export:capability.query_store_stats */ SELECT 1 FROM information_schema.tables WHERE table_schema = 'collect' AND table_name = 'query_store_stats'",
-            connection);
+        await using var command = new NpgsqlCommand(HasQueryStoreStatsSql, connection);
         var result = await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
         return result is not null;
     }
