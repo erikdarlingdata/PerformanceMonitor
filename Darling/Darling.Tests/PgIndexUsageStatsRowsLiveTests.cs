@@ -7,13 +7,12 @@
  */
 
 using System;
-using System.Collections.Generic;
 using System.Linq;
-using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 using Xunit;
+using static Darling.Tests.PgCollectorRows;
 
 namespace Darling.Tests;
 
@@ -40,7 +39,7 @@ public sealed class PgIndexUsageStatsRowsLiveTests
             Assert.Equal(PgIndexUsageStatsCollector.MinimumIndexBytes - 8192, await size.ExecuteScalarAsync(ct));
         }
 
-        var rows = (await CollectAsync(connection, connection.PostgreSqlVersion.Major, ct)).ToDictionary(r => r.IndexName, StringComparer.Ordinal);
+        var rows = (await CollectAsync(PgIndexUsageStatsCollector.Instance, connection, connection.PostgreSqlVersion.Major, ct)).ToDictionary(r => r.IndexName, StringComparer.Ordinal);
 
         Assert.Equal(["ix_at_floor", "ix_small_invalid"], rows.Keys.Order(StringComparer.Ordinal));
         Assert.Equal((PgIndexUsageStatsCollector.MinimumIndexBytes, true), (rows["ix_at_floor"].IndexBytes, rows["ix_at_floor"].IsValid));
@@ -70,7 +69,7 @@ public sealed class PgIndexUsageStatsRowsLiveTests
 
         foreach (var statement in new[] { 16, major })
         {
-            var row = Assert.Single(await CollectAsync(connection, statement, ct));
+            var row = Assert.Single(await CollectAsync(PgIndexUsageStatsCollector.Instance, connection, statement, ct));
             AssertNaiveUtc(scanned, row.LastScan);
             AssertNaiveUtc(reset, row.StatsReset);
         }
@@ -78,59 +77,9 @@ public sealed class PgIndexUsageStatsRowsLiveTests
         /* A server below 16 has no such column, so its statement must not read it. This server would return a value. */
         foreach (var statement in new[] { 13, 14, 15 })
         {
-            var row = Assert.Single(await CollectAsync(connection, statement, ct));
+            var row = Assert.Single(await CollectAsync(PgIndexUsageStatsCollector.Instance, connection, statement, ct));
             Assert.Null(row.LastScan);
             AssertNaiveUtc(reset, row.StatsReset);
         }
-    }
-
-    private static async Task<DateTime> UtcInstantAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
-    {
-        await using var command = new NpgsqlCommand(sql, connection);
-        return Assert.IsType<DateTime>(await command.ExecuteScalarAsync(ct));
-    }
-
-    /// <summary>The instant in UTC, and without a zone: the store's column takes no value of kind Utc.</summary>
-    private static void AssertNaiveUtc(DateTime expected, DateTime? actual)
-    {
-        Assert.Equal(expected, actual);
-        Assert.Equal(DateTimeKind.Unspecified, actual!.Value.Kind);
-    }
-
-    private static async Task<NpgsqlConnection> OpenAsync(ScratchPostgres scratch, CancellationToken ct)
-    {
-        var connection = new NpgsqlConnection(scratch.ConnectionString);
-        await connection.OpenAsync(ct);
-        return connection;
-    }
-
-    private static async Task ExecuteAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
-    {
-        await using var command = new NpgsqlCommand(sql, connection);
-        await command.ExecuteNonQueryAsync(ct);
-    }
-
-    private static async Task<List<PgIndexUsageStatsCollector.Row>> CollectAsync(NpgsqlConnection connection, int major, CancellationToken ct)
-    {
-        var context = new CollectorContext
-        {
-            ServerId = 1,
-            ServerName = "live-store-as-target",
-            CollectionTime = DateTime.UtcNow,
-            Deltas = new CollectorDeltaCalculator(),
-            Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = major },
-            ExcludedDatabases = Array.Empty<string>(),
-            CurrentDatabaseName = connection.Database,
-        };
-        await using var command = new NpgsqlCommand(PgIndexUsageStatsCollector.Instance.BuildQuery(context).Text, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        return await PgIndexUsageStatsCollector.Instance.ReadAsync(reader, context, ct);
-    }
-
-    private static string RequireLivePostgres()
-    {
-        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
-        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to a Postgres connection string to run this test.");
-        return connectionString!;
     }
 }

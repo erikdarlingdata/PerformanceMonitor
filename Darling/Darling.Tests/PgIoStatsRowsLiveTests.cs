@@ -7,13 +7,10 @@
  */
 
 using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading;
 using System.Threading.Tasks;
-using Npgsql;
 using PerformanceMonitor.Collectors;
 using Xunit;
+using static Darling.Tests.PgCollectorRows;
 
 namespace Darling.Tests;
 
@@ -55,48 +52,11 @@ public sealed class PgIoStatsRowsLiveTests
 
         foreach (var (major, known) in new[] { (16, below18), (17, below18), (18, from18) })
         {
-            var rows = await CollectAsync(connection, major, ct);
+            var rows = await CollectAsync(PgIoStatsCollector.Instance, connection, major, ct);
             Assert.Equal(new[] { unknown, known }, rows);
 
             /* The store's column takes no value of kind Utc. */
             Assert.Equal(DateTimeKind.Unspecified, rows[1].StatsReset!.Value.Kind);
         }
-    }
-
-    private static async Task<NpgsqlConnection> OpenAsync(ScratchPostgres scratch, CancellationToken ct)
-    {
-        var connection = new NpgsqlConnection(scratch.ConnectionString);
-        await connection.OpenAsync(ct);
-        return connection;
-    }
-
-    private static async Task ExecuteAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
-    {
-        await using var command = new NpgsqlCommand(sql, connection);
-        await command.ExecuteNonQueryAsync(ct);
-    }
-
-    private static async Task<List<PgIoStatsCollector.Row>> CollectAsync(NpgsqlConnection connection, int major, CancellationToken ct)
-    {
-        var context = new CollectorContext
-        {
-            ServerId = 1,
-            ServerName = "live-store-as-target",
-            CollectionTime = DateTime.UtcNow,
-            Deltas = new CollectorDeltaCalculator(),
-            Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = major },
-            ExcludedDatabases = Array.Empty<string>(),
-            CurrentDatabaseName = connection.Database,
-        };
-        await using var command = new NpgsqlCommand(PgIoStatsCollector.Instance.BuildQuery(context).Text, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        return await PgIoStatsCollector.Instance.ReadAsync(reader, context, ct);
-    }
-
-    private static string RequireLivePostgres()
-    {
-        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
-        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to a Postgres connection string to run this test.");
-        return connectionString!;
     }
 }
