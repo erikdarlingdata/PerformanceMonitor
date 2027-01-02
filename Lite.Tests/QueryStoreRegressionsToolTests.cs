@@ -668,6 +668,7 @@ VALUES ($1, $2, $3, 'query_store', $4, 'SUCCESS', 5)";
     {
         var now = Truncate(DateTime.UtcNow);
         await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_store", 24);
+        await SeedAsync(now.AddDays(-10), 100, 1_000, 1_000, 3, 99);
         await SeedAsync(now.AddHours(-40), 100, 1_000, 1_000, 4, 1);
         await SeedAsync(now.AddMinutes(-30), 100, 1_000, 1_000, 5, 1);
 

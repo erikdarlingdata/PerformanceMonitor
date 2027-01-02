@@ -738,6 +738,7 @@ WITH latest AS (
 queries AS (
     SELECT
         database_name,
+        query_id,
         COALESCE(BOOL_OR(last_execution_time >= $2), FALSE) AS ran,
         COALESCE(BOOL_OR(last_execution_time >= $4 AND last_execution_time < $2), FALSE) AS has_baseline,
         COALESCE(BOOL_OR(last_execution_time >= $4 AND last_execution_time < $2 AND execution_type_desc = 'Regular' AND execution_count > 0), FALSE) AS has_cost,
