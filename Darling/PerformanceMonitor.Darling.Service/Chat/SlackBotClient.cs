@@ -20,9 +20,10 @@ namespace PerformanceMonitor.Darling.Service.Chat;
 
 /// <summary>#7656: how one Slack post ended. <see cref="Ts"/> and <see cref="Channel"/> are Slack's for a delivered post, the
 /// thread's handle for every reply that follows. <see cref="Error"/> is Slack's error word, an HTTP status or an exception's text,
-/// and never carries the bot token. <see cref="RateLimited"/> is a 429, the one answer that says the post definitely did not go out,
-/// with Slack's <c>Retry-After</c> in <see cref="RetryAfter"/> when the header was there.</summary>
-public sealed record SlackPostResult(bool Ok, string? Ts, string? Channel, string? Error, bool RateLimited = false, TimeSpan? RetryAfter = null);
+/// and never carries the bot token. <see cref="RateLimited"/> is a 429: Slack did not take the post, and its <c>Retry-After</c> is in
+/// <see cref="RetryAfter"/> when the header was there. <see cref="NotSent"/> is a post whose connection never opened, so Slack cannot have it.</summary>
+public sealed record SlackPostResult(bool Ok, string? Ts, string? Channel, string? Error, bool RateLimited = false, TimeSpan? RetryAfter = null,
+    bool NotSent = false);
 
 /// <summary>#7656: posts one message to a Slack channel or thread as the bot. The one seam the thread poster sends through, so a
 /// test drives it with a recorder and the product with <see cref="SlackBotClient"/>.</summary>
@@ -111,9 +112,13 @@ public sealed class SlackBotClient : ISlackBotPosts, ISlackCardApi
         }
         catch (Exception ex)
         {
-            return new SlackPostResult(false, null, null, Redact(ex.GetBaseException().Message, _token));
+            return new SlackPostResult(false, null, null, Redact(ex.GetBaseException().Message, _token), NotSent: ConnectionNeverOpened(ex));
         }
     }
+
+    /* A timeout, or a connection that broke after it opened, is not one of these: the request may have reached Slack. */
+    private static bool ConnectionNeverOpened(Exception ex) =>
+        ex is HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError };
 
     /// <inheritdoc />
     public async Task<SlackPostResult> UpdateAsync(string channel, string ts, string text, IReadOnlyList<object>? blocks, CancellationToken cancellationToken)

@@ -71,6 +71,9 @@ public sealed class StoreSlackChatCommands(InvestigationRequestStore store, ILog
         _store.MarkChatAnswerOnceAsync(requestId, routeId, serverId, answerKey, onceKey, cancellationToken);
 
     /// <inheritdoc />
+    public Task ReleaseMarkAsync(string onceKey, CancellationToken cancellationToken) => _store.ReleaseMarkAsync(onceKey, cancellationToken);
+
+    /// <inheritdoc />
     public Task<IReadOnlyList<SlackWaitingThread>> WaitingThreadsAsync(int limit, CancellationToken cancellationToken) =>
         _store.WaitingThreadsAsync(limit, cancellationToken);
 
