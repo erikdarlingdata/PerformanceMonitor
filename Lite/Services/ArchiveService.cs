@@ -257,6 +257,7 @@ public class ArchiveService
                                           the reset point (KeptEvidenceRequestsSql).
          agent_identities / agent_permission_changes / agent_alert_marks : the user's marks, the grant changes with what was
                                           announced, and when each standing alert went out (#14085).
+         mcp_slow_calls                 : the slow MCP calls get_slow_mcp_calls lists (#14677), no PK; each write trims the table.
        The restore is BY NAME: ALTER-added columns (watermark_time, v31) sit last on old stores while the fresh
        schema may order them differently, and a positional restore would swap values or fail. */
     internal static readonly string[] PreservedConfigTables =
@@ -286,7 +287,8 @@ public class ArchiveService
         "agent_environment_profiles",
         "agent_identities",
         "agent_permission_changes",
-        "agent_alert_marks"
+        "agent_alert_marks",
+        "mcp_slow_calls"
     ];
 
     /// <summary>The reset point whose share bounds the evidence a reset keeps (<see cref="HotStoreResetLimit.KeptEvidenceBytes"/>).</summary>
