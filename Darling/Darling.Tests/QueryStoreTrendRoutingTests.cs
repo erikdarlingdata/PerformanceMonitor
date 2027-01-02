@@ -20,10 +20,8 @@ namespace Darling.Tests;
 /// and the two apps' shared shape. The defect this guards: the raw read ranks the whole Query Store slab
 /// per call under a fixed <c>-1 day / +30 days</c> collection_time slab, which exceeds the mcp role's
 /// statement_timeout at ANY window width on a large store. The fix serves the materialized window portion
-/// from <c>query_store_stats_corrected_hourly</c> and ranks raw ONLY over the unmaterialized tail, bounded
-/// to the tail — so the pins here are about WHERE the cost went: the rollup is named, the slab is gone from
-/// the routed SQL, and the raw fallback (still the whole read on stores without a rollup) is byte-for-byte
-/// what it was.
+/// from <c>query_store_stats_corrected_hourly</c> and ranks raw ONLY over the unmaterialized tail.
+/// The rows and the bounds of each statement are checked by <see cref="QueryStoreTrendRollupRowsLiveTests"/>.
 /// </summary>
 public sealed class QueryStoreTrendRoutingTests
 {
@@ -149,37 +147,7 @@ public sealed class QueryStoreTrendRoutingTests
             () => QueryStoreTrendRouting.ResolveAsync(coverage: null!, dataSource: null!));
     }
 
-    /* ── the routed SQL's shape: rollup-served, tail-bounded, no slab ── */
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void RollupTrendSql_ServesTheRollup_AndPartitionsAtTheBoundary(bool withDatabaseFilter)
-    {
-        var sql = QueryStoreTrendRouting.BuildRollupTrendSql(withDatabaseFilter);
-
-        /* The materialized region is a rollup scan over the corrected hourly's pre-deduped sums. */
-        Assert.Contains("FROM query_store_stats_corrected_hourly", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(duration_us_weighted_sum) / 1000.0", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(execution_count_sum)", sql, StringComparison.Ordinal);
-
-        /* The partition seam: rollup buckets strictly BELOW $4 (load-bearing against a refresh landing
-           between the probe and the read), raw points at or above it. */
-        Assert.Contains("bucket > $2 - interval '1 hour'", sql, StringComparison.Ordinal);
-        /* The window end is exclusive too: a bucket is stamped at its START, so `bucket <= $3` would take the
-           whole hour that begins at an end falling on the hour. */
-        Assert.Contains("bucket < $3", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("bucket <= $3", sql, StringComparison.Ordinal);
-        Assert.Contains("bucket < $4", sql, StringComparison.Ordinal);
-        Assert.Contains("interval_start_time_utc >= $4", sql, StringComparison.Ordinal);
-
-        /* Both raw arms survive in the tail: the #1841 dedup at full interval identity, and the legacy
-           IS NULL arm so the tail's rows still partition with no overlap and no gap. */
-        Assert.Contains("PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role", sql, StringComparison.Ordinal);
-        Assert.Contains("interval_start_time_utc IS NOT NULL", sql, StringComparison.Ordinal);
-        Assert.Contains("interval_start_time_utc IS NULL", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $4", sql, StringComparison.Ordinal);
-    }
+    /* ── the routed SQL's denominators ── */
 
     /// <summary>
     /// #3653 (measurement A8): the two point classes are rated over two denominators. A rollup point is one
@@ -215,44 +183,6 @@ public sealed class QueryStoreTrendRoutingTests
         Assert.Contains("CASE WHEN interval_seconds > 0 THEN total_duration_ms / interval_seconds END AS duration_ms_per_second", sql, StringComparison.Ordinal);
         Assert.Contains("CASE WHEN interval_seconds > 0 THEN CAST(total_executions AS DOUBLE PRECISION) / interval_seconds END AS executions_per_second", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("ELSE 0", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// THE #2736 pin: the routed SQL's raw scan is bounded to the tail it serves. The old shape's fixed
-    /// slab — <c>$2 - interval '1 day'</c> below and <c>$3 + interval '30 days'</c> above — is what made
-    /// cost independent of the requested window; its absence here IS the fix, so it is pinned by absence
-    /// and the replacement bounds are pinned by presence.
-    /// </summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void RollupTrendSql_BoundsTheRawScanToTheTail_TheSlabIsGone(bool withDatabaseFilter)
-    {
-        var sql = QueryStoreTrendRouting.BuildRollupTrendSql(withDatabaseFilter);
-
-        Assert.DoesNotContain("interval '30 days'", sql, StringComparison.Ordinal);
-
-        /* GREATEST($2 - 1 day, $4): the raw region starts at the later of the rollup boundary and a day before the window start
-           (the longest interval that can overlap it, #13035), so a stalled refresh widens the scan only to the stall — never to the window's full
-           depth plus a day. The +1 day ceiling is the engine's INTERVAL_LENGTH_MINUTES maximum of closing-
-           fetch margin, affordable because the tail sits at the recent edge by construction. */
-        Assert.Contains("collection_time >= GREATEST($2 - interval '1 day', $4) - interval '1 hour'", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $3 + interval '1 day'", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The raw-only read — the route for stores WITHOUT a materialized rollup — keeps its original slab on
-    /// purpose: those are the stores where the generosity is affordable (plain PostgreSQL, or a store in
-    /// its first hours), and the +30 days is real collector-behind margin there, not decoration. Tightening
-    /// it would trade a timeout nobody hits on those stores for a silent undercount of catch-up eras.
-    /// </summary>
-    [Fact]
-    public void RawFallbackSql_KeepsItsSlab_Deliberately()
-    {
-        Assert.Contains("collection_time >= $2 - interval '1 day'", DarlingTrendReader.QueryStoreDurationTrendFilteredSql, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $3 + interval '30 days'", DarlingTrendReader.QueryStoreDurationTrendFilteredSql, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $2 - interval '1 day'", ViewerDataService.QueryStoreDurationTrendSql, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $3 + interval '30 days'", ViewerDataService.QueryStoreDurationTrendSql, StringComparison.Ordinal);
     }
 
     /* ── the two apps share one shape ── */

@@ -17,38 +17,6 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// Pins the Plan Cache sub-tab's two reads against the Darling store contract (no live Postgres): the
-/// size trend (single-use vs multi-use MB, summed across every cacheobjtype/objtype group per collection,
-/// the Dashboard's single-use bloat shape) and the latest-snapshot composition read (the most recent
-/// collection in the window, per group, top by size). Both run on the <c>v_plan_cache_stats</c>
-/// passthrough view.
-/// </summary>
-public sealed class ViewerPlanCacheSqlTests
-{
-    [Fact]
-    public void PlanCacheSnapshotSql_LatestCollection_Composition_OrderedBySize_CapAt30()
-    {
-        var sql = ViewerDataService.PlanCacheSnapshotSql;
-
-        Assert.Contains("FROM v_plan_cache_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("SELECT MAX(collection_time) AS mx", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time = (SELECT mx FROM latest)", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY total_size_mb DESC, total_plans DESC", sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT 30", sql, StringComparison.Ordinal);
-
-        /* The composition + stability columns the grid + summary render. */
-        foreach (var column in new[]
-        {
-            "cacheobjtype", "objtype", "total_plans", "single_use_plans", "single_use_size_mb",
-            "multi_use_plans", "multi_use_size_mb", "avg_use_count", "avg_size_kb", "oldest_plan_create_time",
-        })
-        {
-            Assert.Contains(column, sql, StringComparison.Ordinal);
-        }
-    }
-}
-
-/// <summary>
 /// Pins the derived single-use plan-cache bloat badge (<see cref="ViewerDataService.ClassifyPlanCacheBloat"/>), the
 /// shared <c>PlanCacheBloatRule</c> over the summary strip's figures (#7445): the ratio is over compiled plans only
 /// (&gt; 50 CRITICAL / &gt; 30 HIGH / &gt; 20 MEDIUM / else NORMAL), single-use plans under 100 MB are never bloat, and

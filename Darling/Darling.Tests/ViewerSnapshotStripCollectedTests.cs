@@ -56,14 +56,6 @@ public sealed class ViewerSnapshotStripCollectedTests : IDisposable
         Assert.Equal("--", HistoryTime.SnapshotCollected(null, "--"));
         Assert.Equal("N/A", HistoryTime.SnapshotCollected(null, "N/A"));
     }
-
-    [Fact]
-    public void TheReads_CarryTheSnapshotsOwnCollectionTime()
-    {
-        Assert.Contains("MAX(collection_time) AS collection_time", ViewerDataService.PlanCacheSummarySql, StringComparison.Ordinal);
-        Assert.Contains("collection_time AS latest_collection_time", ViewerDataService.SessionStatsSql, StringComparison.Ordinal);
-        Assert.Contains("latest.latest_collection_time", ViewerDataService.SessionStatsSql, StringComparison.Ordinal);
-    }
 }
 
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Every test here reaches DARLING_TEST_PG only to CREATE

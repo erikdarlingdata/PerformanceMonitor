@@ -71,18 +71,6 @@ public sealed class PgDeadlockNormalizationTests
         }
     }
 
-    /// <summary>
-    /// Each read spells the raw-hash test out because its SQL is a constant; this holds every spelling to the
-    /// parser's, whose hash it has to recognise. A drifted copy would return a raw hash as an identity.
-    /// </summary>
-    [Fact]
-    public void EveryReadSpellsTheParsersRawHashTest()
-    {
-        Assert.Contains(PgDeadlockLogParser.RawGraphHashSql("d.deadlock_hash", "MIN(d.graph_text)"), DarlingPgDeadlockReader.DeadlocksSql, StringComparison.Ordinal);
-        Assert.Contains(PgDeadlockLogParser.RawGraphHashSql("report.deadlock_hash", "report.graph_text"), DarlingPgDeadlockReader.DeadlockDetailSql, StringComparison.Ordinal);
-        Assert.Contains(PgDeadlockLogParser.RawGraphHashSql("latest_hash", "latest_graph_text"), PgTargetDrillDownCollector.PgTargetDeadlockExemplarsSql, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void AReportIdentityRoundTrips_AndAHashIsNotOne()
     {

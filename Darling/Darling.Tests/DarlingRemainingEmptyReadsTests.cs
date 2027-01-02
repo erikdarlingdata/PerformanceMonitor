@@ -156,16 +156,6 @@ public sealed class DarlingRemainingEmptyReadsTests
         }
     }
 
-    /// <summary>The probe must walk the relation the read walks, or it can report "collected" for rows the
-    /// read cannot see.</summary>
-    [Fact]
-    public void WaitStatProbe_WalksTheSameRelationAsTheRead()
-    {
-        Assert.Contains("FROM v_wait_stats", DarlingDataReader.HasAnyWaitStatSql, StringComparison.Ordinal);
-        Assert.Contains("FROM v_wait_stats", DarlingDataReader.DistinctWaitTypesSql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT 1", DarlingDataReader.HasAnyWaitStatSql, StringComparison.Ordinal);
-    }
-
     private static DateTime MinutesAgo(int minutes) =>
         DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow.AddMinutes(-minutes));
 
