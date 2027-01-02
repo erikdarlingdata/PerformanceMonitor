@@ -126,10 +126,12 @@ public sealed partial class AlertEngine
 
                 bool IsDue(AnomalousJobInfo job) => CooldownElapsed(_lastLongRunningJobAlert, RunKey(job), now, alertCooldown);
 
-                /* Any run that no alert covered within the cooldown makes an alert due and comes first in it, so a worse job does not hide it. */
-                if (!suppressed && about.Exists(j => IsDue(j.Job)))                 /* :581 */
+                /* A digest rule holds only the jobs it names (#14633), so the held jobs and the others are two alerts. In each, any run
+                   that no alert covered within the cooldown makes it due and comes first, so a worse job does not hide it. */
+                var alerts = about.GroupBy(j => j.Mute.Hold is not null).Where(g => !suppressed && g.Any(j => IsDue(j.Job))).ToList(); /* :581 */
+                foreach (var alert in alerts)
                 {
-                    var ranked = about.OrderByDescending(j => IsDue(j.Job)).ToList();
+                    var ranked = alert.OrderByDescending(j => IsDue(j.Job)).ToList();
                     var (worst, mute) = ranked[0];
                     var jobKey = RunKey(worst);
                     var fireJobs = ranked.Select(j => j.Job).ToList();

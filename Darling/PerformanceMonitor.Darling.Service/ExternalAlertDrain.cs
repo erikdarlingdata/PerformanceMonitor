@@ -75,6 +75,7 @@ public sealed class ExternalAlertDrain
     private readonly Func<string, string, string, string?, IReadOnlyCollection<AlertSeverityLevel?>, CancellationToken, Task<AlertChannelOutcome>> _resolvePagerDuty;
     private readonly IAlertHistoryStore _history;
     private readonly Func<AlertMuteContext, bool> _isMuted;
+    private readonly Func<AlertMuteContext, string?>? _digestWindowReason;
     private readonly Func<string, ExternalAlertServer?> _resolveServer;
     private readonly string _serviceInstance;
     private readonly ILogger _logger;
@@ -88,6 +89,7 @@ public sealed class ExternalAlertDrain
     /// <param name="isMuted">The mute check every family shares (<c>MuteRuleService.IsAlertMuted</c>).</param>
     /// <param name="resolveServer">Maps the submitted server name to a monitored server, or null when it is not registered.
     /// An unregistered name is kept as a label in the server_id 0 bucket.</param>
+    /// <param name="digestWindowReason">The digest rules' check (<c>MuteRuleService.DigestWindowReason</c>). Null holds nothing.</param>
     public ExternalAlertDrain(
         ExternalAlertStore store,
         Func<bool> alertsEnabled,
@@ -99,8 +101,10 @@ public sealed class ExternalAlertDrain
         string serviceInstance,
         ILogger logger,
         Func<DateTime>? utcNow = null,
-        Func<AlertResolution, AlertResolutionSendOptions, CancellationToken, Task>? deliverResolution = null)
+        Func<AlertResolution, AlertResolutionSendOptions, CancellationToken, Task>? deliverResolution = null,
+        Func<AlertMuteContext, string?>? digestWindowReason = null)
     {
+        _digestWindowReason = digestWindowReason;
         _deliverResolution = deliverResolution;
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _alertsEnabled = alertsEnabled ?? throw new ArgumentNullException(nameof(alertsEnabled));
@@ -272,7 +276,7 @@ public sealed class ExternalAlertDrain
 
         /* The mute check names the server the send names: the episode's kept identity, which a repeat fire carries over from
            the first fire of the episode even when the server's name has changed since. */
-        var muted = _isMuted(new AlertMuteContext
+        var mute = MuteJudgment.Judge(_isMuted, _digestWindowReason, new AlertMuteContext
         {
             ServerName = fired.ServerName,
             /* A registered server's key is its id (Identify), a 32-bit hash that is negative for about half the servers, so the
@@ -312,8 +316,8 @@ public sealed class ExternalAlertDrain
             /* A submitted value is the measurement. A submission without one is a state: the explicit 0 the history column
                needs, which the External: family's IsStateOnly arm shows as a dash instead of 0.00 (#1881). */
             NumericCurrentValue: row.Value ?? 0, NumericThresholdValue: null,
-            Muted: muted, Severity: severity,
-            ShortMessage: title, DisplayName: title);
+            Muted: mute.Muted, Severity: severity,
+            ShortMessage: title, DisplayName: title, Hold: mute.Hold);
 
         var delivery = await _deliver(outcome, cancellationToken);
 
@@ -326,7 +330,7 @@ public sealed class ExternalAlertDrain
             return ExternalAlertOutcome.Interrupted;
         }
 
-        if (muted)
+        if (mute.Muted)
         {
             await TryConfirmFireAsync(row, server.StateLabel);
             await TryMarkAsync(row.PendingId, ExternalAlertOutcome.Muted, "a mute rule matched");
@@ -349,10 +353,10 @@ public sealed class ExternalAlertDrain
             return result;
         }
 
-        /* #7158: a send the delivery cooldown held back told the operator nothing, so its severity is not recorded as the one
-           they were told about: a Critical held back stays unconfirmed and the next repeat fire is still a rise. */
+        /* #7158: a send that the delivery cooldown or a digest rule held back told the operator nothing, so its severity is not
+           recorded as the one they were told about: a Critical held back stays unconfirmed and the next repeat fire is still a rise. */
         var throttled = !delivery.Sent && string.Equals(delivery.Channel, AlertDelivery.ChannelThrottled, StringComparison.Ordinal);
-        if (!throttled)
+        if (!throttled && mute.Hold is null)
         {
             await TryConfirmFireAsync(row, server.StateLabel);
         }
