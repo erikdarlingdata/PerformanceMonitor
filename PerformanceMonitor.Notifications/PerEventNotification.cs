@@ -93,6 +93,39 @@ public static class PerEventNotification
         return messages;
     }
 
+    private const int MaxUnshownItems = 5;
+
+    /// <summary>One message for the events of <paramref name="source"/> that no incident describes. It has no incident, so its key is
+    /// the alert's own. It names where each event ran and leaves the statements out, because no statement filter has read them.</summary>
+    public static Message ForUnshownEvents(AlertContext source, IReadOnlyList<AlertMuteEvent> events)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(events);
+
+        var context = NewContext(source, Array.Empty<AlertIncident>());
+        var places = events.GroupBy(e => (e.DatabaseName, e.WaitType, e.JobName)).ToList();
+        /* AlertMuteContext.PopulateFromDetailText reads an item whose heading starts with "+" as an event. */
+        foreach (var place in places.Take(MaxUnshownItems))
+        {
+            var item = new AlertDetailItem { Heading = MoreEvents(place.Count()) };
+            foreach (var (label, value) in new[]
+                { ("Database", place.Key.DatabaseName), ("Wait Type", place.Key.WaitType), ("Job Name", place.Key.JobName) })
+            {
+                if (!string.IsNullOrWhiteSpace(value))
+                    item.Fields.Add((label, value));
+            }
+
+            context.Details.Add(item);
+        }
+
+        if (places.Count > MaxUnshownItems)
+            context.Details.Add(new AlertDetailItem { Heading = MoreEvents(places.Skip(MaxUnshownItems).Sum(p => p.Count())) });
+
+        return new Message(context, $"{MoreEvents(events.Count)} this cycle", IsOverflow: true, NumericValue: events.Count);
+
+        static string MoreEvents(int count) => $"+{count} more {(count == 1 ? "event" : "events")}";
+    }
+
     /// <summary>The detail text of one split message: its own incident. An alert with one incident and no detail items keeps its
     /// own text, which explains that incident (#14446). The text of several incidents describes none of them alone.</summary>
     public static string? DetailText(AlertContext source, string? alertText, Message message) =>

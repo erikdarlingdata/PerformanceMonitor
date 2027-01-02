@@ -21,10 +21,10 @@ namespace PerformanceMonitorLite.Services;
 /// <summary>
 /// Lite's <see cref="IAlertDeliverer"/>:
 /// <list type="number">
-/// <item>the tray toast first (skipped when muted), marshaled to the WPF dispatcher,</item>
+/// <item>the tray toast first (skipped when nothing is left to send after the mute rules), marshaled to the WPF dispatcher,</item>
 /// <item>then the email/webhook/history send, the per-server delivery mode (#1236) over <c>App.AlertDeliveryMode</c>. In
 /// Per-event mode an incident alert splits into one send per incident (<see cref="PerEventNotification.Splits"/>,
-/// capped at <c>App.AlertPerEventMaxPerCycle</c>).</item>
+/// capped at <c>App.AlertPerEventMaxPerCycle</c>), and the mute rules judge each one (#14641).</item>
 /// </list>
 /// <see cref="EmailAlertService.TrySendAlertEmailAsync"/> writes one <c>config_alert_log</c> row per send, even when muted.
 /// Throws only the caller's cancellation (#4752): a broken send must not abort the sweep, and a stopping engine must not be
@@ -56,6 +56,7 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
     private readonly TrayChannelGate _trayGate;
     private readonly Func<int, AlertNotificationMode?> _resolveServerDeliveryOverride;
     private readonly RecordHeld? _recordHeld;
+    private readonly Func<AlertMuteContext, bool>? _isAlertMuted;
 
     /* #7086: writes the digest row of a held fire. A seam of its own so the existing test constructor keeps its shape. */
     internal delegate Task<AlertDelivery?> RecordHeld(
@@ -77,6 +78,7 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
         ArgumentNullException.ThrowIfNull(dispatcher);
 
         _trayGate = new TrayChannelGate(message => AppLogger.Warn("Alerts", message));
+        _isAlertMuted = muteRuleService.IsAlertMuted;
 
         _showToast = (title, message, icon, serverName, metricName, serverId) =>
         {
@@ -126,7 +128,8 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
         ShowToast showToast,
         SendAlert sendAlert,
         Func<int, AlertNotificationMode?> resolveServerDeliveryOverride,
-        RecordHeld? recordHeld = null)
+        RecordHeld? recordHeld = null,
+        Func<AlertMuteContext, bool>? isAlertMuted = null)
         : this(
             (title, message, icon, serverName, metricName) =>
             {
@@ -139,7 +142,8 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
                     numericThresholdValue, muted, detailText, deliveryMode, cancellationToken),
             resolveServerDeliveryOverride,
             recordHeld,
-            trayGate: null)
+            trayGate: null,
+            isAlertMuted)
     {
     }
 
@@ -152,8 +156,10 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
         SendAlertWithTray sendAlert,
         Func<int, AlertNotificationMode?> resolveServerDeliveryOverride,
         RecordHeld? recordHeld,
-        TrayChannelGate? trayGate)
+        TrayChannelGate? trayGate,
+        Func<AlertMuteContext, bool>? isAlertMuted = null)
     {
+        _isAlertMuted = isAlertMuted;
         _showToast = (title, message, icon, serverName, metricName, _) => showToast(title, message, icon, serverName, metricName);
         _sendAlert = sendAlert;
         _resolveServerDeliveryOverride = resolveServerDeliveryOverride;
@@ -213,11 +219,26 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
                     AlertDetailText.WithSampleAge(outcome.DetailText, outcome.Context), hold, outcome.Subject, cancellationToken);
             }
 
+            /* #1236: a per-server override (Manage Servers -> Edit) wins over the global delivery mode;
+               null inherits App.AlertDeliveryMode. Resolved HERE, for every metric, because #3430's
+               per-metric repeat ceiling in the shared send core turns on it — and the fan-out that ceiling
+               bounds is at its worst on the metrics that never had an incident to split (one CPU threshold
+               breached on fifteen servers is fifteen metric-level cooldown keys). The #1141 split below
+               still only applies to the three metrics that carry incidents. */
+            var deliveryMode = AlertDeliveryModeResolver.Resolve(
+                _resolveServerDeliveryOverride(serverId), App.AlertDeliveryMode);
+
+            /* #8246: the Per-event split is decided by the shared rule Darling's deliverer reads (Per-event mode, and a
+               context that carries incidents), so a family that gains incidents pages per incident in both apps or in
+               neither. Every other delivery is one send with the outcome's numerics. Judged before the toast (#14641). */
+            var messages = PerEventNotification.Splits(deliveryMode, outcome.Context) ? JudgeMessages(outcome, outcome.Context) : null;
+            var nothingToSend = outcome.Muted || (messages is not null && messages.TrueForAll(m => m.Judgment.Muted));
+
             /* Toast BEFORE the send, matching the old loop's order in every branch. #9142: the toast is one channel, not the
                gate to the others. A tray that throws (no taskbar in a session no one is signed in to) used to land in the catch
                below, so the email and webhook sends and the history row never happened and the engine retried the whole alert
                on its failed-send backoff. The gate contains the throw, and the send is told whether a balloon really appeared. */
-            if (!outcome.Muted)
+            if (!nothingToSend)
             {
                 trayShown = _trayGate.Run(() => _showToast(
                     outcome.MetricName,
@@ -228,29 +249,14 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
                     serverId));
             }
 
-            /* #1236: a per-server override (Manage Servers -> Edit) wins over the global delivery mode;
-               null inherits App.AlertDeliveryMode. Resolved HERE, for every metric, because #3430's
-               per-metric repeat ceiling in the shared send core turns on it — and the fan-out that ceiling
-               bounds is at its worst on the metrics that never had an incident to split (one CPU threshold
-               breached on fifteen servers is fifteen metric-level cooldown keys). The #1141 split below
-               still only applies to the three metrics that carry incidents. */
-            var deliveryMode = AlertDeliveryModeResolver.Resolve(
-                _resolveServerDeliveryOverride(serverId), App.AlertDeliveryMode);
-
             /* #5642: the sample-age line rides the history row's detail_text and every channel's prose exactly once,
                whichever way the engine built the text. The age is the one the engine computed when the alert fired
                (outcome.Context.NewestSample), never recomputed here; no line when the context carries none. */
             var detailText = AlertDetailText.WithSampleAge(outcome.DetailText, outcome.Context);
 
-            /* #8246: the Per-event split is decided by the shared rule Darling's deliverer reads (Per-event mode, and a
-               context that carries incidents), so a family that gains incidents pages per incident in both apps or in
-               neither. Every other delivery is one send with the outcome's numerics. */
-            if (PerEventNotification.Splits(deliveryMode, outcome.Context))
+            if (messages is not null)
             {
-                return WithToast(await SendPerEventAsync(
-                    outcome.MetricName, outcome.ServerName, outcome.ThresholdValue, outcome.DetailText,
-                    serverId, outcome.Context, outcome.NumericCurrentValue, outcome.NumericThresholdValue, outcome.Muted,
-                    deliveryMode, trayShown, outcome.Subject, cancellationToken), trayShown);
+                return WithToast(await SendPerEventAsync(outcome, messages, serverId, deliveryMode, trayShown, cancellationToken), trayShown);
             }
 
             return WithToast(await _sendAlert(
@@ -285,19 +291,26 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
             ? BalloonIcon.Error
             : BalloonIcon.Warning;
 
+    /* #14641: the engine judged the whole alert, where a scoped rule must match every event. A whole that is muted stays muted for
+       every message. Lite has no digest rules, so nothing is held here. */
+    private List<MuteJudgment.JudgedMessage> JudgeMessages(AlertOutcome outcome, AlertContext context) =>
+        MuteJudgment.JudgeSplit(
+            context, outcome.DetailText, App.AlertPerEventMaxPerCycle, outcome.ServerName, outcome.ServerKey, outcome.MetricName,
+            message => outcome.Muted || _isAlertMuted?.Invoke(message) == true, digestWindowReason: null,
+            ex => AppLogger.Warn("Alerts", $"Mute check for one event of {outcome.MetricName} on {outcome.ServerName} failed: {ex.Message}"));
+
     /* #1141: in Per-event mode, deliver one notification per distinct incident (capped at
        AlertPerEventMaxPerCycle, with a trailing "+N more" that still carries the remaining
        fingerprints) instead of one batched summary card. The engine's edge-triggered gating already
-       decided whether to fire; this only shapes delivery. The caller has already decided the split applies
-       (PerEventNotification.Splits), so the context carries incidents. */
+       decided whether to fire; this only shapes delivery. A muted message is still sent on, flagged, so its row is written. */
     private async Task<AlertDelivery?> SendPerEventAsync(
-        string metricName, string serverName, string thresholdValue, string? detailText,
-        int serverId, AlertContext context, double? numericCurrentValue, double? numericThresholdValue,
-        bool isMuted, AlertNotificationMode deliveryMode, bool trayShown, string? subject, CancellationToken cancellationToken)
+        AlertOutcome outcome, List<MuteJudgment.JudgedMessage> messages, int serverId,
+        AlertNotificationMode deliveryMode, bool trayShown, CancellationToken cancellationToken)
     {
         var deliveries = new List<AlertDelivery?>();
-        foreach (var msg in PerEventNotification.Split(context, App.AlertPerEventMaxPerCycle))
+        foreach (var (msg, detailText, judgment) in messages)
         {
+            var muted = judgment.Muted;
             /* Each per-event row keeps the alert's measurement (#8246): the engine reads the newest open row's value back
                as the level it last announced (Volume Free Space's free percent, PVS's percent), and the history shows the
                value the threshold was judged against. The incident's count is the card's current-value text, and the row's
@@ -305,17 +318,17 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
                incident(s)" text is unparseable, and the store's text fallback silently recorded 0 for it). The threshold is
                the outcome's, unchanged. */
             deliveries.Add(await _sendAlert(
-                metricName, serverName, msg.CurrentValue, thresholdValue, serverId,
-                msg.Context, numericCurrentValue ?? msg.NumericValue, numericThresholdValue, isMuted,
-                AlertDetailText.WithSampleAge(PerEventNotification.DetailText(context, detailText, msg), msg.Context),
-                deliveryMode, trayShown, subject, cancellationToken));
+                outcome.MetricName, outcome.ServerName, msg.CurrentValue, outcome.ThresholdValue, serverId,
+                msg.Context, outcome.NumericCurrentValue ?? msg.NumericValue, outcome.NumericThresholdValue, muted,
+                AlertDetailText.WithSampleAge(detailText, msg.Context),
+                deliveryMode, trayShown && !muted, outcome.Subject, cancellationToken));
         }
 
         /* N sends, N rows: the split reports the one delivery the engine acts on (#4822). */
         var report = FailedSendBackoff.ReportForSplit(deliveries);
 
-        /* Null: nothing was attempted or held by the cooldown. The engine reads null as delivered. */
-        return report is null && !isMuted && !trayShown && deliveries.TrueForAll(d => d is not null)
+        /* Null: nothing was attempted, held by the cooldown or silenced as a whole. The engine reads null as delivered. */
+        return report is null && !trayShown && deliveries.TrueForAll(d => d is not null)
             ? AlertDelivery.NoChannelApplies()
             : report;
     }

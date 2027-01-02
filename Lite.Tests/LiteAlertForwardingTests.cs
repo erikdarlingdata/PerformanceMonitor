@@ -1241,6 +1241,186 @@ public partial class LiteAlertForwardingTests : IDisposable
         Assert.True(send.Muted);
     }
 
+    private static (LiteAlertDeliverer Deliverer, List<string> Toasts, List<(bool Muted, bool TrayShown, string? DetailText)> Sends)
+        BuildJudgingDeliverer(AlertNotificationMode mode, params string[] mutedDatabases) =>
+        BuildJudgingDeliverer(mode, mutedDatabases.Select(d => new MuteRule { DatabasePattern = d }).ToArray());
+
+    private static (LiteAlertDeliverer Deliverer, List<string> Toasts, List<(bool Muted, bool TrayShown, string? DetailText)> Sends)
+        BuildJudgingDeliverer(AlertNotificationMode mode, params MuteRule[] rules)
+    {
+        var toasts = new List<string>();
+        var sends = new List<(bool Muted, bool TrayShown, string? DetailText)>();
+        var deliverer = new LiteAlertDeliverer(
+            (title, _, _, _, _) =>
+            {
+                toasts.Add(title);
+                return true;
+            },
+            (_, _, _, _, _, _, _, _, muted, detailText, _, trayShown, _, _) =>
+            {
+                sends.Add((muted, trayShown, detailText));
+                return Task.FromResult<AlertDelivery?>(AlertDelivery.FromFanout(
+                    Fanout(AlertChannelOutcome.NotAttempted, null, AlertChannelOutcome.NotAttempted, null, anyChannelConfigured: false),
+                    muted, trayChannelPresent: trayShown));
+            },
+            _ => mode,
+            recordHeld: null,
+            trayGate: null,
+            isAlertMuted: context => Array.Exists(rules, r => r.Matches(context)));
+        return (deliverer, toasts, sends);
+    }
+
+    private static AlertOutcome TwoDatabases()
+    {
+        var context = AlertContextBuilders.BuildLongRunningQueryContext(Name, new List<LongRunningQueryInfo>
+        {
+            new() { SessionId = 71, DatabaseName = "SalesA", QueryText = "SELECT 1", ElapsedSeconds = 2700, QueryHash = "0x1111111111111111" },
+            new() { SessionId = 72, DatabaseName = "SalesB", QueryText = "SELECT 2", ElapsedSeconds = 2400, QueryHash = "0x2222222222222222" },
+        })!;
+        return Outcome("Long-Running Query", context: context) with { DetailText = AlertContextBuilders.ContextToDetailText(context) };
+    }
+
+    /// <summary>#14641: with one alert per event, a rule for one database mutes that event only.</summary>
+    [Fact]
+    public async Task Deliverer_PerEventMode_ARuleForOneDatabase_MutesThatEventOnly()
+    {
+        var (deliverer, toasts, sends) = BuildJudgingDeliverer(AlertNotificationMode.PerEvent, "SalesA");
+
+        await deliverer.DeliverAsync(TwoDatabases(), TestContext.Current.CancellationToken);
+
+        Assert.Single(toasts);
+        Assert.Equal(2, sends.Count);
+        var muted = Assert.Single(sends, s => s.Muted);
+        Assert.Contains("SalesA", muted.DetailText, StringComparison.Ordinal);
+        Assert.False(muted.TrayShown);
+        var sent = Assert.Single(sends, s => !s.Muted);
+        Assert.Contains("SalesB", sent.DetailText, StringComparison.Ordinal);
+        Assert.True(sent.TrayShown);
+    }
+
+    [Fact]
+    public async Task Deliverer_PerEventMode_ARuleForEachDatabase_MutesBoth_WithNoToast()
+    {
+        var (deliverer, toasts, sends) = BuildJudgingDeliverer(AlertNotificationMode.PerEvent, "SalesA", "SalesB");
+
+        var report = await deliverer.DeliverAndReportAsync(TwoDatabases(), TestContext.Current.CancellationToken);
+
+        Assert.Empty(toasts);
+        Assert.Equal(2, sends.Count);
+        Assert.All(sends, s => Assert.True(s.Muted));
+        Assert.NotNull(report);
+        Assert.False(report.ReachedSomebody);
+        Assert.False(FailedSendBackoff.EveryChannelFailed(report));
+        Assert.False(FailedSendBackoff.HeldByCooldown(report));
+    }
+
+    /// <summary>#14641: blocked sessions on one object share a message, and it is judged on all of them.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Deliverer_PerEvent_BlockedSessionsOnOneObject_AreMutedOnlyWhenTheRuleCoversEachOne(bool bothCovered)
+    {
+        var (deliverer, toasts, sends) = BuildJudgingDeliverer(
+            AlertNotificationMode.PerEvent, new MuteRule { QueryTextPattern = "purge" });
+
+        await deliverer.DeliverAsync(
+            BlockedByPurge(bothCovered ? "DELETE dbo.Orders /* purge 2 */" : "UPDATE dbo.Orders SET Paid = 1"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(bothCovered, Assert.Single(sends).Muted);
+        Assert.Equal(bothCovered ? 0 : 1, toasts.Count);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Deliverer_PerEvent_ARuleForAWaitOrForTheEndOfALongStatement_MutesItsQueryOnly(bool byWait)
+    {
+        var (deliverer, toasts, sends) = BuildJudgingDeliverer(
+            AlertNotificationMode.PerEvent, byWait ? new MuteRule { WaitTypePattern = "BACKUPIO" } : new MuteRule { QueryTextPattern = "nightly_report" });
+
+        await deliverer.DeliverAsync(LongQueries(
+            LongQuery(71, "SalesA", "SELECT " + new string('x', 400) + " /* nightly_report */", "BACKUPIO"),
+            LongQuery(72, "SalesB", wait: "LCK_M_X")), TestContext.Current.CancellationToken);
+
+        Assert.Contains("SalesA", Assert.Single(sends, s => s.Muted).DetailText, StringComparison.Ordinal);
+        Assert.Contains("SalesB", Assert.Single(sends, s => !s.Muted).DetailText, StringComparison.Ordinal);
+    }
+
+    /// <summary>#14641: the card shows three sessions. A fourth that no rule covers still reaches somebody.</summary>
+    [Fact]
+    public async Task Deliverer_PerEvent_AnUncoveredSessionThatNoMessageShows_IsSentByItself()
+    {
+        var (deliverer, toasts, sends) = BuildJudgingDeliverer(
+            AlertNotificationMode.PerEvent, new MuteRule { DatabasePattern = "SalesA" });
+
+        await deliverer.DeliverAsync(
+            LongQueries(LongQuery(71, "SalesA"), LongQuery(72, "SalesA"), LongQuery(73, "SalesA"), LongQuery(74, "SalesB")), TestContext.Current.CancellationToken);
+
+        Assert.Single(toasts);
+        Assert.Equal(new[] { true, true, true, false }, sends.Select(s => s.Muted));
+        Assert.Contains("Database: SalesB", sends[^1].DetailText, StringComparison.Ordinal);
+    }
+
+    /// <summary>#14641: an alert whose every message a rule mutes told nobody, so its clear shows no toast.</summary>
+    [Fact]
+    public async Task PerEvent_EveryMessageMuted_TheClearIsShownToNobody()
+    {
+        DisableAllChecks();
+        App.AlertLongRunningQueryEnabled = true;
+        var h = new Harness();
+        h.Adapter.LongRunning.Add(LongQuery(71, "SalesA"));
+        h.Adapter.LongRunning.Add(LongQuery(72, "SalesB"));
+        var (deliverer, toasts, sends) = BuildJudgingDeliverer(AlertNotificationMode.PerEvent, "SalesA", "SalesB");
+        var engine = h.Build(deliverer);
+
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        h.Adapter.LongRunning.Clear();
+        h.Now = h.Now.AddMinutes(10);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        Assert.Equal(2, sends.Count);
+        Assert.Empty(toasts);
+        Assert.True(Assert.Single(h.Resolutions).ReachedNobody);
+    }
+
+    private static AlertOutcome BlockedByPurge(string secondStatement) => EventOutcome("Blocking Detected",
+        AlertContextBuilders.BuildBlockingContext(Name, new List<BlockedProcessAlertRow>
+        {
+            BlockedRow(61, "DELETE dbo.Orders /* purge */"), BlockedRow(62, secondStatement),
+        }, Array.Empty<string>())!);
+
+    private static BlockedProcessAlertRow BlockedRow(int spid, string statement) => new()
+    {
+        EventTime = new DateTime(2026, 7, 1, 11, 55, 0), DatabaseName = "SalesA", BlockedSpid = spid, BlockingSpid = 90, WaitTimeMs = 20000,
+        LockMode = "X", BlockedSqlText = statement, BlockingSqlText = "BEGIN TRAN", ContentiousObject = "SalesA.dbo.Orders",
+        Source = BlockedProcessAlertRow.XeReportSource,
+    };
+
+    private static AlertOutcome LongQueries(params LongRunningQueryInfo[] queries) =>
+        EventOutcome("Long-Running Query", AlertContextBuilders.BuildLongRunningQueryContext(Name, queries.ToList())!);
+
+    private static LongRunningQueryInfo LongQuery(int session, string database, string text = "SELECT 1", string? wait = null) => new()
+    {
+        SessionId = session, DatabaseName = database, QueryText = text, WaitType = wait, ElapsedSeconds = 2700, QueryHash = $"0x{session:X16}",
+    };
+
+    private static AlertOutcome EventOutcome(string metric, AlertContext context) =>
+        Outcome(metric, context: context) with { DetailText = AlertContextBuilders.ContextToDetailText(context) };
+
+    [Fact]
+    public async Task Deliverer_SummaryMode_ARuleForOneDatabase_StillSendsOneMessageWithBoth()
+    {
+        var (deliverer, toasts, sends) = BuildJudgingDeliverer(AlertNotificationMode.Summary, "SalesA");
+
+        await deliverer.DeliverAsync(TwoDatabases(), TestContext.Current.CancellationToken);
+
+        Assert.Single(toasts);
+        var send = Assert.Single(sends);
+        Assert.False(send.Muted);
+        Assert.Contains("SalesA", send.DetailText, StringComparison.Ordinal);
+        Assert.Contains("SalesB", send.DetailText, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Deliverer_NonBlockingMetrics_WithoutIncidents_SendOnce_WithNumerics()
     {

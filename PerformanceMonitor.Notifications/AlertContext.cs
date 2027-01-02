@@ -94,6 +94,12 @@ public class AlertContext
     public List<AlertIncident>? Incidents { get; set; }
 
     /// <summary>
+    /// The events this alert counts that no entry of <see cref="Incidents"/> holds (#14641), such as the sessions past the card's
+    /// cap. Read only by <see cref="MuteJudgment.JudgeSplit"/>. The statements are raw, so it is never persisted or rendered.
+    /// </summary>
+    public IReadOnlyList<AlertMuteEvent>? MuteEventsOutsideIncidents { get; set; }
+
+    /// <summary>
     /// Where this firing's posts went (#3598): the alert's family, the matched route, and each delivered channel with the
     /// route that supplied its destination. Set by the deliverer after the channels ran and persisted as the trailing
     /// <c>Route</c> member, so history can answer "which destination matched". Null on a row that never reached resolution
@@ -232,7 +238,10 @@ public sealed record AlertIncident(
        a delivery filter to select on. Null is a normal outcome, not a gap: a blocking incident grouped
        entirely from DMV-snapshot rows has no report to attach (see BlockedProcessAlertRow.HasReportXml), and
        an unlabelled graph belonging to a different fingerprint is worse than none. */
-    AlertIncidentAttachment? Attachment = null);
+    AlertIncidentAttachment? Attachment = null,
+    /* #14641: the events this incident groups, as the mute and digest rules read them. The statements are raw and whole,
+       so this is transient like DetailFields: absent from AlertIncidentDto and never rendered. */
+    IReadOnlyList<AlertMuteEvent>? MuteEvents = null);
 
 /// <summary>
 /// An incident's XML file (#3330) that an email attaches. One value carries both halves, because a name without contents

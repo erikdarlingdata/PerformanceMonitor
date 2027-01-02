@@ -10421,7 +10421,10 @@ public sealed class AlertEngineTests
         Assert.Same(held, report);
         Assert.True(FailedSendBackoff.HeldByCooldown(report));
         Assert.False(FailedSendBackoff.EveryChannelFailed(report));
-        Assert.Null(FailedSendBackoff.ReportForSplit(new AlertDelivery?[] { MutedNothingAttempted() }));
+        /* #14641: a muted delivery reached nobody, and never stands in for one that is no answer of a rule. */
+        var muted = MutedNothingAttempted();
+        Assert.Same(muted, FailedSendBackoff.ReportForSplit(new AlertDelivery?[] { muted }));
+        Assert.Same(held, FailedSendBackoff.ReportForSplit(new AlertDelivery?[] { muted, held }));
     }
 
     [Fact]

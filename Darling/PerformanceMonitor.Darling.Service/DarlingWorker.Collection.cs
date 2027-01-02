@@ -953,8 +953,9 @@ public sealed partial class DarlingWorker
                 }
             },
             investigationDispatcher: investigationDispatcher,
-            /* #5825: the same mute rules the fires obey stop an alert's clear. */
-            isAlertMuted: muteRuleService.IsAlertMuted);
+            /* The rules the engine asks also judge each message of a Per-event split (#14641) and an alert's clear (#5825). */
+            isAlertMuted: muteRuleService.IsAlertMuted,
+            digestWindowReason: muteRuleService.DigestWindowReason);
         var engine = BuildAlertEngine(config, servers, alertSettings, historyStore, muteRuleService, deliverer, deadlockRollup);
 
         /* Held for the PostgreSQL predictors, which deliver alongside the shared engine rather than

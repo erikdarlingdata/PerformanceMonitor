@@ -331,6 +331,7 @@ public static class BlockingIncidentGrouper
                 DetailFields = BlockingDetail(representative, blockerState, blockerCount, cutStatement ?? Truncate),
                 Database = IncidentDatabaseHelpers.NormalizeDatabase(representative.Database),
                 Attachment = rows.Prepend(representative).Select(r => r.Attachment).FirstOrDefault(a => a is { IsComplete: true }),
+                MuteEvents = rows.Select(r => new AlertMuteEvent(r.Database, new[] { r.BlockedQuery, r.BlockingQuery })).ToList(),
             };
 
             groups.Add(new BlockingGroup(
@@ -545,10 +546,12 @@ public static class DeadlockIncidentGrouper
     /// #3330: this event's own deadlock graph, so the incident attaches its own rather than the first in the window. An event with no
     /// parseable graph has no objects and never reaches an incident, so a deadlock incident always has one.
     /// </param>
+    /// <param name="MuteEvent">#14641: what the mute rules are asked about this deadlock.</param>
     public readonly record struct DeadlockEvent(
         IReadOnlyList<string> Objects,
         IReadOnlyList<AlertIncidentField>? DetailFields = null,
-        AlertIncidentAttachment? Attachment = null);
+        AlertIncidentAttachment? Attachment = null,
+        AlertMuteEvent? MuteEvent = null);
 
     /// <summary>One distinct deadlock incident: the involved object set, occurrence count, and fingerprint.</summary>
     public sealed record DeadlockGroup(IReadOnlyList<string> Objects, int OccurrenceCount, AlertIncident Incident);
@@ -565,6 +568,7 @@ public static class DeadlockIncidentGrouper
         var incidents = new Dictionary<string, AlertIncident>(StringComparer.Ordinal);
         var details = new Dictionary<string, IReadOnlyList<AlertIncidentField>?>(StringComparer.Ordinal);
         var attachments = new Dictionary<string, AlertIncidentAttachment?>(StringComparer.Ordinal);
+        var muteEvents = new Dictionary<string, List<AlertMuteEvent>>(StringComparer.Ordinal);
 
         foreach (var e in events ?? Enumerable.Empty<DeadlockEvent>())
         {
@@ -578,10 +582,15 @@ public static class DeadlockIncidentGrouper
             {
                 order.Add(key);
                 incidents[key] = probe;
+                muteEvents[key] = new List<AlertMuteEvent>();
                 details[key] = e.DetailFields; // first event of the group is the representative
                 current = 0;
             }
             counts[key] = current + 1;
+            if (e.MuteEvent is not null)
+            {
+                muteEvents[key].Add(e.MuteEvent);
+            }
 
             /* #3330: the group's first complete graph, whichever event the card shows. The blocking side prefers the
                report of the sample on the card, then the group's first. */
@@ -606,6 +615,8 @@ public static class DeadlockIncidentGrouper
                 DetailFields = details[key],
                 Database = IncidentDatabaseHelpers.DatabaseFromFields(details[key]),
                 Attachment = attachments.GetValueOrDefault(key),
+                /* An event without one leaves the group to its text. */
+                MuteEvents = muteEvents[key].Count == count ? muteEvents[key] : null,
             };
             groups.Add(new DeadlockGroup(incident.InvolvedObjects, count, incident));
         }
