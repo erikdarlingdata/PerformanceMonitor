@@ -782,7 +782,7 @@ SELECT
         const string blocker = "blocking_status, blocking_open_transaction_count, ";
 
         var xe = "SELECT " + columns + "blocked_process_report_xml, contentious_object, /*SCOPE:*/ AS session_scope, " + blocker + "blocking_last_batch_completed AS blocking_last_batch_end FROM "
-            + StoredEventCopies.BlockedProcessReports("server_id = $1 AND collection_time <= $3" + pairClause, collectedFrom: "$2") + " AS ev";
+            + StoredEventCopies.BlockedProcessReportsWithXml("server_id = $1 AND collection_time <= $3" + pairClause, collectedFrom: "$2") + " AS ev";
         var dmv = "SELECT " + columns + "CAST(NULL AS VARCHAR) AS blocked_process_report_xml, contentious_object, /*SCOPE:*/ AS session_scope, " + blocker + "blocking_last_request_end_time AS blocking_last_batch_end FROM v_dmv_blocking_snapshots "
             + "WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3" + pairClause;
 
@@ -888,8 +888,8 @@ AND   blocked_process_report_xml <> ''"
            dmv_blocking_snapshots.event_time IS its collection time. The alert engine opts out (see GetRecentDeadlocksAsync),
            and only that collection_time window needs the look-back collectedFrom adds. */
         var xeRows = windowOnCollectionTime
-            ? StoredEventCopies.BlockedProcessReports("server_id = $1 AND collection_time <= $3" + xmlClause + pairClause + dbClause, collectedFrom: "$2")
-            : StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time > $2 AND event_time <= $3" + xmlClause + pairClause + dbClause);
+            ? StoredEventCopies.NewestBlockedProcessReports("server_id = $1 AND collection_time <= $3" + xmlClause + pairClause + dbClause, limit: "$4", collectedFrom: "$2")
+            : StoredEventCopies.NewestBlockedProcessReports("server_id = $1 AND event_time > $2 AND event_time <= $3" + xmlClause + pairClause + dbClause, limit: "$4");
 
         command.CommandText = @"
 SELECT

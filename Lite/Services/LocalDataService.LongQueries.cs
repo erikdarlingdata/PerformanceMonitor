@@ -41,7 +41,7 @@ public partial class LocalDataService
         if (tags is not null) { dbClause += QueryTagReadScope.HashToken("query_hash"); tagValues.AddRange(tags.ParameterValues); }
 
         command.CommandText = LongQueryCompletionsSelect + @"
-FROM " + StoredEventCopies.LongQueryCompletions("server_id = $1 AND collection_time <= $3" + dbClause, collectedFrom: "$2") + $@" AS ev
+FROM " + StoredEventCopies.NewestLongQueryCompletions("server_id = $1 AND collection_time <= $3" + dbClause, limit: $"{LongQueryGridCap}", collectedFrom: "$2") + $@" AS ev
 ORDER BY event_time DESC
 LIMIT {LongQueryGridCap}";
         if (tags is not null) command.CommandText = tags.Apply(command.CommandText, 4 + dbValues.Count);
