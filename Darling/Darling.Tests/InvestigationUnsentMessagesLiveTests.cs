@@ -45,6 +45,14 @@ public sealed class InvestigationUnsentMessagesLiveTests
     private static InvestigationAlert Alert(DateTime at, string family = "resources") =>
         new(1, ServerId, "srv-7", family, "High CPU", at, Array.Empty<string>(), null, 50, 500, LeaseMinutes: 15, ExpiryMinutes: 240);
 
+    private static readonly NotificationRoute HumanRoute = new(1, "High CPU", "https://teams.example/humans", "", "", "", "", Enabled: true)
+    {
+        AgentLevel = NotificationRoute.AgentLevelInvestigate, AgentMaxPerHour = 50, AgentMaxPerDay = 500,
+    };
+
+    private static InvestigationReportSubmission Report(Guid requestId, Guid claimId) =>
+        new(requestId, claimId, "agent-a", 1, "real", "a long query", true, "summary", "[{\"tool\":\"get_cpu_utilization\"}]");
+
     private sealed class NoticeSends : IInvestigationEventSends
     {
         /// <summary>The value each notice carries: how its request ended.</summary>
@@ -71,11 +79,7 @@ public sealed class InvestigationUnsentMessagesLiveTests
         await RunAsync(async (store, _, ct) =>
         {
             var sends = new NoticeSends();
-            var route = new NotificationRoute(1, "High CPU", "https://teams.example/humans", "", "", "", "", Enabled: true)
-            {
-                AgentLevel = NotificationRoute.AgentLevelInvestigate, AgentMaxPerHour = 50, AgentMaxPerDay = 500,
-            };
-            var delivery = new InvestigationEventDelivery(store, () => [route], sends, null, NullLogger.Instance, () => _now);
+            var delivery = new InvestigationEventDelivery(store, () => [HumanRoute], sends, null, NullLogger.Instance, () => _now);
             var id = (await store.OpenOrJoinAsync(Alert(T0), ct)).RequestId!.Value;
             for (var cycle = 0; cycle < 3; cycle++)
             {
@@ -90,14 +94,85 @@ public sealed class InvestigationUnsentMessagesLiveTests
         });
     }
 
+    /// <summary>A report that comes after the last claim lapsed is an answer, so only the request without one falls back.</summary>
+    [Fact]
+    public async Task ALateReport_KeepsItsRequestFromTheFallback()
+    {
+        await RunAsync(async (store, _, ct) =>
+        {
+            var sends = new NoticeSends();
+            var delivery = new InvestigationEventDelivery(store, () => [HumanRoute], sends, null, NullLogger.Instance, () => _now);
+            var answered = (await store.OpenOrJoinAsync(Alert(T0), ct)).RequestId!.Value;
+            var silent = (await store.OpenOrJoinAsync(Alert(T0, "blocking"), ct)).RequestId!.Value;
+            var lastClaim = Guid.Empty;
+            for (var cycle = 0; cycle < 3; cycle++)
+            {
+                lastClaim = (await store.ClaimAsync(answered, "agent-a", ct)).ClaimId!.Value;
+                Assert.NotNull((await store.ClaimAsync(silent, "agent-b", ct)).ClaimId);
+                _now = _now.AddMinutes(16);
+            }
+
+            Assert.Equal(2, (await store.SweepAsync(ct)).Expired);
+            Assert.Equal(InvestigationSubmitOutcome.Reported, await store.SubmitAsync(Report(answered, lastClaim), ct));
+            Assert.Equal(1, (await delivery.RunOnceAsync(ct)).Fallbacks);
+            Assert.Single(sends.Kinds);
+        });
+    }
+
+    /// <summary>Only a request an agent can still take is announced. The one that is over is not held any more, and is not announced.</summary>
+    [Fact]
+    public async Task ClearingAWindow_AnnouncesOnlyTheRequestStillOpen()
+    {
+        await RunAsync(async (store, connection, ct) =>
+        {
+            var windowId = await WindowAsync(connection, ct);
+            _now = T0.AddMinutes(5);
+            var open = (await store.OpenOrJoinAsync(Alert(_now), ct)).RequestId!.Value;
+            await store.OpenOrJoinAsync(Alert(_now, "blocking") with { ExpiryMinutes = 5 }, ct);
+
+            _now = T0.AddMinutes(12);
+            await ClearAsync(windowId, ct);
+            Assert.Equal(open.ToString(), await ScalarAsync(connection,
+                "SELECT string_agg(request_id::text, ',') FROM config.investigation_journal WHERE event = 'hold_released'", ct));
+            Assert.Equal("0", await ScalarAsync(connection,
+                "SELECT count(*) FROM config.investigation_requests WHERE held_window_id IS NOT NULL AND hold_released_at IS NULL", ct));
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AReleasedRequestThatIsOverBeforeThePoll_IsNotServedAsOpened(bool reported)
+    {
+        await RunAsync(async (store, connection, ct) =>
+        {
+            var windowId = await WindowAsync(connection, ct);
+            var start = await PollAsync(store.OpenedSinceAsync, store, null, ct);
+            _now = T0.AddMinutes(5);
+            var id = (await store.OpenOrJoinAsync(Alert(_now) with { ExpiryMinutes = 10 }, ct)).RequestId!.Value;
+            _now = T0.AddMinutes(10);
+            await ClearAsync(windowId, ct);
+            if (reported)
+            {
+                var claim = await store.ClaimAsync(id, "agent-a", ct);
+                Assert.Equal(InvestigationSubmitOutcome.Reported, await store.SubmitAsync(Report(id, claim.ClaimId!.Value), ct));
+            }
+            else
+            {
+                _now = T0.AddMinutes(16);
+            }
+
+            var poll = await PollAsync(store.OpenedSinceAsync, store, (string?)start["cursor"], ct);
+            Assert.Empty(poll["events"]!.AsArray());
+        });
+    }
+
     [Fact]
     public async Task AHeldRequest_ReachesTheEventsPollOnce_WhenItsWindowIsCleared()
     {
         await RunAsync(async (store, connection, ct) =>
         {
-            var windowId = long.Parse(await ScalarAsync(connection,
-                $"INSERT INTO config.investigation_change_windows (server_ids, starts_at, ends_at, reason, declared_by) VALUES (NULL, '{T0:O}', '{T0.AddMinutes(20):O}', 'resize', 'test') RETURNING window_id",
-                ct), CultureInfo.InvariantCulture);
+            var windowId = await WindowAsync(connection, ct);
             var start = await PollAsync(store.OpenedSinceAsync, store, null, ct);
 
             _now = T0.AddMinutes(5);
@@ -106,8 +181,7 @@ public sealed class InvestigationUnsentMessagesLiveTests
             Assert.Empty(held["events"]!.AsArray());
 
             _now = T0.AddMinutes(10);
-            var operatorSeat = new DarlingAgentActionSeat(new DarlingMcpWritePolicy.Effective(true, false));
-            await DarlingMcpChangeWindowWriteTools.ClearAsync(_dataSource!, operatorSeat, windowId, "work cancelled", _now, ct);
+            await ClearAsync(windowId, ct);
 
             var released = await PollAsync(store.OpenedSinceAsync, store, (string?)held["cursor"], ct);
             var again = await PollAsync(store.OpenedSinceAsync, store, (string?)released["cursor"], ct);
@@ -172,6 +246,18 @@ public sealed class InvestigationUnsentMessagesLiveTests
             Assert.Equal("invalid", (string?)refused["status"]);
             Assert.Contains(section, (string?)refused["message"], StringComparison.Ordinal);
         });
+    }
+
+    private static async Task<long> WindowAsync(NpgsqlConnection connection, CancellationToken ct) =>
+        long.Parse(await ScalarAsync(connection,
+            $"INSERT INTO config.investigation_change_windows (server_ids, starts_at, ends_at, reason, declared_by) VALUES (NULL, '{T0:O}', '{T0.AddMinutes(20):O}', 'resize', 'test') RETURNING window_id",
+            ct), CultureInfo.InvariantCulture);
+
+    private async Task ClearAsync(long windowId, CancellationToken ct)
+    {
+        var operatorSeat = new DarlingAgentActionSeat(new DarlingMcpWritePolicy.Effective(true, false));
+        var answer = JsonNode.Parse(await DarlingMcpChangeWindowWriteTools.ClearAsync(_dataSource!, operatorSeat, windowId, "work cancelled", _now, ct))!;
+        Assert.Equal("cleared", (string?)answer["status"]);
     }
 
     private async Task<JsonObject> PollAsync(
