@@ -6,6 +6,7 @@ using System;
 using System.Linq;
 using System.Threading.Tasks;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
 using Xunit;
 using static Darling.Tests.AlertEngineTests;
@@ -27,12 +28,13 @@ public sealed class MutePrefillPairingTests
     {
         var form = new AlertMuteContext { ServerName = fired.ServerName, MetricName = fired.MetricName };
         form.PopulateFromDetailText(fired.DetailText, fired.MetricName);
+        var query = form.SeedQueryTextPattern(SensitiveStatements.Text);
         return new MuteRule
         {
             ServerName = form.ServerName,
             MetricName = form.MetricName,
             DatabasePattern = form.DatabaseName,
-            QueryTextPattern = form.SeedQueryTextPattern(t => t),
+            QueryTextPattern = query,
             WaitTypePattern = form.WaitType,
             ClientAppPattern = form.ClientAppName,
         };
@@ -106,6 +108,37 @@ public sealed class MutePrefillPairingTests
         Assert.Equal((null, "service"), (noDatabase.DatabasePattern, noDatabase.ClientAppPattern));
     }
 
+    /* The Viewer's toast and the clear judge the whole text, so a rule for one application must not cover another one. */
+    [Fact]
+    public async Task ARuleForOneClientApplication_CoversATimeoutsTextOnlyWhenTheTextNamesNoOther()
+    {
+        async Task<bool> Covers(params (string? Database, string? App, long Samples)[] pairs)
+        {
+            var fired = await Fire(Timeouts(pairs));
+            var alert = new AlertMuteContext { ServerName = fired.ServerName, MetricName = fired.MetricName };
+            alert.PopulateFromDetailText(fired.DetailText, fired.MetricName);
+            return new MuteRule { MetricName = fired.MetricName, ClientAppPattern = "appX" }.Matches(alert);
+        }
+
+        Assert.True(await Covers(("A", "appX", 45)));
+        Assert.False(await Covers(("A", "appX", 45), ("B", "appY", 31), ("C", "appY", 30)));
+
+        /* The top pair has no application, and a rule for an application never covers that pair. */
+        Assert.False(await Covers(("A", null, 45), ("B", "appX", 31)));
+    }
+
+    /* A statement the filter withholds today, in an alert stored before, and a text of one space. */
+    [Theory]
+    [InlineData("CREATE LOGIN [a] WITH PASSWORD = 'p'")]
+    [InlineData(" ")]
+    public async Task ALongRunningQueryWhoseTextFillsNothing_KeepsItsWaitType(string query)
+    {
+        var rule = FormRule(await Fire(Sessions(("Sales", query, "PAGEIOLATCH_SH"))));
+
+        Assert.Null(rule.QueryTextPattern);
+        Assert.Equal("PAGEIOLATCH_SH", rule.WaitTypePattern);
+    }
+
     /* #14637 counts the items headed "Incident" or "Incident n of m". A database can have a name that begins the same. */
     [Fact]
     public void ADatabaseWhoseNameBeginsWithIncident_AddsNoUnknownEvent_SoItsRuleCoversTheAlert()
@@ -131,6 +164,7 @@ public sealed class MutePrefillPairingTests
         Assert.Null(Field("sessions", "wait_type_pattern"));
         Assert.Equal("CXPACKET", Field("noText", "wait_type_pattern"));
         Assert.Equal("CXPACKET", Field("withheld", "wait_type_pattern"));
+        Assert.Equal("CXPACKET", Field("blank", "wait_type_pattern"));
         Assert.Equal("THREADPOOL", Field("poison", "wait_type_pattern"));
         Assert.Equal("service", Field("timeouts", "client_app_pattern"));
         Assert.Null(Field("timeouts", "database_pattern"));

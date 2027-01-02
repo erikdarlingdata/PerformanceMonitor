@@ -88,6 +88,7 @@ const scenarios = {
       sessions: row("Long-Running Query", "Session #70: 51m 0s\r\n  Query: SELECT 1\r\n  Wait Type: CXPACKET" + later),
       noText: row("Long-Running Query", "Session #70: 51m 0s\r\n  Wait Type: CXPACKET" + later),
       withheld: row("Long-Running Query", "Session #70: 51m 0s\r\n  Query: -- statement text withheld (#4348)\r\n  Wait Type: CXPACKET" + later),
+      blank: row("Long-Running Query", "Session #70: 51m 0s\r\n  Query: \r\n  Wait Type: CXPACKET" + later),
       poison: row("Poison Wait", "THREADPOOL\r\n  Wait Type: THREADPOOL\r\n  Query: SELECT 1"),
       timeouts: row("Client Timeouts", "Client timeouts\r\n  Rate: 20 per minute\r\n\r\nTop pair\r\n  Client Application: service\r\n  Sampled Events: 50\r\n\r\nTop databases\r\n  Database: A\r\n  Sampled Events: 20"),
     };
