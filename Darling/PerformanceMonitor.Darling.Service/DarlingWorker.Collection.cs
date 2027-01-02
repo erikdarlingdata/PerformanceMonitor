@@ -953,8 +953,9 @@ public sealed partial class DarlingWorker
                 }
             },
             investigationDispatcher: investigationDispatcher,
-            /* #5825: the same mute rules the fires obey stop an alert's clear. */
-            isAlertMuted: muteRuleService.IsAlertMuted);
+            /* The rules the engine asks also judge each message of a Per-event split (#14641) and an alert's clear (#5825). */
+            isAlertMuted: muteRuleService.IsAlertMuted,
+            digestWindowReason: muteRuleService.DigestWindowReason);
         var engine = BuildAlertEngine(config, servers, alertSettings, historyStore, muteRuleService, deliverer, deadlockRollup);
 
         /* Held for the PostgreSQL predictors, which deliver alongside the shared engine rather than
@@ -1099,7 +1100,7 @@ public sealed partial class DarlingWorker
            builder is the one source the scheduled send and send_daily_health_report_now share. */
         _selfAlerts.DailyReportSchedule = () => new PerformanceMonitor.Darling.Service.Reports.DailyHealthReportSchedule(
             alertSettings.DailyReportEnabled, alertSettings.DailyReportSendAt, alertSettings.DailyReportTimeZone, alertSettings.DailyReportTitle);
-        _selfAlerts.DailyReportSource = CreateDailyHealthReportSource(postgres);
+        _selfAlerts.DailyReportSource = CreateDailyHealthReportSource(postgres, _logger);
         if (_dailyReportHub is not null)
         {
             _dailyReportHub.Evaluator = _selfAlerts;
@@ -1243,10 +1244,10 @@ public sealed partial class DarlingWorker
         var slackBotPosts = new PerformanceMonitor.Darling.Service.Chat.SettingsSlackBotPosts(() => alertSettings.SlackBotToken);
         /* #7657: the Socket Mode listener's host reads the opened app-level token through this publication: a token set means listen,
            blank means off, and a change is seen on the host's next poll. The bot token learns the workspace id at connect, and the
-           routes decide which channels this store owns. */
+           routes' channels and those that hold a recent thread or card are the ones this store owns. */
         /* #7658: the buttons. The listener's handler acts on the cards the poster saved, on the owner connection: the proposal presses, a person's
            undo, a verdict and a note decision, each answered to the presser alone and each edited into the card once decided. */
-        /* #7659: the mentions. A mention of the bot in a request thread of this store's channels opens, joins or waits on a chat request through the
+        /* #7659: the mentions. A mention of the bot in a request thread of this store opens, joins or waits on a chat request through the
            owner connection; the bot's answers post through the same token as the threads. The chat sweep rides the event pass below. */
         var slackChat = new PerformanceMonitor.Darling.Service.Chat.StoreSlackChatCommands(investigationStore, _logger);
         _slackListenerState?.Publish(() => alertSettings.SlackAppToken, () => alertSettings.SlackBotToken, () => alertSettings.NotificationRoutes,
@@ -1255,7 +1256,8 @@ public sealed partial class DarlingWorker
                     investigationStore,
                     new PerformanceMonitor.Darling.Service.Chat.StoreSlackPressCommands(investigationPostgres, investigationStore, _logger),
                     slackBotPosts, _logger, dataDetail, () => alertSettings.TriageBaseUrl),
-                new PerformanceMonitor.Darling.Service.Chat.SlackMentionHandler(slackChat, slackBotPosts, () => alertSettings.NotificationRoutes, _logger, throttle: slackThrottle)));
+                new PerformanceMonitor.Darling.Service.Chat.SlackMentionHandler(slackChat, slackBotPosts, () => alertSettings.NotificationRoutes, _logger, throttle: slackThrottle)),
+            storeChannels: investigationStore.SlackChannelsAsync);
         var slackChatSweep = new PerformanceMonitor.Darling.Service.Chat.SlackChatSweep(slackChat, slackBotPosts, () => alertSettings.NotificationRoutes, _logger, throttle: slackThrottle);
         var slackThreads = new PerformanceMonitor.Darling.Service.Chat.SlackThreadPass(
             investigationStore, investigationStore,

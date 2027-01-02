@@ -25,18 +25,20 @@ public sealed class SlackListenerRuntimeState
 {
     /// <summary>The published readers; each is read when needed, so a token saved later is seen without a restart.</summary>
     public sealed record Published(Func<string> AppToken, Func<string> BotToken, Func<IReadOnlyList<NotificationRoute>> Routes,
-        Func<ISlackEventHandlers>? Handlers = null);
+        Func<ISlackEventHandlers>? Handlers = null, Func<CancellationToken, Task<IReadOnlyCollection<string>>>? StoreChannels = null);
 
     private volatile Published? _current;
 
     /// <summary>Publishes the readers (worker only).</summary>
     /// <param name="handlers">Builds the handlers a listener dispatches to (#7658: the buttons); null means the logging handlers that drop everything.</param>
-    public void Publish(Func<string> appToken, Func<string> botToken, Func<IReadOnlyList<NotificationRoute>> routes, Func<ISlackEventHandlers>? handlers = null)
+    /// <param name="storeChannels">Reads the channels that hold a thread or a card of this store; null means only the routes' channels count.</param>
+    public void Publish(Func<string> appToken, Func<string> botToken, Func<IReadOnlyList<NotificationRoute>> routes, Func<ISlackEventHandlers>? handlers = null,
+        Func<CancellationToken, Task<IReadOnlyCollection<string>>>? storeChannels = null)
     {
         ArgumentNullException.ThrowIfNull(appToken);
         ArgumentNullException.ThrowIfNull(botToken);
         ArgumentNullException.ThrowIfNull(routes);
-        _current = new Published(appToken, botToken, routes, handlers);
+        _current = new Published(appToken, botToken, routes, handlers, storeChannels);
     }
 
     /// <summary>The latest publication, or null before the first.</summary>
@@ -227,7 +229,8 @@ public sealed class SlackSocketModeHostService : BackgroundService
         _status = new SlackListenerStatus(_now);
         _listener = new SlackSocketModeListener(
             _transport, published.AppToken, published.BotToken, published.Routes,
-            published.Handlers?.Invoke() ?? new LoggingSlackEventHandlers(_logger), _status, _logger, nowUtc: _now);
+            published.Handlers?.Invoke() ?? new LoggingSlackEventHandlers(_logger), _status, _logger, nowUtc: _now,
+            storeChannels: published.StoreChannels);
         _listenerStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _tokenInUse = token;
         _botTokenInUse = botToken;

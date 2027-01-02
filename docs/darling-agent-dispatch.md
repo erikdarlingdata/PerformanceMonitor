@@ -149,7 +149,7 @@ Each route has limits. The dialog shows them next to the level.
 
 Past the hourly or daily limit, no request opens, and the journal says `limit_reached` once. A request can be claimed 3 times.
 
-You can also pick a **Fallback route**. A request that nobody claims goes to that route's channels.
+You can also pick a **Fallback route**. A request that nobody claims, or that runs out of claims with no report, goes to that route's channels.
 
 ### Security requests
 

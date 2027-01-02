@@ -15,8 +15,8 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitor.Darling.Service.Chat;
 
 /// <summary>#7657: one Events API event that passed every listener filter. The ids are verified: <see cref="TeamId"/> is the
-/// workspace the listener learned at connect, <see cref="AppId"/> the app the connection belongs to, and <see cref="Channel"/> a bot
-/// channel of this store's own routes. <see cref="Event"/> is the inner <c>event</c> object and <see cref="Payload"/> the whole
+/// workspace the listener learned at connect, <see cref="AppId"/> the app the connection belongs to, and <see cref="Channel"/> a
+/// channel that a route of this store names or that holds a recent thread or card of it. <see cref="Event"/> is the inner <c>event</c> object and <see cref="Payload"/> the whole
 /// Events API payload, both as Slack sent them.</summary>
 public sealed record SlackInboundEvent(
     string TeamId,
@@ -52,6 +52,10 @@ public interface ISlackEventHandlers
 {
     /// <summary>An Events API event (<c>message</c>, <c>app_mention</c>) from a channel this store owns.</summary>
     Task HandleEventAsync(SlackInboundEvent inbound, CancellationToken cancellationToken);
+
+    /// <summary>A mention the listener gave up on: the store could not be reached on any try of <see cref="HandleEventAsync"/>.
+    /// Called once per channel and ts, although Slack sends a mention as two events.</summary>
+    Task HandleLostMentionAsync(SlackInboundEvent inbound, CancellationToken cancellationToken) => Task.CompletedTask;
 
     /// <summary>An interactive payload (<c>block_actions</c>) from a card in a channel this store owns.</summary>
     Task HandleInteractiveAsync(SlackInboundInteraction inbound, CancellationToken cancellationToken);

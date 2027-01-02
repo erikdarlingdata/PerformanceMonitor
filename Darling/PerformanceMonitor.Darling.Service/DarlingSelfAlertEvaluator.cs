@@ -443,8 +443,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     internal const string ExternalAlertsUndeliveredMetric = "External Alerts Undelivered";
 
     /// <summary>
-    /// #6003: the last fallback for an investigation request that expired with no agent on it, when its route has no
-    /// fallback route and no human channel. Raised once per request (the fallback mark is written before the send), with
+    /// #6003: the last fallback for an investigation request that expires with no agent holding it, or runs out of claims without a report, when its
+    /// route has no fallback route and no human channel. Raised once per request (the fallback mark is written before the send), with
     /// no resolution row. The request is the alert's incident, so per-incident cooldowns do not fold two requests on one
     /// server together. Returns what the channels did so the delivery pass can warn when none took it.
     /// </summary>

@@ -129,7 +129,7 @@ internal static class DailyHealthReportRenderer
 
         if (server.Alerts.Count > 0)
         {
-            sb.Append("\n  Alerts: ").Append(Capped(server.Alerts.Select(a => a.Metric + " x" + a.Count.ToString(CultureInfo.InvariantCulture) + HeldNote(a))));
+            sb.Append("\n  Alerts: ").Append(Capped(server.Alerts.Select(a => a.Name + " x" + a.Count.ToString(CultureInfo.InvariantCulture) + HeldNote(a))));
         }
 
         if (server.FailedJobs.Count > 0)
@@ -249,7 +249,7 @@ internal static class DailyHealthReportRenderer
 
             if (server.Alerts.Count > 0)
             {
-                Row(sb, "Alerts", string.Join("<br/>", server.Alerts.Select(a => E(a.Metric) + " x" + a.Count.ToString(CultureInfo.InvariantCulture) + HeldNote(a))));
+                Row(sb, "Alerts", string.Join("<br/>", server.Alerts.Select(a => E(a.Name) + " x" + a.Count.ToString(CultureInfo.InvariantCulture) + HeldNote(a))));
             }
 
             if (server.FailedJobs.Count > 0)

@@ -41,7 +41,7 @@ public sealed class DarlingMcpDailyReportTools
         "without sending it. The period is the 24 hours that end at that date's send time in the report's time zone; date (yyyy-MM-dd) picks the " +
         "day and the default is the latest period that has already ended, so a date whose send time is still ahead is refused. The result has " +
         "subject, text (the short version Slack, Teams and the webhook receive), period_start and period_end (UTC), a summary of server counts " +
-        "by band and alerts fired, and servers worst first. Each server carries band, reasons, alerts (count per metric), failed_jobs (Agent job " +
+        "by band and alerts fired, and servers worst first. Each server carries band, reasons, alerts (count per metric, with display_name holding a custom rule's name), failed_jobs (Agent job " +
         "outcomes, SQL Server only), database_protection (databases past the full backup, log backup or CHECKDB bar, SQL Server only), low_disk " +
         "(volumes under the low-disk alert's bars at the newest snapshot in the period, SQL Server only; total_gb and free_percent are null for a drive that holds no database files) and collection_problems (the server " +
         "offline, or failing collectors) and, for an Aurora or RDS PostgreSQL target, instance_events (the period's failovers, restarts, " +
@@ -142,7 +142,7 @@ public sealed class DarlingMcpDailyReportTools
         ["engine"] = s.IsPostgres ? "postgresql" : "sql_server",
         ["band"] = s.Band,
         ["reasons"] = new JsonArray(s.Reasons.Select(r => JsonValue.Create(r)).ToArray<JsonNode?>()),
-        ["alerts"] = new JsonArray(s.Alerts.Select(a => (JsonNode?)new JsonObject { ["metric"] = a.Metric, ["count"] = a.Count }).ToArray()),
+        ["alerts"] = new JsonArray(s.Alerts.Select(a => (JsonNode?)new JsonObject { ["metric"] = a.Metric, ["display_name"] = a.Name, ["count"] = a.Count }).ToArray()),
         ["failed_jobs"] = new JsonArray(s.FailedJobs.Select(j => (JsonNode?)new JsonObject
         {
             ["job_name"] = j.JobName,

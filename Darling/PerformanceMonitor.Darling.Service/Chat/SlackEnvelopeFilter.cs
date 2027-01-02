@@ -32,7 +32,7 @@ public enum SlackEnvelopeVerdict
     /// (<c>user_team</c>, else <c>team</c>) is not the store's: a person from another workspace in a shared channel.</summary>
     DropUserTeam,
 
-    /// <summary>The channel is not a bot channel of this store's own routes: another store's thread, or a channel nobody set.</summary>
+    /// <summary>No route of this store names the channel, and the store posted no thread or card there in the last 7 days.</summary>
     DropChannel,
 
     /// <summary>The same event, by channel and ts, was already dispatched: one of Slack's retries.</summary>
@@ -49,8 +49,8 @@ public enum SlackEnvelopeVerdict
 /// #7657: the listener's filters, pure over one envelope's type and payload, in this order: the <c>bot_id</c> filter first, then
 /// the workspace and app checks, then the author's workspace on a press (<c>user.team_id</c>) and on a message or mention
 /// (<c>user_team</c>, else <c>team</c>), because a Slack Connect channel a route owns delivers an outside organization's message
-/// under the host workspace's <c>team_id</c>. Then channel ownership (a store acts only on events from channels set on its own
-/// routes), then, for an event, the duplicate check the caller runs with <see cref="SlackEventDedupe"/> because it needs state.
+/// under the host workspace's <c>team_id</c>. Then channel ownership (a channel that a route of this store names, or that holds a
+/// recent thread or card of it), then, for an event, the duplicate check the caller runs with <see cref="SlackEventDedupe"/> because it needs state.
 /// </summary>
 public static class SlackEnvelopeFilter
 {

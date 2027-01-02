@@ -279,7 +279,7 @@ public static class IgnoredWaitTypes
     }
 
     /// <summary>
-    /// Builds <c>AND rtrim(wait_type) NOT IN (...)</c> for the ignored types, or empty. Names are sanitized to [A-Za-z0-9_] before
+    /// Builds <c>AND NOT list_contains([...], rtrim(wait_type))</c> for the ignored types, or empty. Names are sanitized to [A-Za-z0-9_] before
     /// inlining, so the literals are injection-safe. Applied at display time so waits already stored don't surface.
     /// <para><c>rtrim</c>: rows stored before the collectors trimmed wait names (<c>WaitTypeName.Trim</c>) keep the DMV's trailing
     /// space. A read that groups or looks up by wait name keys on <c>rtrim(wait_type)</c> too.</para>
@@ -305,7 +305,9 @@ public static class IgnoredWaitTypes
             sb.Append('\'').Append(wait).Append('\'');
         }
 
-        return sb.Length == 0 ? string.Empty : $"AND rtrim(wait_type) NOT IN ({sb})";
+        /* DuckDB compares every row with each literal of a NOT IN list, which made up most of a 24 hour read (#14678). Like NOT IN,
+           this is NULL for a NULL wait type, so that row is dropped. */
+        return sb.Length == 0 ? string.Empty : $"AND NOT list_contains([{sb}], rtrim(wait_type))";
     }
 
     private static bool IsSafeIdentifier(string value)

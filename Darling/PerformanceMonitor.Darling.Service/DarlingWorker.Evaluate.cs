@@ -3100,7 +3100,11 @@ public sealed partial class DarlingWorker
             /* A per-event row is built from the incident alone, and its mute form reads this line (#14637). */
             DetailFields: string.IsNullOrWhiteSpace(row.VictimStatement)
                 ? null
-                : new[] { new AlertIncidentField("Victim SQL", AlertContextBuilders.TruncateStatement(row.VictimStatement)) });
+                : new[] { new AlertIncidentField("Victim SQL", AlertContextBuilders.TruncateStatement(row.VictimStatement)) },
+            MuteEvents: new[] { PgDeadlockMuteEvent(row) });
+
+    /// <summary>What the mute rules are asked about one deadlock report (#12626).</summary>
+    internal static AlertMuteEvent PgDeadlockMuteEvent(DarlingPgDeadlockReader.PgDeadlockRow row) => new(Queries: new[] { row.VictimStatement });
 
     /// <summary>
     /// Worst sample first per root blocker for <see cref="EvaluatePgBlockingAsync"/> (#2714). The reader usually returns
@@ -3178,7 +3182,12 @@ public sealed partial class DarlingWorker
                statement filter (it judges DetailFields) and the MCP dataDetail masker (it keys on these labels) treat
                them the same way. The root line in InvolvedObjects is kept as it was. */
             DetailFields: BuildPgBlockingDetailFields(row),
-            Database: row.Databases.Length > 0 ? row.Databases[0] : null);
+            Database: row.Databases.Length > 0 ? row.Databases[0] : null,
+            MuteEvents: new[] { PgBlockingMuteEvent(row) });
+
+    /// <summary>What the mute rules are asked about one blocking chain (#12626).</summary>
+    internal static AlertMuteEvent PgBlockingMuteEvent(DarlingPgBlockingReader.PgBlockingChainRow row) =>
+        new(row.Databases.Length > 0 ? string.Join(", ", row.Databases) : null, new[] { row.RootQuery, row.WorstVictimQuery });
 
     private static List<AlertIncidentField> BuildPgBlockingDetailFields(DarlingPgBlockingReader.PgBlockingChainRow row)
     {
@@ -3210,7 +3219,11 @@ public sealed partial class DarlingWorker
         const int maxShown = 10;
         var total = worstPerRoot.Count;
         var shown = worstPerRoot.Take(maxShown).Select(BuildPgBlockingIncident).ToList();
-        var context = new AlertContext { Incidents = shown };
+        var context = new AlertContext
+        {
+            Incidents = shown,
+            MuteEventsOutsideIncidents = worstPerRoot.Skip(maxShown).Select(PgBlockingMuteEvent).ToList(),
+        };
         for (var n = 0; n < shown.Count; n++)
         {
             context.Details.Add(AlertIncidentRenderer.BuildItem(
