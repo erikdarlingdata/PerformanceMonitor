@@ -262,7 +262,8 @@ public partial class RecommendationsTab : UserControl
                cards stay, so the note stands above them too. */
             var last = _findingStore?.LastQuietPass(serverId);
             var note = items.Count == 0
-                ? await UnwatchedNoteAsync(_dataService!, serverId, serverClock) ?? last?.UnreadNote ?? last?.Note
+                ? await UnwatchedNoteAsync(_dataService!, serverId, serverClock)
+                    ?? await LeftOutNoteAsync(_findingStore!, serverId, _hoursBack, last?.TimeUtc, serverClock) ?? last?.UnreadNote ?? last?.Note
                 : last?.UnreadNote;
             stop.ThrowIfCancellationRequested();
             return LiteRecommendationsViewModel.FromGenerated(items, serverClock, note, replicaNote);
@@ -290,6 +291,22 @@ public partial class RecommendationsTab : UserControl
         var verdict = await Task.Run(() => dataService.JudgeWatchedRangeAsync(serverId, "wait_stats", end.AddHours(-AnalysisHours), end,
             t => ServerTimeHelper.FormatInstant(t, zone, "yyyy-MM-dd HH:mm"), overRows: true));
         return verdict.Sentence;
+    }
+
+    /// <summary>
+    /// Why an empty list is not "All clear" after a store reset left out findings of the last <paramref name="hoursBack"/> hours (#14684).
+    /// Null when a later pass found nothing (<paramref name="quietPassUtc"/>), because that pass is the current state.
+    /// </summary>
+    internal static async Task<string?> LeftOutNoteAsync(FindingStore store, int serverId, int hoursBack, DateTime? quietPassUtc, ServerClock clock)
+    {
+        var leftOutTo = await Task.Run(() => store.GetFindingsLeftOutToAsync(serverId, DateTime.UtcNow.AddHours(-hoursBack)));
+        if (leftOutTo is not { } upTo || quietPassUtc > upTo)
+        {
+            return null;
+        }
+
+        var zone = ServerTimeHelper.DisplayZoneFor(ServerTimeHelper.CurrentDisplayMode, clock);
+        return FindingStore.LeftOutText(ServerTimeHelper.FormatInstant(upTo, zone, "yyyy-MM-dd HH:mm"));
     }
 
     /// <summary>

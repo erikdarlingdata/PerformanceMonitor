@@ -1434,6 +1434,10 @@ ORDER BY event_time";
     /// <summary>True while a database reset has not put every saved row back. The findings can be among them, so a read can miss them (#14684).</summary>
     internal bool FindingsRestorePending => PreservedTableRestore.IsRestorePendingFor(_duckDb.ArchivePath, "analysis_findings");
 
+    /// <inheritdoc cref="FindingStore.GetFindingsLeftOutToAsync"/>
+    internal Task<DateTime?> GetFindingsLeftOutToAsync(int serverId, DateTime windowStart) =>
+        _findingStore.GetFindingsLeftOutToAsync(serverId, windowStart);
+
     /// <summary>#5558: the shared one-sentence note when this node holds a secondary copy of any database in an
     /// availability group as of <paramref name="asOfUtc"/> (now when null), else null. Read-back surfaces that list stored
     /// findings (get_analysis_findings) carry it so a short list is not mistaken for a clean bill of health. A failed

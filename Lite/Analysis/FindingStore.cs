@@ -306,6 +306,41 @@ LIMIT $4";
         return findings;
     }
 
+    /// <summary>The <c>collector_state</c> name and key of the newest <c>analysis_time</c> a store reset left out. No collector has this name.</summary>
+    internal const string ResetStateName = "analysis_findings_reset";
+
+    /// <summary>See <see cref="ResetStateName"/>.</summary>
+    internal const string LeftOutToKey = "left_out_to";
+
+    /// <summary>
+    /// The newest <c>analysis_time</c> of the server's findings a store reset left out, when a window from <paramref name="windowStart"/>
+    /// reaches back to it, else null (#14684). Read it after the findings, so a reset between the two reads is not missed.
+    /// </summary>
+    public async Task<DateTime?> GetFindingsLeftOutToAsync(int serverId, DateTime windowStart)
+    {
+        var stop = ReadScope.Current;
+        using var readLock = _duckDb.AcquireReadLock(stop);
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(stop);
+
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = @"
+SELECT CAST(state_value AS TIMESTAMP)
+FROM collector_state
+WHERE server_id = $1
+AND   collector_name = $2
+AND   state_key = $3";
+        cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = ResetStateName });
+        cmd.Parameters.Add(new DuckDBParameter { Value = LeftOutToKey });
+
+        return await cmd.ExecuteScalarAsync(stop) is DateTime leftOutTo && windowStart <= leftOutTo ? leftOutTo : null;
+    }
+
+    /// <summary>What a reader says when <see cref="GetFindingsLeftOutToAsync"/> gives a time.</summary>
+    internal static string LeftOutText(string? leftOutTo) =>
+        $"A reset of the local store kept only the newest findings, so those up to {leftOutTo} may be gone.";
+
     /// <summary>
     /// The distinct story paths stored under one root fact key (#8012), used by the analysis page hold to find a story's wider
     /// path. #2443 exempt: the notifier's restart seed has no per-pass budget.

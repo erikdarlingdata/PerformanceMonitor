@@ -20,6 +20,7 @@ using DuckDB.NET.Data;
 using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
 
 namespace PerformanceMonitorLite.Services;
@@ -261,7 +262,8 @@ public class ArchiveService
          mcp_slow_calls                 : the slow MCP calls get_slow_mcp_calls lists (#14677), no PK; each write trims the table.
          analysis_findings              : the findings get_analysis_findings lists (#14684), PK finding_id, trimmed by age daily. Ids come from
                                           CollectionIdGenerator, never from the table. A kept row loses its drill-down, and
-                                          the newest are kept up to a share of the reset point (PreservedRowsSql).
+                                          the newest are kept up to a share of the reset point (KeptFindingsSql). The newest time
+                                          left out per server goes into collector_state.
        The restore is BY NAME: ALTER-added columns (watermark_time, v31) sit last on old stores while the fresh
        schema may order them differently, and a positional restore would swap values or fail. */
     internal static readonly string[] PreservedConfigTables =
@@ -323,14 +325,15 @@ WHERE running_bytes <= {maxBytes}");
     /// <summary>The room counted for a kept finding beside its text: the numbers, the key and the two index entries (#14684).</summary>
     private const int FindingRowOverheadBytes = 256;
 
+    private const string FindingsWithoutDrillDownSql =
+        "SELECT * REPLACE (CASE WHEN drill_down_json IS NOT NULL THEN '" + DroppedDrillDownJson + "' END AS drill_down_json) FROM analysis_findings";
+
     /* #14684: the newest findings, whole rows, up to the limit. The drill-down is replaced in the inner query, so the window never
        holds the evidence text. strlen counts bytes, length counts characters. */
     private static string KeptFindingsSql(long maxBytes) => string.Create(CultureInfo.InvariantCulture, $@"
-SELECT *
-FROM (
-    SELECT * REPLACE (CASE WHEN drill_down_json IS NOT NULL THEN '{DroppedDrillDownJson}' END AS drill_down_json)
-    FROM analysis_findings
-) AS kept
+CREATE TEMP TABLE kept_findings AS
+SELECT finding_id
+FROM ({FindingsWithoutDrillDownSql}) AS sized
 QUALIFY SUM({FindingRowOverheadBytes}
     + strlen(server_name) + coalesce(strlen(database_name), 0) + strlen(category)
     + strlen(story_path) + strlen(story_path_hash) + strlen(story_text)
@@ -338,11 +341,37 @@ QUALIFY SUM({FindingRowOverheadBytes}
     + coalesce(strlen(remediation_action_json), 0) + coalesce(strlen(drill_down_json), 0))
     OVER (ORDER BY analysis_time DESC, finding_id DESC ROWS UNBOUNDED PRECEDING) <= {maxBytes}");
 
+    /* The copy of collector_state also carries, per server, the newest analysis_time the reset leaves out. It is written to the copy only,
+       so a reset that is abandoned leaves no mark and one that is killed restores it with the findings (#14684). */
+    private static string CollectorStateWithFindingsLeftOutSql() => string.Create(CultureInfo.InvariantCulture, $@"
+WITH left_out AS (
+    SELECT server_id, MAX(analysis_time) AS left_out_to
+    FROM analysis_findings
+    WHERE finding_id NOT IN (SELECT finding_id FROM kept_findings)
+    GROUP BY server_id
+),
+marks AS (
+    SELECT * FROM collector_state
+    WHERE collector_name = '{FindingStore.ResetStateName}' AND state_key = '{FindingStore.LeftOutToKey}'
+)
+SELECT * FROM collector_state
+WHERE NOT (collector_name = '{FindingStore.ResetStateName}' AND state_key = '{FindingStore.LeftOutToKey}'
+           AND server_id IN (SELECT server_id FROM left_out))
+UNION ALL BY NAME
+SELECT l.server_id,
+       '{FindingStore.ResetStateName}' AS collector_name,
+       '{FindingStore.LeftOutToKey}' AS state_key,
+       CAST(greatest(l.left_out_to, coalesce(TRY_CAST(m.state_value AS TIMESTAMP), l.left_out_to)) AS VARCHAR) AS state_value,
+       TIMESTAMP '{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}' AS updated_at
+FROM left_out AS l
+LEFT JOIN marks AS m ON m.server_id = l.server_id");
+
     /* What the copy of a preserved table reads. A request whose evidence is not kept takes a null evidence_state, as one that was
        never captured: a closed one is not captured again, an open one is. */
-    private static string PreservedRowsSql(string table, long maxBytes) => table switch
+    private static string PreservedRowsSql(string table) => table switch
     {
-        "analysis_findings" => KeptFindingsSql(maxBytes),
+        "collector_state" => CollectorStateWithFindingsLeftOutSql(),
+        "analysis_findings" => FindingsWithoutDrillDownSql + " WHERE finding_id IN (SELECT finding_id FROM kept_findings)",
         "investigation_evidence" =>
             "SELECT * FROM investigation_evidence WHERE request_id IN (SELECT request_id FROM kept_evidence_requests)",
         "investigation_requests" =>
@@ -3419,11 +3448,13 @@ COPY (
                         {
                             keptCmd.CommandText = KeptEvidenceRequestsSql(HotStoreReset.KeptShareBytes);
                             await keptCmd.ExecuteNonQueryAsync(CancellationToken.None);
+                            keptCmd.CommandText = KeptFindingsSql(HotStoreReset.KeptShareBytes);
+                            await keptCmd.ExecuteNonQueryAsync(CancellationToken.None);
                         }
 
                         foreach (var table in PreservedConfigTables)
                         {
-                            var rowsSql = PreservedRowsSql(table, HotStoreReset.KeptShareBytes);
+                            var rowsSql = PreservedRowsSql(table);
                             using var countCmd = copyConnection.CreateCommand();
                             countCmd.CommandText = $"SELECT COUNT(*) FROM ({rowsSql})";
                             var rowCount = Convert.ToInt64(await countCmd.ExecuteScalarAsync(CancellationToken.None));

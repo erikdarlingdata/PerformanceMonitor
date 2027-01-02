@@ -967,12 +967,18 @@ public sealed class McpAnalysisTools
                     + " can be read for the requested time range, and this is not an all-clear: a reset of the local store has not put every saved row back yet, so earlier findings can be missing. Restart Lite to finish the restore.");
             }
 
+            var leftOutTo = await analysisService.GetFindingsLeftOutToAsync(resolved.ServerId, windowEnd.AddHours(-hours_back));
+            var resetText = leftOutTo is { } upTo ? FindingStore.LeftOutText(McpHelpers.FormatUtcInstant(upTo)) : null;
+            var noMatchStatus = resetText is null ? "empty" : "unavailable";
+            var noMatchNotes = (resetText is null ? "" : " " + resetText + " This is not an all-clear.")
+                + (secondaryReplicaNote is null ? "" : " " + secondaryReplicaNote);
+
             if (findings.Count == 0)
             {
                 return McpHelpers.Status(
-                    "empty",
+                    noMatchStatus,
                     "No findings in the requested time range. This does not show that analysis ran in this range. Run analyze_server to generate new findings."
-                    + (secondaryReplicaNote is null ? "" : " " + secondaryReplicaNote));
+                    + noMatchNotes);
             }
 
             if (matches.Count == 0)
@@ -981,7 +987,7 @@ public sealed class McpAnalysisTools
                 return McpResponseBudget.FitPrefix(keys.Count, listed =>
                 {
                     var (message, hints) = AnalysisFindingsForms.NoMatch(rootFact, storyPathHash, keys, listed, truncated);
-                    return McpHelpers.Status("empty", message + (secondaryReplicaNote is null ? "" : " " + secondaryReplicaNote), hints);
+                    return McpHelpers.Status(noMatchStatus, message + noMatchNotes, hints);
                 }, McpResponseBudget.DefaultBytes - WindowNoticeBytes).Json;
             }
 
@@ -1106,6 +1112,7 @@ public sealed class McpAnalysisTools
                     total_finding_count = totalFindingCount,
                     total_occurrences = matches.Count,
                     secondary_replica_note = secondaryReplicaNote,
+                    reset_note = resetText is null ? null : resetText + " first_seen, occurrences and total_occurrences can be incomplete.",
                     // No silent caps: a read the window-covering limit CUT has had its OLDEST rows dropped by
                     // the store's newest-first LIMIT, so occurrence stats may under-report — say so instead of
                     // letting first_seen quietly lie. truncated is the #3594 flag (observed above); the note
