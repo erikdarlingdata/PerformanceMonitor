@@ -18,7 +18,7 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>Which cell of the query heatmap a row lands in: its bin, its magnitude band, and the cells a cap keeps.</summary>
+/// <summary>Which cell of the query heatmap a row lands in: its bin, its magnitude band, the cells a cap keeps, and the query that names it.</summary>
 /* #1776 own-store: every test reaches DARLING_TEST_PG only to CREATE and DROP its own database through ScratchPostgres. */
 public sealed class QueryHeatmapBinsAndBandsRowsLiveTests
 {
@@ -78,6 +78,44 @@ public sealed class QueryHeatmapBinsAndBandsRowsLiveTests
 
         /* The row with no execution is in no cell, also for the metric that is the execution count itself. */
         Assert.Equal([(end, 1, 1L), (bin, 1, 12L), (previousBin, 1, 1L)], await CellsAsync(HeatmapMetric.ExecutionCount, 100));
+    }
+
+    [Fact]
+    public async Task ACell_IsNamedByTheMostExecutedRowOfItsQueries_WithTheTextOfThatRow()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live heatmap cell name test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var bin = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-1).AddHours(12), DateTimeKind.Unspecified);
+        var inline = "SELECT inline /* " + new string('x', 80) + " */";
+        byte[] digest = [1, 2, 3];
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO query_text_dim (digest, query_text, last_seen) VALUES ($1, 'SELECT stored', $2)", digest, bin);
+
+        /* The newer cell's top row has its text in the dimension, the older cell's has it inline. */
+        await PlantAsync(bin.AddMinutes(10), "0xA", 3, "SELECT less", null);
+        await PlantAsync(bin.AddMinutes(10), "0xA", 5, null, digest);
+        await PlantAsync(bin.AddMinutes(10), "0xB", 4, "SELECT other", null);
+        await PlantAsync(bin, "0xA", 2, "SELECT less", null);
+        await PlantAsync(bin, "0xB", 9, inline, null);
+
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var cells = await DarlingQueryHeatmapReader.GetQueryHeatmapAsync(
+            postgres, ServerId, HeatmapMetric.ExecutionCount, bin.AddHours(-1), bin.AddHours(1), DatabaseFilter.All, 5, 100, 120, ct);
+        Assert.Equal([(2L, "0xA", "SELECT stored"), (2L, "0xB", inline)],
+            cells.OrderByDescending(c => c.TimeBucket).Select(c => (c.QueryCount, c.TopQueryHash, c.TopQueryText)));
+
+        Task PlantAsync(DateTime at, string hash, long executions, string? text, byte[]? textDigest) =>
+            StoreRowSeed.InsertAsync(connection, "query_stats", ServerId, "heatmap-bins", at, ct,
+                ("database_name", Database), ("query_hash", hash), ("query_text", text), ("query_text_digest", textDigest),
+                ("delta_execution_count", executions));
     }
 
     private static Task SeedAsync(NpgsqlConnection connection, DateTime at, long executions, long elapsedUs, CancellationToken ct) =>

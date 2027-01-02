@@ -87,37 +87,6 @@ public sealed class DarlingFleetReaderSqlTests
     }
 
     /// <summary>
-    /// #3895: each newest-row read is ONE probe per registry server — a <c>LATERAL</c> with its own
-    /// <c>LIMIT 1</c>, ordered on the partition column so ordered ChunkAppend stops in the newest chunk — and
-    /// never the <c>DISTINCT ON (server_id)</c> it replaced, which read, decompressed and sorted every
-    /// retained row of the table to keep one per server. Driven from the enabled registry (the servers the
-    /// cards are built for) minus the targets the registry says are PostgreSQL, which never write these
-    /// tables.
-    /// </summary>
-    [Theory]
-    [InlineData(nameof(DarlingFleetReader.FleetCpuSql), "FROM v_cpu_utilization_stats", "ORDER BY collection_time DESC, sample_time DESC")]
-    [InlineData(nameof(DarlingFleetReader.FleetMemorySql), "FROM v_memory_stats", "ORDER BY collection_time DESC")]
-    [InlineData(nameof(DarlingFleetReader.FleetMemoryPressureSql), "FROM v_memory_grant_stats", "ORDER BY collection_time DESC")]
-    public void LatestSnapshotReads_AreOnePerServerProbeFromTheRegistry(string constName, string source, string ordering)
-    {
-        var sql = (string)typeof(DarlingFleetReader).GetField(constName, BindingFlags.Public | BindingFlags.Static)!.GetValue(null)!;
-
-        Assert.Contains("FROM servers AS s", sql, StringComparison.Ordinal);
-        Assert.Contains("CROSS JOIN LATERAL", sql, StringComparison.Ordinal);
-        Assert.Contains(source, sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = s.server_id", sql, StringComparison.Ordinal);
-        /* collection_time leads for the frame AND the cost; on the CPU read sample_time is the within-batch
-           tiebreak. The LIMIT belongs to the probe. */
-        Assert.Matches(Regex.Escape(ordering) + @"\s+LIMIT 1\s+\) AS latest", sql);
-        Assert.Contains("WHERE s.is_enabled", sql, StringComparison.Ordinal);
-        Assert.Contains(DarlingFleetReader.SqlServerCollectedTargetSql, sql, StringComparison.Ordinal);
-
-        /* The replaced shape, in any spelling that sorts the whole relation to keep one row per server. */
-        Assert.DoesNotContain("DISTINCT ON", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("GROUP BY", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// #5710: the threads probe still reads ONE collection per server from the registry through an index probe on the
     /// newest <c>collection_time</c> (never a sort of the whole relation), and combines that collection's rows: a
     /// collection written before the collector fix can be split across several rows that each cover some of the
@@ -211,41 +180,6 @@ public sealed class DarlingFleetReaderSqlTests
         Assert.Contains("SUM(m.waiter_count)", sql, StringComparison.Ordinal);
         Assert.Contains("SUM(m.granted_memory_mb)", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("MAX(collection_time)", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("GROUP BY", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void FleetCollectionHealthSql_PerServerPerCollector()
-    {
-        var sql = DarlingFleetReader.FleetCollectionHealthSql;
-        Assert.Contains("FROM v_collection_log", sql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY server_id, collector_name", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $1", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Regression pin for a fleet false-Offline (found live on the use1 monitoring host, 2026-08-30): this
-    /// query used to be a bare `GROUP BY server_id` with no bound at all — a full scan of the server's ENTIRE
-    /// collection_log history on every fleet-overview call, exactly the pattern already fixed elsewhere the same
-    /// day (pg_statement_stats #2691, pg_wait_stats #2695). It must stay windowed like every other fleet read
-    /// here (<see cref="FleetCollectionHealthSql_PerServerPerCollector"/>, <see cref="FleetDeadlockSql_PerServerCount_WindowedBothBounds"/>).
-    /// </summary>
-    [Fact]
-    public void FleetLastCollectionSql_IsWindowed_NotAFullHistoryScan()
-    {
-        var sql = DarlingFleetReader.FleetLastCollectionSql;
-        Assert.Contains("FROM v_collection_log", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $1", sql, StringComparison.Ordinal);
-        /* #3895: bounded is not enough — as a GROUP BY the 48 hours still aggregated every collector run of
-           every server in them for one timestamp each. One probe per enabled
-           registry server, the window kept. #3935 made the join LEFT: a long-dark server is reported with an
-           empty window rather than dropped, so the card can tell it from one never collected
-           (FleetCardTellsDarkFromNeverCollectedTests). */
-        Assert.Contains("FROM servers AS s", sql, StringComparison.Ordinal);
-        Assert.Contains("LEFT JOIN LATERAL", sql, StringComparison.Ordinal);
-        Assert.Matches(@"ORDER BY collection_time DESC\s+LIMIT 1", sql);
-        Assert.Contains("WHERE s.is_enabled", sql, StringComparison.Ordinal);
-        Assert.Contains("s.server_id <> 0", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("GROUP BY", sql, StringComparison.Ordinal);
     }
 

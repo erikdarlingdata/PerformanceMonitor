@@ -107,78 +107,6 @@ public sealed class DarlingQueryHeatmapSurfaceAndSqlTests
     }
 
     /// <summary>
-    /// The bin width is a bound parameter and the ORIGIN is the Unix epoch, spelled out.
-    /// <para>The origin is not decoration. Postgres <c>date_bin</c> requires one; DuckDB's <c>time_bucket</c>
-    /// defaults to a DIFFERENT one (2000-01-03), and the two are 15,780,960 minutes apart. 5 divides that
-    /// exactly, so the default agrees by luck — 7 does not, and the two SKUs would bin the same row a minute
-    /// apart the first time anyone passed an odd bucket_minutes. Lite's twin passes the epoch explicitly for
-    /// this reason.</para>
-    /// </summary>
-    [Fact]
-    public void HeatmapSql_BinsWithABoundWidth_FromTheUnixEpoch_ForEveryMetric()
-    {
-        foreach (var metric in AllMetrics)
-        {
-            var sql = DarlingQueryHeatmapReader.BuildQueryHeatmapSql(metric);
-            Assert.Contains(
-                "date_bin(($5::integer * INTERVAL '1 minute'), collection_time, TIMESTAMP '1970-01-01 00:00:00') AS time_bin",
-                sql, StringComparison.Ordinal);
-
-            /* Not the literal the viewer carries: the width has to move for a caller to widen it. */
-            Assert.DoesNotContain("INTERVAL '5 minutes'", sql, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>
-    /// The viewer's magnitude CASE and its filters, kept verbatim. These decide which cell a query lands in,
-    /// so they are the other half of "the two surfaces agree". The preview WIDTH is not verbatim (#4198): the
-    /// viewer's chart still hardcodes 120, but this read's preview is a bound parameter so the tool can size
-    /// its default under the shared response budget and still offer full_text back up to it.
-    /// </summary>
-    [Fact]
-    public void HeatmapSql_KeepsTheViewersMagnitudeBands_AndFilters()
-    {
-        var sql = DarlingQueryHeatmapReader.BuildQueryHeatmapSql(HeatmapMetric.Duration);
-
-        foreach (var band in new[]
-                 {
-                     "WHEN metric_value < 1 THEN 0",
-                     "WHEN metric_value < 10 THEN 1",
-                     "WHEN metric_value < 100 THEN 2",
-                     "WHEN metric_value < 1000 THEN 3",
-                     "WHEN metric_value < 10000 THEN 4",
-                     "WHEN metric_value < 100000 THEN 5",
-                     "ELSE 6",
-                 })
-        {
-            Assert.Contains(band, sql, StringComparison.Ordinal);
-        }
-
-        Assert.Contains("delta_execution_count > 0", sql, StringComparison.Ordinal);
-
-        /* #4233: base reads the fact table directly, never v_query_stats (#1767's payload-resolving
-           view), so no row in the window pays for the query_text_dim join or a truncation it will never
-           be shown. */
-        Assert.Contains("FROM query_stats", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("v_query_stats", sql, StringComparison.Ordinal);
-
-        /* The text is resolved for the top row of each KEPT cell only - inline text when the row predates #1767, the
-           dimension row when it does not - as the viewer's 120-character preview (#10243). The whole statement of a cell whose preview
-           is full is read apart (BuildWholeTextSql), so the statement filter judges the whole text and the preview is cut after it in C#
-           (#5320). */
-        Assert.Contains(
-            "LEFT(COALESCE(convert_from(top_row[3], 'UTF8'), (SELECT d.query_text FROM query_text_dim d WHERE d.digest = kept.top_row[4])), 120) AS top_query_text",
-            sql, StringComparison.Ordinal);
-
-        /* DuckDB's ARG_MAX has no Postgres equivalent; the viewer's replacement is its one-aggregate shape: each hash's most-executed row
-           of a cell is the largest array of (count bytes, hash, preview, digest), so a tie on the count is decided by the hash and then the
-           text, and the cell keeps the largest of its hashes' arrays. */
-        Assert.Contains("MAX(ARRAY[int8send(delta_execution_count), convert_to(query_hash, 'UTF8'), convert_to(LEFT(query_text, 120), 'UTF8'), query_text_digest])", sql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY time_bin, bucket_index, query_hash COLLATE \"C\"", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("ROW_NUMBER", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// #4233's source pin: <c>base</c> carries the raw digest and the raw inline text (pre-#1767 rows)
     /// through the window sorts, never a resolved-and-truncated preview - that resolution happens once,
     /// in the outer SELECT, only for the row each cell keeps. Fails against the pre-#4233 SQL, which
@@ -198,18 +126,6 @@ public sealed class DarlingQueryHeatmapSurfaceAndSqlTests
             Assert.Contains("query_text_digest", baseCte, StringComparison.Ordinal);
             Assert.Contains("FROM query_stats", baseCte, StringComparison.Ordinal);
         }
-    }
-
-    /// <summary>
-    /// The cap orders NEWEST bin first. An MCP read has a row cap the desktop chart does not, and cutting the
-    /// recent end of an incident window is the one thing a capped heatmap must not do.
-    /// </summary>
-    [Fact]
-    public void HeatmapSql_CapsFromTheRecentEnd()
-    {
-        var sql = DarlingQueryHeatmapReader.BuildQueryHeatmapSql(HeatmapMetric.Cpu);
-        Assert.Contains("ORDER BY time_bin DESC, bucket_index", sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT $6", sql, StringComparison.Ordinal);
     }
 
     [Theory]

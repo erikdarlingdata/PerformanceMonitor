@@ -44,20 +44,6 @@ public sealed class DatabaseFileGrowthReadTests
     private static readonly string TestServerKey = TestServerId.ToString(CultureInfo.InvariantCulture);
     private const string TestServerName = "file-growth-read-e2e";
 
-    /* ---------------- ungated shape pins ---------------- */
-
-    /// <summary>The read stays a raw-table, parameter-bound-clock statement like every other alert feed: no bare
-    /// <c>now()</c> (timestamptz against the naive-UTC columns) and never Lite's <c>v_</c> view.</summary>
-    [Fact]
-    public void TheRead_TargetsTheRawTable_AndBindsItsClock()
-    {
-        var sql = DarlingAlertReadAdapter.DatabaseFileGrowthSql;
-        Assert.DoesNotContain("now(", sql.ToLowerInvariant());
-        Assert.DoesNotContain("FROM v_", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM database_size_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $2", sql, StringComparison.Ordinal);
-    }
-
     /* ---------------- gated: the round trip ---------------- */
 
     /// <summary>

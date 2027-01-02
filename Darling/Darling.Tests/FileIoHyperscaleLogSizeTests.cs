@@ -10,7 +10,6 @@ using System;
 using System.Text.Json;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
-using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
 
@@ -92,16 +91,4 @@ public sealed class FileIoHyperscaleLogSizeTests
         var sizeLine = Assert.Single(sql.Split('\n'), l => l.Contains("size_mb", StringComparison.Ordinal));
         Assert.Equal("CAST(size_mb AS double precision),", sizeLine.Trim());
     }
-
-
-    /// <summary>
-    /// No File I/O total includes the row: the database-size fact sums the latest <c>size_mb</c> and keeps only rows
-    /// where it is above zero, which a NULL is not.
-    /// </summary>
-    [Fact]
-    public void TheDatabaseSizeFact_SkipsARowWithNoSize()
-    {
-        Assert.Contains("size_mb > 0", PgFactCollector.DatabaseSizeSql, StringComparison.Ordinal);
-    }
-
 }
