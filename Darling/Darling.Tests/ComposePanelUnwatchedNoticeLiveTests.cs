@@ -110,10 +110,10 @@ public sealed class ComposePanelUnwatchedNoticeLiveTests
         Assert.NotNull(plans);
         Assert.Contains("was watched", plans, StringComparison.Ordinal);
 
-        /* A server added inside the window whose runs all fail: the start of its data does not hide that nothing was watched. */
+        /* A server added inside the window whose runs all fail holds no data, so the answer names no start of it and says that nothing was watched (#14583). */
         var added = (await RunAsync(Count, Added)).Notice;
         Assert.NotNull(added);
-        Assert.Contains("partial window", added, StringComparison.Ordinal);
+        Assert.DoesNotContain("partial window", added, StringComparison.Ordinal);
         Assert.Contains("no run succeeded", added, StringComparison.Ordinal);
 
         /* Good runs over a range past the table's purge edge do not show that nothing happened. Inside the edge they do. */
