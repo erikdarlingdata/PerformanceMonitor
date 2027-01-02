@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Notifications;
 using PerformanceMonitor.Darling.Storage;
 
@@ -82,6 +83,7 @@ internal static class ExternalAlertSourceAdmin
         string? DbaSql = null,
         long RemovedRows = 0,
         long RemovedUndelivered = 0,
+        int ClosedAlerts = 0,
         bool LoginDropped = false,
         string? DbaReason = null,
         long? SessionsEnded = null,
@@ -281,8 +283,9 @@ internal static class ExternalAlertSourceAdmin
 
     /// <summary>
     /// Removes a source: the registry row first (the function refuses an unregistered login at once), the queued alerts and
-    /// firing state with it (the foreign keys cascade), then the login. The alert history the source wrote stays. A login without
-    /// the marker comment is not dropped.
+    /// firing state with it (the foreign keys cascade), then the login. Each firing alert gets a closing history row, which the service
+    /// sends (<see cref="TeardownResolutionSender"/>). The alert history the source wrote stays. A login without the marker comment is
+    /// not dropped.
     /// </summary>
     public static async Task<Result> RemoveAsync(NpgsqlConnection owner, string name, CancellationToken ct)
     {
@@ -311,6 +314,7 @@ internal static class ExternalAlertSourceAdmin
         var marked = await IsMarkedLoginAsync(owner, transaction, registered, ct);
         var canManageLogins = await CanManageLoginsAsync(owner, transaction, ct);
 
+        var closed = await CloseFiringAlertsAsync(owner, transaction, sourceId, name, ct);
         await ExecAsync(owner, transaction, $"DELETE FROM {Schema}.external_alert_source WHERE source_id = $1", ct, sourceId);
 
         string? dbaSql = null;
@@ -358,8 +362,40 @@ internal static class ExternalAlertSourceAdmin
         }
 
         return new Result(dbaSql is null ? Outcome.Done : Outcome.NeedsDbaSql, registered, DbaSql: dbaSql,
-            RemovedRows: rows, RemovedUndelivered: undelivered, LoginDropped: dropped, DbaReason: reason,
+            RemovedRows: rows, RemovedUndelivered: undelivered, ClosedAlerts: closed, LoginDropped: dropped, DbaReason: reason,
             SessionsEnded: ended, EndSessionsSqlForDba: endSql, FollowUpFailure: failure);
+    }
+
+    private static async Task<int> CloseFiringAlertsAsync(
+        NpgsqlConnection owner, NpgsqlTransaction transaction, int sourceId, string source, CancellationToken ct)
+    {
+        var firing = new List<(string AlertKey, string ServerKey, string ServerName, string? Severities)>();
+        await using (var read = new NpgsqlCommand(
+            $"SELECT alert_key, server_key, server_name, COALESCE(fired_severities, fired_severity) FROM {Schema}.external_alert_state WHERE source_id = $1 AND firing",
+            owner, transaction) { CommandTimeout = McpCommandDeadlines.ReadSeconds })
+        {
+            read.Parameters.Add(new NpgsqlParameter<int> { TypedValue = sourceId });
+            await using var reader = await read.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                firing.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3)));
+            }
+        }
+
+        foreach (var (alertKey, serverKey, serverName, severities) in firing)
+        {
+            var record = DarlingSelfAlertEvaluator.BuildResolutionRecord(
+                new AlertResolution(
+                    serverKey, serverName, ExternalAlertDrain.MetricNameFor(source, alertKey), ExternalAlertDrain.ResolvedMetricNameFor(source, alertKey),
+                    $"{serverName}: {alertKey} resolved because the alert source was removed"),
+                TeardownResolutionSender.ExternalContext(source, alertKey, serverKey, severities));
+            await ExecAsync(owner, transaction,
+                $"INSERT INTO {Schema}.config_alert_log (alert_time, server_id, server_name, metric_name, current_value, threshold_value, alert_sent, notification_type, muted, detail_text, context_json) "
+                + "VALUES ((clock_timestamp() AT TIME ZONE 'UTC'), $1, $2, $3, 0, 0, false, 'none', false, $4, $5)",
+                ct, AlertHistoryServerIdentity.StorageId(serverKey), serverName, record.MetricName, record.DetailText!, record.ContextJson!);
+        }
+
+        return firing.Count;
     }
 
     /// <summary>Every registered source, oldest first. The last submit and the undelivered count come from the queue rows the store still keeps.</summary>
