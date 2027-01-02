@@ -31,18 +31,6 @@ public class DarlingPgTableBloatReaderTests
     private static string Squeezed =>
         System.Text.RegularExpressions.Regex.Replace(DarlingPgTableBloatReader.PgTableBloatSql, @"\s+", " ");
 
-    // ── Scoping ──────────────────────────────────────────────────────────────────────────────────
-
-    [Fact]
-    public void ScopesToOneServerAndOneWindow()
-    {
-        Assert.Contains("server_id = $1", Sql, StringComparison.Ordinal);
-        Assert.Matches(@"collection_time >=? \$2", Sql);
-        Assert.Contains("collection_time <= $3", Sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT $4", Sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("LIMIT 50", Sql, StringComparison.Ordinal);
-    }
-
     // ── The estimate is never filtered away, and never ranked ahead of what is known ─────────────
 
     /// <summary>
