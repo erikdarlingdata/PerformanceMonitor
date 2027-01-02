@@ -868,7 +868,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     private static readonly Lazy<IReadOnlyDictionary<string, string>> s_storedEventCopiesReads = new(() =>
         Regex.Matches(
                 RepoFile.ReadRepoFileLf("Lite", "Database", "StoredEventCopies.cs"),
-                @"public static string (\w+)\([^)]*\) =>\s*Read\(""v_([a-z][a-z0-9_]*)""")
+                @"public static string (\w+)\([^)]*\) =>\s*Read\w*\(""v_([a-z][a-z0-9_]*)""")
             .ToDictionary(m => "StoredEventCopies." + m.Groups[1].Value + "(", m => m.Groups[2].Value, StringComparer.Ordinal));
 
     /// <summary>

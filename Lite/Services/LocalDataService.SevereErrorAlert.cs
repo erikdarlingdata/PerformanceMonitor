@@ -20,7 +20,7 @@ namespace PerformanceMonitorLite.Services;
 
 /// <summary>
 /// The DuckDB read of the Severe Error alert (#8890): the <c>error_reported</c> events the system_health collector first stored after
-/// the given time, each stored event once (<see cref="StoredEventCopies.SystemHealthEvents"/>), shredded and filtered by
+/// the given time, each stored event once (<see cref="StoredEventCopies.RareSystemHealthEvents"/>), shredded and filtered by
 /// <see cref="SevereErrorAlertRule"/>, with each database id named as of the error's time. Darling twin: <c>DarlingAlertReadAdapter.GetSevereErrorsAsync</c>.
 /// </summary>
 public sealed partial class LocalDataService
@@ -35,7 +35,7 @@ public sealed partial class LocalDataService
 SELECT
     event_xml,
     collection_time
-FROM " + StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_type = $2 AND event_xml IS NOT NULL", "$3") + @" AS ev
+FROM " + StoredEventCopies.RareSystemHealthEvents("server_id = $1 AND event_type = $2 AND event_xml IS NOT NULL", "$3") + @" AS ev
 ORDER BY collection_time";
 
             command.Parameters.Add(new DuckDBParameter { Value = serverId });

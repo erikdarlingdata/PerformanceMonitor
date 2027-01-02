@@ -8,7 +8,6 @@
 
 using System;
 using System.Linq;
-using System.Text.RegularExpressions;
 using Lite.Tests.Helpers;
 using PerformanceMonitor.Collectors;
 using Xunit;
@@ -16,7 +15,7 @@ using Xunit;
 namespace Lite.Tests;
 
 /// <summary>
-/// Pins the kcache collector on the four things that produce plausible, wrong output when they are missed.
+/// Pins that the kcache collector stores milliseconds. PgKernelStatsCollectorRowsLiveTests covers the rows it returns.
 /// </summary>
 public class PgKernelStatsCollectorDefinitionTests
 {
@@ -42,18 +41,6 @@ public class PgKernelStatsCollectorDefinitionTests
     private static string Sql => PgKernelStatsCollector.Instance.BuildQuery(MakeContext()).Text;
 
     /// <summary>
-    /// Only top-level statements. With <c>pg_stat_statements.track = 'all'</c> a nested statement appears
-    /// both on its own row and inside its caller's, so summing them double-counts every function body on
-    /// the server. The rig ran <c>track = 'top'</c>, where the filter is inert — which is exactly why it
-    /// needs a test rather than a memory.
-    /// </summary>
-    [Fact]
-    public void OnlyTopLevelStatements_AreCounted()
-    {
-        Assert.Matches(new Regex(@"WHERE\s+k\.top\b"), Sql);
-    }
-
-    /// <summary>
     /// Seconds in, milliseconds out, and the column names say which. The function reports seconds; storing
     /// them under a name ending in <c>_ms</c> without the conversion would be off by a thousand and look
     /// entirely plausible.
@@ -67,15 +54,5 @@ public class PgKernelStatsCollectorDefinitionTests
         }
 
         Assert.Contains("* 1000.0", Sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Ranked by CPU. Elapsed time already lives in <c>pg_statement_stats</c>; CPU is what this adds, and
-    /// ranking by bytes would answer a different question than the panel asks.
-    /// </summary>
-    [Fact]
-    public void ItRanksByCpu_NotByBytes()
-    {
-        Assert.Matches(new Regex(@"ORDER BY\s+sum\(k\.exec_user_time \+ k\.exec_system_time\) DESC"), Sql);
     }
 }

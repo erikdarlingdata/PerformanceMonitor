@@ -21,8 +21,9 @@ namespace PerformanceMonitorLite.Database;
 /// through here and drops copies after its own filter, except an EXISTS, the two last-capture MAX(collection_time) reads (copies
 /// move them on purpose), and the deadlock count, bucket and MAX(deadlock_time) forms.
 /// <para>Per identity (NULL-safe), the first batch's rows stay and later copies go. A run stamps one collection_time, strictly later
-/// than the last run's, so identical rows of a batch all stay. The minimum is grouped: a window would carry the XML and break Lite's
-/// memory_limit.</para>
+/// than the last run's, so identical rows of a batch all stay. A window function finds the first batch in one scan, but it
+/// holds every column the caller reads, so a read of a whole window's XML groups the keys and joins the rows back: the XML of a busy
+/// window in a window function breaks Lite's memory_limit (#14689).</para>
 /// <para>Deadlocks keep ONE row per identity, since an Azure master run can store two copies in one batch: earliest
 /// collection_time, then lowest deadlock_id, as DeadlockDuplicateCleanup. Counts use <see cref="DeadlockDistinctCount"/>, only
 /// row reads use <see cref="Deadlocks"/>.</para>
@@ -104,12 +105,23 @@ internal static class StoredEventCopies
         return [$"CASE WHEN {unusable} THEN {idColumn} END", $"CASE WHEN {unusable} THEN collection_time END"];
     }
 
-    /// <summary>The blocked process reports that match <paramref name="where"/>, each stored event once.</summary>
+    /// <summary>The blocked process reports that match <paramref name="where"/>, each stored event once, without the XML column,
+    /// in one scan.</summary>
     /// <param name="where">The read's own filter, without its collection_time lower bound when it has one.</param>
     /// <param name="collectedFrom">That lower bound (a parameter such as <c>$2</c>), or null for a read that does
     /// not filter on collection_time from below.</param>
     public static string BlockedProcessReports(string where, string? collectedFrom = null) =>
+        ReadOnce("v_blocked_process_reports", BlockedProcessReportIdentity, where, collectedFrom, leaveOut: "blocked_process_report_xml, ");
+
+    /// <summary><see cref="BlockedProcessReports"/> with the XML column, for a read of every matching report.</summary>
+    public static string BlockedProcessReportsWithXml(string where, string? collectedFrom = null) =>
         Read("v_blocked_process_reports", BlockedProcessReportIdentity, where, collectedFrom);
+
+    /// <summary><see cref="BlockedProcessReports"/> with the XML column, for a read that orders by event_time DESC first and stops at
+    /// <paramref name="limit"/> rows. Older rows than it needs can be missing.</summary>
+    /// <param name="limit">The read's own LIMIT, a number or a parameter, at least 1.</param>
+    public static string NewestBlockedProcessReports(string where, string limit, string? collectedFrom = null) =>
+        ReadOnce("v_blocked_process_reports", BlockedProcessReportIdentity, where, collectedFrom, newest: limit);
 
     /// <summary>The long query completions that match <paramref name="where"/>, each stored event once.</summary>
     /// <param name="where">The read's own filter, without its collection_time lower bound when it has one.</param>
@@ -118,12 +130,22 @@ internal static class StoredEventCopies
     public static string LongQueryCompletions(string where, string? collectedFrom = null) =>
         Read("v_long_query_completions", LongQueryCompletionIdentity, where, collectedFrom);
 
+    /// <summary><see cref="LongQueryCompletions"/> for a read that orders by event_time DESC first and stops at
+    /// <paramref name="limit"/> rows. Older rows than it needs can be missing.</summary>
+    /// <param name="limit">The read's own LIMIT, a number or a parameter, at least 1.</param>
+    public static string NewestLongQueryCompletions(string where, string limit, string? collectedFrom = null) =>
+        ReadOnce("v_long_query_completions", LongQueryCompletionIdentity, where, collectedFrom, newest: limit);
+
     /// <summary>The system_health events that match <paramref name="where"/>, each stored event once.</summary>
     /// <param name="where">The read's own filter, without its collection_time lower bound when it has one.</param>
     /// <param name="collectedFrom">That lower bound (a parameter such as <c>$2</c>), or null for a read that does
     /// not filter on collection_time from below.</param>
     public static string SystemHealthEvents(string where, string? collectedFrom = null) =>
         Read("v_system_health_events", SystemHealthEventIdentity, where, collectedFrom);
+
+    /// <summary><see cref="SystemHealthEvents"/> in one scan, for an event type whose matching XML the caller holds in memory anyway.</summary>
+    public static string RareSystemHealthEvents(string where, string? collectedFrom = null) =>
+        ReadOnce("v_system_health_events", SystemHealthEventIdentity, where, collectedFrom);
 
     /// <summary>A statement that counts the rows <see cref="SystemHealthEvents"/> returns for <paramref name="where"/>, in one scan:
     /// per identity, the rows of its first batch. It holds the keys only, never the XML.</summary>
@@ -212,5 +234,24 @@ internal static class StoredEventCopies
         return $"(SELECT v.* FROM {view} AS v JOIN (SELECT {names}, MIN(ct) AS first_ct FROM "
             + $"(SELECT {keys}, collection_time AS ct FROM {view} WHERE ({where}){lookBack}) GROUP BY {names}) AS g "
             + $"ON {on} AND v.collection_time = g.first_ct WHERE ({where}){from})";
+    }
+
+    /* The rows of Read in one scan of the text. DuckDB computes the keys below the window function and holds only the columns the
+       caller reads, so leaveOut keeps a large column out of it. The batch that stored an event time first is always kept, so each
+       time first collected inside the read's window gives at least one row: the newest N such times hold the newest N rows, and a
+       scan without the text finds where they start. */
+    private static string ReadOnce(string view, string[] identity, string where, string? collectedFrom, string leaveOut = "", string? newest = null)
+    {
+        var keys = string.Join(", ", identity.Select((part, i) => $"{part} AS copy_k{i}"));
+        var names = string.Join(", ", identity.Select((_, i) => $"copy_k{i}"));
+        var (lookBack, from) = Bounds(collectedFrom);
+        var start = newest is null
+            ? string.Empty
+            : $" AND (event_time IS NULL OR event_time >= COALESCE((SELECT event_time FROM {view} WHERE ({where}){lookBack} AND event_time IS NOT NULL "
+                + $"GROUP BY event_time{(collectedFrom is null ? "" : $" HAVING MIN(collection_time) > {collectedFrom}")} "
+                + $"ORDER BY event_time DESC LIMIT 1 OFFSET (CAST({newest} AS BIGINT) - 1)), TIMESTAMP '0001-01-01'))";
+
+        return $"(SELECT * EXCLUDE ({leaveOut}{names}, copy_first_ct) FROM (SELECT *, MIN(collection_time) OVER (PARTITION BY {names}) AS copy_first_ct "
+            + $"FROM (SELECT v.*, {keys} FROM {view} AS v WHERE ({where}){lookBack}{start})) WHERE collection_time = copy_first_ct{from})";
     }
 }

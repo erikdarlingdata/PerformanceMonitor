@@ -293,6 +293,84 @@ public class StoredEventCopiesTests : IDisposable
         Assert.Equal(1L, await CountAsync(connection, table, $"event_time = TIMESTAMP '{T3}'", windowStart));
     }
 
+    /* The one-scan forms return the grouped form's rows in the same order (#14689). The seed holds copies, twins in one batch, two
+       events at one time, a row with no time, rows with no text and another server's rows. The limits cut inside and between those
+       groups, and the collection window starts between the newest event's first copy and its later copy, so that event must not count toward the limit. */
+    [Theory]
+    [MemberData(nameof(AllTables))]
+    public async Task TheOneScanForms_ReturnTheGroupedFormsRows_InOrder(string table)
+    {
+        const string firstStored = "2026-05-31 23:57:00";
+        const string inWindow = "2026-05-31 23:59:30";
+        const string latest = "2026-06-01 00:05:00";
+        const string t4 = "2026-05-31 23:58:30";
+        var row = Shapes[table].Row;
+        using var connection = await StageAsync(table,
+            archived:
+            [
+                row(1, firstStored, T1, P(1)), row(2, firstStored, T1, P(1)), row(3, firstStored, T2, P(2)), row(4, firstStored, null, P(4)),
+                row(5, firstStored, T2, null), row(6, inWindow, T2, P(6)), row(7, inWindow, T1, ""),
+                row(8, inWindow, T3, P(8)).Replace(", 1, 'S1'", ", 2, 'S2'", StringComparison.Ordinal),
+                row(9, firstStored, t4, P(9)),
+            ],
+            recollected:
+            [
+                row(11, Recollected, T1, P(1)), row(12, Recollected, T2, P(2)), row(13, Recollected, T2, P(6)), row(14, Recollected, T3, P(3)),
+                row(15, Recollected, T3, P(5)), row(16, Recollected, null, P(4)), row(17, latest, T3, P(3)), row(18, latest, T3, P(7)),
+                row(19, Recollected, t4, P(9)),
+            ]);
+
+        Func<string, string?, string> grouped = table switch
+        {
+            "blocked_process_reports" => StoredEventCopies.BlockedProcessReportsWithXml,
+            "long_query_completions" => StoredEventCopies.LongQueryCompletions,
+            _ => StoredEventCopies.SystemHealthEvents,
+        };
+        Func<string, string?, string>? whole = table switch
+        {
+            "blocked_process_reports" => StoredEventCopies.BlockedProcessReports,
+            "system_health_events" => StoredEventCopies.RareSystemHealthEvents,
+            _ => null,
+        };
+        Func<string, string, string?, string>? newest = table switch
+        {
+            "blocked_process_reports" => StoredEventCopies.NewestBlockedProcessReports,
+            "long_query_completions" => StoredEventCopies.NewestLongQueryCompletions,
+            _ => null,
+        };
+        var (id, text) = table switch
+        {
+            "blocked_process_reports" => ("blocked_report_id", "blocked_process_report_xml"),
+            "long_query_completions" => ("long_query_completion_id", "statement_text"),
+            _ => ("system_health_event_id", "event_xml"),
+        };
+        var token = TestContext.Current.CancellationToken;
+
+        foreach (var (from, where, rows) in new (string? From, string Where, int Rows)[]
+        {
+            (null, "server_id = 1", 12), (null, "server_id = $1 AND event_time > TIMESTAMP '2026-05-31 23:52:00'", 7),
+            (null, "server_id = 3", 0), ("TIMESTAMP '2026-05-31 23:59:00'", "server_id = 1", 6),
+        })
+        {
+            object?[] server = where.Contains("$1", StringComparison.Ordinal) ? [1] : [];
+            string Sql(string relation, string columns, int limit) =>
+                $"SELECT {columns} FROM {relation} AS r ORDER BY event_time DESC, collection_time DESC, {id} DESC LIMIT {limit}";
+
+            if (whole is not null)
+            {
+                var columns = $"{id}, event_time, collection_time" + (table == "system_health_events" ? $", {text}" : "");
+                Assert.Equal(rows, await StoreQueryDifferential.AssertSameRowsAsync(
+                    connection, Sql(grouped(where, from), columns, 100), Sql(whole(where, from), columns, 100), server, cancellationToken: token));
+            }
+
+            for (var limit = 1; newest is not null && limit <= rows + 1; limit++)
+            {
+                Assert.Equal(Math.Min(limit, rows), await StoreQueryDifferential.AssertSameRowsAsync(
+                    connection, Sql(grouped(where, from), "*", limit), Sql(newest(where, $"{limit}", from), "*", limit), server, cancellationToken: token));
+            }
+        }
+    }
+
     /* The read looks back exactly as far as a collector with no watermark does: both come from one shared value. */
     [Fact]
     public void EveryEventCollectorsFallback_IsTheWindowTheReadLooksBack()

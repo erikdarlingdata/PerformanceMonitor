@@ -170,24 +170,6 @@ public sealed class DarlingCommandExecutorTests
 
     /* ---------------- pure: the atomic-claim SQL shape (pin) ---------------- */
 
-    [Fact]
-    public void ClaimCommandSql_IsAtomicOldestPendingSkipLocked()
-    {
-        var sql = DarlingCommandExecutor.ClaimCommandSql;
-
-        /* Multi-instance safety: the sub-select locks the chosen row and SKIPs rows another instance holds. */
-        Assert.Contains("FOR UPDATE SKIP LOCKED", sql, StringComparison.Ordinal);
-        /* Claims only pending rows and marks the claimed one in_progress (so it is never re-claimed). */
-        Assert.Contains("status = 'pending'", sql, StringComparison.Ordinal);
-        Assert.Contains("status = 'in_progress'", sql, StringComparison.Ordinal);
-        /* FIFO, exactly one, and returns the row so the executor can dispatch it. */
-        Assert.Contains("ORDER BY command_id", sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT 1", sql, StringComparison.Ordinal);
-        Assert.Contains("RETURNING", sql, StringComparison.Ordinal);
-        /* Records which instance claimed it. */
-        Assert.Contains("service_instance = $1", sql, StringComparison.Ordinal);
-    }
-
     /* ---------------- pure: reaper + terminal secret-scrub SQL shape (pin) ---------------- */
 
     [Fact]

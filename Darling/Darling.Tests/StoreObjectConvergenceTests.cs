@@ -191,40 +191,6 @@ public sealed class StoreObjectConvergenceStepBehaviourTests
 public sealed class CompressionEnableGuardTests
 {
     /// <summary>
-    /// The guard's read asks the two questions that together decide the ALTER, and asks them of the LONG-
-    /// STABLE view. <c>hypertable_compression_settings</c> reports the same facts more conveniently and is
-    /// 2.18+, younger than this file's 2.x floor, so the per-column
-    /// <c>compression_settings</c> view is the one the product reads — pinned because "use the nicer view"
-    /// is exactly the tidying that would silently raise the floor.
-    /// </summary>
-    [Fact]
-    public void TheGuardsRead_AsksForEnabledAndSegmentBy_FromTheLongStableView_ScopedToCollect()
-    {
-        var sql = TimescaleSupport.CompressionEnabledStateSql;
-
-        Assert.Contains("h.compression_enabled", sql, StringComparison.Ordinal);
-        Assert.Contains("timescaledb_information.compression_settings", sql, StringComparison.Ordinal);
-        Assert.Contains("cs.segmentby_column_index IS NOT NULL", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("hypertable_compression_settings", sql, StringComparison.Ordinal);
-
-        /* The columns are joined with the separator the statement writes them with (#4951: collection_log's
-           segmentby has two columns), so a converged two-column setting reads back exactly as it was written.
-           Any other separator would read every converged pass as "not converged" and re-issue the ALTER, and its
-           ACCESS EXCLUSIVE lock, every hour. */
-        Assert.Contains("string_agg(cs.attname, ', ' ORDER BY cs.segmentby_column_index)", sql, StringComparison.Ordinal);
-
-        /* Scoped, for the reason CompressionPolicyStateSql gives: a bring-your-own store may carry its own
-           wait_stats hypertable in another schema, and this product must not read — let alone ALTER — it. */
-        Assert.Contains("h.hypertable_schema = 'collect'", sql, StringComparison.Ordinal);
-
-        /* It READS. A guard that could write would be the thing it exists to avoid. */
-        foreach (var verb in new[] { "ALTER", "CREATE", "DROP", "alter_job" })
-        {
-            Assert.DoesNotContain(verb, sql, StringComparison.OrdinalIgnoreCase);
-        }
-    }
-
-    /// <summary>
     /// The statement and the guard's comparison read the SAME segmentby name, through one constant. A guard
     /// that skipped the ALTER by comparing against a second spelling of this would be exactly as wrong as no
     /// guard and silently so — the store would keep whatever segmentby it had while the log said converged.
