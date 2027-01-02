@@ -578,6 +578,15 @@ public class AlertMuteContext
         var events = new List<AlertMuteEvent>();
         var block = new List<string>();
         var blankBefore = false;
+        int namedIncidents = 0, bareIncidents = 0;
+
+        void EndBlock()
+        {
+            var isIncident = block.Count > 0 && block[0].StartsWith("Incident", StringComparison.Ordinal);
+            var named = ParseItem(block, metricName, events);
+            if (isIncident && named) namedIncidents++;
+            else if (isIncident) bareIncidents++;
+        }
 
         foreach (var raw in detailText.Split('\n'))
         {
@@ -588,7 +597,7 @@ public class AlertMuteContext
             }
             else if (blankBefore && !line.StartsWith("  ", StringComparison.Ordinal))
             {
-                ParseItem(block, metricName, events);
+                EndBlock();
                 block.Clear();
                 blankBefore = false;
             }
@@ -596,14 +605,21 @@ public class AlertMuteContext
             block.Add(line);
         }
 
-        ParseItem(block, metricName, events);
+        EndBlock();
+        /* #14637: where other incidents name their values, one that names none is an event the text cannot describe. On a
+           summary row no incident names any, because its own items do. */
+        if (namedIncidents > 0)
+        {
+            for (var i = 0; i < bareIncidents; i++) events.Add(new AlertMuteEvent());
+        }
+
         Events = events.Count > 0 ? events : null;
     }
 
-    /* #12626: one item of the flattened detail, a heading line and its "  Label: Value" lines. */
-    private void ParseItem(List<string> lines, string? metricName, List<AlertMuteEvent> events)
+    /* #12626: one item of the flattened detail, a heading line and its "  Label: Value" lines. True when it names a value. */
+    private bool ParseItem(List<string> lines, string? metricName, List<AlertMuteEvent> events)
     {
-        if (lines.Count == 0) return;
+        if (lines.Count == 0) return false;
 
         var heading = lines[0].Trim();
         string? database = null, waitType = null, jobName = null;
@@ -678,7 +694,8 @@ public class AlertMuteContext
         QueryText ??= queries.Count > 0 ? queries[0] : null;
 
         /* "+N more ..." and a chain or session with no named values are events the text cannot describe. */
-        if (database != null || waitType != null || jobName != null || queries.Count > 0
+        var named = database != null || waitType != null || jobName != null || queries.Count > 0;
+        if (named
             || heading.StartsWith('+')
             || heading.StartsWith("Blocking chain", StringComparison.Ordinal)
             || heading.StartsWith("Session ", StringComparison.Ordinal)
@@ -686,6 +703,8 @@ public class AlertMuteContext
         {
             events.Add(new AlertMuteEvent(database, queries, waitType, jobName));
         }
+
+        return named;
     }
 
     private static void FlushQuery(ref System.Text.StringBuilder? builder, List<string?> queries)

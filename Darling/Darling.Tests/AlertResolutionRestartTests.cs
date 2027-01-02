@@ -322,6 +322,47 @@ public sealed class AlertResolutionRestartTests
         Assert.Equal("sent", store.Records[^1].ResolutionOutcome);
     }
 
+    /// <summary>#14637: two deadlock reports were paged on their own. A rule for the statement of the last one leaves the clear of
+    /// the first, also when the service restarted in between.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARuleForTheLastDeadlocksVictim_LeavesTheClearOfTheFirst(bool restart)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string metric = "Deadlocks Detected";
+        var pagerDuty = new List<string>();
+        var config = new DarlingConfig();
+        config.Webhooks.PagerDutyRoutingKey = "rk-test";
+        config.Webhooks.PagerDutyAutoResolve = true;
+        config.Alerts.DeliveryMode = AlertNotificationMode.PerEvent;
+        MuteRule? rule = null;
+        List<string> Keys(string action) => pagerDuty.Select(p => JsonDocument.Parse(p).RootElement)
+            .Where(e => e.GetProperty("event_action").GetString() == action)
+            .Select(e => e.GetProperty("dedup_key").GetString()!).ToList();
+        bool Muted(AlertMuteContext context) => rule?.MatchesAt(context, FiredAt) == true;
+        var store = new HistoryBackedStore();
+        var deliverer = Build(config, store, Muted, pagerDuty);
+        var context = new AlertContext
+        {
+            Incidents = new[] { ("H1", "UPDATE stock SET qty = ?"), ("H2", "UPDATE orders SET qty = ?") }
+                .Select(r => DarlingWorker.BuildPgDeadlockIncident(new(FiredAt, 3101, 2, r.Item1, null, null, r.Item2, 1))).ToList(),
+        };
+        await deliverer.DeliverAsync(new AlertOutcome(
+            ServerKey, Server, metric, "2", "1", context, DetailText: null,
+            NumericCurrentValue: 2, NumericThresholdValue: 1, Muted: false, Severity: null), ct);
+        store.Now = store.Now.AddHours(1);
+
+        Assert.Equal(2, Keys("trigger").Count);
+        rule = new MuteRule { ServerName = Server, MetricName = metric, QueryTextPattern = "UPDATE orders SET qty = ?" };
+        var clearing = restart ? Build(config, store, Muted, pagerDuty) : deliverer;
+        await clearing.DeliverResolutionAsync(
+            new AlertResolution(ServerKey, Server, metric, "Deadlocks Cleared", "no new deadlocks"), cancellationToken: ct);
+
+        Assert.Equal(Keys("trigger").Order(), Keys("resolve").Order());
+        Assert.Equal("sent", store.Records[^1].ResolutionOutcome);
+    }
+
     /// <summary>Per-event mode pages each database on its own and one clear closes them all. A rule switched on after the fire stops
     /// that clear only when it covers every database that was paged, also when the service restarted in between.</summary>
     [Theory]

@@ -134,7 +134,7 @@ public sealed class PgAlertRowSubjectTests
     [Fact]
     public void WithOneAlertPerEvent_EachDeadlockRowNamesItsOwnVictim()
     {
-        static DarlingPgDeadlockReader.PgDeadlockRow Report(string hash, string victim) => new(Now, 3101, 2, hash, null, null, victim, 1);
+        static DarlingPgDeadlockReader.PgDeadlockRow Report(string hash, string? victim) => new(Now, 3101, 2, hash, null, null, victim, 1);
         const string updateStock = "UPDATE stock SET qty = ? WHERE id = ?";
         const string updateOrders = "UPDATE orders SET qty = ? WHERE id = ?";
         const string updateLedger = "UPDATE ledger SET total = ? WHERE id = ?";
@@ -151,5 +151,12 @@ public sealed class PgAlertRowSubjectTests
         Assert.Equal(
             new[] { new[] { updateStock }, new[] { updateOrders, updateLedger } },
             rows.Select(r => r.Events!.SelectMany(e => e.QueryTexts).Select(q => q!).ToArray()));
+
+        /* The last message holds two reports. One has no victim statement, so a rule for the other does not cover the message. */
+        context.Incidents = new[] { Report("H1", updateStock), Report("H2", updateOrders), Report("H3", null) }
+            .Select(DarlingWorker.BuildPgDeadlockIncident).ToList();
+        var rest = PerEventNotification.Split(context, maxPerCycle: 1).Last();
+        var rule = new MuteRule { ServerName = "pg1", MetricName = "Deadlocks Detected", QueryTextPattern = updateOrders };
+        Assert.False(rule.MatchesAt(Parse(PerEventNotification.DetailText(context, "the alert's text", rest), "Deadlocks Detected"), Now));
     }
 }
