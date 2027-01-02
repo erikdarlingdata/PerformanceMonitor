@@ -30,7 +30,7 @@ namespace Darling.Tests;
 public sealed class DarlingTlsKeyFileScriptTests
 {
     private static string Script(string scriptName) =>
-        ReadRepoFile("Darling", "tools", scriptName).Replace("\r\n", "\n", StringComparison.Ordinal);
+        ReadToolScript(scriptName).Replace("\r\n", "\n", StringComparison.Ordinal);
 
 
 
@@ -42,8 +42,7 @@ public sealed class DarlingTlsKeyFileScriptTests
     /// path, and a zero exit gives none. A DARLING_CONFIG in the calling process changes nothing about the path the stub gets.
     /// Nothing throws.</summary>
     [Theory]
-    [InlineData("install-darling.ps1")]
-    [InlineData("upgrade-darling.ps1")]
+    [InlineData("darling-install-common.ps1")]
     public void TheVerbCall_PassesTheConfigPath_WarnsWithTheCommandOnANonzeroExit_AndNeverThrows(string scriptName)
     {
         if (!OperatingSystem.IsWindows())
@@ -109,8 +108,7 @@ public sealed class DarlingTlsKeyFileScriptTests
     /// the stub prints one line for each status word the verb can print. The lines that are not status lines (the config file
     /// line, the DARLING_CONFIG note and the no-key-files line) and SECURED stay plain output.</summary>
     [Theory]
-    [InlineData("install-darling.ps1")]
-    [InlineData("upgrade-darling.ps1")]
+    [InlineData("darling-install-common.ps1")]
     public void TheVerbCall_WritesEveryStatusLineButSecuredAsAWarning_EvenOnExitCodeZero(string scriptName)
     {
         if (!OperatingSystem.IsWindows())

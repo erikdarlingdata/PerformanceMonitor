@@ -18,7 +18,7 @@ namespace Darling.Tests;
 [Trait("Stage", "Guard")]
 public sealed class DarlingScriptEncodingTests
 {
-    private static readonly string[] ScriptNames = ["install-darling.ps1", "uninstall-darling.ps1", "upgrade-darling.ps1"];
+    private static readonly string[] ScriptNames = ["darling-install-common.ps1", "install-darling.ps1", "uninstall-darling.ps1", "upgrade-darling.ps1"];
 
     public static TheoryData<string> Scripts => new(ScriptNames);
 

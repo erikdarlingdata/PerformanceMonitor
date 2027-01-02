@@ -25,7 +25,7 @@ namespace Darling.Tests;
 /// </summary>
 public class DarlingUpgradeRelativePathTests
 {
-    private static string UpgradeScript => ReadRepoFile(Path.Combine("Darling", "tools", "upgrade-darling.ps1"));
+    private static string UpgradeScript => ReadToolScript("upgrade-darling.ps1");
 
     // The powershell.exe row starts powershell.exe, and the folders are drive-letter paths, which are paths on Windows only.
     [Trait("Platform", "Windows")]
