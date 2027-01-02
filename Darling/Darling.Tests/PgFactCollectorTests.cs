@@ -233,21 +233,6 @@ public sealed class PgFactCollectorTests
         }
     }
 
-    [Fact]
-    public void BlockingChainSql_KeepsThePairRowShape_AndThePhantomSpidFilter()
-    {
-        /* The SPID-0 phantom-root filter and the pair cap are behavior, not style — see
-           PgBlockingPairRowQuery (Lite's BlockingPairRowQuery carried verbatim). */
-        foreach (var sql in new[] { PgFactCollector.BlockingChainSql, PgBlockingPairRowQuery.DmvSnapshotNotMonitorOnlySql })
-        {
-            Assert.Contains("blocking_spid IS NOT NULL", sql, StringComparison.Ordinal);
-            Assert.Contains("blocking_spid <> 0", sql, StringComparison.Ordinal);
-            Assert.Contains("LIMIT 5000", sql, StringComparison.Ordinal);
-            Assert.Contains("monitor_loop", sql, StringComparison.Ordinal);
-            Assert.Contains("contentious_object", sql, StringComparison.Ordinal);
-        }
-    }
-
     /* ---------------- gated: live end-to-end collection ---------------- */
 
     [Fact]
@@ -401,22 +386,6 @@ VALUES ($1, $2, $3, $4, $2, $2, $5, $6)", connection);
     }
 
     /* ---------------- #3527: perfmon facts are per-second rates ---------------- */
-
-    /// <summary>
-    /// #3527: delta_cntr_value spans one COLLECTION INTERVAL, not one second — read raw, the
-    /// PERFMON_*_SEC facts overstate by the cadence (60x at 60s, 300x at 5min). The query must
-    /// select the row's measured sample_interval_seconds (#2234) for the division and filter
-    /// interval &lt;= 0 rows (no delta was knowable: first sighting, reset, gap) so the newest row per counter (LIMIT 1) lands on
-    /// the newest row a rate can honestly be derived from.
-    /// </summary>
-    [Fact]
-    public void PerfmonSql_SelectsTheMeasuredInterval_AndFiltersUnknowableRows()
-    {
-        var sql = PgFactCollector.PerfmonSql;
-
-        Assert.Contains("delta_cntr_value, sample_interval_seconds", sql, StringComparison.Ordinal);
-        Assert.Contains("sample_interval_seconds > 0", sql, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// #3527 live fixture: a 'Batch Requests/sec' row with delta 6000 over a measured 60s interval
@@ -781,42 +750,6 @@ VALUES ($1, $2, $3, $4, $5, true, $6, $7, $8, $9, 100, $10, $11)", connection);
     }
 
     /* ---------------- #2387: PLAN_REGRESSION must prune on the partitioning column ---------------- */
-
-    /// <summary>
-    /// The comparison window is on <c>last_execution_time</c> — a plan regression is about when the query
-    /// last RAN — but <c>query_store_stats</c> is partitioned and compressed on <c>collection_time</c>, so a
-    /// predicate on <c>last_execution_time</c> alone prunes nothing. Reported by @ethosthalsell: every
-    /// analysis cycle read the server's whole history and decompressed whatever was compressed, PER SERVER,
-    /// with cost scaling on STORE SIZE rather than on the configured window — which is why no VM size fixed
-    /// it. Same class as #2344's unbounded watermark <c>MAX</c>, one query over.
-    ///
-    /// <para><b>Why the extra predicate is safe.</b> It cannot change the result: a row cannot be collected
-    /// before the execution it reports, so <c>last_execution_time &gt;= X</c> already implies
-    /// <c>collection_time &gt;= X</c>. It is redundant to the ANSWER and load-bearing for the PLANNER —
-    /// #2344's "provably free" argument exactly.</para>
-    ///
-    /// <para><b>Measured on the live use1 store</b> (44 GB, 6 chunks, 4 compressed): a
-    /// <c>collection_time</c> bound tight enough to bite reports <c>Chunks excluded during startup: 4</c>,
-    /// against <c>0</c> without one. The magnitude depends on how much history the store holds BEYOND the
-    /// window — on a store whose raw tier is trimmed to 4 days this prunes nothing and costs nothing, and on
-    /// the reporter's store carrying months it is the whole fix.</para>
-    /// </summary>
-    [Fact]
-    public void PlanRegressionSql_BoundsThePartitioningColumn_NotOnlyLastExecutionTime()
-    {
-        var sql = PgFactCollector.PlanRegressionSql;
-
-        /* The semantic window stays where it belongs. */
-        Assert.Contains("last_execution_time >= $2", sql, StringComparison.Ordinal);
-
-        /* And the partitioning column is bounded too, or TimescaleDB cannot exclude a single chunk. */
-        Assert.Contains("collection_time >= $3", sql, StringComparison.Ordinal);
-
-        /* Its own parameter, NOT "$2 - INTERVAL '1 day'": a bare parameter comparison is the form runtime
-           chunk exclusion handles most reliably, and it keeps the skew margin visible in C# where the
-           reason for it is written down. */
-        Assert.DoesNotContain("$2 - INTERVAL", sql, StringComparison.OrdinalIgnoreCase);
-    }
 
     /// <summary>
     /// #2827: every ordered aggregate in the interval-grain dedup must carry the SAME

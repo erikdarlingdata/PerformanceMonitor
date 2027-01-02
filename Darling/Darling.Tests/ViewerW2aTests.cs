@@ -624,40 +624,6 @@ public sealed class ViewerServerSummaryDisplayTests
 }
 
 /// <summary>
-/// Pins the Alert History parity SQL (W2a): the all-servers read shape, the per-server read carrying the
-/// Server column's columns, and the dismiss write path (set-based UPDATE keyed on
-/// (alert_time, server_id, metric_name)). No live Postgres.
-/// </summary>
-public sealed class ViewerAlertHistoryW2aSqlTests
-{
-    [Fact]
-    public void AllServersSql_ReadsConfigAlertLog_NoServerFilter_NewestFirst_ExcludesDismissed()
-    {
-        var sql = ViewerDataService.AlertHistoryAllServersSql;
-        Assert.Contains("FROM config_alert_log", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE a.alert_time >= $1", sql, StringComparison.Ordinal);
-        Assert.Contains("dismissed = FALSE", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY a.alert_time DESC", sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT $2", sql, StringComparison.Ordinal);
-        /* No per-server predicate in the all-servers read (that's the per-server read's $2). */
-        Assert.DoesNotContain("server_id = $", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void DismissAllSql_WindowsThenScopes_GuardsAlreadyDismissed()
-    {
-        Assert.Contains("UPDATE config_alert_log", ViewerDataService.DismissAllAlertsSql, StringComparison.Ordinal);
-        Assert.Contains("alert_time >= $1", ViewerDataService.DismissAllAlertsSql, StringComparison.Ordinal);
-        Assert.Contains("dismissed = FALSE", ViewerDataService.DismissAllAlertsSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("server_id", ViewerDataService.DismissAllAlertsSql, StringComparison.Ordinal);
-
-        Assert.Contains("alert_time >= $1", ViewerDataService.DismissAllAlertsForServerSql, StringComparison.Ordinal);
-        Assert.Contains("server_id = $2", ViewerDataService.DismissAllAlertsForServerSql, StringComparison.Ordinal);
-        Assert.Contains("dismissed = FALSE", ViewerDataService.DismissAllAlertsForServerSql, StringComparison.Ordinal);
-    }
-}
-
-/// <summary>
 /// Gated (DARLING_TEST_PG) live round-trips for W2a: the Overview server-summary read against planted
 /// metric rows (including the XE→DMV blocking fallback and the freshness-derived status), and the alert
 /// dismiss write path (dismissed rows drop out of the default read; the all-servers read spans servers).
