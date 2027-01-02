@@ -111,7 +111,7 @@ public sealed partial class McpAlertTools
         "Served only when mcp_allow_writes is true. server_name and metric_name match the alert's exact values (see get_alert_history, get_mute_rules); the *_pattern fields are case-insensitive substrings, and each applies only to the metrics whose alerts carry that dimension (the window hides the other boxes), so a pattern the metric never carries is refused. " +
         "expires_at is an optional ISO-8601 UTC instant in the future after which the rule stops applying; omit it for a permanent rule. The running app uses the rule at once. " +
         "Returns {status:\"created\", mute_rule:{...} as stored, previous:null, undo (the delete_mute_rule call)}, or {status:\"already_exists\", rule_id, mute_rule} when an enabled, unexpired rule already holds the same scope, patterns and expiry (nothing is written; a retry is safe), {status:\"invalid\"} with nothing written, or {status:\"unavailable\"} while an earlier database reset's saved-settings restore is pending. " +
-        "server_id scopes the rule to one server when several share a name: only that server's alerts match, and server_name is then only a label. " +
+        "server_id scopes the rule to one server when several share a name: only that server's alerts match, and server_name is then only a label: the registered name is stored, and another server's name is refused. " +
         "Lite has no start time, repeat schedule, digest action or external_source for a rule, so this tool takes none of them.")]
     public static Task<string> CreateMuteRule(
         LocalDataService dataService,

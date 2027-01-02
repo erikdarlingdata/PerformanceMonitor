@@ -51,8 +51,8 @@ public sealed partial class DarlingMcpAlertTools
         "expires_at is a different rule). The running service applies the rule on its next collection " +
         "sweep, when the write's config_version bump makes it reload its mute cache, so a matching alert " +
         "already mid-flight can still be delivered once. server_id keys the rule on that server's store id: it " +
-        "then matches only that server, whatever its name, and server_name only labels it (filled from the " +
-        "registry when omitted). Two servers can share a display name (a blank name falls back to the host), so " +
+        "then matches only that server, whatever its name, and server_name only labels it: the registered name " +
+        "is stored, and another server's name is refused. Two servers can share a display name (a blank name falls back to the host), so " +
         "server_id is the way to silence one of them. An id that is not a monitored server is refused. " +
         "REPEAT SCHEDULE (optional): recur_start and recur_end (24-hour HH:mm, both or neither, different) make the rule apply only inside a " +
         "daily window, read in recur_time_zone (an IANA id such as America/New_York, or a Windows id; omitted, the service host's own zone), " +
@@ -378,7 +378,7 @@ public sealed partial class DarlingMcpAlertTools
 
     /// <summary>
     /// purge_expired_mute_rules' body over the <see cref="IMuteRuleStore"/> seam (#6399), with the Viewer's Purge Expired selection
-    /// (<see cref="MuteRulePurge.SelectExpired"/>) and delete (<see cref="MuteRulePurge.DeleteByIdSql"/>).
+    /// (<see cref="MuteRulePurge.SelectExpired"/>). It reports only the picked rules that the store no longer holds.
     /// </summary>
     internal static async Task<string> PurgeExpiredMuteRulesCore(IMuteRuleStore store, DateTime nowUtc)
     {
@@ -396,6 +396,9 @@ public sealed partial class DarlingMcpAlertTools
             }
 
             await store.DeleteExpiredAsync(expired.Select(r => r.Id).ToList());
+            /* The store keeps a rule that was extended since it was picked. */
+            var kept = (await store.LoadAllAsync()).Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+            expired = expired.Where(r => !kept.Contains(r.Id)).ToList();
             return JsonSerializer.Serialize(new
             {
                 status = "purged",
@@ -526,7 +529,7 @@ public sealed partial class DarlingMcpAlertTools
         "send is left exactly as stored, and an EXPLICIT JSON null clears a field, the same clearing the " +
         "Viewer's edit dialog performs by blanking it, so {\"expires_at_utc\":null} makes a rule permanent and " +
         "{\"job_name_pattern\":null} stops constraining that dimension (external_source clears the same way: null " +
-        "makes the rule stop being limited to one source, and a blank string is refused). On a rule keyed by server_id, a new server_name sent without server_id also sets the id of that server, or clears it when no one monitored server has the name. Editable fields: server_name, server_id, " +
+        "makes the rule stop being limited to one source, and a blank string is refused). On a rule keyed by server_id, a new server_name sent without server_id also sets the id of that server, or clears it when no one monitored server has the name. With a server_id the registered name is stored, and another server's name is refused. Editable fields: server_name, server_id, " +
         "metric_name, external_source, database_pattern, query_text_pattern, wait_type_pattern, job_name_pattern, client_app_pattern, reason, " +
         "starts_at_utc (null clears it; it must stay before expires_at_utc), expires_at_utc (create_mute_rule's expires_at spelling is accepted as a write-only alias; send only " +
         "one), and the repeat schedule: recur_days (a list of day names such as [\"Mon\",\"Fri\"]; null means every day), recur_start and recur_end " +
@@ -616,6 +619,19 @@ public sealed partial class DarlingMcpAlertTools
         }
     }
 
+    /// <summary>Gives each field the statement filter withheld from the browser its stored value, so it compares as equal:
+    /// nobody saw the text, and the page does not send a field that was not edited.</summary>
+    private static void TakeWithheldFields(JsonObject opened, JsonObject stored)
+    {
+        foreach (var field in s_settingFields)
+        {
+            if (opened[field]?.ToJsonString().Contains(SensitiveStatements.PlaceholderText, StringComparison.Ordinal) == true)
+            {
+                opened[field] = stored[field]?.DeepClone();
+            }
+        }
+    }
+
     /// <summary>The settings in a rule's wire shape, read by the update's own parser. A blank or missing field is an unset one.</summary>
     private static MuteRule? SettingsOf(JsonObject image, out string? error)
     {
@@ -695,14 +711,15 @@ public sealed partial class DarlingMcpAlertTools
 
             if (opened is not null)
             {
+                /* The stored rule goes through its wire shape too, so both sides have the same precision. */
+                var storedImage = (JsonObject)JsonSerializer.SerializeToNode(BuildMuteRulePayload(existing), McpHelpers.JsonOptions)!;
+                TakeWithheldFields(opened, storedImage);
                 var openedRule = SettingsOf(opened, out var openedError);
                 if (openedRule is null)
                 {
                     return Outcome("invalid", openedError!);
                 }
 
-                /* The stored rule goes through its wire shape too, so both sides have the same precision. */
-                var storedImage = (JsonObject)JsonSerializer.SerializeToNode(BuildMuteRulePayload(existing), McpHelpers.JsonOptions)!;
                 if (SettingsOf(storedImage, out _) is not { } storedRule || !MuteRuleService.SameSettings(storedRule, openedRule))
                 {
                     return Outcome("conflict", MuteRuleChangedText);
