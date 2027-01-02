@@ -236,12 +236,14 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
             context ??= new AlertContext();
             context.Routing = hold.ToRouting();
             var held = AlertDelivery.RoutedToDigest();
+            var heldJson = AlertContextSerializer.Serialize(context);
             await _historyStore.RecordAlertAsync(new AlertHistoryRecord(
                 outcome.ServerKey, outcome.ServerName, outcome.MetricName,
                 currentValue, outcome.ThresholdValue,
                 numericCurrentValue, numericThresholdValue,
                 held,
-                false, detailText, AlertContextSerializer.Serialize(context))
+                false, detailText,
+                outcome.Subject is { } heldSubject ? AlertResolutionRecords.FireContextJson(heldJson, heldSubject) : heldJson)
             {
                 AlertTimeUtc = AlertHistoryEscalationSeed.TruncateToMicroseconds(DateTime.UtcNow),
             });
