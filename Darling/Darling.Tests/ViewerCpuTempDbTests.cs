@@ -20,63 +20,11 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// Pins the CPU-tab and tempdb-tab reads (W1a viewer copy-parity) against the Darling store contract,
-/// no live Postgres. The CPU tab (and, since W1d, the Overview's CPU lane) plots the de-skewed
-/// per-sample series bucketed to <see cref="TrendBudget.Chart"/>'s width (#4234): a bucket wider than
-/// one sample averages the two gauge columns, and a bucket holding exactly one physical sample is
-/// stamped at that sample's own raw time by the C# reader rather than the bucket grid (ruling item 3).
-/// The tempdb reads mirror Lite's view-based queries (v_tempdb_stats / v_file_io_stats): the numeric(18,2)
-/// MB columns are CAST to double precision for the typed reader, total_sessions_using_tempdb stays bigint
-/// (GetInt64). The usage read (TempDbTrendSql) is unaffected by #4234 — still one row per collection. The
-/// file-I/O read filters to tempdb, averages stall/op per file, and — since #4234 — is bucketed the same
-/// way as the File I/O tab's own per-file reads (Lite's twin bucketed first, #4340).
+/// The columns the Viewer's CPU and tempdb reads name exist in the tables their collectors write.
+/// <see cref="ViewerCpuTempDbRowsLiveTests"/> checks the rows they return.
 /// </summary>
 public sealed class ViewerCpuTempDbSqlTests
 {
-    [Fact]
-    public void CpuUtilizationSql_SelectsFromRawCte_WindowedOnCollectionTime_OrderedByBucketStart()
-    {
-        Assert.Contains("FROM cpu_utilization_stats", ViewerDataService.CpuUtilizationSql, StringComparison.Ordinal);
-        Assert.Contains("sample_time", ViewerDataService.CpuUtilizationSql, StringComparison.Ordinal);
-        Assert.Contains("sqlserver_cpu_utilization", ViewerDataService.CpuUtilizationSql, StringComparison.Ordinal);
-        Assert.Contains("other_process_cpu_utilization", ViewerDataService.CpuUtilizationSql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", ViewerDataService.CpuUtilizationSql, StringComparison.Ordinal);
-        Assert.Contains("collection_time > $2", ViewerDataService.CpuUtilizationSql, StringComparison.Ordinal);
-        /* The outer bucketed query groups/orders by the bucket_start ordinal, not the raw column name
-           (#4234 — the pre-bucketing read ordered by the bare sample_time column). */
-        Assert.Contains("GROUP BY 1", ViewerDataService.CpuUtilizationSql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY 1", ViewerDataService.CpuUtilizationSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void CpuUtilizationSql_IsBucketedWithGaugeAveragesAndNullOtherProcessStaysNull()
-    {
-        /* #4234: both CPU columns are gauges (ruling item 2), averaged per bucket. #7682: a NULL
-           other_process_cpu_utilization (SQL on Linux before 2025 CU1, #1048) is no longer COALESCEd to 0, which
-           drew an unknown host share as 0%. AVG skips NULLs, so a bucket whose rows all lack it is NULL and a
-           mixed bucket averages only the rows that have a real value. The SQL Server column keeps COALESCE(..., 0). */
-        var sql = ViewerDataService.CpuUtilizationSql;
-        Assert.Contains("AVG(COALESCE(sqlserver_cpu_utilization, 0)) AS sqlserver_cpu_utilization", sql, StringComparison.Ordinal);
-        Assert.Contains("AVG(other_process_cpu_utilization) AS other_process_cpu_utilization", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("COALESCE(other_process_cpu_utilization", sql, StringComparison.Ordinal);
-        /* The total is known only for rows that have the other-process figure. */
-        Assert.Contains("AVG(CASE WHEN other_process_cpu_utilization IS NOT NULL THEN COALESCE(sqlserver_cpu_utilization, 0) + other_process_cpu_utilization END) AS total_cpu", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>#4234: the source check ruling item 6 asks for — every bucketed WPF trend statement carries
-    /// a width parameter and buckets via the shared origin, so the width the C# picks (<c>TrendBuckets.AutoMinutes</c>)
-    /// is the width the SQL actually bins on.</summary>
-    [Fact]
-    public void CpuUtilizationSql_CarriesABucketWidth_AndTheSingletonColumnsForRawPassthrough()
-    {
-        var sql = ViewerDataService.CpuUtilizationSql;
-        Assert.Contains("date_bin(CAST($3 AS integer) * INTERVAL '1 minute'", sql, StringComparison.Ordinal);
-        Assert.Contains(TrendBucketSql.OriginSql, sql, StringComparison.Ordinal);
-        Assert.Contains("GREATEST(date_bin(", sql, StringComparison.Ordinal);
-        Assert.Contains("MIN(sample_time) AS first_sample_time", sql, StringComparison.Ordinal);
-        Assert.Contains("COUNT(*) AS sample_count", sql, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void CpuUtilizationSql_ReadsColumnsThatExistInTheGeneratedCpuTable()
     {
@@ -87,30 +35,6 @@ public sealed class ViewerCpuTempDbSqlTests
         {
             Assert.Contains(column, ddl, StringComparison.Ordinal);
         }
-    }
-
-    [Fact]
-    public void TempDbTrendSql_SelectsUsageColumns_CastsMbToDouble_OverTheWindow()
-    {
-        Assert.Contains("FROM v_tempdb_stats", ViewerDataService.TempDbTrendSql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", ViewerDataService.TempDbTrendSql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY collection_time", ViewerDataService.TempDbTrendSql, StringComparison.Ordinal);
-
-        /* Every numeric(18,2) MB column is CAST to double precision for the typed GetDouble reader. */
-        foreach (var col in new[]
-        {
-            "user_object_reserved_mb", "internal_object_reserved_mb", "version_store_reserved_mb",
-            "total_reserved_mb", "unallocated_mb", "top_session_tempdb_mb",
-        })
-        {
-            Assert.Contains($"CAST({col} AS double precision)", ViewerDataService.TempDbTrendSql, StringComparison.Ordinal);
-        }
-
-        /* bigint session count + integer session id are selected raw (read with their own getters). */
-        Assert.Contains("total_sessions_using_tempdb", ViewerDataService.TempDbTrendSql, StringComparison.Ordinal);
-        Assert.Contains("top_session_id", ViewerDataService.TempDbTrendSql, StringComparison.Ordinal);
-        /* The bigint session count must NOT be cast to double (it's read via GetInt64). */
-        Assert.DoesNotContain("CAST(total_sessions_using_tempdb", ViewerDataService.TempDbTrendSql, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -131,37 +55,6 @@ public sealed class ViewerCpuTempDbSqlTests
     }
 
     [Fact]
-    public void TempDbFileIoTrendSql_FiltersToTempDb_GroupsPerFileAndBucket_CastsStallToDouble()
-    {
-        Assert.Contains("FROM v_file_io_stats", ViewerDataService.TempDbFileIoTrendSql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", ViewerDataService.TempDbFileIoTrendSql, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $3", ViewerDataService.TempDbFileIoTrendSql, StringComparison.Ordinal);
-        Assert.Contains("database_name = 'tempdb'", ViewerDataService.TempDbFileIoTrendSql, StringComparison.Ordinal);
-        /* #4234: grouped on file_name plus the bucket_start ordinal, not the raw collection_time column
-           (the pre-bucketing read grouped/ordered on the bare column). */
-        Assert.Contains("GROUP BY file_name, 2", ViewerDataService.TempDbFileIoTrendSql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY file_name, 2", ViewerDataService.TempDbFileIoTrendSql, StringComparison.Ordinal);
-        Assert.Contains("CAST(delta_stall_read_ms AS double precision)", ViewerDataService.TempDbFileIoTrendSql, StringComparison.Ordinal);
-        Assert.Contains("CAST(delta_stall_write_ms AS double precision)", ViewerDataService.TempDbFileIoTrendSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>#4234 ruling item 6 (source check): the tempdb file-I/O read carries a bucket width and
-    /// projects the singleton-detection columns, mirroring <c>FileIoLatencyTrendSql</c>. Proven once by
-    /// hand against the pre-#4234 text: no <c>date_bin</c> anywhere (a per-collection read has no bucket
-    /// width), so this assert fails there.</summary>
-    [Fact]
-    public void TempDbFileIoTrendSql_CarriesABucketWidth_AndProjectsSingletonDetectionColumns()
-    {
-        var sql = ViewerDataService.TempDbFileIoTrendSql;
-        Assert.Contains("date_bin(CAST($4 AS integer) * INTERVAL '1 minute'", sql, StringComparison.Ordinal);
-        Assert.Contains(TrendBucketSql.OriginSql, sql, StringComparison.Ordinal);
-        Assert.Contains("GREATEST(date_bin(", sql, StringComparison.Ordinal);
-        Assert.Contains("MIN(collection_time) AS first_collection_time", sql, StringComparison.Ordinal);
-        Assert.Contains("COUNT(*) AS collection_count", sql, StringComparison.Ordinal);
-        Assert.Contains("HAVING COUNT(rated_reads) > 0", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TempDbFileIoTrendSql_ReadsColumnsThatExistInTheGeneratedFileIoTable()
     {
         Assert.Equal("file_io_stats", FileIoStatsCollector.Instance.TargetTable);
@@ -175,26 +68,6 @@ public sealed class ViewerCpuTempDbSqlTests
         {
             Assert.Contains(column, ddl, StringComparison.Ordinal);
         }
-    }
-
-    [Theory]
-    [InlineData("cpu")]
-    [InlineData("tempdb")]
-    [InlineData("fileio")]
-    public void NewViewerReads_PgDialect_PositionalParams_NoBareNow_NoNLiterals(string which)
-    {
-        var sql = which switch
-        {
-            "cpu" => ViewerDataService.CpuUtilizationSql,
-            "tempdb" => ViewerDataService.TempDbTrendSql,
-            _ => ViewerDataService.TempDbFileIoTrendSql,
-        };
-
-        Assert.DoesNotContain("now(", sql.ToLowerInvariant());
-        Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-        Assert.Contains("$1", sql, StringComparison.Ordinal);
-        Assert.Contains("$2", sql, StringComparison.Ordinal);
     }
 }
 
