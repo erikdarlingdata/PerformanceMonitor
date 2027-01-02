@@ -2868,8 +2868,10 @@ public partial class MainWindow : Window
         var server = GetServerFromContextMenu(sender);
         if (server == null) return;
 
+        /* A window closed while its mute rules move returns false for an edit that is saved. */
         var dialog = new AddServerDialog(_serverManager, _profileManager, server) { Owner = this };
-        if (dialog.ShowDialog() == true)
+        dialog.ShowDialog();
+        if (dialog.EditSaved)
         {
             RefreshServerList();
         }

@@ -7,10 +7,16 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls.Primitives;
+using Darling.Tests;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Notifications;
+using PerformanceMonitorLite.Helpers;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
 using PerformanceMonitorLite.Windows;
@@ -188,6 +194,66 @@ public sealed class ServerManagerFailedSaveTests : IDisposable
 
         Assert.Equal("typed", live.Description);
         Assert.Equal(new[] { "db1" }, live.ExcludedDatabases);
+    }
+
+    /// <summary>An edit window closed while the mute rules move still says that they kept the old id, without the closed window as its owner.</summary>
+    [Fact]
+    public async Task TheEditWindow_ClosedWhileTheMuteRulesMove_StillSaysThatTheyDidNotMove()
+    {
+        var manager = new ServerManager(_dir);
+        var live = new ServerConnection { ServerName = "sql01", DisplayName = "sql01", IsEnabled = false };
+        manager.AddServer(live);
+        var store = new HeldMuteRuleStore();
+        store.Rules.Add(new MuteRule { Id = "r1", Enabled = true, ServerId = RemoteCollectorService.GetServerId(live) });
+        var service = new MuteRuleService(store, new AppLoggerAdapter<MuteRuleService>());
+        await service.LoadAsync();
+        manager.MuteRules = service;
+
+        var shown = new List<(bool NoOwner, string Text)>();
+        var previous = PendingRestoreNotice.Show;
+        PendingRestoreNotice.Show = (owner, message, _) => shown.Add((owner is null, message));
+        try
+        {
+            InEditWindow(manager, live, dialog => StaTestThread.WithDispatcherContext(() =>
+            {
+                dialog.ServerNameBox.Text = "sql02";
+                dialog.SqlAuthRadio.IsChecked = true;
+                dialog.UsernameBox.Text = "monitor";
+                dialog.PasswordBox.Password = "made-up-1";
+                dialog.SaveButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                dialog.Close();
+                Assert.Empty(shown);
+
+                store.Release.SetException(new InvalidOperationException("the store is locked"));
+                TestWait.WaitUntil(() =>
+                {
+                    StaTestThread.WaitForIdle(dialog.Dispatcher, StaTestThread.IdleLimit);
+                    return shown.Count > 0;
+                }, TimeSpan.FromSeconds(30));
+                Assert.True(dialog.EditSaved);
+            }));
+        }
+        finally
+        {
+            PendingRestoreNotice.Show = previous;
+        }
+
+        Assert.Equal("sql02", live.ServerName);
+        Assert.Equal((true, PendingRestoreNotice.MuteMoveFailedText), Assert.Single(shown));
+    }
+
+    /// <summary>A mute rule store whose rule update waits until the test ends it.</summary>
+    private sealed class HeldMuteRuleStore : IMuteRuleStore
+    {
+        public List<MuteRule> Rules { get; } = [];
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<IReadOnlyList<MuteRule>> LoadAllAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<MuteRule>>(Rules);
+        public Task InsertAsync(MuteRule rule) => Task.CompletedTask;
+        public Task UpdateAsync(MuteRule rule) => Release.Task;
+        public Task SetEnabledAsync(string ruleId, bool enabled) => Task.CompletedTask;
+        public Task DeleteAsync(string ruleId) => Task.CompletedTask;
+        public Task DeleteExpiredAsync(IReadOnlyList<string> expiredIds) => Task.CompletedTask;
     }
 
     private static void InEditWindow(ServerManager manager, ServerConnection live, Action<AddServerDialog> act) =>

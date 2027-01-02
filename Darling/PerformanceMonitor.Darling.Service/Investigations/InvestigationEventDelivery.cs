@@ -247,12 +247,14 @@ public sealed class InvestigationEventDelivery
                 continue;
             }
 
-            /* The sentence is read before the mark, so a read that fails is tried again next pass instead of losing the notice. */
+            /* The approval is read before the mark, so a read that fails is tried again next pass instead of losing the notice. */
             var approval = await _store.RequestApprovalAsync(candidate.RequestId,
                 (connection, _, token) => Mcp.DarlingAgentActionGate.LoadRoutesAsync(connection, _logger, token), cancellationToken);
             var nobody = approval is { } state
                 && await _store.NobodyCanApproveAsync(candidate.ServerId, InvestigationRequestStore.ServerActionForTool(candidate.Tool), state.SinglePerson, cancellationToken);
-            var repeatLine = await _store.ProposalRepeatLineAsync(candidate.ProposalId, cancellationToken);
+            var repeatLine = await _store.ProposalRepeatLineAsync(candidate.ProposalId,
+                ex => _logger.LogWarning("The earlier runs for the notice of proposal {ProposalId} could not be read: {Message}", candidate.ProposalId, ex.Message),
+                cancellationToken);
             if (!await _store.MarkProposalNoticeAsync(candidate, "sent", cancellationToken))
             {
                 continue;

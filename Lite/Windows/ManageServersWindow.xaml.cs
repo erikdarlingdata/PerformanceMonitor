@@ -94,8 +94,10 @@ public partial class ManageServersWindow : Window
             return;
         }
 
+        /* A window closed while its mute rules move returns false for an edit that is saved. */
         var dialog = new AddServerDialog(_serverManager, _profileManager, selected) { Owner = this };
-        if (dialog.ShowDialog() == true)
+        dialog.ShowDialog();
+        if (dialog.EditSaved)
         {
             ServersChanged = true;
             RefreshGrid();

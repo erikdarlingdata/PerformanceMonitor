@@ -458,8 +458,9 @@ public sealed class McpHealthTools
                reading as off. A FAILING one keeps its row. The sweep figures below keep every row, as Darling's do. */
             var (shownRows, alwaysOnNotCollected) = McpEngineCapability.SplitCollectionHealthByAlwaysOn(alwaysOnOff, rows);
 
-            /* #14511: a collector with nothing to report is a name only. */
-            static bool IsNameOnly(CollectorHealthRow r) => IsCollectionHealthCompactEligible(r) || IsCollectionHealthExplainedZero(r);
+            /* #14511: a collector with nothing to report is a name only. A read source is something to report. */
+            static bool IsNameOnly(CollectorHealthRow r) =>
+                (IsCollectionHealthCompactEligible(r) || IsCollectionHealthExplainedZero(r)) && string.IsNullOrWhiteSpace(r.ReadSource);
             var healthyNames = shownRows.Where(r => IsNameOnly(r) && r.RowsStored > 0).Select(r => r.CollectorName).ToList();
             var healthyZeroNames = shownRows.Where(r => IsNameOnly(r) && r.RowsStored == 0).Select(r => r.CollectorName).ToList();
             var listedRows = full_detail ? shownRows : shownRows.Where(r => !IsNameOnly(r)).ToList();
@@ -753,7 +754,7 @@ public sealed class McpHealthTools
                says how many rows it kept and names every row it leaves off. */
             var cutEntries = result
                 .Select((row, index) => index < listedRows.Count
-                    ? (Row: row, Names: (IReadOnlyList<string>)[listedRows[index].CollectorName], Rank: CollectionHealthCutRank(listedRows[index]))
+                    ? (Row: row, Names: (IReadOnlyList<string>)[listedRows[index].CollectorName], Rank: full_detail ? CollectionHealthCutRank(listedRows[index]) : Math.Min(CollectionHealthCutRank(listedRows[index]), McpResponseBudget.CutNeedsLook))
                     /* #13491: a missed row follows the logged rows and is cut like a row with a band other than HEALTHY. */
                     : (Row: row, Names: [missedRows[index - listedRows.Count].CollectorName], Rank: McpResponseBudget.CollectionHealthCutRank(false, false, CollectorDetailNote.NoRecentRunStatus, 0, 0)))
                 .ToList();

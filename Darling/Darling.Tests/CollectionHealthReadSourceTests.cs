@@ -205,6 +205,22 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_major_version = 15;
         Assert.False(Row(health, "wait_stats").TryGetProperty("read_source", out _));
     });
 
+    /// <summary>The default answer keeps the row of a healthy collector that has a read source, and only names one that has none.</summary>
+    [Fact]
+    public Task Health_DefaultAnswer_KeepsTheRowThatHasAReadSource() => RunAsync(async (connection, postgres, ct) =>
+    {
+        var now = DateTime.UtcNow;
+        await InsertRunAsync(connection, "query_store", now.AddMinutes(-5), "replica 12, primary 2", ct);
+        await InsertRunAsync(connection, "wait_stats", now.AddMinutes(-2), null, ct);
+
+        var json = await DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, cancellationToken: ct);
+        var health = JsonDocument.Parse(json).RootElement;
+        Assert.Equal("replica 12, primary 2", Row(health, "query_store").GetProperty("read_source").GetString());
+        var names = health.GetProperty("healthy_collectors").EnumerateArray().Select(n => n.GetString()!).ToArray();
+        Assert.Contains("wait_stats", names);
+        Assert.DoesNotContain("query_store", names);
+    });
+
     /// <summary>A server whose setting was turned off stops showing a source as soon as its runs stop writing one.</summary>
     [Fact]
     public Task Health_NewestRunWithNoSource_ShowsNoSource() => RunAsync(async (connection, postgres, ct) =>
