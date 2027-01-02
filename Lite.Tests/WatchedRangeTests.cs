@@ -139,17 +139,19 @@ public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal(WatchKind.PartlyWatched, WatchVerdict.Both(stopped.Judge(), Held().Judge()).Kind);
     }
 
-    /// <summary>#14261: the ring buffer holds about four hours, so a longer gap in the CPU runs lost samples.</summary>
+    /// <summary>The ring buffer holds about four hours (#14261) and an Azure SQL Database about one (#14611), so a longer gap in the CPU runs lost samples.</summary>
     [Theory]
-    [InlineData(3, WatchKind.AllClear)]
-    [InlineData(5, WatchKind.PartlyWatched)]
-    public void ACpuGap_CountsAsCaughtUp_OnlyWithinWhatTheServerHolds(int hours, WatchKind kind)
+    [InlineData(3, false, WatchKind.AllClear)]
+    [InlineData(5, false, WatchKind.PartlyWatched)]
+    [InlineData(0.5, true, WatchKind.AllClear)]
+    [InlineData(2, true, WatchKind.PartlyWatched)]
+    public void ACpuGap_CountsAsCaughtUp_OnlyWithinWhatTheServerHolds(double hours, bool azureSqlDatabase, WatchKind kind)
     {
         const string cpu = "cpu_utilization";
         var gap = Held(CollectorWatchRules.CatchesUp(cpu)) with
         {
             CollectorName = cpu, HoleCount = 1, HoleFromUtc = Start.AddHours(2), HoleToUtc = Start.AddHours(2 + hours),
-            MaxCatchup = CollectorWatchRules.MaxCatchup(cpu),
+            MaxCatchup = CollectorWatchRules.MaxCatchup(cpu, azureSqlDatabase),
         };
 
         Assert.Equal(kind, gap.Judge().Kind);
@@ -201,6 +203,36 @@ public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
     [Fact]
     public void EveryCatalogCollector_HasAnInterval() =>
         Assert.All(CollectorCatalog.All, c => Assert.Contains(c.Name, CollectorScheduleDefaults.All.Keys));
+
+    /// <summary>#14611: the read takes the engine from the connection check when no edition is stored. An unknown engine keeps the four hours.</summary>
+    [Theory]
+    [InlineData(5, WatchKind.PartlyWatched)]
+    [InlineData(3, WatchKind.AllClear)]
+    [InlineData(0, WatchKind.AllClear)]
+    public async Task TheDuckDbRead_JudgesATwoHourCpuGap_ByTheServersEngine(int engineEdition, WatchKind kind)
+    {
+        const string cpu = "cpu_utilization";
+        var server = ServerId + 10 + engineEdition;
+        var now = DateTime.UtcNow;
+        var end = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, DateTimeKind.Utc);
+        using (_fixture.DuckDb.AcquireReadLock())
+        using (var connection = _fixture.DuckDb.CreateConnection())
+        {
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            using var insert = connection.CreateCommand();
+            insert.CommandText = $@"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT 146110000 + {engineEdition} * 1000 + m.range, {server}, 'CpuGap', '{cpu}', TIMESTAMP '{end:yyyy-MM-dd HH:mm:ss}' - to_minutes(CAST(m.range AS BIGINT)), 10, 'SUCCESS', 0
+FROM range(0, 361) AS m
+WHERE m.range <= 120 OR m.range >= 240";
+            await insert.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        }
+
+        var service = new LocalDataService(_fixture.DuckDb) { LiveEngineEditionLookup = id => id == server ? engineEdition : 0 };
+        var range = await service.GetWatchedRangeAsync(server, cpu, end.AddHours(-6), end);
+
+        Assert.Equal(kind, range!.Judge().Kind);
+    }
 
     [Fact]
     public async Task TheDuckDbRead_JudgesThePlantedLog()

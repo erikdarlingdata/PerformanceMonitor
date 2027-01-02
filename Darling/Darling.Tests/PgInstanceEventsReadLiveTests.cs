@@ -343,7 +343,7 @@ public sealed class PgInstanceEventsReadLiveTests
             Assert.Single(answer.GetProperty("events").EnumerateArray());
             var note = answer.GetProperty("events_note").GetString();
             Assert.Contains(WatchedRange.DefaultTime(now.AddDays(-40)), note, StringComparison.Ordinal);
-            Assert.Contains(WatchedRange.DefaultTime(now.AddDays(-10) - CollectorWatchRules.MaxCatchup(Collector)!.Value), note, StringComparison.Ordinal);
+            Assert.Contains(WatchedRange.DefaultTime(now.AddDays(-10) - CollectorWatchRules.MaxCatchup(Collector, azureSqlDatabase: false)!.Value), note, StringComparison.Ordinal);
 
             /* A range inside the stop, whose own run was refused, names the lost time and the grant. */
             await InsertRunAtAsync(connection, ct, now.AddDays(-29), CollectorRuntimePrecondition.DegradedStatus, "The role is not authorized to perform rds:DescribeEvents. Nothing was read.");
@@ -381,7 +381,7 @@ public sealed class PgInstanceEventsReadLiveTests
             var empty = await AskAsync(fromDaysAgo: 46, toDaysAgo: 42);
             Assert.Empty(empty.GetProperty("events").EnumerateArray());
             var start = empty.GetProperty("effective_start").GetDateTime().ToUniversalTime();
-            Assert.InRange((run - CollectorWatchRules.MaxCatchup(Collector)!.Value - start).TotalMinutes, -1, 1);
+            Assert.InRange((run - CollectorWatchRules.MaxCatchup(Collector, azureSqlDatabase: false)!.Value - start).TotalMinutes, -1, 1);
 
             /* The five quiet days before the event were read. */
             var quiet = await AskAsync(fromDaysAgo: 40, toDaysAgo: 34);

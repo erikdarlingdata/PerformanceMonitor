@@ -192,7 +192,7 @@ public partial class LocalDataService
 
     /// <summary>The engine edition the connection check read, by storage server id (#13645). It stands in for a stored edition that is
     /// missing because the server properties collector never ran.</summary>
-    internal Func<int, int>? LiveEngineEditionLookup { get; init; }
+    internal Func<int, int>? LiveEngineEditionLookup { get; set; }
 
     /// <summary>
     /// The bucketed CPU trend SQL (#4234) over <see cref="CpuSamplesSql"/>, separate so its shape is testable without DuckDB. $1 to $4 as

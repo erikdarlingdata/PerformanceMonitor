@@ -182,7 +182,7 @@ LEFT JOIN later_lost ON later_lost.k = asked.k";
             where day < clock
             select new WatchedRange(
                 collector, day, WatchedRange.ClipEnd(day.AddDays(1), clock), interval, CollectorWatchRules.CatchesUp(collector),
-                HeldFromUtc: day, ServerAddedUtc: added, MaxCatchup: CollectorWatchRules.MaxCatchup(collector))).ToList();
+                HeldFromUtc: day, ServerAddedUtc: added, MaxCatchup: CollectorWatchRules.MaxCatchup(collector, azureSqlDatabase: false))).ToList();
         if (ranges.Count == 0)
         {
             return ranges;

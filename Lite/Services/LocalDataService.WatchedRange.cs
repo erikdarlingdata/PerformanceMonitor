@@ -152,9 +152,10 @@ FROM later";
         var now = DateTime.UtcNow;
         var end = WatchedRange.ClipEnd(DateTime.SpecifyKind(endUtc, DateTimeKind.Utc), now);
         var gap = WatchedRange.Gap(start, end, interval);
+        var azureSqlDatabase = collectorName == CpuUtilizationCollector.Instance.Name && await CpuStampsArePlatformUtcAsync(serverId);
         var range = new WatchedRange(
             collectorName, start, end, interval, CollectorWatchRules.CatchesUp(collectorName),
-            ServerAddedUtc: RegisteredAtUtcLookup?.Invoke(serverId), MaxCatchup: CollectorWatchRules.MaxCatchup(collectorName));
+            ServerAddedUtc: RegisteredAtUtcLookup?.Invoke(serverId), MaxCatchup: CollectorWatchRules.MaxCatchup(collectorName, azureSqlDatabase));
 
         /* #12948: every server card asks this at each refresh, so the hot table answers alone when the archive holds nothing the SQL can
            reach. The log's own start comes from the archive's cached span. A rebuild of the archive views sends the read back to them. */
