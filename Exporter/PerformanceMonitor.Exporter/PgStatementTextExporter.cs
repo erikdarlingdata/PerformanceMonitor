@@ -119,10 +119,6 @@ public static class PgStatementTextExporter
         return new KeySetResult(keys, skipped, applyGate);
     }
 
-    /// <summary>Reads the distinct (server_name, queryid) key set (no threshold gate).</summary>
-    public static List<(string? ServerName, long QueryId)> ReadKeySet(DuckDBConnection duckDb, string statsTable) =>
-        ReadKeySetGated(duckDb, statsTable, fetchAll: true).Keys;
-
     /// <summary>One fetched `pg_statement_text` row.</summary>
     /// <remarks>
     /// <c>OwnEntries</c> is the store's JSON array of <c>{"u": user_id, "d": database_id}</c> pairs naming which entries of the

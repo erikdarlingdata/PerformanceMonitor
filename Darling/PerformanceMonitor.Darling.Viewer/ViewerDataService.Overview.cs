@@ -1661,12 +1661,6 @@ public sealed class ServerSummaryItem : StampedItem
         ServerHealthClassifier.ClassifyFreshness(
             lastCollectionUtc, registeredAtUtc, DarlingRetentionHorizons.CollectionLogHorizon(nowUtc), nowUtc);
 
-    /// <summary>The registration rule with the service's own connection answer folded in (#7590): a failed connect is Offline at once.
-    /// One rule for every surface, <see cref="ServerHealthClassifier.ClassifyFreshness(DateTime?, DateTime?, DateTime, DateTime, DateTime?)"/>.</summary>
-    public static ServerFreshness ClassifyFreshness(DateTime? lastCollectionUtc, DateTime? registeredAtUtc, DateTime nowUtc, DateTime? connectDownSinceUtc) =>
-        ServerHealthClassifier.ClassifyFreshness(
-            lastCollectionUtc, registeredAtUtc, DarlingRetentionHorizons.CollectionLogHorizon(nowUtc), nowUtc, connectDownSinceUtc);
-
     /// <summary>The rule above with the log's failed rows folded in (#8464): a server any collector has run against and none has
     /// collected from is Offline, not awaiting its first collection. The card, the sidebar dot and the server tab's header call this one.</summary>
     public static ServerFreshness ClassifyFreshness(

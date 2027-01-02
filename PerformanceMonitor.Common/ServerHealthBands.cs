@@ -573,20 +573,6 @@ namespace PerformanceMonitor.Common
                 : ClassifyFreshness(lastCollectionUtc, nowUtc);
 
         /// <summary>
-        /// The freshness ladder with the connect answer folded in (#7590): a failed connect
-        /// (<paramref name="connectDownSinceUtc"/>) is <see cref="ServerFreshness.Offline"/> at once, else the age rule.
-        /// </summary>
-        public static ServerFreshness ClassifyFreshness(
-            DateTime? lastCollectionUtc,
-            DateTime? registeredAtUtc,
-            DateTime searchedFromUtc,
-            DateTime nowUtc,
-            DateTime? connectDownSinceUtc) =>
-            EffectiveConnectDownSince(lastCollectionUtc, connectDownSinceUtc).HasValue
-                ? ServerFreshness.Offline
-                : ClassifyFreshness(lastCollectionUtc, registeredAtUtc, searchedFromUtc, nowUtc);
-
-        /// <summary>
         /// The registration rule with failed rows folded in (#8464): <paramref name="attempted"/> with no successful
         /// collection is <see cref="ServerFreshness.Offline"/> at once.
         /// </summary>

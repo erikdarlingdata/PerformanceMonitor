@@ -262,25 +262,8 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// Locks the vertical axis so mouse-wheel zoom only affects the time (X) axis.
-        /// Also reapplies axis colors (DateTimeTicksBottom() may have reset them).
-        /// </summary>
-        public static void LockChartVerticalAxis(WpfPlot chart)
-        {
-            var limits = chart.Plot.Axes.GetLimits();
-            var rule = new ScottPlot.AxisRules.LockedVertical(
-                chart.Plot.Axes.Left,
-                limits.Bottom,
-                limits.Top);
-            chart.Plot.Axes.Rules.Clear();
-            chart.Plot.Axes.Rules.Add(rule);
-
-            ReapplyAxisColors(chart);
-        }
-
-        /// <summary>
         /// Sets Y-axis limits with padding for a bottom legend and top room. Non-negative data is floored at zero so there is no
-        /// dead band below the lines. Call this BEFORE LockChartVerticalAxis.
+        /// dead band below the lines.
         /// </summary>
         public static void SetChartYLimitsWithLegendPadding(WpfPlot chart, double dataYMin = 0, double dataYMax = 0)
         {

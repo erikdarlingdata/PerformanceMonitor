@@ -105,13 +105,6 @@ public interface ICollectorDefinition<TRow> : ICollectorSchemaInfo
     int? PerItemRowCountWarnThreshold { get; }
 
     /// <summary>
-    /// Cumulative per-database text byte budget (#1556), the primary memory bound since a row cap does not bound bytes. Enforced
-    /// client-side in <see cref="ReadItemAsync"/>, or <see cref="ReadAsync"/> on the Azure per-database path (#1836),
-    /// and signalled by <see cref="CollectorContext.PerItemTextBudgetExceeded"/>. Null = no budget.
-    /// </summary>
-    int? PerItemTextByteBudget { get; }
-
-    /// <summary>
     /// Builds the T-SQL (and any bound parameters) for this cycle.
     /// </summary>
     CollectorQuery BuildQuery(CollectorContext context);

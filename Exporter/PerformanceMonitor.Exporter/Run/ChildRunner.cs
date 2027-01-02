@@ -137,9 +137,4 @@ public sealed class ProcessChildRunner(MemoryGuardSettings guard, IHostMemory me
             LogPath = call.LogPath, ErrPath = call.ErrPath,
         };
     }
-
-    public static string Summary(ChildResult r, long? freeAtStart) =>
-        string.Format(CultureInfo.InvariantCulture,
-            "exit code: {0}; elapsed: {1:N0} s; exporter peak private memory: {2:N0} MB; host free memory at start {3} MB, lowest {4} MB; log: {5}",
-            r.ExitCode, r.ElapsedSeconds, r.PeakPrivateMb, freeAtStart?.ToString(CultureInfo.InvariantCulture) ?? "unknown", r.MinFreeMb?.ToString(CultureInfo.InvariantCulture) ?? "unknown", r.LogPath);
 }

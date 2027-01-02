@@ -151,8 +151,6 @@ public sealed class PgStatementStatsInfoGateLiveTests
     /// <summary>The collector's deltas are not this proof's subject; every call is a first sighting.</summary>
     private sealed class NoOpDeltaCalculator : ICollectorDeltaCalculator
     {
-        public long CalculateDelta(int serverId, string collectorName, string key, long currentValue, DateTime? collectionTime = null, int maxGapSeconds = 0) => 0;
-
         public long CalculateDeltaWithInterval(int serverId, string collectorName, string key, long currentValue, out int intervalSeconds, DateTime? collectionTime = null, int maxGapSeconds = 0)
         {
             intervalSeconds = 0;

@@ -325,9 +325,6 @@ END;
     /// <summary>Host warns when a per-database read hits the row backstop (see <see cref="MaxRowsPerDatabase"/>).</summary>
     public override int? PerItemRowCountWarnThreshold => MaxRowsPerDatabase;
 
-    /// <summary>The client-side per-database text byte budget the shared read loop enforces (see <see cref="MaxTextBytesPerDatabase"/>).</summary>
-    public override int? PerItemTextByteBudget => MaxTextBytesPerDatabase;
-
     /// <summary>
     /// Azure SQL DB only (#1836): one connection per database, driving <see cref="BuildQuery"/>.
     /// </summary>
@@ -1456,8 +1453,7 @@ EXECUTE [{escapedDbName}].sys.sp_executesql
            from the store knob; Lite passes null and keeps the const). Guarded to a positive value so a
            corrupt/zero setting can never mean "ship nothing" — the clamp lives at the store read, and
            this is the second line of defense. */
-        var budget = (context.TextByteBudgetOverride is > 0 ? context.TextByteBudgetOverride : Instance.PerItemTextByteBudget)
-            ?? int.MaxValue;
+        var budget = context.TextByteBudgetOverride is > 0 and var overrideBytes ? overrideBytes : MaxTextBytesPerDatabase;
         long textBytes = 0;
 
         /* #4348: one statement-filter session for this read call (Lite's live read and Darling's backfill both

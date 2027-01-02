@@ -354,12 +354,6 @@ LIMIT 1";
         return await command.ExecuteScalarAsync() is not null and not DBNull;
     }
 
-    /// <summary>
-    /// The bucketed statement text (#4234), pulled out of <see cref="GetFileIoThroughputTrendAsync"/> so its
-    /// shape is checkable without a live DuckDB.
-    /// </summary>
-    internal static readonly string FileIoThroughputTrendSql = FileIoThroughputTrendSqlFor("");
-
     /// <summary>#5312: the throughput statement with the saved database filter in the top-files ranking, as
     /// <see cref="FileIoLatencyTrendSqlFor"/> does for latency.</summary>
     internal static string FileIoThroughputTrendSqlFor(string dbClause) => $@"

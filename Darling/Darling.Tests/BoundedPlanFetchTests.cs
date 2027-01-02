@@ -358,9 +358,6 @@ public sealed class BoundedPlanFetchTests
 
     private sealed class NoDeltas : ICollectorDeltaCalculator
     {
-        public long CalculateDelta(int serverId, string collectorName, string key, long currentValue,
-            DateTime? collectionTime = null, int maxGapSeconds = 0) => currentValue;
-
         public long CalculateDeltaWithInterval(int serverId, string collectorName, string key, long currentValue,
             out int intervalSeconds, DateTime? collectionTime = null, int maxGapSeconds = 0)
         {

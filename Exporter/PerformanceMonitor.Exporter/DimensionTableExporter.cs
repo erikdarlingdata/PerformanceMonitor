@@ -927,7 +927,6 @@ public static class DimensionTableExporter
     /// <summary>
     /// Reads the plan-key rows from the DuckDB raw-window cache (<see cref="SqlBuilder.QueryStorePlanShapeKeyDuckDbSql"/>). The
     /// window predicate is baked into the cached `query_store_raw` table, so this query has no `@from`/`@to` parameters.
-    /// <see cref="SqlBuilder.QueryStorePlanShapeKeySql"/> stays in <see cref="SqlBuilder"/> only as a test oracle.
     /// </summary>
     private static async Task ReadQueryStorePlanKeysAsync(QueryStoreRawWindowCache rawWindowCache, ExportTimings timings, CancellationToken ct, Action<DuckDBDataReader> onRow)
     {

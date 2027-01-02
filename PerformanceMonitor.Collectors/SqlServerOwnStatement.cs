@@ -102,9 +102,6 @@ OPTION(RECOMPILE)";
 
     private static readonly string[] s_stripped = OldTexts.Select(StripWhitespace).ToArray();
 
-    /// <summary>Each entry with its whitespace removed.</summary>
-    public static IReadOnlyList<string> StrippedTexts => s_stripped;
-
     /// <summary>The longest entry, whitespace removed, in characters.</summary>
     public static int LongestStrippedLength { get; } = s_stripped.Max(t => t.Length);
 

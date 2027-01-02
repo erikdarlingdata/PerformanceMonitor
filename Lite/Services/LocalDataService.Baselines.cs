@@ -27,17 +27,6 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// Gets the baseline (mean ± stddev) for a metric at a specific time.
-    /// Returns null if no baseline data is available.
-    /// </summary>
-    public async Task<BaselineBucket> GetBaselineForLaneAsync(
-        int serverId, string metricName, DateTime referenceTime)
-    {
-        var baseline = await GetBaselineProvider().GetBaselineAsync(serverId, metricName, referenceTime);
-        return baseline.SampleCount > 0 ? baseline : BaselineBucket.Empty;
-    }
-
-    /// <summary>
     /// #7644: the lane's band as one step per local hour of the window, as the web Overview and the Viewer draw it. An hour
     /// with no usable bucket has no step. The series is computed at now over the 30 days before now, whatever window the
     /// page shows, so the lanes share one cache entry per metric and a past window reads the same band.

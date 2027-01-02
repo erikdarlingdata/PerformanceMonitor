@@ -96,8 +96,6 @@ public abstract class CollectorDefinitionBase<TRow> : ICollectorDefinition<TRow>
 
     public virtual int? PerItemRowCountWarnThreshold => null;
 
-    public virtual int? PerItemTextByteBudget => null;
-
     public virtual TimeSpan? PerItemWallClockBudget => null;
 
     /* Declared here as well as on the interface, the IsDarlingOnly pair and for the same reason. See ICollectorSchemaInfo.PassWallClockBudget. */

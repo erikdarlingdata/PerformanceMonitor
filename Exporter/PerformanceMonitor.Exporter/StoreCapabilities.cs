@@ -24,8 +24,6 @@ public static class StoreCapabilities
     public sealed class CompressedChunkException(IReadOnlyList<(string Table, string ChunkName)> offenders)
         : Exception(BuildMessage(offenders))
     {
-        public IReadOnlyList<(string Table, string ChunkName)> Offenders { get; } = offenders;
-
         private static string BuildMessage(IReadOnlyList<(string Table, string ChunkName)> offenders)
         {
             var list = string.Join(", ", offenders.Select(o => $"{o.Table} (chunk '{o.ChunkName}')"));

@@ -46,18 +46,6 @@ public class ServerMetadata
     // Database-level (#4597): the plan's database when the entry point knows it. Null when the caller has
     // no database name (a pasted plan XML) or the store has no database_config row for it.
     public DatabaseMetadata? Database { get; set; }
-
-    /// <summary>
-    /// Whether sys.database_scoped_configurations is available (SQL 2016+ or Azure).
-    /// </summary>
-    public bool SupportsScopedConfigs =>
-        IsAzure || (int.TryParse(ProductVersion?.Split('.')[0], out var major) && major >= 13);
-
-    /// <summary>
-    /// Whether sys.query_store_wait_stats is available (SQL 2017+ or Azure).
-    /// </summary>
-    public bool SupportsQueryStoreWaitStats =>
-        IsAzure || (int.TryParse(ProductVersion?.Split('.')[0], out var major) && major >= 14);
 }
 
 /// <summary>

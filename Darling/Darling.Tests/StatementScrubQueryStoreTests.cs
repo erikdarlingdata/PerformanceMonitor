@@ -31,8 +31,6 @@ public sealed partial class StatementCollectionCensusTests
 
     private sealed class QsNoDeltas : ICollectorDeltaCalculator
     {
-        public long CalculateDelta(int serverId, string key, string metric, long current, DateTime? at = null, int i = 0) => 0;
-
         public long CalculateDeltaWithInterval(int serverId, string key, string metric, long current, out int seconds, DateTime? at = null, int i = 0)
         {
             seconds = 60;

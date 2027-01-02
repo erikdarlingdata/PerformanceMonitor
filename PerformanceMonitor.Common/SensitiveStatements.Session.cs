@@ -83,15 +83,6 @@ public static partial class SensitiveStatements
             }
         }
 
-        public void Clear()
-        {
-            lock (_gate)
-            {
-                _digests.Clear();
-                _count = 0;
-            }
-        }
-
         private static (ulong, ulong, ulong, ulong) Digest(string text)
         {
             Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];

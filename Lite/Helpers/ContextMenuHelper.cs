@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -19,12 +18,11 @@ using System.Windows.Media;
 using Microsoft.Win32;
 using ScottPlot.WPF;
 using PerformanceMonitor.Ui;
-using static PerformanceMonitor.Ui.DataGridHelpers;
 
 namespace PerformanceMonitorLite.Helpers;
 
 /// <summary>
-/// Shared context menu helpers for DataGrid copy/export and chart save/export operations.
+/// Shared cell formatting for grid copies and exports, and the context menu of a chart.
 /// </summary>
 public static class ContextMenuHelper
 {
@@ -52,103 +50,6 @@ public static class ContextMenuHelper
         }
 
         return "";
-    }
-
-    /* One cell is copied exactly as it is: it is often query text on its way into SSMS, where a leading
-       apostrophe would break it. Copy Row and Copy All Rows also turn a tab or line break inside a cell into a space and neutralize; the CSV
-       export quotes such a cell and neutralizes. */
-    public static void CopyCell(object sender)
-    {
-        var grid = FindParentDataGrid(sender);
-        if (grid?.CurrentCell.Column == null || grid.CurrentItem == null) return;
-
-        var value = DataGridExport.GetRawCellValue(grid.CurrentCell.Column, grid.CurrentItem);
-        if (value.Length > 0) ClipboardText.TrySetDataObject(value);
-    }
-
-    public static void CopyRow(object sender)
-    {
-        var grid = FindParentDataGrid(sender);
-        if (grid?.CurrentItem == null) return;
-
-        var sb = new StringBuilder();
-        foreach (var col in grid.Columns)
-        {
-            sb.Append(DataGridExport.GetClipboardCellValue(col, grid.CurrentItem));
-            sb.Append('\t');
-        }
-        ClipboardText.TrySetDataObject(sb.ToString().TrimEnd('\t'));
-    }
-
-    public static void CopyAllRows(object sender)
-    {
-        var grid = FindParentDataGrid(sender);
-        if (grid?.Items == null) return;
-
-        var sb = new StringBuilder();
-
-        foreach (var col in grid.Columns)
-        {
-            sb.Append(DataGridClipboardBehavior.GetHeaderText(col));
-            sb.Append('\t');
-        }
-        sb.AppendLine();
-
-        foreach (var item in grid.Items)
-        {
-            foreach (var col in grid.Columns)
-            {
-                sb.Append(DataGridExport.GetClipboardCellValue(col, item));
-                sb.Append('\t');
-            }
-            sb.AppendLine();
-        }
-
-        ClipboardText.TrySetDataObject(sb.ToString());
-    }
-
-    public static void ExportToCsv(object sender, string defaultFilePrefix)
-    {
-        var grid = FindParentDataGrid(sender);
-        if (grid?.Items == null || grid.Items.Count == 0) return;
-
-        var dialog = new SaveFileDialog
-        {
-            Filter = "CSV files (*.csv)|*.csv|All files (*.*)|*.*",
-            DefaultExt = ".csv",
-            FileName = $"{defaultFilePrefix}_{DateTime.Now:yyyyMMdd_HHmmss}.csv"
-        };
-
-        if (dialog.ShowDialog() != true) return;
-
-        var sb = new StringBuilder();
-        var sep = App.CsvSeparator;
-
-        var headers = new List<string>();
-        foreach (var col in grid.Columns)
-        {
-            headers.Add(CsvEscape(DataGridClipboardBehavior.GetHeaderText(col), sep));
-        }
-        sb.AppendLine(string.Join(sep, headers));
-
-        foreach (var item in grid.Items)
-        {
-            var values = new List<string>();
-            foreach (var col in grid.Columns)
-            {
-                values.Add(CsvEscape(GetCellValue(col, item), sep));
-            }
-            sb.AppendLine(string.Join(sep, values));
-        }
-
-        try
-        {
-            File.WriteAllText(dialog.FileName, sb.ToString(), Encoding.UTF8);
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show($"Could not write {dialog.FileName}: {ex.Message}", "Export Error", MessageBoxButton.OK, MessageBoxImage.Error);
-        }
     }
 
     /* One formatter and one quoting rule for every grid copy and CSV export. The shared DataGridExport

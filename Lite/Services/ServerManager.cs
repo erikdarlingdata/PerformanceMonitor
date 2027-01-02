@@ -71,14 +71,6 @@ public class ServerManager
             CONVERT(nvarchar(128), SERVERPROPERTY('Edition')) AS edition_name,
             CASE WHEN DB_ID('" + PerformanceMonitor.Common.VendorControlledDatabase.CloudSqlAdmin + @"') IS NOT NULL THEN 1 ELSE 0 END AS is_cloud_sql";
 
-    /// <summary>
-    /// Best-effort start-time read. <c>sqlserver_start_time</c> is the only probe fact that needs <c>sys.dm_os_sys_info</c>
-    /// (VIEW SERVER/DATABASE STATE), so it runs in its own try/catch and a permission failure leaves ServerStartTime unset
-    /// without flipping IsOnline or failing platform detection.
-    /// </summary>
-    internal const string ServerStartTimeQueryText =
-        "SELECT /* PerformanceMonitorLite */ sqlserver_start_time FROM sys.dm_os_sys_info";
-
     /// <param name="configDirectory">The folder holding servers.json (the shared one in the app).</param>
     /// <param name="logger">Optional logger.</param>
     /// <param name="hostBindingsPath">This user's record of confirmed hosts (<see cref="ServerHostBindings"/>). Null takes
@@ -982,25 +974,6 @@ public class ServerManager
                 status.ErrorMessage = $"Connected, but metadata query failed: {metaEx.Message}";
                 _logger?.LogWarning("Metadata query failed for server '{DisplayName}' (server is still online): {Message}",
                     server.DisplayName, metaEx.Message);
-            }
-
-            // Best-effort start-time read in its OWN try/catch: sqlserver_start_time is the only
-            // probe fact that genuinely needs sys.dm_os_sys_info (VIEW SERVER/DATABASE STATE), so a
-            // permission gap here leaves ServerStartTime unset without flipping IsOnline or failing
-            // the detection above (#1535).
-            try
-            {
-                using var startCommand = new SqlCommand(ServerStartTimeQueryText, connection);
-                startCommand.CommandTimeout = ConnectionCheckTimeoutSeconds;
-
-                using var startReader = await startCommand.ExecuteReaderAsync();
-                if (await startReader.ReadAsync() && !startReader.IsDBNull(0))
-                    status.ServerStartTime = startReader.GetDateTime(0);
-            }
-            catch (SqlException startEx)
-            {
-                _logger?.LogDebug("Start-time query unavailable for server '{DisplayName}' (server is still online): {Message}",
-                    server.DisplayName, startEx.Message);
             }
 
             _logger?.LogDebug("Connectivity check passed for server '{DisplayName}'", server.DisplayName);

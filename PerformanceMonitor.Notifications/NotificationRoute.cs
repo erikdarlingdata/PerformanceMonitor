@@ -333,10 +333,6 @@ public sealed record NotificationRoute(
         && AlertFamily.TryGetAnalysisCategory(metricName, out var found)
         && string.Equals(category, found, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Whether this route matches <paramref name="metricName"/> EXACTLY — by its own name or by the
-    /// firing it pairs with.</summary>
-    public bool MatchesExactly(string metricName) => MatchesName(metricName) || MatchesFiring(metricName);
-
     /// <summary>Whether this route matches the FAMILY of <paramref name="metricName"/>.</summary>
     public bool MatchesFamily(string metricName) =>
         Family is not null && string.Equals(Family, AlertFamily.Of(metricName), StringComparison.Ordinal);

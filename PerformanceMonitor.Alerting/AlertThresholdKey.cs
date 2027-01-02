@@ -27,8 +27,8 @@ public enum AlertThresholdScope
 /// <summary>
 /// The registry of tunable alert thresholds (#5910): one key per tunable integer member of
 /// <see cref="IAlertEngineSettings"/>, named exactly as that member. <see cref="AlertEngine"/> reads each through
-/// <see cref="IAlertThresholdOverrides.Resolve"/>. Every other member is on <see cref="AlertThresholdKeys.NotTunable"/>
-/// with its reason. Nothing enforces that a new member lands on one list.
+/// <see cref="IAlertThresholdOverrides.Resolve"/>. Nothing enforces that a new tunable
+/// member gets a key.
 /// </summary>
 public enum AlertThresholdKey
 {
@@ -60,7 +60,7 @@ public enum AlertThresholdKey
     FailedJobLookbackMinutes
 }
 
-/// <summary>The scope of each <see cref="AlertThresholdKey"/>, the settings members that are not tunable, and the
+/// <summary>The scope of each <see cref="AlertThresholdKey"/> and the
 /// one place the engine reads a key's global value (#5910).</summary>
 public static class AlertThresholdKeys
 {
@@ -99,59 +99,6 @@ public static class AlertThresholdKeys
             [AlertThresholdKey.LongRunningJobMaxMinutes] = AlertThresholdScope.Server,
             [AlertThresholdKey.FailedJobLookbackMinutes] = AlertThresholdScope.Server,
         };
-
-    /// <summary>
-    /// Every member of <see cref="IAlertEngineSettings"/> that is not a key, with the reason it is not tunable per
-    /// server. Route keys are absent because alert routing lives in each host's own settings.
-    /// </summary>
-    public static IReadOnlyDictionary<string, string> NotTunable { get; } = new Dictionary<string, string>(StringComparer.Ordinal)
-    {
-        /* Integer members. */
-        [nameof(IAlertEngineSettings.CooldownMinutes)] = "A cooldown: it spaces repeat notifications and decides no fire.",
-        [nameof(IAlertEngineSettings.PoisonWaitThresholdMs)] = "Retired as a threshold: the engine no longer reads it.",
-        [nameof(IAlertEngineSettings.LongRunningQueryMaxResults)] = "A read cap: it bounds how many sessions the card lists and decides no fire.",
-        [nameof(IAlertEngineSettings.SelfDiskFreeWarnPercent)] = "Self-monitoring (self_alerts.*): the monitor's own store volume, not a monitored server.",
-        [nameof(IAlertEngineSettings.SelfDiskFreeWarnGb)] = "Self-monitoring (self_alerts.*): the monitor's own store volume, not a monitored server.",
-        [nameof(IAlertEngineSettings.CollectionStaleMinutes)] = "Self-monitoring (self_alerts.*): the monitor's own collection health.",
-        [nameof(IAlertEngineSettings.CollectionFailureThreshold)] = "Self-monitoring (self_alerts.*): the monitor's own collection health.",
-
-        /* Enable flags. */
-        [nameof(IAlertEngineSettings.AlertsEnabled)] = "An enable flag, not a threshold.",
-        [nameof(IAlertEngineSettings.CpuEnabled)] = "An enable flag, not a threshold.",
-        [nameof(IAlertEngineSettings.BlockingEnabled)] = "An enable flag, not a threshold.",
-        [nameof(IAlertEngineSettings.DeadlockEnabled)] = "An enable flag, not a threshold.",
-        [nameof(IAlertEngineSettings.PoisonWaitEnabled)] = "An enable flag, not a threshold.",
-        [nameof(IAlertEngineSettings.RunnableQueueEnabled)] = "An enable flag, not a threshold.",
-        [nameof(IAlertEngineSettings.ClientTimeoutsEnabled)] = "An enable flag, not a threshold.",
-        [nameof(IAlertEngineSettings.LongRunningQueryEnabled)] = "An enable flag, not a threshold.",
-        [nameof(IAlertEngineSettings.TempDbSpaceEnabled)] = "An enable flag, not a threshold.",
-        [nameof(IAlertEngineSettings.TempDbLogSpaceEnabled)] = "An enable flag, not a threshold.",
-        [nameof(IAlertEngineSettings.TempDbGrowthFitEnabled)] = "An enable flag, not a threshold.",
-        [nameof(IAlertEngineSettings.LowDiskEnabled)] = "An enable flag, not a threshold.",
-        [nameof(IAlertEngineSettings.LongRunningJobEnabled)] = "An enable flag, not a threshold.",
-        [nameof(IAlertEngineSettings.FailedJobEnabled)] = "An enable flag, not a threshold.",
-        [nameof(IAlertEngineSettings.PvsEnabled)] = "An enable flag, not a threshold.",
-        [nameof(IAlertEngineSettings.FileGrowthEnabled)] = "An enable flag, not a threshold.",
-        [nameof(IAlertEngineSettings.DatabaseStateEnabled)] = "An enable flag, not a threshold.",
-        [nameof(IAlertEngineSettings.ForcePlanFailureEnabled)] = "An enable flag, not a threshold.",
-        [nameof(IAlertEngineSettings.InstanceRestartedEnabled)] = "An enable flag, not a threshold.",
-        [nameof(IAlertEngineSettings.MemoryDumpsEnabled)] = "An enable flag, not a threshold.",
-        [nameof(IAlertEngineSettings.SevereErrorEnabled)] = "An enable flag, not a threshold.",
-        [nameof(IAlertEngineSettings.WaitPileupEnabled)] = "An enable flag, not a threshold.",
-
-        /* Non-integer members. */
-        [nameof(IAlertEngineSettings.LongRunningQueryExcludeSpServerDiagnostics)] = "Not an integer: a long-running query read filter.",
-        [nameof(IAlertEngineSettings.LongRunningQueryExcludeWaitFor)] = "Not an integer: a long-running query read filter.",
-        [nameof(IAlertEngineSettings.LongRunningQueryExcludeBackups)] = "Not an integer: a long-running query read filter.",
-        [nameof(IAlertEngineSettings.LongRunningQueryExcludeMiscWaits)] = "Not an integer: a long-running query read filter.",
-        [nameof(IAlertEngineSettings.LongRunningQueryExcludeCdc)] = "Not an integer: a long-running query read filter.",
-        [nameof(IAlertEngineSettings.LongRunningQueryExcludedProgramNamePrefixes)] = "Not an integer: a long-running query exclusion list.",
-        [nameof(IAlertEngineSettings.LongRunningQueryExcludedLogins)] = "Not an integer: a long-running query exclusion list.",
-        [nameof(IAlertEngineSettings.ExcludedDatabases)] = "Not an integer: the excluded-database list.",
-        [nameof(IAlertEngineSettings.ExcludedVolumes)] = "Not an integer: the excluded-volume list.",
-        [nameof(IAlertEngineSettings.DeadlockRateThresholds)] = "Not an integer: the deadlock rate tiers grade a fire and decide none.",
-        [nameof(IAlertEngineSettings.CpuAlertMode)] = "Not an integer: which CPU figure is compared.",
-    };
 
     /// <summary>The scope <paramref name="key"/> can take.</summary>
     public static AlertThresholdScope ScopeOf(AlertThresholdKey key) =>

@@ -244,14 +244,6 @@ internal static class DuckDbReadProfile
         if (Interlocked.Exchange(ref s_warned, 1) == 0) AppLogger.Warn("DuckDbReadProfile", message);
     }
 
-    /// <summary>Test seam: lets the next failure and the shape line show again.</summary>
-    internal static void ResetForTests()
-    {
-        s_warned = 0;
-        s_shapeLogged = 0;
-        s_settingsWritten.Clear();
-    }
-
     private sealed class Scope
     {
         private readonly DbConnection _connection;

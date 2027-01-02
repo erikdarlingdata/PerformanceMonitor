@@ -498,8 +498,6 @@ internal interface ICredentialStore
     bool CredentialExists(string serverId);
 
     bool UpdateCredential(string serverId, string username, string password);
-
-    System.Collections.Generic.IReadOnlyList<string> ListKeys(string keyPrefix);
 }
 
 /// <summary>What <see cref="CredentialStore.TryReadCredential"/> found.</summary>

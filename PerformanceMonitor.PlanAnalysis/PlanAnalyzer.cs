@@ -2743,37 +2743,6 @@ public static partial class PlanAnalyzer
     }
 
     /// <summary>
-    /// Returns a short label describing what a wait type means (e.g., "I/O — reading from disk").
-    /// Public for use by UI components that annotate wait stats inline.
-    /// </summary>
-    public static string GetWaitLabel(string waitType)
-    {
-        var wt = waitType.ToUpperInvariant();
-        return wt switch
-        {
-            _ when wt.StartsWith("PAGEIOLATCH", StringComparison.Ordinal) => "I/O: reading data from disk",
-            _ when wt.Contains("IO_COMPLETION", StringComparison.Ordinal) => "I/O: spills to TempDB or eager writes",
-            _ when wt == "SOS_SCHEDULER_YIELD" => "CPU: scheduler yielding",
-            _ when wt.StartsWith("CXPACKET", StringComparison.Ordinal) || wt.StartsWith("CXCONSUMER", StringComparison.Ordinal) => "parallelism: thread skew",
-            _ when wt.StartsWith("CXSYNC", StringComparison.Ordinal) => "parallelism: exchange synchronization",
-            _ when wt == "HTBUILD" => "hash: building hash table",
-            _ when wt == "HTDELETE" => "hash: cleaning up hash table",
-            _ when wt == "HTREPARTITION" => "hash: repartitioning",
-            _ when wt.StartsWith("HT", StringComparison.Ordinal) => "hash operation",
-            _ when wt == "BPSORT" => "batch sort",
-            _ when wt == "BMPBUILD" => "bitmap filter build",
-            _ when wt.Contains("MEMORY_ALLOCATION_EXT", StringComparison.Ordinal) => "memory allocation",
-            _ when wt.StartsWith("PAGELATCH", StringComparison.Ordinal) => "page latch: in-memory contention",
-            _ when wt.StartsWith("LATCH_", StringComparison.Ordinal) => "latch contention",
-            _ when wt.StartsWith("LCK_", StringComparison.Ordinal) => "lock contention",
-            _ when wt == "LOGBUFFER" => "transaction log writes",
-            _ when wt == "ASYNC_NETWORK_IO" => "network: client not consuming results",
-            _ when wt == "SOS_PHYS_PAGE_CACHE" => "physical page cache contention",
-            _ => ""
-        };
-    }
-
-    /// <summary>
     /// True if the statement has significant I/O waits (PAGEIOLATCH_*, IO_COMPLETION), for severity
     /// elevation that needs disk access specifically.
     /// </summary>
