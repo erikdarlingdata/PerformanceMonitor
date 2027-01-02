@@ -1,6 +1,6 @@
 # Darling docs on erikdarling.com
 
-Audience: the person who cuts a release.
+Audience: the person who cuts a release or publishes a docs fix.
 
 `publish_darling_docs.py` copies the Darling operator pages in `docs/darling/` to erikdarling.com. It makes one WordPress page for `docs/darling/README.md` and one child page for each page that the README lists. The pages are generated from the repo, so the site and the repo cannot drift. The script uses only the Python standard library. It needs `git` and the GitHub CLI (`gh`, signed in).
 
@@ -39,3 +39,31 @@ The site pages describe the latest release, not dev. After the tag exists, run:
 Then open two pages, add the section to the Feature Docs strip on page 13037, and submit the new URLs to IndexNow. The full list is step 12 of `.claude/skills/release-checklist/SKILL.md`.
 
 To check the output first, run with `--dry-run` or with the default `--status draft`, and read the pages in the WordPress editor.
+
+## Publish a docs fix between two releases
+
+This section is about docs.erikdarling.com, the site that `.github/workflows/docs-site.yml` builds from `docs/`. A push to `main` deploys it, and nothing goes to `main` between two releases. The workflow can also deploy from a branch whose name starts with `docs-site/`.
+
+1. Merge the fix to `dev` by pull request. Then the next release keeps it. If `release/<version>` is cut but not yet merged to `main`, merge the fix to that branch instead. Without this, the release deploys the old text again. The merge-back brings the fix to `dev`.
+2. Check that the fix is true for the latest release, because the site describes that release and not `dev`.
+3. Find the commit that the live site was built from. These two commands print the last deploy from `main` and the last deploy that was started by hand. Use the `headSha` of the later one:
+
+       gh run list --workflow docs-site.yml --status success --event push --limit 1 --json createdAt,headBranch,headSha
+       gh run list --workflow docs-site.yml --status success --event workflow_dispatch --limit 1 --json createdAt,headBranch,headSha
+
+   Start from that commit and not from the release tag. A deploy replaces the whole site. For this reason, a branch from the tag removes the fixes that an earlier branch put live.
+4. Create the branch and copy the fix to it:
+
+       git fetch origin
+       git switch -c docs-site/<name> <commit of the live site>
+       git cherry-pick -x <commit of the fix>
+       git push origin docs-site/<name>
+
+5. Start the deploy:
+
+       gh workflow run docs-site.yml --ref docs-site/<name>
+
+6. When the run is green, open the changed page on docs.erikdarling.com and read the changed lines.
+7. Keep the branch until the next release. The next docs fix starts from its commit.
+
+The pages on erikdarling.com do not change in these steps. `publish_darling_docs.py` labels every ref that is not a tag as a development build, so do not publish a `docs-site/` branch there. Those pages get the fix with the next release.
