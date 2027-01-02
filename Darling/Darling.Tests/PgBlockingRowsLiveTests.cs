@@ -89,15 +89,24 @@ public sealed class PgBlockingRowsLiveTests
         await using var setting = new NpgsqlCommand("SELECT setting::int FROM pg_catalog.pg_settings WHERE name = 'track_activity_query_size'", connection);
         var limit = (int)(await setting.ExecuteScalarAsync(ct))!;
 
-        /* Three bytes a character, so a text at the limit is far below it in characters. */
+        /* Three bytes a character, so a text near the limit is far below it in characters. */
         static string OfBytes(int bytes) => new string('\u3042', bytes / 3) + new string('x', bytes % 3);
-        await AddEdgeAsync(connection, 50, OfBytes(limit), 51, "short", ct);
-        await AddEdgeAsync(connection, 60, "short", 61, OfBytes(limit), ct);
-        await AddEdgeAsync(connection, 70, OfBytes(limit - 1), 71, OfBytes(limit - 1), ct);
+        await AddEdgeAsync(connection, 50, await CutByTheServerAsync(connection, 'x', limit, ct), 51, "short", ct);
+        await AddEdgeAsync(connection, 60, "short", 61, await CutByTheServerAsync(connection, '\u3042', limit, ct), ct);
+        await AddEdgeAsync(connection, 70, OfBytes(limit - 4), 71, "short", ct);
+        await AddEdgeAsync(connection, 80, OfBytes(limit - 5), 81, OfBytes(limit - 5), ct);
 
         var rows = await CollectAsync(connection, connection.PostgreSqlVersion.Major, ct);
 
-        Assert.Equal([(50, true), (60, true), (70, false)], rows.Select(r => (r.BlockedPid, r.QueryTextMayBeTruncated)));
+        Assert.Equal([(50, true), (60, true), (70, true), (80, false)], rows.Select(r => (r.BlockedPid, r.QueryTextMayBeTruncated)));
+    }
+
+    /// <summary>A statement longer than the limit, as the server itself reports it.</summary>
+    private static async Task<string> CutByTheServerAsync(NpgsqlConnection connection, char filler, int limit, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            $"SELECT query FROM pg_catalog.pg_stat_activity WHERE pid = pg_backend_pid() /* {new string(filler, limit)} */", connection);
+        return (string)(await command.ExecuteScalarAsync(ct))!;
     }
 
     private static long BackendId(long startedSeconds, int pid) => (startedSeconds * 10_000_000) + pid;

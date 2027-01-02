@@ -203,7 +203,7 @@ public class PgBlockingCollectorDefinitionTests
                 "db", DBNull.Value, DBNull.Value, DBNull.Value, "active", "Lock", "relation", "SELECT 1",
                 DBNull.Value, DBNull.Value,
                 /* The blocker left pg_stat_activity between the two reads, so its whole side is NULL. The
-                   edge is still real and must still be reported — see KeepsEdgesWhoseBlockerHasGone. */
+                   edge is still real and must still be reported. */
                 DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
                 DBNull.Value, DBNull.Value, DBNull.Value,
                 1, false, false,

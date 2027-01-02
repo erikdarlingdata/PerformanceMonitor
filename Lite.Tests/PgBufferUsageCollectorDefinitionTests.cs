@@ -16,9 +16,8 @@ using Xunit;
 namespace Lite.Tests;
 
 /// <summary>
-/// #2544, the buffers slice. Every assertion here pins a correctness trap that was measured rather than
-/// reasoned about — the filenode join in particular, where the query every published example writes loses
-/// any table that has ever been rewritten.
+/// #2544, the buffers slice. The rows the statement returns, the filenode join included, are checked in
+/// Darling.Tests' PgBufferUsageRowsLiveTests.
 /// </summary>
 public class PgBufferUsageCollectorDefinitionTests
 {

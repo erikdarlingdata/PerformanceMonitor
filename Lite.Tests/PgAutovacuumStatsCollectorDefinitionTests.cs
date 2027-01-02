@@ -16,9 +16,8 @@ using Xunit;
 namespace Lite.Tests;
 
 /// <summary>
-/// Pins the autovacuum collector: the per-table threshold computation that makes a dead-tuple count
-/// mean something, the reloptions overrides it honours, the version gating that keeps the row shape
-/// constant, and the activity filter — including the append-only case the filter must NOT drop.
+/// The autovacuum collector's schedule, columns and version gating, which keeps the row shape constant.
+/// The rows the statement returns are checked in Darling.Tests' PgAutovacuumStatsRowsLiveTests.
 /// </summary>
 [Trait("Stage", "Guard")]
 public class PgAutovacuumStatsCollectorDefinitionTests
