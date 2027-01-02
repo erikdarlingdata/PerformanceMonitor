@@ -624,7 +624,7 @@ END $$;
 {BuildCustomAlertResolveFunctionSql(config)}
 GRANT EXECUTE ON FUNCTION {config}.record_custom_alert_resolution(integer, text, text, text) TO {web}, {mcp};
 -- #6334: the known-pattern entries' writes. The web editor (viewer) and the Viewer (admin) write config.config_known_patterns only
---     through these three functions, and the MCP create_known_pattern / update_known_pattern / delete_known_pattern tools (#6398) call the same
+--     through these functions, and the MCP create_known_pattern / update_known_pattern / delete_known_pattern tools (#6398) call the same
 --     functions as mcp; no role holds a direct INSERT/UPDATE/DELETE on the table. Owned by the store owner, pinned search_path, no dynamic SQL; created and
 --     REVOKEd from PUBLIC by the shared builder. The reads need no grant: the schema-wide SELECT covers the table. The beacon trigger runs as
 --     the function's owner, so no config_service grant is needed either. NOT a versioned migration, for the same reason as the edit function.
@@ -632,7 +632,9 @@ GRANT EXECUTE ON FUNCTION {config}.record_custom_alert_resolution(integer, text,
 GRANT EXECUTE ON FUNCTION {config}.insert_known_pattern({InsertKnownPatternSignature}) TO {admin}, {web};
 GRANT EXECUTE ON FUNCTION {config}.insert_known_pattern({InsertKnownPatternSignature}) TO {mcp};
 GRANT EXECUTE ON FUNCTION {config}.update_known_pattern({UpdateKnownPatternSignature}) TO {admin}, {web};
+GRANT EXECUTE ON FUNCTION {config}.update_known_pattern_if_unchanged({UpdateKnownPatternIfUnchangedSignature}) TO {admin}, {web};
 GRANT EXECUTE ON FUNCTION {config}.update_known_pattern({UpdateKnownPatternSignature}) TO {mcp};
+GRANT EXECUTE ON FUNCTION {config}.update_known_pattern_if_unchanged({UpdateKnownPatternIfUnchangedSignature}) TO {mcp};
 GRANT EXECUTE ON FUNCTION {config}.delete_known_pattern(bigint) TO {admin}, {web};
 GRANT EXECUTE ON FUNCTION {config}.delete_known_pattern(bigint) TO {mcp};
 -- #5240: the edit write. The web edit route (viewer) and the MCP edit_server tool (mcp) call
@@ -1063,6 +1065,7 @@ REVOKE UPDATE ON {config}.config_service, {config}.config_alert_log FROM {viewer
 REVOKE EXECUTE ON FUNCTION {config}.record_custom_alert_resolution(integer, text, text, text) FROM {viewer};
 REVOKE EXECUTE ON FUNCTION {config}.insert_known_pattern({InsertKnownPatternSignature}) FROM {viewer};
 REVOKE EXECUTE ON FUNCTION {config}.update_known_pattern({UpdateKnownPatternSignature}) FROM {viewer};
+REVOKE EXECUTE ON FUNCTION {config}.update_known_pattern_if_unchanged({UpdateKnownPatternIfUnchangedSignature}) FROM {viewer};
 REVOKE EXECUTE ON FUNCTION {config}.delete_known_pattern(bigint) FROM {viewer};
 REVOKE EXECUTE ON FUNCTION {config}.edit_monitored_server({EditMonitoredServerSignature}) FROM {viewer};
 REVOKE EXECUTE ON FUNCTION {config}.edit_monitored_server({EditMonitoredServerSeventeenSignature}) FROM {viewer};

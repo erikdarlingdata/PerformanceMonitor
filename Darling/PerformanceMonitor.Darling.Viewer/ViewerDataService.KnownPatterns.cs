@@ -19,7 +19,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
 /// The viewer's known-pattern editor writes (#6334): list, add, edit and delete over <c>config.config_known_patterns</c>, through the
-/// three store functions V214 adds. The web editor and the MCP write tools (#6398) share them. The functions bump the
+/// store functions the role provisioning creates. The web editor and the MCP write tools (#6398) share them. The functions bump the
 /// <c>config_version</c> reload beacon themselves. <see cref="KnownPatternInput.Validate"/> decides what a refused save says.
 /// </summary>
 public sealed partial class ViewerDataService
@@ -30,7 +30,12 @@ public sealed partial class ViewerDataService
 
     public const string KnownPatternInsertSql = "SELECT config.insert_known_pattern($1, $2, $3, $4, $5, $6, $7, $8)";
 
-    public const string KnownPatternUpdateSql = "SELECT config.update_known_pattern($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
+    public const string KnownPatternUpdateSql = "SELECT config.update_known_pattern_if_unchanged($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
+
+    /// <summary>Shown when the store lacks a known-pattern function: only the role provisioning creates them.</summary>
+    public const string KnownPatternStoreNeedsRolesText =
+        "This store's roles predate this known pattern change, so nothing was saved. On your own PostgreSQL, run tools/provision-roles.sql " +
+        "again on the store, then try again. On a managed or Compose store, restart the Darling service so it provisions the roles again.";
 
     public const string KnownPatternDeleteSql = "SELECT config.delete_known_pattern($1)";
 
@@ -162,7 +167,8 @@ public sealed partial class ViewerDataService
         AddNullableText(command, clean.Note);
     }
 
-    /// <summary>A store that lacks the table or a function reaches here as 42P01 or 42883; both read as the house schema-skew message.</summary>
+    /// <summary>A store that lacks the table (42P01) reads as the house schema-skew message, one that lacks a function (42883) as
+    /// <see cref="KnownPatternStoreNeedsRolesText"/>.</summary>
     private static async Task<T> KnownPatternSkewAsync<T>(Func<Task<T>> call)
     {
         try
@@ -174,9 +180,13 @@ public sealed partial class ViewerDataService
             /* The store refused a server id that names no registered server (another operator removed it), or an add past the entry cap (DL409): the editor shows the sentence. */
             throw new ArgumentException(ex.MessageText);
         }
-        catch (PostgresException ex) when (ex.SqlState is UndefinedColumnSqlState or UndefinedTableSqlState or "42883")
+        catch (PostgresException ex) when (ex.SqlState is UndefinedColumnSqlState or UndefinedTableSqlState)
         {
             throw new ViewerSchemaSkewException(ex);
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedFunction)
+        {
+            throw new ViewerStoreRefusedException(KnownPatternStoreNeedsRolesText);
         }
     }
 }

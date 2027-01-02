@@ -24,8 +24,8 @@ namespace PerformanceMonitor.Darling.Service;
 /// #6334: the known-pattern entries (<c>config.config_known_patterns</c>, V214) over a Postgres data source.
 /// <para><see cref="LoadAllAsync"/> includes expired entries, because an alert is matched against the entries in force
 /// at its time (<see cref="KnownPatternMatcher"/>).</para>
-/// <para>Writes go through the owner-rights functions <c>config.insert_known_pattern</c>, <c>update_known_pattern</c> and
-/// <c>delete_known_pattern</c> (<see cref="DarlingManagedRoles.BuildKnownPatternFunctionsSql"/>), the only write the
+/// <para>Writes go through the owner-rights functions <c>config.insert_known_pattern</c>, <c>update_known_pattern</c>,
+/// <c>update_known_pattern_if_unchanged</c> and <c>delete_known_pattern</c> (<see cref="DarlingManagedRoles.BuildKnownPatternFunctionsSql"/>), the only write the
 /// viewer and admin roles hold on the table. <see cref="KnownPatternInput.Validate"/> checks input first, so editors
 /// refuse alike, with <see cref="ArgumentException"/>. An add past <see cref="KnownPatternMatcher.MaxEntries"/> is
 /// refused (DL409).</para>
@@ -227,7 +227,7 @@ public sealed class PgKnownPatternStore
         var clean = Checked(input);
         await using var command = _postgres.CreateCommand(expectedVersion is null
             ? "SELECT config.update_known_pattern($1, $2, $3, $4, $5, $6, $7, $8, $9)"
-            : "SELECT config.update_known_pattern($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)");
+            : "SELECT config.update_known_pattern_if_unchanged($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)");
         command.CommandTimeout = CommandTimeoutSeconds;
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = id });
         AddScope(command, clean);
