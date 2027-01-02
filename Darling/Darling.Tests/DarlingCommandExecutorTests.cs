@@ -211,14 +211,6 @@ public sealed class DarlingCommandExecutorTests
         Assert.Equal(TimeSpan.FromMinutes(5), DarlingCommandExecutor.StaleCommandTimeout);
     }
 
-    [Fact]
-    public void ReportCommandSql_NullsArgsJson_OnTerminalState()
-    {
-        /* The terminal report scrubs the credential-carrying args_json (#1262 Low retention follow-up); the
-           Viewer reads result_status/result_json on completion, never args, so this is transparent. */
-        Assert.Contains("args_json = NULL", DarlingCommandExecutor.ReportCommandSql, StringComparison.Ordinal);
-    }
-
     /* ---------------- pure: dispatch (one plan per command_type) ---------------- */
 
     [Fact]

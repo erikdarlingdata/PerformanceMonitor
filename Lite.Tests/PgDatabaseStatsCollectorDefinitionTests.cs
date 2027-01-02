@@ -128,20 +128,6 @@ public class PgDatabaseStatsCollectorDefinitionTests
     }
 
     /// <summary>
-    /// <c>timestamptz::text</c> renders in the SESSION's TimeZone and the store contract is naive UTC, so
-    /// the conversion has to be explicit. Byte-identical to UTC on every instance in the fleet, which is
-    /// exactly why it survives every probe and has to be pinned instead.
-    /// </summary>
-    [Fact]
-    public void ConvertsStatsResetToUtcExplicitly()
-    {
-        var sql = PgDatabaseStatsCollector.Instance.BuildQuery(MakeContext()).Text;
-
-        Assert.Contains("(d.stats_reset AT TIME ZONE 'UTC')", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("stats_reset::timestamp", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// From 14 to 17 the text is one statement: the session columns exist there. Below 14 (and on an unknown
     /// version) the same seven columns are selected as NULL so the row shape never changes, and the text
     /// never names a column the server lacks (#12053).

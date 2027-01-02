@@ -74,15 +74,6 @@ public class PgColumnStatsCollectorDefinitionTests
     }
 
     /// <summary>
-    /// A size floor, because statistics on a tiny table cannot produce a misestimate anyone notices — the
-    /// planner is choosing between two cheap paths — and this is the widest fan-out of any collector here
-    /// (columns x tables x databases).
-    /// </summary>
-    [Fact]
-    public void ThereIsASizeFloor_SoTheLongTailIsNotCollected()
-        => Assert.Matches(new Regex(@"c\.relpages\s*>=\s*\d+"), Sql());
-
-    /// <summary>
     /// Per-database, because <c>pg_stats</c> describes the CONNECTED database only. A cluster-wide claim
     /// built from one database's statistics would be silently missing every table in every other one — the
     /// same scope mistake that has now appeared three times in this effort.

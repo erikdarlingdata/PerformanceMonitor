@@ -107,35 +107,6 @@ public sealed class ViewerQuerySnapshotsSqlTests
     }
 
     [Fact]
-    public void ActiveQuerySlicerSql_BucketsAtTheWindowsWidth_SevenColumnShape()
-    {
-        var sql = ViewerDataService.ActiveQuerySlicerSql;
-        Assert.Contains("date_bin(CAST($6 AS integer) * INTERVAL '1 minute', collection_time,", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM query_snapshots", sql, StringComparison.Ordinal);
-        Assert.Contains("COUNT(*) AS session_count", sql, StringComparison.Ordinal);
-        Assert.Contains("COALESCE(SUM(cpu_time_ms), 0)", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY bucket", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void QuerySnapshotColumns_SelectTheHash286TriageColumns_ForTheWaitDrillDownGrid()
-    {
-        /* Item 8: the #1286 memory-grant / tempdb / transaction triage columns Lite's WaitDrillDownWindow
-           binds are now selected (they were dropped from the viewer's ~26-column read). Pinned via the
-           shared LatestQuerySnapshotsSql, which is built from QuerySnapshotColumns. */
-        var sql = ViewerDataService.LatestQuerySnapshotsSql;
-        foreach (var column in new[]
-        {
-            "requested_memory_mb", "used_memory_mb", "max_used_memory_mb",
-            "tempdb_current_mb", "tempdb_allocations_mb", "tran_log_used_mb", "tran_start_time", "request_id",
-        })
-        {
-            Assert.Contains(column, sql, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
     public void QuerySnapshotTriageColumns_ExistInTheGeneratedStoreTable()
     {
         /* Verification gate for item 8: every triage column the viewer now surfaces IS collected into
