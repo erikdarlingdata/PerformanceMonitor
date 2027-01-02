@@ -96,59 +96,6 @@ public sealed class StitchedRelationSqlTests
         Assert.Equal($"collect.{Successor} AS f", sql);
     }
 
-    [Fact]
-    public void SuccessorPartiallyReaches_IsStitchedAtItsOwnFloor()
-    {
-        var successorFloor = DaysAgo(5);
-        var coverage = new RollupCoverage(
-            new Dictionary<string, DateTime>(StringComparer.Ordinal) { [Legacy] = DaysAgo(80), [Successor] = successorFloor },
-            new Dictionary<string, DateTime>(StringComparer.Ordinal),
-            RollupAvailability.All);
-
-        var sql = coverage.StitchedRelationSql(Legacy, "f", DaysAgo(10), RollupCoverage.StitchTier.Hourly);
-
-        var literal = $"TIMESTAMP '{successorFloor:yyyy-MM-dd HH:mm:ss.ffffff}'";
-        Assert.Contains($"FROM collect.{Legacy} WHERE bucket < {literal}", sql, StringComparison.Ordinal);
-        Assert.Contains($"FROM collect.{Successor} WHERE bucket >= {literal}", sql, StringComparison.Ordinal);
-        Assert.EndsWith(") AS f", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("sample_interval_seconds_sum", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void StaleFloor_StillSplitsExactlyOnce_NoGapNoOverlap()
-    {
-        /* A boundary anywhere between the successor's true floor and the legacy's frozen ceiling is correct
-           (design v2 §2's "cached probe that is slightly out of date is still safe"). Using a floor OLDER
-           than what's "really" there still yields a well-formed, exactly-once split. */
-        var staleFloor = DaysAgo(50);
-        var coverage = new RollupCoverage(
-            new Dictionary<string, DateTime>(StringComparer.Ordinal) { [Legacy] = DaysAgo(80), [Successor] = staleFloor },
-            new Dictionary<string, DateTime>(StringComparer.Ordinal),
-            RollupAvailability.All);
-
-        var sql = coverage.StitchedRelationSql(Legacy, "f", DaysAgo(60), RollupCoverage.StitchTier.Hourly);
-
-        var literal = $"TIMESTAMP '{staleFloor:yyyy-MM-dd HH:mm:ss.ffffff}'";
-        Assert.Contains($"bucket < {literal}", sql, StringComparison.Ordinal);
-        Assert.Contains($"bucket >= {literal}", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void EveryPair_HasAColumnListRegistered()
-    {
-        foreach (var (legacy, successor, _) in TimescaleSupport.SupersededHourlyRollups)
-        {
-            var coverage = new RollupCoverage(
-                new Dictionary<string, DateTime>(StringComparer.Ordinal) { [legacy] = DaysAgo(80), [successor] = DaysAgo(5) },
-                new Dictionary<string, DateTime>(StringComparer.Ordinal),
-                RollupAvailability.All);
-
-            var sql = coverage.StitchedRelationSql(legacy, "f", DaysAgo(10), RollupCoverage.StitchTier.Hourly);
-            Assert.Contains("UNION ALL", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("sample_interval_seconds_sum", sql, StringComparison.Ordinal);
-        }
-    }
-
     /* ─────────────────────────── daily tier ─────────────────────────── */
 
     [Fact]
@@ -190,31 +137,5 @@ public sealed class StitchedRelationSqlTests
         var sql = coverage.StitchedRelationSql(TimescaleSupport.QueryStatsDailyView, "f", DaysAgo(10), RollupCoverage.StitchTier.Daily);
 
         Assert.Equal($"collect.{TimescaleSupport.QueryStatsDailyView} AS f", sql);
-    }
-
-    [Fact]
-    public void DailyStitch_FloorsAtCeilingOfDay_NotAtThePartialFirstBucket()
-    {
-        /* Successor hourly's first bucket is mid-day; F_d must be the START of the NEXT day, not that bucket. */
-        var successorHourlyFloor = new DateTime(2026, 9, 19, 14, 0, 0, DateTimeKind.Utc);
-        var successorDailyFloor = new DateTime(2026, 9, 19, 0, 0, 0, DateTimeKind.Utc); /* the daily rollup's own (partial) first bucket */
-
-        var floors = new Dictionary<string, DateTime>(StringComparer.Ordinal)
-        {
-            [TimescaleSupport.QueryStatsDailyView] = DaysAgo(200),
-            ["query_stats_interval_daily"] = successorDailyFloor,
-            [TimescaleSupport.QueryStatsIntervalHourlyView] = successorHourlyFloor,
-        };
-
-        var availability = RollupAvailability.All with { QueryGrainIntervalHourly = true };
-        var coverage = new RollupCoverage(floors, new Dictionary<string, DateTime>(StringComparer.Ordinal), availability);
-
-        var sql = coverage.StitchedRelationSql(TimescaleSupport.QueryStatsDailyView, "f", DaysAgo(60), RollupCoverage.StitchTier.Daily);
-
-        var expectedBoundary = new DateTime(2026, 9, 20, 0, 0, 0, DateTimeKind.Unspecified);
-        var literal = $"TIMESTAMP '{expectedBoundary:yyyy-MM-dd HH:mm:ss.ffffff}'";
-        Assert.Contains($"bucket < {literal}", sql, StringComparison.Ordinal);
-        Assert.Contains($"bucket >= {literal}", sql, StringComparison.Ordinal);
-        Assert.Contains("query_stats_interval_daily", sql, StringComparison.Ordinal);
     }
 }

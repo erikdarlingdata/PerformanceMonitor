@@ -13,6 +13,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -35,8 +36,8 @@ namespace Darling.Tests;
 /// <para>Covered here against real rollups: the MCP top-queries and top-procedures reads, the viewer's Queries
 /// and Procedures tab reads (with the raw arm's total for the same window as the agreement check), the hourly
 /// duration trend (plain and bucketed), the one-query hourly history, and a Custom View panel on the hourly
-/// route. The Query Store rollup trend and the daily route of a Custom View are pinned at the text level in
-/// <c>RollupWindowEndBoundTests</c>.</para>
+/// route. The daily route of a Custom View is pinned at the text level in
+/// <c>RollupWindowEndBoundTests</c>, and the Query Store rollup trend's rows in <c>QueryStoreTrendRollupRowsLiveTests</c>.</para>
 ///
 /// <para><b>#1776 own-store</b> — each test mints a scratch database (it materializes continuous aggregates the
 /// shared fixture must never inherit), so the class is deliberately NOT in the <c>live-postgres</c>
@@ -105,6 +106,10 @@ public sealed class RollupWindowEndBoundLiveTests
                 await PlantProcedureAsync(connection, ct, hours[i].AddMinutes(10), executions[i]);
             }
 
+            /* The hour before the window, which ends where the window starts: no read counts its 1,000 executions. */
+            await PlantQueryAsync(connection, ct, ServerId, ServerName, WindowStart.AddMinutes(-50), 1_000L);
+            await PlantProcedureAsync(connection, ct, WindowStart.AddMinutes(-50), 1_000L);
+
             /* ── raw is still present: this is the tier the hourly reads must agree with. A viewer instance caches
                its rollup probe for five minutes, so the raw-stage instance is never reused after the refresh. ── */
             await using var rawSource = NpgsqlDataSource.Create(scratch.ConnectionString);
@@ -132,8 +137,8 @@ public sealed class RollupWindowEndBoundLiveTests
 
             /* Refresh the hourly successors over the window BEFORE deleting raw: the product's own refresh path,
                not a hand-built rollup row. */
-            await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, WindowStart, windowEnd.AddHours(1), ct);
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, WindowStart, windowEnd.AddHours(1), ct);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, WindowStart.AddHours(-1), windowEnd.AddHours(1), ct);
+            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, WindowStart.AddHours(-1), windowEnd.AddHours(1), ct);
 
             /* ── the trend and history builders, run over the seeded hourly relations ── */
             var queryRollup = "collect." + TimescaleSupport.QueryStatsIntervalHourlyView;
@@ -157,13 +162,27 @@ public sealed class RollupWindowEndBoundLiveTests
                 Assert.True(buckets.SequenceEqual(history), $"one-query hourly history, {label}: [{string.Join(", ", history)}]");
             }
 
+            /* The refreshed end of the rollup, when it is known, ends the read before the window does. */
+            var ceilingAtH1 = $" AND bucket < TIMESTAMP '{H1:yyyy-MM-dd HH:mm:ss}'";
+            foreach (var (ceiling, expected) in new[] { (ceilingAtH1, 1L), ("", 11L) })
+            {
+                Assert.Equal(expected, await ReadExecutionsAsync(connection, TopRankings.Apply(DarlingDataReader.TopQueriesHourlySql, TopRanking.Cpu, hourly: true)
+                    .Replace(DarlingDataReader.TopQueriesHourlyFromPlaceholder, queryRollup + " AS f", StringComparison.Ordinal)
+                    .Replace(DarlingDataReader.TopQueriesHourlyIoSumsPlaceholder, TopRankings.HourlyNoIoSums, StringComparison.Ordinal)
+                    .Replace("$CEIL$", ceiling, StringComparison.Ordinal), candidates: true, ct));
+                Assert.Equal(expected, await ReadExecutionsAsync(connection, TopRankings.Apply(DarlingDataReader.TopProceduresHourlySql, TopRanking.Cpu, hourly: true)
+                    .Replace(DarlingDataReader.TopProceduresHourlyFromPlaceholder, procedureRollup + " AS f", StringComparison.Ordinal)
+                    .Replace(DarlingDataReader.TopProceduresHourlyIoSumsPlaceholder, TopRankings.HourlyNoIoSums, StringComparison.Ordinal)
+                    .Replace("$CEIL$", ceiling, StringComparison.Ordinal), candidates: false, ct));
+            }
+
             /* ── move raw's floor past the window: delete W's raw rows, as retention would. ── */
             foreach (var table in new[] { "query_stats", "procedure_stats" })
             {
                 await using var purge = new NpgsqlCommand(
                     $"DELETE FROM collect.{table} WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3", connection);
                 purge.Parameters.AddWithValue(ServerId);
-                purge.Parameters.AddWithValue(WindowStart);
+                purge.Parameters.AddWithValue(WindowStart.AddHours(-1));
                 purge.Parameters.AddWithValue(windowEnd);
                 await purge.ExecuteNonQueryAsync(ct);
             }
@@ -316,6 +335,32 @@ public sealed class RollupWindowEndBoundLiveTests
         }
 
         return times;
+    }
+
+    /// <summary>The executions a top-queries or top-procedures hourly statement adds up over the window that ends at H2.</summary>
+    private static async Task<long> ReadExecutionsAsync(NpgsqlConnection connection, string sql, bool candidates, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        command.Parameters.AddWithValue(ServerId);
+        command.Parameters.AddWithValue(WindowStart);
+        command.Parameters.AddWithValue(H2);
+        command.Parameters.AddWithValue(10);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = DBNull.Value });
+        if (candidates)
+        {
+            command.Parameters.AddWithValue(15);
+        }
+
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = DBNull.Value });
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var ordinal = reader.GetOrdinal("total_executions");
+        var total = 0L;
+        while (await reader.ReadAsync(ct))
+        {
+            total += reader.IsDBNull(ordinal) ? 0 : reader.GetInt64(ordinal);
+        }
+
+        return total;
     }
 
     /// <summary>One query_stats row: worker time is 1,000 us per execution, a real (nonzero) sample interval so the
