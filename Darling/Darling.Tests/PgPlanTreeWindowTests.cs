@@ -62,6 +62,46 @@ public sealed class PgPlanTreeWindowTests
     }
 
     [Fact]
+    public void ALongNodeName_IsShownWhole()
+    {
+        var json = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "pg-plan-tree", "nested-loop-loops.json"));
+
+        StaTestThread.Run(() =>
+        {
+            var window = new PgPlanTreeWindow(json);
+            try
+            {
+                StaTestThread.ShowOffScreen(window);
+                AssertNodeNamesFit(Assert.Single(Logical<DataGrid>(window)));
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
+    /// <summary>Each cell of the Node column is at least as wide as its text needs.</summary>
+    internal static void AssertNodeNamesFit(DataGrid grid)
+    {
+        grid.UpdateLayout();
+        var column = grid.Columns.Single(c => Equals(c.Header, "Node"));
+        Assert.NotEmpty(grid.Items);
+        foreach (var item in grid.Items)
+        {
+            var cell = Assert.IsType<TextBlock>(column.GetCellContent(item));
+            var whole = new TextBlock
+            {
+                Text = cell.Text, FontFamily = cell.FontFamily, FontSize = cell.FontSize,
+                FontWeight = cell.FontWeight, FontStyle = cell.FontStyle, FontStretch = cell.FontStretch,
+            };
+            whole.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            Assert.True(cell.ActualWidth >= whole.DesiredSize.Width - 1,
+                $"'{cell.Text}' needs {whole.DesiredSize.Width} and has {cell.ActualWidth}");
+        }
+    }
+
+    [Fact]
     public void APlanThatIsNotJson_OpensOnTheTextAlone_WithoutAGrid()
     {
         StaTestThread.Run(() =>
