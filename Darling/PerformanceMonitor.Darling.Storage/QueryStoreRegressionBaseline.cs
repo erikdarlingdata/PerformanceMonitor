@@ -1119,9 +1119,10 @@ CROSS JOIN LATERAL
             AND   last_execution_time >= $2
             GROUP BY database_name, query_id, plan_id
         ),
-        nonregular_rows AS (
+        nonregular_rows AS NOT MATERIALIZED (
             /* #5506: the Aborted and Exception rows, the same dedupe, both sides in one set. is_recent splits them at the
-               window start by the interval's last_execution_time, the line the Regular arms use. */
+               window start by the interval's last_execution_time, the line the Regular arms use.
+               NOT MATERIALIZED keeps the order of latest visible, and with it the merge joins behind it. */
             SELECT database_name, query_id, plan_id, execution_type_desc, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time,
                    (last_execution_time >= $2) AS is_recent
             FROM latest
