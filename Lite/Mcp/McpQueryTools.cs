@@ -2465,7 +2465,7 @@ public sealed class McpQueryTools
 
         /* #7724: the window holds a collection (the server went quiet partway through it), so say what was collected through, as Darling does,
            after the offline lead. A caller that does not pass its window start keeps the offline sentence. */
-        var offlineOnly = McpHelpers.Status("unavailable", lead + " " + OfflineAnswerEnd);
+        var offlineOnly = McpHelpers.Status("unavailable", lead + " " + McpHelpers.MissingDataSentence);
         if (newest is not { } last)
         {
             return offlineOnly;
@@ -2503,8 +2503,9 @@ public sealed class McpQueryTools
         return answer;
     }
 
-    /// <summary>The sentence that opens an offline answer, and the newest SUCCESS collection it judged by (null when the log holds none), or a null lead when the server is not offline as of <paramref name="windowEnd"/> (or the read failed).</summary>
-    internal static async Task<(string? Lead, DateTime? Newest)> OfflineLeadOrNullAsync(LocalDataService dataService, int serverId, DateTime windowEnd)
+    /// <summary>The sentence that opens an offline answer, and the newest SUCCESS collection it judged by (null when the log holds none), or a null lead when the server is not offline as of <paramref name="windowEnd"/> (or the read failed and <paramref name="throwOnFailure"/> is off).</summary>
+    internal static async Task<(string? Lead, DateTime? Newest)> OfflineLeadOrNullAsync(
+        LocalDataService dataService, int serverId, DateTime windowEnd, bool throwOnFailure = false)
     {
         DateTime? last;
         bool attempted;
@@ -2513,7 +2514,7 @@ public sealed class McpQueryTools
             last = await dataService.GetLastSuccessfulCollectionAsync(serverId);
             attempted = last.HasValue || await dataService.HasAnyCollectorRowAsync(serverId);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!throwOnFailure && ex is not OperationCanceledException)
         {
             return (null, null);
         }
@@ -2552,7 +2553,26 @@ public sealed class McpQueryTools
         return (lead, newest);
     }
 
-    private const string OfflineAnswerEnd = "An empty result here is missing data, not a finding.";
+    /// <summary>
+    /// #14514: what <see cref="McpOfflineAnswerFilter"/> puts in place of a one-server read's <c>empty</c> or <c>unavailable</c>
+    /// <paramref name="answer"/> (<see cref="McpHelpers.OfflineReadAnswer"/>). An <c>unavailable</c> answer that already has the offline
+    /// sentence only gains <c>server_offline</c> in <c>hints</c>. Null leaves the answer as it is. Throws when the check fails.
+    /// Darling's twin is <c>DarlingServerOfflineNote.OfflineAnswerAsync</c>.
+    /// </summary>
+    internal static async Task<System.Text.Json.Nodes.JsonObject?> OfflineAnswerAsync(
+        LocalDataService dataService, int serverId, System.Text.Json.Nodes.JsonObject answer, DateTime? windowStart, DateTime windowEnd)
+    {
+        var status = ReadStatus(answer.ToJsonString(McpHelpers.JsonOptions));
+        if (status.Message?.Contains($"{OfflineSubject(dataService, serverId)} is offline: ", StringComparison.Ordinal) == true)
+        {
+            return status.Word == "unavailable" ? McpHelpers.WithServerOfflineHint(answer) : null;
+        }
+
+        var (lead, newest) = await OfflineLeadOrNullAsync(dataService, serverId, windowEnd, throwOnFailure: true);
+        return lead is null
+            ? null
+            : McpHelpers.OfflineReadAnswer(lead, newest, dataService.RegisteredAtUtcLookup?.Invoke(serverId), windowEnd, windowStart, answer);
+    }
 
     /// <summary>The server's display name, as Darling's offline sentence opens with it, or "This server" when no lookup is wired.</summary>
     private static string OfflineSubject(LocalDataService dataService, int serverId) =>
@@ -2571,7 +2591,7 @@ public sealed class McpQueryTools
         /// <summary>The answer <see cref="OfflineInsteadOfEmptyAsync(LocalDataService, int, DateTime, string)"/> builds.</summary>
         public bool IsOffline => Word == "unavailable" && Message is { } text
             && text.Contains(" is offline: ", StringComparison.Ordinal)
-            && (HasCollectedThroughNote || text.EndsWith(OfflineAnswerEnd, StringComparison.Ordinal));
+            && (HasCollectedThroughNote || text.EndsWith(McpHelpers.MissingDataSentence, StringComparison.Ordinal));
     }
 
     private static AnswerStatus ReadStatus(string answer)

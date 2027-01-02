@@ -1,4 +1,5 @@
 using PerformanceMonitor.Common;
+using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
 
@@ -118,7 +119,14 @@ internal static class ServerResolver
         ServerManager serverManager,
         string? serverName)
     {
-        return ResolveIn(serverManager.GetEnabledServers(), serverName);
+        var answer = ResolveIn(serverManager.GetEnabledServers(), serverName);
+        if (answer.error is null)
+        {
+            /* #14514: the offline step asks which server the call resolved. */
+            StoreReadScope.NoteServer(answer.resolved.ServerId);
+        }
+
+        return answer;
     }
 
     /// <summary>

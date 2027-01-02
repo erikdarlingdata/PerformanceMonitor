@@ -1,0 +1,352 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor Lite.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading.Tasks;
+using Darling.Tests;
+using Lite.Tests;
+using Microsoft.Extensions.DependencyInjection;
+using PerformanceMonitor.Common;
+using PerformanceMonitorLite.Analysis;
+using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Mcp;
+using PerformanceMonitorLite.Models;
+using PerformanceMonitorLite.Services;
+using Xunit;
+
+namespace PerformanceMonitorLite.Tests;
+
+/// <summary>
+/// #14514: what Lite's MCP server answers about a server nothing has been collected from for weeks. Every call is a <c>tools/call</c>
+/// through the host's own filter list. Darling's twin is <c>McpOfflineServerAnswersLiveTests</c>.
+/// </summary>
+public sealed class McpOfflineServerAnswersTests : IClassFixture<SharedDuckDbFixture>, IAsyncLifetime
+{
+    private static readonly string[] CollectedReads =
+    [
+        "get_wait_stats", "get_memory_stats", "get_perfmon_stats", "get_file_io_stats", "get_query_store_top", "get_object_locking", "get_server_config",
+    ];
+
+    /// <summary>They read the app's schedules and the investigation requests from services this host only stands in for.</summary>
+    private static readonly string[] NotServedHere = ["get_collector_schedules", "list_investigation_requests"];
+
+    private readonly DuckDbInitializer _duckDb;
+    private readonly string _configDir = Path.Combine(Path.GetTempPath(), "pmlite-offlineanswers-" + Guid.NewGuid().ToString("N"));
+    private readonly ServerManager _serverManager;
+    private readonly LocalDataService _service;
+    private McpInProcessHost? _host;
+    private long _nextId = 1_000_000_000;
+
+    public McpOfflineServerAnswersTests(SharedDuckDbFixture fixture)
+    {
+        fixture.ResetData();
+        _duckDb = fixture.DuckDb;
+        Directory.CreateDirectory(_configDir);
+        _serverManager = new ServerManager(_configDir);
+        _service = new LocalDataService(_duckDb);
+        ServerResolver.WireOfflineLookups(_service, _serverManager);
+    }
+
+    public async ValueTask InitializeAsync() =>
+        _host = await McpInProcessHost.StartAsync(
+            McpWholeNumberArgumentTests.LiteToolTypes(),
+            type => McpServedSchema.IsServiceParameter(type) && type != typeof(McpToolGuideCatalog) && type != typeof(ModelContextProtocol.Server.McpServer),
+            type => type == typeof(IInvestigationRequestStore)
+                ? NotificationRoutesMcpTests.RouteUseStore.Create(new Dictionary<int, (int LastHour, int LastDay)>())
+                : null,
+            installGuard: false,
+            TestContext.Current.CancellationToken,
+            builder =>
+            {
+                builder.WithRequestFilters(filters => McpHostService.AddCallToolFiltersWithLookupDeadline(filters, TimeSpan.FromMinutes(2)));
+                builder.Services.AddSingleton(_service);
+                builder.Services.AddSingleton(_serverManager);
+                builder.Services.AddSingleton(new AnalysisService(_duckDb));
+            });
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_host is not null) await _host.DisposeAsync();
+        try { Directory.Delete(_configDir, recursive: true); } catch (IOException) { /* temp dir */ }
+    }
+
+    [Fact]
+    public async Task AnOfflineServer_IsNamedOffline_ByEveryReadThatFoundNoCollectedData()
+    {
+        const string server = "OfflineGone";
+        await AddServerAsync(server, DateTime.UtcNow.AddDays(-20));
+
+        var wrong = new List<string>();
+        foreach (var tool in CollectedReads)
+        {
+            var answer = await CallAsync(tool, server);
+            if (!SaysOffline(answer, server))
+            {
+                wrong.Add($"{tool}: {Short(answer)}");
+            }
+        }
+
+        var asked = 0;
+        foreach (var tool in _host!.RegisteredTools.Select(t => t.ProtocolTool).Where(t => !McpWritePolicy.IsWrite(t.Name) && !NotServedHere.Contains(t.Name) && NeedsOnlyServerName(t.InputSchema)))
+        {
+            asked++;
+            var answer = await CallAsync(tool.Name, server);
+            if ((string?)answer["status"] == "error" || ((string?)answer["status"] == "unavailable" && !SaysOffline(answer, server)))
+            {
+                wrong.Add($"{tool.Name}: {Short(answer)}");
+            }
+        }
+
+        Assert.True(asked > 50, $"only {asked} reads were asked");
+        Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+    }
+
+    [Fact]
+    public async Task AnOfflineServer_KeepsEmpty_WhenNoAgentIdentityIsMarked()
+    {
+        const string server = "OfflineSettings";
+        await AddServerAsync(server, DateTime.UtcNow.AddDays(-20));
+
+        foreach (var tool in new[] { "get_agent_permissions", "get_agent_permission_changes" })
+        {
+            var answer = await CallAsync(tool, server);
+            Assert.True((string?)answer["status"] == "empty" && !SaysOfflineAnywhere(answer), $"{tool}: {Short(answer)}");
+        }
+    }
+
+    [Fact]
+    public async Task ARangeInsideCollectedHistory_AndAnOnlineServer_KeepTheReadsOwnAnswer()
+    {
+        const string gone = "OfflineHistory";
+        const string online = "OnlineQuiet";
+        var lastRun = DateTime.UtcNow.AddDays(-5);
+        var goneId = await AddServerAsync(gone, lastRun);
+        await AddServerAsync(online, DateTime.UtcNow);
+        /* The connection fails from 5 minutes after the last good run on, which says nothing about a range that ended before. */
+        await ExecuteAsync(@"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT $1 + t.i, $2, $3, 'wait_stats', $4 + to_minutes(5 + t.i * 60), 100, 'ERROR', 0 FROM range(0, 100) t(i)", NextIds(), goneId, gone, Naive(lastRun));
+
+        foreach (var (tool, also) in new (string, (string, object)[])[]
+                 {
+                     ("get_wait_stats", [("hours_back", 4)]), ("get_query_store_top", [("hours_back", 4)]), ("get_deadlocks", [("hours_back", 4)]),
+                     /* Its trend window ends now whatever as_of says; as_of is the end the call names. */
+                     ("get_pvs_stats", [("trend_hours_back", 24)]),
+                 })
+        {
+            foreach (var end in new[] { lastRun.AddHours(-2), lastRun.AddMinutes(1) })
+            {
+                var inside = await CallAsync(tool, gone, [.. also, ("as_of", AsOf(end))]);
+                Assert.True((string?)inside["status"] is "empty" or "unavailable", $"{tool}: {Short(inside)}");
+                Assert.False(SaysOfflineAnywhere(inside), $"{tool}: {Short(inside)}");
+            }
+
+            /* The same call past the last collection, so the range is what decides. */
+            var past = await CallAsync(tool, gone, [.. also, ("as_of", AsOf(lastRun.AddDays(2)))]);
+            Assert.True(SaysOffline(past, gone), $"{tool}: {Short(past)}");
+        }
+
+        foreach (var tool in CollectedReads)
+        {
+            var answer = await CallAsync(tool, online);
+            Assert.True((string?)answer["status"] is "empty" or "unavailable", $"{tool}: {Short(answer)}");
+            Assert.False(SaysOfflineAnywhere(answer), $"{tool}: {Short(answer)}");
+        }
+    }
+
+    [Fact]
+    public async Task AnOfflineCheckThatFails_LeavesTheAnswerAsItWas()
+    {
+        const string server = "OfflineUnread";
+        await AddServerAsync(server, DateTime.UtcNow.AddDays(-20));
+        _service.ServerDisplayNameLookup = _ => throw new InvalidOperationException("no name");
+
+        var answer = await CallAsync("get_memory_stats", server);
+
+        Assert.Equal("unavailable", (string?)answer["status"]);
+        Assert.False(SaysOfflineAnywhere(answer), Short(answer));
+    }
+
+    [Fact]
+    public async Task APagePastTheEnd_KeepsWhatTheWindowHolds_BehindTheOfflineSentence()
+    {
+        const string server = "OfflinePaged";
+        var lastRun = DateTime.UtcNow.AddHours(-6);
+        var id = await AddServerAsync(server, lastRun);
+        await ExecuteAsync(@"
+INSERT INTO procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, object_type, last_execution_time, delta_execution_count, delta_worker_time, delta_elapsed_time)
+SELECT $1 + t.i, $2, $3, $4, 'AppDb', 'dbo', 'Proc' || t.i, 'SQL_STORED_PROCEDURE', $2, 5, 1000, 1000 FROM range(0, 3) t(i)", NextIds(), Naive(lastRun.AddHours(-2)), id, server);
+
+        var page = await CallAsync("get_top_procedures_by_cpu", server, ("offset", 50));
+
+        Assert.True(SaysOffline(page, server), Short(page));
+        Assert.EndsWith(McpHelpers.ReadAnsweredOpening + "No procedures past offset 50: the window holds 3.", (string?)page["message"], StringComparison.Ordinal);
+        Assert.StartsWith(lastRun.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture), (string?)page["collected_through"], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ThePastRangeACallNames_IsTheRangeThatIsJudged()
+    {
+        const string server = "OfflineRange";
+        /* Five minutes before midnight, so the day after it starts before the server counts as offline and ends long after. */
+        var lastRun = DateTime.UtcNow.Date.AddDays(-5).AddMinutes(-5);
+        await AddServerAsync(server, lastRun);
+        Task<JsonObject> AnalyzeAsync(DateTime start, DateTime end) =>
+            CallAsync("analyze_window", server, ("area", "tempdb"), ("start_utc", AsOf(start).Replace('T', ' ')), ("end_utc", AsOf(end).Replace('T', ' ')));
+
+        var inside = await AnalyzeAsync(lastRun.AddHours(-4), lastRun.AddHours(-2));
+        Assert.True((string?)inside["status"] is "empty" or "unavailable", Short(inside));
+        Assert.False(SaysOfflineAnywhere(inside), Short(inside));
+
+        var past = await AnalyzeAsync(lastRun.AddDays(1), lastRun.AddDays(1).AddHours(2));
+        Assert.True(SaysOffline(past, server), Short(past));
+
+        var day = await CallAsync("get_daily_summary_range", server, ("days_back", 1), ("as_of", AsOf(lastRun.AddMinutes(5))));
+        Assert.True(SaysOffline(day, server), Short(day));
+    }
+
+    [Fact]
+    public async Task ARangeBeforeTheServerWasAdded_IsNotCalledOffline_WhenItsFirstCollectionFailed()
+    {
+        const string server = "OfflineNew";
+        var now = DateTime.UtcNow;
+        var id = await AddServerAsync(server, now, addedUtc: now.AddMinutes(-30));
+        await ExecuteAsync("DELETE FROM collection_log WHERE server_id = $1 AND collection_time < $2", id, Naive(now.AddMinutes(-30)));
+        await ExecuteAsync("UPDATE collection_log SET status = 'ERROR', error_message = 'login failed' WHERE server_id = $1", id);
+
+        foreach (var tool in new[] { "get_wait_stats", "get_memory_trend", "get_cpu_scheduler_pressure", "get_top_procedures_by_cpu" })
+        {
+            var yesterday = await CallAsync(tool, server, ("hours_back", 4), ("as_of", AsOf(now.AddDays(-1))));
+            Assert.True((string?)yesterday["status"] is "empty" or "unavailable", $"{tool}: {Short(yesterday)}");
+            Assert.False(SaysOfflineAnywhere(yesterday), $"{tool}: {Short(yesterday)}");
+
+            var today = await CallAsync(tool, server, ("hours_back", 4));
+            Assert.True(SaysOffline(today, server), $"{tool}: {Short(today)}");
+        }
+    }
+
+    [Fact]
+    public async Task ADatedAnswer_KeepsItsStatementAndItsDate_BehindTheOfflineSentence()
+    {
+        const string server = "OfflineDated";
+        var lastRun = DateTime.UtcNow.AddHours(-6);
+        var id = await AddServerAsync(server, lastRun);
+        await ExecuteAsync(@"
+INSERT INTO pvs_stats (collection_id, collection_time, server_id, server_name, database_name, database_id, is_accelerated_database_recovery_on, persistent_version_store_size_mb, database_data_size_mb)
+VALUES ($1, $2, $3, $4, 'HeldDb', 5, true, 10, 1000)", NextIds(), Naive(lastRun), id, server);
+
+        var flags = await CallAsync("get_trace_flags", server);
+        var pvs = await CallAsync("get_pvs_stats", server, ("database_name", "OtherDb"));
+
+        foreach (var (answer, statement) in new[] { (flags, "trace flags"), (pvs, "in the snapshot taken at ") })
+        {
+            Assert.True(SaysOffline(answer, server), answer.ToJsonString());
+            var own = ((string?)answer["message"])!.Split(McpHelpers.ReadAnsweredOpening);
+            Assert.True(own.Length == 2 && own[1].Contains(statement, StringComparison.Ordinal)
+                && own[1].Contains(lastRun.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), StringComparison.Ordinal), answer.ToJsonString());
+            Assert.DoesNotContain(McpHelpers.MissingDataSentence, answer.ToJsonString(), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task AnEmptyAlertLog_OfAnOfflineServer_IsNoAllClear_AndKeepsItsDismissedCount()
+    {
+        const string server = "OfflineAlerts";
+        var id = await AddServerAsync(server, DateTime.UtcNow.AddDays(-20));
+        await ExecuteAsync(@"
+INSERT INTO config_alert_log (alert_time, server_id, server_name, metric_name, current_value, threshold_value, dismissed)
+VALUES ($1, $2, $3, 'High CPU', 95, 80, true)", Naive(DateTime.UtcNow.AddHours(-1)), id, server);
+
+        var answer = await CallAsync("get_alert_history", server);
+
+        Assert.True(SaysOffline(answer, server), answer.ToJsonString());
+        Assert.Contains(McpHelpers.ReadAnsweredOpening + "No undismissed alerts found", (string?)answer["message"], StringComparison.Ordinal);
+        Assert.Equal(1, (int?)answer["hints"]?["dismissed_excluded_count"]);
+    }
+
+    /// <summary>A server whose collectors all ran without error each hour for the day ending at <paramref name="lastRunUtc"/> and found
+    /// nothing, and then never ran again. It holds one index with no contention. It was added 30 days before, unless <paramref name="addedUtc"/> is given.</summary>
+    private async Task<int> AddServerAsync(string name, DateTime lastRunUtc, DateTime? addedUtc = null)
+    {
+        var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = name, IsEnabled = true, CreatedDate = (addedUtc ?? lastRunUtc.AddDays(-30)).ToLocalTime() };
+        _serverManager.AddServer(server);
+        var id = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+        foreach (var collector in DuckDbSchemaGenerator.StoredCollectors.Select(c => c.Name))
+        {
+            await ExecuteAsync(@"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT $1 + t.i, $2, $3, $4, $5 - to_hours(t.i), 100, 'SUCCESS', 0 FROM range(0, 25) t(i)", NextIds(), id, name, collector, Naive(lastRunUtc));
+        }
+
+        await ExecuteAsync(@"
+INSERT INTO index_object_stats (collection_id, collection_time, server_id, server_name, database_name, database_id, object_id, schema_name, table_name, index_id, index_name, reserved_mb)
+VALUES ($1, $2, $3, $4, 'QuietDb', 5, 1, 'dbo', 'QuietTable', 1, 'PK_QuietTable', 1)", NextIds(), Naive(lastRunUtc), id, name);
+        return id;
+    }
+
+    private long NextIds() => _nextId += 1000;
+
+    private async Task ExecuteAsync(string sql, params object[] values)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        foreach (var value in values) command.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = value });
+        await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+    }
+
+    private async Task<JsonObject> CallAsync(string tool, string server, params (string Name, object Value)[] also)
+    {
+        var arguments = new Dictionary<string, object?> { ["server_name"] = server };
+        foreach (var (name, value) in also) arguments[name] = value;
+        var text = McpInProcessHost.TextOf(await _host!.Client.CallToolAsync(tool, arguments, cancellationToken: TestContext.Current.CancellationToken));
+        try
+        {
+            return JsonNode.Parse(text) as JsonObject ?? new JsonObject { ["text"] = text };
+        }
+        catch (JsonException)
+        {
+            return new JsonObject { ["text"] = text };
+        }
+    }
+
+    private static bool NeedsOnlyServerName(JsonElement schema) =>
+        schema.TryGetProperty("properties", out var properties) && properties.TryGetProperty("server_name", out _)
+        && (!schema.TryGetProperty("required", out var required) || required.EnumerateArray().All(r => r.GetString() == "server_name"));
+
+    private static bool SaysOffline(JsonObject answer, string server) =>
+        (string?)answer["status"] == "unavailable"
+        && (string?)answer["message"] is { } message
+        && message.StartsWith($"{server} is offline: ", StringComparison.Ordinal)
+        && message.Split(" is offline: ").Length == 2
+        && (bool?)answer["hints"]?["server_offline"] == true;
+
+    private static bool SaysOfflineAnywhere(JsonObject answer)
+    {
+        var text = answer.ToJsonString();
+        return text.Contains("is offline", StringComparison.Ordinal) || text.Contains("server_offline", StringComparison.Ordinal);
+    }
+
+    private static string Short(JsonObject answer)
+    {
+        var text = answer.ToJsonString();
+        return text[..Math.Min(300, text.Length)];
+    }
+
+    private static DateTime Naive(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
+
+    private static string AsOf(DateTime utc) => utc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+}
