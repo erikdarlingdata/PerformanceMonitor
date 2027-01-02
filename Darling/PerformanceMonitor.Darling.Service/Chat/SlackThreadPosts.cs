@@ -264,7 +264,7 @@ public static class SlackThreadPosts
         return new SlackThreadPostContent($"Proposed action: {kind} on {server} ({stateText})", blocks, new SlackCardFacts(SlackCardKinds.Proposal, id));
     }
 
-    /// <summary>An agent's message to the thread (#7659, <c>post_investigation_message</c>): the agent and its text at the mode, bounded. The text is
+    /// <summary>An agent's message to the thread (#7659, <c>post_investigation_message</c>): the agent and its text at the mode, in as many sections as it needs. The text is
     /// labelled as the agent's; <c>metadataOnly</c> withholds it and says so.</summary>
     public static SlackThreadPostContent AgentMessagePost(string agentName, string? text, McpDataDetail mode)
     {
@@ -272,11 +272,102 @@ public static class SlackThreadPosts
         var body = mode == McpDataDetail.MetadataOnly
             ? "_The agent's message is withheld at this store's data detail setting._"
             : Bounded(mode == McpDataDetail.MaskLiterals ? McpDataDetailMasker.MaskLiterals(text ?? "") : text, AgentMessageLimit);
-        return new SlackThreadPostContent($"Message from agent {agent}", [Section($"*Agent {agent} says:*\n{body}")]);
+        var heading = $"*Agent {agent} says:*\n";
+        var parts = SplitEscaped(body, AgentSectionLimit - heading.Length, AgentSectionLimit);
+        return new SlackThreadPostContent($"Message from agent {agent}", [.. parts.Select((part, i) => Section(i == 0 ? heading + part : part))]);
     }
 
-    /// <summary>The most escaped characters of an agent's message one section carries: under Slack's 3,000-character section limit with the heading.</summary>
-    private const int AgentMessageLimit = 2800;
+    /// <summary>The most characters one section of an agent's message carries, its heading included: under Slack's 3,000.</summary>
+    private const int AgentSectionLimit = 2800;
+
+    /// <summary>The most escaped characters of an agent's message: 4,000 typed ones (<c>post_investigation_message</c>), each an entity of five.</summary>
+    private const int AgentMessageLimit = 20_000;
+
+    private const string Fence = "```";
+
+    /// <summary>PURE: <paramref name="escaped"/> in parts of at most <paramref name="first"/>, then <paramref name="limit"/> characters, cut at a
+    /// line break or a space where one is near the end, never inside an entity or a character. A code fence moves whole to the next part, or
+    /// is closed and opened again when it is longer than a part. Only a character cluster of more than half a part is cut inside.</summary>
+    internal static IReadOnlyList<string> SplitEscaped(string escaped, int first, int limit)
+    {
+        var parts = new List<string>();
+        var rest = escaped;
+        for (var max = first; rest.Length > max; max = limit)
+        {
+            /* The room a closing fence on its own line needs is held back. */
+            var cut = CutAt(rest, max - Fence.Length - 1);
+            var part = rest[..cut];
+            var next = rest[(char.IsWhiteSpace(rest[cut]) ? cut + 1 : cut)..];
+            var open = OpenFence(part);
+            if (open >= 0 && next.Contains(Fence, StringComparison.Ordinal))
+            {
+                if (string.IsNullOrWhiteSpace(part[..open]))
+                {
+                    part += "\n" + Fence;
+                    next = Fence + "\n" + next;
+                }
+                else
+                {
+                    next = rest[open..];
+                    part = part[..open];
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(part))
+            {
+                parts.Add(part.TrimEnd());
+            }
+
+            rest = next;
+        }
+
+        if (parts.Count == 0 || !string.IsNullOrWhiteSpace(rest))
+        {
+            parts.Add(rest);
+        }
+
+        return parts;
+    }
+
+    /* The cut stays in the window's second half, so every part moves the split on by more than a reopened fence adds. */
+    private static int CutAt(string text, int room)
+    {
+        var half = room / 2;
+        foreach (var separator in "\n ")
+        {
+            var at = text.LastIndexOf(separator, room, room - half);
+            if (at > 0)
+            {
+                return at;
+            }
+        }
+
+        var cut = WebhookAlertService.SlackCutLength(text, room);
+        if (cut <= half)
+        {
+            /* One character cluster fills the rest of the window: it is cut too, between two code points. */
+            return char.IsHighSurrogate(text[room - 1]) && char.IsLowSurrogate(text[room]) ? room - 1 : room;
+        }
+
+        while (cut > half && text[cut] == '`' && text[cut - 1] == '`')
+        {
+            cut--;
+        }
+
+        return cut;
+    }
+
+    /* Where the fence still open at the end of text starts, or -1. */
+    private static int OpenFence(string text)
+    {
+        var open = -1;
+        for (var at = text.IndexOf(Fence, StringComparison.Ordinal); at >= 0; at = text.IndexOf(Fence, at + Fence.Length, StringComparison.Ordinal))
+        {
+            open = open < 0 ? at : -1;
+        }
+
+        return open;
+    }
 
     /// <summary>How a request ended without a resolution: closed by a person, expired, or out of claims. <paramref name="actor"/> is the
     /// person when one acted, and <paramref name="reason"/> what they or the service said.</summary>

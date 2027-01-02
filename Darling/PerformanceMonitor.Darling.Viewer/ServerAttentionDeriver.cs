@@ -29,13 +29,13 @@ public readonly record struct ServerAttentionState(
 /// <summary>
 /// Turns polled <see cref="ViewerAlertRow"/> rows (the tray toasts' <c>config_alert_log</c> read) into per-server
 /// attention state for sidebar and tab badges. Pure and clock-free.
-/// <para>As in the toast path and Lite's silence semantics, muted rows and resolution notices
-/// (<see cref="ViewerAlertRow.IsResolved"/>) never light a badge.</para>
+/// <para>As in the toast path and Lite's silence semantics, muted rows, rows held for the digest
+/// (<see cref="ViewerAlertRow.IsHeldForDigest"/>) and resolution notices (<see cref="ViewerAlertRow.IsResolved"/>) never light a badge.</para>
 /// </summary>
 public static class ServerAttentionDeriver
 {
     /// <summary>
-    /// Groups the actionable (non-muted, non-resolved) rows by server and summarizes each. Servers with no
+    /// Groups the actionable (not muted, not held, not resolved) rows by server and summarizes each. Servers with no
     /// actionable rows are simply absent from the result (their attention state is <c>default</c>).
     /// </summary>
     public static Dictionary<int, ServerAttentionState> Derive(IEnumerable<ViewerAlertRow> rows)
@@ -45,7 +45,7 @@ public static class ServerAttentionDeriver
         var result = new Dictionary<int, ServerAttentionState>();
 
         foreach (var group in rows
-            .Where(r => !r.Muted && !r.IsResolved)
+            .Where(r => !r.Muted && !r.IsHeldForDigest && !r.IsResolved)
             .GroupBy(r => r.ServerId))
         {
             var list = group.ToList();

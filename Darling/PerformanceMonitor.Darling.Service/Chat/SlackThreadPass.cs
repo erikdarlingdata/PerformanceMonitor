@@ -88,7 +88,7 @@ public sealed class SettingsSlackBotPosts(Func<string> token, string? apiBase = 
 /// <para>If a parent post fails, the request's later posts are skipped, logged once and marked, never posted at top level.
 /// A pending note's card (#7658) instead waits unmarked up to <see cref="NoteThreadWait"/>, then is marked
 /// <see cref="NoThreadForNote"/>. A 429 ends the pass, releases the post's mark and waits Retry-After
-/// (<see cref="SlackPostThrottle"/>). Other failures keep the mark.</para>
+/// (<see cref="SlackPostThrottle"/>). A connection that never opened ends the pass and releases the mark too. Other failures keep it.</para>
 /// </summary>
 public sealed class SlackThreadPass
 {
@@ -201,16 +201,6 @@ public sealed class SlackThreadPass
             }
 
             var channel = route.SlackBotChannel.Trim();
-            if (_throttle.BlockedUntil(channel, now) is DateTime until)
-            {
-                if (blockedChannels.Add(channel))
-                {
-                    _logger.LogInformation("Slack thread posts to the bot channel of route {RouteId} wait until {Until:O} after a 429", row.RouteId, until);
-                }
-
-                continue;
-            }
-
             var isParent = string.Equals(row.PostKey, SlackThreadPosts.RequestKey, StringComparison.Ordinal);
             var threadRequest = row.RequestId;
             /* A follow-up inherits its parent's thread; a chat request (#7659) the thread of the request it is linked to, the same way. */
@@ -221,6 +211,18 @@ public sealed class SlackThreadPass
                 {
                     threadRequest = parent;
                 }
+            }
+
+            /* A stored thread keeps its channel when the route moves to another, and its replies go there. */
+            var postChannel = (await _threads.FindAsync(threadRequest, cancellationToken))?.ChannelId ?? channel;
+            if (_throttle.BlockedUntil(postChannel, now) is DateTime until)
+            {
+                if (blockedChannels.Add(postChannel))
+                {
+                    _logger.LogInformation("Slack thread posts of route {RouteId} to a rate-limited channel wait until {Until:O} after a 429", row.RouteId, until);
+                }
+
+                continue;
             }
 
             /* The gate: a parent that would open a thread of its own posts only when the request opened at or after the route got its
@@ -252,7 +254,8 @@ public sealed class SlackThreadPass
                     posted++;
                     break;
                 case SlackThreadPostOutcome.RateLimited:
-                    /* The mark is released and the channel blocked by the poster; the rest of the rows wait for the next pass. */
+                case SlackThreadPostOutcome.NotSent:
+                    /* The poster released the mark. The rest of the rows wait for the next pass, so no reply is marked before its parent posts. */
                     return posted;
                 case SlackThreadPostOutcome.Failed when isParent:
                     if (skippedRequests.Add(row.RequestId))

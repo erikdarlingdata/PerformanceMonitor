@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -45,6 +46,9 @@ public enum SlackThreadPostOutcome
 
     /// <summary>Slack answered 429: the post did not go out. Its mark is released, and the channel waits for Retry-After.</summary>
     RateLimited,
+
+    /// <summary>The connection to Slack never opened: the post did not go out. Its mark is released, so a later pass tries again.</summary>
+    NotSent,
 }
 
 /// <summary>
@@ -95,15 +99,21 @@ public sealed class SlackPostThrottle
 /// <summary>
 /// #7656: one Slack thread per request. The request post is the parent, on the route's bot channel, and every later post replies to it.
 /// The once mark is written before the send, so a replay or a second service posts each thing once. A practice request gets no
-/// thread, and a route with no bot channel posts nothing. Only a 429 releases its mark (Slack did not take the post) and blocks the
-/// channel until Retry-After. Others keep it: a timeout may have posted, and a retry does not fix <c>channel_not_found</c> or
-/// <c>not_in_channel</c>.
+/// thread, and a route with no bot channel posts nothing. A 429 releases its mark (Slack did not take the post) and blocks the
+/// channel until Retry-After. A connection that never opened releases it too, up to <see cref="NotSentLimit"/> tries. Others keep it: a
+/// timeout may have posted, and a retry does not fix <c>channel_not_found</c> or <c>not_in_channel</c>.
 /// </summary>
 public sealed class SlackThreadPoster
 {
     /// <summary>How long a channel waits after a 429 that carries no <c>Retry-After</c>. Slack sends the header on every 429, so this
     /// stands in only for an answer with it stripped.</summary>
     public static readonly TimeSpan DefaultRetryAfter = TimeSpan.FromSeconds(60);
+
+    /// <summary>How many tries one post gets while no connection to Slack opens. The last one keeps its mark.</summary>
+    public const int NotSentLimit = 10;
+
+    /* The tries of each post that never reached Slack, by once key. In memory: a restart gives a post its tries again. */
+    private readonly ConcurrentDictionary<string, int> _notSent = new(StringComparer.Ordinal);
 
     private readonly ISlackRequestThreadStore _store;
     private readonly ISlackBotPosts _posts;
@@ -172,6 +182,19 @@ public sealed class SlackThreadPoster
             return SlackThreadPostOutcome.RateLimited;
         }
 
+        if (!result.Ok && result.NotSent)
+        {
+            var tries = _notSent.AddOrUpdate(onceKey, 1, static (_, n) => n + 1);
+            if (tries < NotSentLimit)
+            {
+                await _store.ReleaseMarkAsync(onceKey, cancellationToken);
+                _logger.LogInformation("Slack could not be reached for the thread post {PostKey} of investigation request {RequestId} (try {Try} of {Limit}): {Error}",
+                    postKey, target.RequestId, tries, NotSentLimit, result.Error);
+                return SlackThreadPostOutcome.NotSent;
+            }
+        }
+
+        _notSent.TryRemove(onceKey, out _);
         if (!result.Ok)
         {
             /* The error is Slack's word or an HTTP status, never the token: the client redacts it. */

@@ -23,7 +23,7 @@ public sealed class ServerAttentionDeriverTests
 {
     private static readonly DateTime T0 = new(2026, 7, 8, 12, 0, 0, DateTimeKind.Utc);
 
-    private static ViewerAlertRow Row(int serverId, string metric, DateTime alertTime, bool muted = false) => new()
+    private static ViewerAlertRow Row(int serverId, string metric, DateTime alertTime, bool muted = false, string channel = "tray") => new()
     {
         AlertTime = alertTime,
         ServerId = serverId,
@@ -32,7 +32,7 @@ public sealed class ServerAttentionDeriverTests
         CurrentValue = 90,
         ThresholdValue = 80,
         AlertSent = true,
-        NotificationType = "tray",
+        NotificationType = channel,
         Muted = muted,
     };
 
@@ -40,6 +40,21 @@ public sealed class ServerAttentionDeriverTests
     public void EmptyInput_YieldsEmptyResult()
     {
         Assert.Empty(ServerAttentionDeriver.Derive(Array.Empty<ViewerAlertRow>()));
+    }
+
+    /// <summary>#14648: a row held for the digest lights no badge, as a muted one does.</summary>
+    [Fact]
+    public void HeldRows_AreNotCounted()
+    {
+        var states = ServerAttentionDeriver.Derive(new[]
+        {
+            Row(1, "High CPU", T0, channel: PerformanceMonitor.Notifications.AlertDelivery.ChannelDigest),
+            Row(2, "High CPU", T0, channel: PerformanceMonitor.Notifications.AlertDelivery.ChannelDigest),
+            Row(2, "High CPU", T0.AddMinutes(1)),
+        });
+
+        Assert.Equal(1, Assert.Single(states).Value.AlertCount);
+        Assert.True(states.ContainsKey(2));
     }
 
     [Fact]
