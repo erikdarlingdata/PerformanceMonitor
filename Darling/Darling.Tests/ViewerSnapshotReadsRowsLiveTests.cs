@@ -93,22 +93,23 @@ public sealed class ViewerSnapshotReadsRowsLiveTests
         await Add("at start", 0, 999, 9);
         Assert.Empty(await viewer.GetPlanCacheSnapshotAsync(ServerId, Start, End, ct));
 
-        await Add("older", 59, 999, 9);
+        await Add("older", 49, 999, 9);
         await Add("after", 61, 999, 9);
-        await Add("other", 60, 999, 9, OtherServerId);
+        await Add("other", 55, 999, 9, OtherServerId);
         for (var i = 1; i <= 29; i++)
         {
-            await Add("group" + i, 60, i, 1);
+            await Add("group" + i, 50, i, 1);
         }
 
-        await Add("few plans", 60, 50, 1);
-        await Add("many plans", 60, 50, 2);
+        await Add("few plans", 50, 50, 1);
+        await Add("many plans", 50, 50, 2);
 
         /* 31 groups, the smallest one over the cap, and a tie on size that the plan count breaks. */
         var rows = await viewer.GetPlanCacheSnapshotAsync(ServerId, Start, End, ct);
+        Assert.Equal(rows, await viewer.GetPlanCacheSnapshotAsync(ServerId, Start, Start.AddMinutes(50), ct));
         Assert.Equal(["many plans", "few plans", .. Enumerable.Range(2, 28).Reverse().Select(i => "group" + i)], rows.Select(r => r.Objtype));
         Assert.Equal(new PlanCacheSnapshotRow("Compiled Plan", "many plans", 2, 50, 3, 4, 5, 6, 7m, 8, Start.AddDays(-1)), rows[0]);
-        Assert.Equal(End, (await viewer.GetPlanCacheSummaryAsync(ServerId, Start, End, ct)).CollectionTime);
+        Assert.Equal(Start.AddMinutes(50), (await viewer.GetPlanCacheSummaryAsync(ServerId, Start, End, ct)).CollectionTime);
     }
 
     [Fact]

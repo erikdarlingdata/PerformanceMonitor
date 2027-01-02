@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -51,7 +52,7 @@ public sealed class ViewerBlockingRowsLiveTests
         await Add("dmv_blocking_snapshots", 64, 61, server: SnapshotOnlyServerId);
         await Add("dmv_blocking_snapshots", 65, 30, server: OtherServerId);
 
-        async Task<int[]> Read(int server) =>
+        async Task<IEnumerable<int>> Read(int server) =>
             (await viewer.GetRecentBlockedProcessReportsAsync(server, Start, End, null, ct)).Select(r => r.BlockedSpid).ToArray();
 
         Assert.Equal([53, 52], await Read(ServerId));

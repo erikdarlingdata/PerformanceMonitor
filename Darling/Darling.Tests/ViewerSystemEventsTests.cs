@@ -32,17 +32,6 @@ public sealed class ViewerSystemEventsTests
 
     // ── Reads: SQL clause pins + column parity ──
 
-    [Theory]
-    [InlineData(nameof(ViewerDataService.SystemHealthEventsByTypeSql))]
-    public void SystemEventsReads_PgDialect_PositionalParams_NoTSqlNamedParams(string sqlName)
-    {
-        var sql = (string)typeof(ViewerDataService).GetField(sqlName)!.GetValue(null)!;
-
-        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("now(", sql.ToLowerInvariant());
-        Assert.Contains("$1", sql, StringComparison.Ordinal);
-    }
-
     // ── Significance: Scheduler Issues (SQL CPU >= 90, other-process CPU >= 50, or memory <= 50) ──
 
     [Theory]

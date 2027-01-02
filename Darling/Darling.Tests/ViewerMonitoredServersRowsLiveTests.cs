@@ -74,6 +74,9 @@ public sealed class ViewerMonitoredServersRowsLiveTests
         Assert.Equal(expected, (await viewer.GetServersAsync(ct)).Select(s => (s.ServerId, s.EngineKind, s.EngineEdition)));
 
         await ExecAsync(connection, $"INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ({ServerId}, 'a', 'a'), ({OtherServerId}, 'b', 'b')", ct);
+        /* The managed list is read only from a store the service has seeded. */
+        await ExecAsync(connection, "INSERT INTO config.config_service (id) VALUES (1) ON CONFLICT DO NOTHING", ct);
+        Assert.NotNull(await viewer.GetConfigManagedServersAsync(ct));
         Assert.Equal(expected, (await viewer.GetManagedServersAsync(ct)).Select(s => (s.ServerId, s.EngineKind, s.EngineEdition)));
     }
 

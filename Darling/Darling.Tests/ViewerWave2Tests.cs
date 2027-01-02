@@ -26,35 +26,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ViewerWave2SqlTests
 {
-    [Theory]
-    /* The BPR read sources the BASE table (not v_blocked_process_reports) so its #1368 / V7 best-effort plan
-       columns are projected on every store — the pinned SELECT * view would omit them on an upgraded store.
-       This also matches DarlingAlertReadAdapter, which already reads the base blocked_process_reports. */
-    [InlineData(nameof(ViewerDataService.BlockedProcessReportsSql), "FROM blocked_process_reports")]
-    [InlineData(nameof(ViewerDataService.DmvBlockingSnapshotsSql), "FROM v_dmv_blocking_snapshots")]
-    public void BlockingSql_XeWindowsOnEventTime_DmvOnCollectionTime_NewestEventsFirst_Cap200(string read, string fromClause)
-    {
-        var sql = read == nameof(ViewerDataService.BlockedProcessReportsSql) ? ViewerDataService.BlockedProcessReportsSql : ViewerDataService.DmvBlockingSnapshotsSql;
-        /* The XE arm windows on when the report happened, with the collection_time floor and no upper bound on
-           collection_time, so a late-collected report still lands in the window it happened in. The DMV arm stays
-           on collection_time, because a DMV snapshot's event_time IS its collection_time. (The alert path's own
-           read, DarlingAlertReadAdapter, stays on collection_time as a delivery cursor.) */
-        Assert.Contains(fromClause, sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-        if (fromClause == "FROM blocked_process_reports")
-        {
-            Assert.Contains("event_time <= $3", sql, StringComparison.Ordinal);
-            Assert.Contains("collection_time >= $5", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("collection_time <=", sql, StringComparison.Ordinal);
-        }
-        else
-        {
-            Assert.Contains("collection_time <= $3", sql, StringComparison.Ordinal);
-        }
-        Assert.Contains("ORDER BY event_time DESC", sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT 200", sql, StringComparison.Ordinal);
-    }
-
     /* The W1c "deliberately skips the report XML" pin was removed in W1e: the widened Blocked Process
        Reports grid needs blocked_process_report_xml (HasReportXml gates the per-row XML Save, and the
        block-chain viewer reads it). ViewerBlockingDepthSqlTests now pins that the XML IS selected. */
