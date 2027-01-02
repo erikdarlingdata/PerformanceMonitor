@@ -153,11 +153,13 @@ export function mutePrefillParams(a) {
   /* #14614: an ended alert's row is stored under its closing title, which no alert has. */
   const metric = a.resolves_metric_name || a.metric_name;
   const d = parseDetailContext(a.detail_text, metric);
+  /* Without a database the rule mutes every database of the server. */
+  d.database ??= a.resolves_database ?? null;
   const params = {
     server_id: Number.isInteger(id) && id !== 0 ? id : null,
     server_name: stored,
     metric_name: metric,
-    database_pattern: d.database || a.resolves_database,
+    database_pattern: d.database,
     wait_type_pattern: d.waitType,
     query_text_pattern: isWithheldMarker(d.queryText) ? null
       : d.queryText && d.queryText.length > QUERY_MAX ? d.queryText.substring(0, QUERY_MAX) : d.queryText,
