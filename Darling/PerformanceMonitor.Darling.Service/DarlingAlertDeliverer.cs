@@ -541,7 +541,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
     /// <see cref="NotificationRouteResolutions.SendsResolutions"/> allows the route. PagerDuty follows
     /// <c>pagerduty_auto_resolve</c> alone. No delivered fire (muted, digest, throttled, unconfigured) sends nothing.</para>
     /// <para>A matching mute rule stops the clear (row says <c>muted</c>). "Server Unreachable" and "AG Replica
-    /// Disconnected" close through their own recovery alert.</para>
+    /// Disconnected" close through their own recovery alert, except when their server left monitoring.</para>
     /// </summary>
     public async Task DeliverResolutionAsync(
         AlertResolution resolution, AlertResolutionSendOptions? options = null, CancellationToken cancellationToken = default)
@@ -629,7 +629,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
         AlertResolution resolution, AlertHistoryRecord record, AlertResolutionSendOptions options,
         CancellationToken cancellationToken)
     {
-        if (AlertFamily.RecoveryPairs.Values.Contains(resolution.MetricName, StringComparer.Ordinal))
+        if (!resolution.ServerRemoved && AlertFamily.RecoveryPairs.Values.Contains(resolution.MetricName, StringComparer.Ordinal))
         {
             TakeDeliveredFire(resolution);
             return record;
@@ -733,7 +733,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
         var clearedAt = _utcNow();
         var facts = new AlertResolutionFacts(
             resolution.Headline, resolution.MetricName, resolution.ServerName, fire.FiredAtUtc, clearedAt, fire.LastValue,
-            resolution.Message, fire.TriageUrl, resolution.NotRechecked);
+            resolution.Message, fire.TriageUrl, resolution.NotRechecked || resolution.ServerRemoved);
         var detail = facts.DetailText();
         var serverId = string.IsNullOrEmpty(resolution.ServerKey) ? resolution.ServerName : resolution.ServerKey;
         var outcomes = new Dictionary<string, AlertChannelOutcome>(StringComparer.Ordinal);

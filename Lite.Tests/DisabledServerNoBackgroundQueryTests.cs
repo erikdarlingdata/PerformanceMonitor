@@ -67,6 +67,22 @@ public sealed class DisabledServerNoBackgroundQueryTests : IDisposable
         return checkedIds;
     }
 
+    /// <summary>The sweep asks again after its last read: the server can be removed or turned off during that read.</summary>
+    [Theory]
+    [InlineData("on", true)]
+    [InlineData("off", false)]
+    [InlineData("gone", false)]
+    [InlineData("leaving", false)]
+    public void AServerMayBeJudged_OnlyWhileItIsOnAndStays(string state, bool expected)
+    {
+        var server = Server("a", "sql-a", enabled: state != "off");
+        var id = RemoteCollectorService.GetServerId(server);
+        var registry = state == "gone" ? Array.Empty<ServerConnection>() : new[] { server };
+        var leaving = state == "leaving" ? new HashSet<int> { id } : new HashSet<int>();
+
+        Assert.Equal(expected, DisabledServerGate.MayJudge(registry, leaving, id));
+    }
+
     [Fact]
     public async Task TheBackgroundConnectionCheck_ReachesOnlyTheEnabledServer()
     {

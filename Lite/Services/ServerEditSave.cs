@@ -35,6 +35,8 @@ internal static class ServerEditSave
     {
         /* Read first: the update puts the saved settings on opened. */
         var oldId = RemoteCollectorService.GetServerId(opened);
+        var oldName = opened.DisplayName;
+        var wasEnabled = opened.IsEnabled;
 
         /* Before the first write: the old host is still the confirmed one, with its own password stored (#14258). */
         var leftHost = manager.KeepConnectionToLeftHost(server);
@@ -60,6 +62,8 @@ internal static class ServerEditSave
             }
 
             manager.ConfirmHost(server);
+            EndAlertsIfLeft(manager, oldId, oldName, wasEnabled, server);
+
             return muteRulesMove;
         }
         catch
@@ -69,9 +73,24 @@ internal static class ServerEditSave
         }
     }
 
+    /// <summary>Ends the open alerts of the id a saved entry had, when the save moved it to another id or turned it off and no other
+    /// enabled entry has that id.</summary>
+    /// <param name="oldId">Read before the save, like the name and the switch: the save writes the new settings on the listed entry.</param>
+    internal static void EndAlertsIfLeft(ServerManager manager, int oldId, string oldName, bool wasEnabled, ServerConnection saved)
+    {
+        if ((oldId != RemoteCollectorService.GetServerId(saved) || (wasEnabled && !saved.IsEnabled))
+            && !DisabledServerGate.HasEnabledEntry(manager.GetAllServers(), oldId))
+        {
+            manager.EndServerAlerts?.Invoke(oldId, oldName);
+        }
+    }
+
+    private static bool LeavesId(ServerManager manager, int oldId, int newId) =>
+        oldId != newId && !manager.GetAllServers().Any(s => RemoteCollectorService.GetServerId(s) == oldId);
+
     private static Task<bool> MoveMuteRules(ServerManager manager, int oldId, int newId)
     {
-        if (manager.MuteRules is not { } rules || oldId == newId || manager.GetAllServers().Any(s => RemoteCollectorService.GetServerId(s) == oldId))
+        if (manager.MuteRules is not { } rules || !LeavesId(manager, oldId, newId))
         {
             return Task.FromResult(true);
         }

@@ -653,9 +653,15 @@ public sealed partial class AlertEngine
         }
 
         var gate = _serverGates.GetOrAdd(snapshot.ServerKey, _ => new SemaphoreSlim(1, 1));
+        _serverEnds.TryGetValue(snapshot.ServerKey, out var endsBefore);
         await gate.WaitAsync(cancellationToken);
         try
         {
+            if (_serverEnds.TryGetValue(snapshot.ServerKey, out var ends) && ends != endsBefore)
+            {
+                return AlertSweepResult.NotEvaluated;
+            }
+
             return await EvaluateCoreAsync(snapshot, cancellationToken);
         }
         finally

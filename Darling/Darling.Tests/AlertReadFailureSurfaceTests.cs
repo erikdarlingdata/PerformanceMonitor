@@ -988,6 +988,8 @@ public sealed class AlertReadFailureSurfaceTests
         ["The Agent Alert Fired mark could not be deleted"] = "a write (#14043): deletes the stored mark while the alert is off, and the next pass tries again",
         ["Report Failure could not read its last fire for server {Key}; starting from the lookback"] = "bookkeeping about an alert (the Report Failure seed read from the alert history); a failure falls back to the lookback window and costs at most one repeat announcement after a restart, never a missed one",
         ["Alert resolution callback failed"] = "the delivery path",
+        ["Could not clear the saved alert state of {ServerKey}"] = "a write (#14650), after the server left monitoring",
+        ["Could not close the open {Metric} alert of {Server}"] = "closes an alert of a server that left monitoring (#14650); no condition is judged on the read",
         ["Connection-change self-alert delivery failed"] = "the delivery path",
         ["Store disk-pressure self-alert failed"] = "handed its evidence as parameters; the read is counted in DarlingWorker",
         ["Store autovacuum self-alert failed"] = "the read just before this catch is counted (store autovacuum self-alert), this one covers the apply and deliver half",

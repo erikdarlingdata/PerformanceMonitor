@@ -635,6 +635,8 @@ public sealed partial class AlertEngine
 
     private const string DatabaseStateResolvedTitle = "Database State Resolved";
 
+    private const string ForcePlanResolvedTitle = "Forced Plan Failing Resolved";
+
     private readonly ConcurrentDictionary<string, bool> _databaseStatesSeeded = new();
 
     /// <summary>
@@ -1593,7 +1595,7 @@ public sealed partial class AlertEngine
                        operator reads this in a toast, an email and a history row. */
                     await ClearAsync(new AlertResolution(
                         key, serverName, ForcePlanTokens.MetricName,
-                        "Forced Plan Failing Resolved",
+                        ForcePlanResolvedTitle,
                         $"{serverName}: {lastSeen.DatabaseName} query {lastSeen.QueryId} plan {lastSeen.PlanId}{(unreadReason is null ? ForcePlanCleared : ForcePlanClearedUnread + unreadReason)}",
                         Subject: planKey,
                         NotRechecked: unreadReason is not null), suppressed, now, ct);
