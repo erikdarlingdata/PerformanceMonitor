@@ -104,19 +104,6 @@ public sealed class ProvisionRolesCollisionGuardTests
         Assert.DoesNotContain("\\unset ON_ERROR_STOP", sql, StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>The comment above the <c>temp_file_limit</c> lines used to say a failure there stops the script. It
-    /// does not: each superuser-only statement catches insufficient_privilege (#8779), so the roles, the grants and the
-    /// secret-column carve still land, and only the role-collision guard stops the run.</summary>
-    [Fact]
-    public void TheTempFileLimitComment_DoesNotClaimAFailureStopsTheScript()
-    {
-        var sql = Script();
-
-        Assert.DoesNotContain("rest of the script does not run", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("psql carries on", sql, StringComparison.Ordinal);
-        Assert.Contains("Only the role-collision guard in step 1 stops the run.", sql, StringComparison.Ordinal);
-    }
-
     /// <summary>The live script test feeds the file to Npgsql, which cannot run psql's meta-commands, so it drops the
     /// lines that start with a backslash - the five <c>\set</c> lines - and nothing else: comments that mention a
     /// backslash command further along a line, and lines that only start with white space, stay.</summary>

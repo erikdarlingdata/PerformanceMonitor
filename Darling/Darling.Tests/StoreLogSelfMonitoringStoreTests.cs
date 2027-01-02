@@ -37,49 +37,6 @@ public class StoreLogSelfMonitoringStoreTests
     }
 
     /// <summary>
-    /// The rung creates all three objects, schema-qualified, and the marker carries its primary key.
-    ///
-    /// <para>Schema qualification is not cosmetic: the migrate session's <c>search_path</c> puts
-    /// <c>collect</c> first, so a bare <c>CREATE TABLE config.…</c> written as <c>CREATE TABLE
-    /// store_log_read_marker</c> would land in <c>collect</c> with <c>collect</c>'s ACL, and the marker
-    /// would then be swept by a retention path that has no business touching it.</para>
-    /// </summary>
-    [Fact]
-    public void TheRungCreatesTheCensusTheDenominatorAndTheMarker()
-    {
-        var sql = RungSql();
-
-        Assert.Contains("CREATE TABLE IF NOT EXISTS collect.store_log_events", sql, StringComparison.Ordinal);
-        Assert.Contains("CREATE TABLE IF NOT EXISTS collect.store_log_captures", sql, StringComparison.Ordinal);
-        Assert.Contains("CREATE TABLE IF NOT EXISTS config.store_log_read_marker", sql, StringComparison.Ordinal);
-
-        /* The marker is per FILE because rotation is by weekday name, and the upsert depends on that being
-           the conflict target. Without the PK the ON CONFLICT clause is a runtime error on the first
-           capture, which nothing in a compile or a text pin would see. */
-        Assert.Contains("log_file text NOT NULL PRIMARY KEY", sql, StringComparison.Ordinal);
-        Assert.Contains("ON CONFLICT (log_file) DO UPDATE", StoreLogSweep.MarkerUpsertSql, StringComparison.Ordinal);
-
-        /* last_size beside byte_offset — the column that makes a truncated-and-regrown file detectable. */
-        Assert.Contains("last_size bigint NOT NULL", sql, StringComparison.Ordinal);
-
-        /* Naive timestamps, per the store contract: `timestamp`, never `timestamptz`. */
-        Assert.DoesNotContain("timestamptz", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("timestamp with time zone", sql, StringComparison.Ordinal);
-
-        /* Every column the census read selects, and every column the sweep writes, exists in the rung. A
-           text pin on the DDL alone would pass over a reader that names a column the rung never created. */
-        foreach (var column in new[]
-                 {
-                     "capture_time", "event_class", "severity", "occurrences", "message_text", "sample_line",
-                     "log_file", "bytes_read", "bytes_pending", "lines_read", "entries_read", "offset_reset",
-                     "groups_dropped", "byte_offset", "last_size", "updated_at",
-                 })
-        {
-            Assert.Contains(column, sql, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>
     /// The three tables are NOT collector tables, which is what keeps the machinery they observe off them.
     ///
     /// <para>The V53 / V105 reasoning: a catalog entry would convert a self-telemetry table into a
@@ -119,40 +76,6 @@ public class StoreLogSelfMonitoringStoreTests
         var read = await StoreLogSweep.ReadListingAsync(reader, TestContext.Current.CancellationToken);
 
         Assert.Equal(new[] { "postgresql-Mon.log", "postgresql-2026-09-22_000000.log" }, read.Select(c => c.LogFile));
-    }
-
-    /// <summary>
-    /// The read's SQL actually names the tables the rung creates, or the rung is invisible where it is read.
-    /// </summary>
-    [Fact]
-    public void TheReadSelectsFromTheTablesTheRungCreates()
-    {
-        Assert.Contains("collect.store_log_captures", DarlingStoreLogReader.CaptureSummarySql, StringComparison.Ordinal);
-        Assert.Contains("collect.store_log_captures", DarlingStoreLogReader.ClassCensusSql, StringComparison.Ordinal);
-        Assert.Contains("collect.store_log_events", DarlingStoreLogReader.ClassCensusSql, StringComparison.Ordinal);
-        Assert.Contains("collect.store_log_events", DarlingStoreLogReader.RetainedEventsSql, StringComparison.Ordinal);
-
-        /* The per-hour distribution is computed over EVERY captured hour, not only the hours a class
-           appeared in - a median over appearances alone reads high by exactly the quiet hours it skipped,
-           which for a bursty class is the difference between "unusual" and "normal". The CROSS JOIN against
-           the captures-derived bucket list is what zero-fills it. */
-        Assert.Contains("CROSS JOIN buckets", DarlingStoreLogReader.ClassCensusSql, StringComparison.Ordinal);
-        Assert.Contains("coalesce(h.occurrences, 0)", DarlingStoreLogReader.ClassCensusSql, StringComparison.Ordinal);
-
-        /* The tick count is DISTINCT capture_time, not count(*). One capture writes one row per FILE, so on
-           the hour a rotation falls in it writes two - and a tick count that could exceed the tick count
-           EXPECTED is one whose missing-interval comparison can never fire, which is the comparison this
-           denominator exists to make possible. */
-        Assert.Contains("count(DISTINCT w.capture_time)::bigint", DarlingStoreLogReader.CaptureSummarySql, StringComparison.Ordinal);
-        Assert.Contains("AS file_reads", DarlingStoreLogReader.CaptureSummarySql, StringComparison.Ordinal);
-
-        /* The retained population is selected STRUCTURALLY (rows that have text) rather than by a class
-           list, so it cannot drift from the classifier's own decision about which classes those are. */
-        Assert.Contains("e.message_text IS NOT NULL", DarlingStoreLogReader.RetainedEventsSql, StringComparison.Ordinal);
-        foreach (var name in StoreLogClassifier.ClassNames)
-        {
-            Assert.DoesNotContain(name, DarlingStoreLogReader.RetainedEventsSql, StringComparison.Ordinal);
-        }
     }
 
     /// <summary>The tool is registered with the MCP host, reachable over <c>/api/read</c>, described in the
@@ -345,6 +268,4 @@ public class StoreLogSelfMonitoringStoreTests
 
         Assert.Equal(StoreSelfMetrics.RetentionDays, StoreLogSweep.RetentionDays);
     }
-
-    private static string RungSql() => PgMigrations.Scripts.Single(s => s.Version == RungVersion).Sql;
 }

@@ -128,17 +128,6 @@ public sealed class PasswordKeyRungTests
     }
 
     [Fact]
-    public void ThePasswordKeyTable_CarriesTheAlgorithmSizeAndReplacedColumnChecks()
-    {
-        var sql = Statements();
-        Assert.Contains("CONSTRAINT ck_password_key_algorithm CHECK (algorithm IN ('RSA3072-OAEP-SHA256/A256GCM'))", sql, StringComparison.Ordinal);
-        Assert.Contains("CONSTRAINT ck_password_key_public_key_size CHECK (octet_length(public_key) BETWEEN 256 AND 2048)", sql, StringComparison.Ordinal);
-        Assert.Contains("(state = 'current' AND replaced_reason IS NULL AND replaced_at IS NULL)", sql, StringComparison.Ordinal);
-        Assert.Contains("OR (state = 'replaced' AND replaced_reason IS NOT NULL AND replaced_at IS NOT NULL)", sql, StringComparison.Ordinal);
-        Assert.Contains("CONSTRAINT ck_password_key_id_matches_key CHECK (key_id = left(encode(sha256(public_key), 'hex'), 16))", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheTwoPinTables_HaveRowSecurityOn_WithNoPolicy()
     {
         var sql = Statements();

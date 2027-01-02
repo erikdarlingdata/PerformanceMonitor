@@ -33,22 +33,6 @@ public sealed class StoreDimensionRowCountLiveTests
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     [Fact]
-    public void TheDimensionSweep_TakesRowCountFromReltuples_AndNeverScansTheDimension()
-    {
-        var sql = StoreSelfMetrics.DimensionInsertSql;
-
-        Assert.DoesNotContain("count(*)", sql, StringComparison.OrdinalIgnoreCase);
-        foreach (var dim in new[] { PayloadDimensions.QueryTextDimTable, PayloadDimensions.QueryPlanDimTable })
-        {
-            /* -1 (never vacuumed or analysed, PostgreSQL 14+) is NULL, never a count of minus one. */
-            Assert.Contains(
-                $"(SELECT CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint END FROM pg_class AS c WHERE c.oid = 'collect.{dim}'::regclass),",
-                sql, StringComparison.Ordinal);
-            Assert.DoesNotContain($"FROM collect.{dim})", sql, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
     public async Task TheDimensionRowCount_IsTheAnalyzedEstimate_AndNullWhereTheTableWasNeverAnalyzed()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
