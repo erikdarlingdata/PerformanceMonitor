@@ -671,7 +671,7 @@ VALUES ($1, $2, $3, $4)";
 
     /// <summary>
     /// Loads the per-fingerprint occurrence accounting for one server/metric (#2216).
-    /// <para>Returns EMPTY on failure, never a partial read, which would restart some fingerprints mid-incident and not others.</para>
+    /// <para>A failed read is logged and throws, never an empty or partial answer: empty says that nothing is saved.</para>
     /// </summary>
     public async Task<List<(string DedupKey, long TotalOccurrences, int ObservedWindowCount, DateTime IncidentStartedUtc, DateTime LastObservedUtc)>>
         LoadIncidentOccurrencesAsync(int serverId, string metricName)
@@ -715,7 +715,7 @@ AND   metric_name = $2";
         catch (Exception ex)
         {
             _failures.Failed("Alerts", (serverId, nameof(LoadIncidentOccurrencesAsync)), $"Could not load incident occurrences ({metricName}): {ex.Message}", ex);
-            return new List<(string, long, int, DateTime, DateTime)>();
+            throw;
         }
         return result;
     }
