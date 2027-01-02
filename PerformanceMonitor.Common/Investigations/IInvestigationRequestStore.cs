@@ -65,6 +65,10 @@ public interface IInvestigationRequestStore
     Task<InvestigationReportsRead> ReadReportsAsync(Guid? requestId, int? serverId, DateTime sinceUtc, int limit,
         int journalLimit, CancellationToken cancellationToken = default);
 
+    /// <summary>Why saved requests are missing from the reads and what to do, while a restore of them is pending (#14655). Null when none is:
+    /// only Lite resets its database. Ask it only after a read found no request.</summary>
+    string? PendingRestoreMessage() => null;
+
     /// <summary>Lists requests newest first, with the state computed from the lease and the expiry. Writes nothing.</summary>
     Task<IReadOnlyList<InvestigationRequestRow>> ListAsync(
         string? state, int? serverId, string? family, int limit, CancellationToken cancellationToken = default);

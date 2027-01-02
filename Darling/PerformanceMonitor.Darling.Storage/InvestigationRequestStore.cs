@@ -178,9 +178,10 @@ WHERE w.window_id = d.window_id";
        apart, by ChatCountsSql, so a busy thread cannot block the route's alerts. A request that is still held by a
        change window (#9485) is left out, so one window cannot use up a route's limit and make a real request after the tail read limit_reached. A
        released request counts, and so does a held one an agent has claimed (claim_count above 0): a claim ignores the hold, so an agent that
-       lists held=only could otherwise claim more than the route allows. */
+       lists held=only could otherwise claim more than the route allows. A follow-up (#14655) is left out: a report asked for it, no alert did. */
     private const string CountsTowardRouteLimitSql = @"practice_of IS NULL
   AND force_check_of IS NULL
+  AND follow_up_of IS NULL
   AND trigger_kind <> 'chat'
   AND (held_window_id IS NULL OR hold_released_at IS NOT NULL OR claim_count > 0)";
 

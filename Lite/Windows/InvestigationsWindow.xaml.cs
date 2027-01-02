@@ -39,6 +39,7 @@ public partial class InvestigationsWindow : Window
     };
 
     private readonly InvestigationPanelReader _reader;
+    private readonly string _noMatchText;
     private int _listSeq;
     private int _detailSeq;
     private bool _ready;
@@ -60,6 +61,7 @@ public partial class InvestigationsWindow : Window
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
         LocationChanged += (_, _) => WindowWorkArea.Clamp(this);
         _reader = reader;
+        _noMatchText = NoRequestsMessage.Text;
         StateCombo.ItemsSource = States;
         StateCombo.SelectedIndex = 0;
         FamilyCombo.ItemsSource = Families;
@@ -82,10 +84,12 @@ public partial class InvestigationsWindow : Window
                 return;
             }
 
+            var pending = requests.Count == 0 ? _reader.PendingRestoreMessage() : null;
             RequestsGrid.ItemsSource = requests;
+            NoRequestsMessage.Text = pending ?? _noMatchText;
             NoRequestsMessage.Visibility = requests.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             StatusText.Text = requests.Count == 0
-                ? "No investigation requests."
+                ? pending is null ? "No investigation requests." : "The saved investigation requests are not loaded."
                 : requests.Count + " requests shown" + (truncated ? "; older ones are not listed. Narrow the state or family." : "");
             /* #8007: the new list clears the pick. InvestigationPanelRequest is a record, so a new list that holds an equal request
                keeps it selected unless the pick is cleared here; a null pick starts no detail read. A detail read still out is then
@@ -119,7 +123,7 @@ public partial class InvestigationsWindow : Window
 
             if (detail is null)
             {
-                ClearDetail("This request is gone.");
+                ClearDetail(_reader.PendingRestoreMessage() ?? "This request is gone.");
                 return;
             }
 

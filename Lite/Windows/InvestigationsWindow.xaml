@@ -74,7 +74,7 @@
             </DataGrid.Columns>
         </DataGrid>
         <TextBlock x:Name="NoRequestsMessage" Style="{DynamicResource EmptyHint}" Margin="0,30,0,0" VerticalAlignment="Top"
-                   Text="No requests match the State and Family filters."/>
+                   TextWrapping="Wrap" Text="No requests match the State and Family filters."/>
         </Grid>
 
         <TextBlock Grid.Row="4" x:Name="DetailHead" TextWrapping="Wrap" Margin="0,10,0,6" FontWeight="SemiBold"

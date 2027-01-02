@@ -139,11 +139,16 @@ internal static class PreservedTableRestore
     /// </summary>
     internal static void ThrowIfRestorePending(string archivePath, string table)
     {
-        if (!IsRestorePendingFor(archivePath, table)) return;
+        if (PendingRestoreMessage(archivePath, table) is { } message) throw new PendingRestoreException(message);
+    }
+
+    /// <summary>What happened and what to do while the restore of <paramref name="table"/> is pending, or null when none is.</summary>
+    internal static string? PendingRestoreMessage(string archivePath, string table)
+    {
+        if (!IsRestorePendingFor(archivePath, table)) return null;
         var markerPath = Path.Combine(archivePath, RestoreMarkerFileName);
-        throw new PendingRestoreException(
-            "This setting can't be changed until Lite restarts: an earlier database reset couldn't put your saved settings back, and the next start finishes it. "
-            + $"If that keeps failing, deleting {markerPath} discards those saved settings and unlocks them.");
+        return "This setting can't be changed until Lite restarts: an earlier database reset couldn't put your saved settings back, and the next start finishes it. "
+            + $"If that keeps failing, deleting {markerPath} discards those saved settings and unlocks them.";
     }
 
     /// <summary>Tables an older build kept over a reset and schema v101 drops (#14293). A restore marker may still list them.</summary>
