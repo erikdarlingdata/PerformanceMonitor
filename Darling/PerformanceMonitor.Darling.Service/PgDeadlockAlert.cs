@@ -360,7 +360,7 @@ internal sealed class PgDeadlockAlert
         counter is { Verdict: DarlingPgDeadlockReader.CounterVerdict.Counted, Coverage.FirstUtc: { } firstUtc, Rises: [{ Database: { } database } rise] }
         && !string.IsNullOrWhiteSpace(database)
         && rows.All(r => r.OccurredAtUtc >= firstUtc && r.OccurredAtUtc <= rise.LastRiseUtc)
-        && rise.Deadlocks >= rows.Sum(r => (long)r.TimesSeen)
+        && rise.Deadlocks >= rows.Count
             ? database
             : null;
 
