@@ -274,16 +274,16 @@ public sealed partial class ViewerDataService
     /// Where this server's coverage of the Blocked Process Reports grid starts for the window (#4966): the EARLIER of the
     /// XE and DMV coverage, so a DMV-only server does not read as uncovered. The grid windows on event time, which can
     /// reach before the coverage, so the caller takes the earlier of this and its earliest shown report. Null when
-    /// neither collector has data in the window. A probe that throws throws here, so the caller's notice hides.
+    /// neither collector has data in the window. A failed run stored nothing, so it starts no coverage (#14556). A probe that throws throws here, so the caller's notice hides.
     /// </summary>
     public async Task<DateTime?> GetBlockedProcessReportsDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {
         /* The two probes run side by side, so the deadline each is handed is priced for two reads in flight. */
         using var readFanOut = ViewerReadFanOut.Of(2);
-        var xe = DataWindowFloor.GetForServerAsync(_dataSource, DataWindowFloor.Source.ForCollectorTable("blocked_process_reports"), serverId, startUtc, endUtc,
-            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
-        var dmv = DataWindowFloor.GetForServerAsync(_dataSource, DataWindowFloor.Source.ForCollectorTable("dmv_blocking_snapshots"), serverId, startUtc, endUtc,
-            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        var xe = DataWindowFloor.GetForServerAsync(_dataSource, [DataWindowFloor.Source.ForCollectorTable("blocked_process_reports")], serverId, startUtc, endUtc,
+            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, goodRunsOnly: true, cancellationToken);
+        var dmv = DataWindowFloor.GetForServerAsync(_dataSource, [DataWindowFloor.Source.ForCollectorTable("dmv_blocking_snapshots")], serverId, startUtc, endUtc,
+            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, goodRunsOnly: true, cancellationToken);
 
         var answers = await Task.WhenAll(xe, dmv);
 

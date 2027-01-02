@@ -1251,7 +1251,7 @@ public partial class ServerTab : UserControl
     private async System.Threading.Tasks.Task<WatchVerdict?> RefreshWindowTruncatedBannerAsync(QueryWindowRelation relation, TextBlock banner, DateTime startUtc, DateTime endUtc, DateTime? earliestRowShownUtc = null, bool includeAlsoCovered = true, bool overRows = true, PerformanceMonitor.Ui.StripGridReads.Ticket? mine = null, System.Threading.Tasks.Task<DateTime?>? storedStartRead = null, CancellationToken ct = default)
     {
         var floor = storedStartRead is not null ? await storedStartRead : await ProbeWindowFloorOrNullAsync(
-            () => Task.Run(() => _dataService.GetQueryWindowFloorAsync(relation, _serverId, startUtc, endUtc, includeAlsoCovered: includeAlsoCovered, cancellationToken: ct)),
+            () => ReadBannerFloorAsync(_dataService, relation, _serverId, startUtc, endUtc, includeAlsoCovered, cancellationToken: ct),
             $"[{_server.DisplayName}] {relation}", startUtc, endUtc, ct);
         var watched = await JudgeRelationForBannerAsync(relation, startUtc, endUtc, includeAlsoCovered, overRows, ct);
         /* #13019: a newer read owns the grid, so its banner stays. */
@@ -1263,6 +1263,13 @@ public partial class ServerTab : UserControl
         ApplyWindowFloorToBanner(banner, EarlierOfFloorAndRowShown(floor, earliestRowShownUtc), startUtc, GetPickerZone(), watched, endUtc);
         return watched;
     }
+
+    /// <summary>The stored start a grid's banner and its strip name. For the blocked process reports a failed run stored nothing, so only a good one counts (#14556).</summary>
+    internal static System.Threading.Tasks.Task<DateTime?> ReadBannerFloorAsync(
+        LocalDataService dataService, QueryWindowRelation relation, int serverId, DateTime startUtc, DateTime endUtc,
+        bool includeAlsoCovered = true, ServerClock? serverClock = null, CancellationToken cancellationToken = default) =>
+        Task.Run(() => dataService.GetQueryWindowFloorAsync(relation, serverId, startUtc, endUtc, serverClock, includeAlsoCovered,
+            goodRunsOnly: relation == QueryWindowRelation.BlockedProcessReports, cancellationToken: cancellationToken));
 
     /// <summary><see cref="JudgeRelationAsync"/> with this tab's server facts and display zone.</summary>
     private async System.Threading.Tasks.Task<WatchVerdict?> JudgeRelationForBannerAsync(

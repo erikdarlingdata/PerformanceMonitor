@@ -695,9 +695,15 @@ public static class DataWindowFloor
     }
 
     /// <summary>#13201: the earliest start over <paramref name="sources"/>, for a read that takes one window from more than one relation.</summary>
+    public static Task<DateTime?> GetForServerAsync(
+        NpgsqlDataSource postgres, IReadOnlyList<Source> sources, int serverId, DateTime startUtc, DateTime endUtc,
+        int commandTimeoutSeconds, CancellationToken cancellationToken = default) =>
+        GetForServerAsync(postgres, sources, serverId, startUtc, endUtc, commandTimeoutSeconds, goodRunsOnly: false, cancellationToken);
+
+    /// <summary>The same read, with failed runs left out when <paramref name="goodRunsOnly"/> is set (#14556).</summary>
     public static async Task<DateTime?> GetForServerAsync(
         NpgsqlDataSource postgres, IReadOnlyList<Source> sources, int serverId, DateTime startUtc, DateTime endUtc,
-        int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+        int commandTimeoutSeconds, bool goodRunsOnly, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(postgres);
         ArgumentNullException.ThrowIfNull(sources);
@@ -710,7 +716,7 @@ public static class DataWindowFloor
             return null;
         }
 
-        return await ReadForServerAsync(postgres, sources, serverId, startUtc, endUtc, commandTimeoutSeconds, cancellationToken);
+        return await ReadForServerAsync(postgres, sources, serverId, startUtc, endUtc, commandTimeoutSeconds, goodRunsOnly, cancellationToken);
     }
 
     /// <summary>
@@ -723,12 +729,17 @@ public static class DataWindowFloor
         ReadForServerAsync(postgres, [source], serverId, startUtc, endUtc, commandTimeoutSeconds, cancellationToken);
 
     /// <summary>The same over more than one relation: the earliest start (#13253).</summary>
-    public static async Task<DateTime?> ReadForServerAsync(
+    public static Task<DateTime?> ReadForServerAsync(
         NpgsqlDataSource postgres, IReadOnlyList<Source> sources, int serverId, DateTime startUtc, DateTime endUtc,
-        int commandTimeoutSeconds, CancellationToken cancellationToken)
+        int commandTimeoutSeconds, CancellationToken cancellationToken) =>
+        ReadForServerAsync(postgres, sources, serverId, startUtc, endUtc, commandTimeoutSeconds, goodRunsOnly: false, cancellationToken);
+
+    private static async Task<DateTime?> ReadForServerAsync(
+        NpgsqlDataSource postgres, IReadOnlyList<Source> sources, int serverId, DateTime startUtc, DateTime endUtc,
+        int commandTimeoutSeconds, bool goodRunsOnly, CancellationToken cancellationToken)
     {
         var rows = await ReadStartsAsync(
-            postgres, sources, Scope.ServerId, serverId, startUtc, endUtc, commandTimeoutSeconds, perServer: false, goodRunsOnly: false, cancellationToken);
+            postgres, sources, Scope.ServerId, serverId, startUtc, endUtc, commandTimeoutSeconds, perServer: false, goodRunsOnly, cancellationToken);
         return CoverageWithin(rows[0].Start, endUtc);
     }
 

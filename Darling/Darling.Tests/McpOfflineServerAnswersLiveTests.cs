@@ -258,6 +258,30 @@ FROM collect.servers CROSS JOIN generate_series(0, 1) AS n WHERE server_name = $
         }
     }
 
+    /* #14556: a server's only attempt failed five minutes after it was added. A range that ends before it holds no failed collection. */
+    [Fact]
+    public async Task ARangeThatEndsBeforeTheFirstFailedAttempt_IsNotCalledOffline_AndOneThatEndsAfterItIs()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var attempt = DateTime.UtcNow.AddMinutes(-20);
+        var added = DateTime.SpecifyKind(attempt.AddMinutes(-5), DateTimeKind.Unspecified);
+        var server = await _store.AddServerLastCollectedAsync(McpEveryReadStore.SqlServer, "first-attempt", attempt, ct);
+        await _store.ExecuteAsync("DELETE FROM collect.collection_log WHERE server_name = $1 AND collection_time < $2", ct, server, added);
+        await _store.ExecuteAsync("UPDATE collect.collection_log SET status = 'ERROR', error_message = 'login failed' WHERE server_name = $1", ct, server);
+        await _store.ExecuteAsync("UPDATE collect.servers SET created_date = $2 WHERE server_name = $1", ct, server, added);
+
+        foreach (var tool in new[] { "get_wait_stats", "get_memory_trend", "get_cpu_scheduler_pressure" })
+        {
+            var before = await CallAsync(tool, server, ("hours_back", 4), ("as_of", McpEveryReadStore.AsOfText(attempt.AddMinutes(-3))));
+            Assert.True((string?)before["status"] is "empty" or "unavailable", $"{tool}: {before.ToJsonString()}");
+            Assert.DoesNotContain("offline", before.ToJsonString(), StringComparison.Ordinal);
+
+            var after = await CallAsync(tool, server, ("hours_back", 4), ("as_of", McpEveryReadStore.AsOfText(attempt.AddMinutes(1))));
+            Assert.True(SaysOffline(after, server), $"{tool}: {after.ToJsonString()}");
+        }
+    }
+
     private async Task<JsonObject> CallAsync(string tool, string server, params (string Name, object Value)[] also)
     {
         var arguments = new Dictionary<string, object?> { ["server_name"] = server };

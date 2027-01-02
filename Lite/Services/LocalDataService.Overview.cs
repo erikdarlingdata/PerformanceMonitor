@@ -406,11 +406,12 @@ AND   {CollectionRunSql.SuccessfulCollectorRun}";
     /// #8464: whether any collector has run against the server, a failed attempt included. Beside a null
     /// <see cref="GetLastSuccessfulCollectionAsync"/>, it tells a server the collectors reach and are refused by (Offline) from one
     /// awaiting its first collection. The loop's skipped-slots row does not count. Reads the live table, then the archive.
+    /// An attempt after <paramref name="attemptedByUtc"/> does not count (#14556).
     /// </summary>
-    public async Task<bool> HasAnyCollectorRowAsync(int serverId)
+    public async Task<bool> HasAnyCollectorRowAsync(int serverId, DateTime? attemptedByUtc = null)
     {
         using var connection = await OpenConnectionAsync();
-        return await HasAnyCollectorRowAsync(connection, serverId);
+        return await HasAnyCollectorRowAsync(connection, serverId, attemptedByUtc);
     }
 
     /// <summary>Whether any collector ran against the server after <paramref name="startUtc"/> and up to <paramref name="endUtc"/>, a failed
@@ -435,7 +436,7 @@ LIMIT 1";
 
     /// <summary>The probe over a connection the caller already holds, so a reader that has the store's read lock in hand (the Overview
     /// card's summary) never asks for a second one.</summary>
-    private static async Task<bool> HasAnyCollectorRowAsync(LockedConnection connection, int serverId)
+    private static async Task<bool> HasAnyCollectorRowAsync(LockedConnection connection, int serverId, DateTime? attemptedByUtc = null)
     {
         foreach (var relation in NewestFirstRelations("collection_log"))
         {
@@ -444,9 +445,14 @@ LIMIT 1";
 SELECT 1
 FROM " + relation + $@"
 WHERE server_id = $1
-AND   collector_name <> '{CollectionCycleSkip.CollectorName}'
+AND   collector_name <> '{CollectionCycleSkip.CollectorName}'{(attemptedByUtc is null ? "" : " AND collection_time <= $2")}
 LIMIT 1";
             cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+            if (attemptedByUtc is { } by)
+            {
+                cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(by, DateTimeKind.Unspecified) });
+            }
+
             var result = await cmd.ExecuteScalarAsync();
             if (result != null && result != DBNull.Value)
             {
