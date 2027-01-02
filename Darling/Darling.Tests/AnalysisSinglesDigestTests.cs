@@ -106,11 +106,12 @@ public class AnalysisSinglesDigestTests
         public RecordingDeliverer Deliverer { get; } = new();
         public MemoryStampStore Stamps { get; } = new();
         public bool Muted { get; set; }
+        public Func<AlertMuteContext, string?>? DigestWindow { get; set; }
         public DateTime Now { get; set; } = Day;
 
         public DarlingSelfAlertEvaluator Build() => new(
             new DarlingAlertSettings(Config), Deliverer, new RecordingHistoryStore(), _ => Muted,
-            logger: null, utcNow: () => Now, deliveryStamps: Stamps);
+            logger: null, utcNow: () => Now, deliveryStamps: Stamps, digestWindowReason: DigestWindow);
     }
 
     private static Task ApplyAsync(Harness h, DarlingSelfAlertEvaluator e, IReadOnlyList<AnalysisSinglesDigestReader.DigestRoutedRow> rows) =>
@@ -404,6 +405,20 @@ public class AnalysisSinglesDigestTests
         await ApplyAsync(h, e, ThreeSinglesOnTwoServers());
 
         Assert.Empty(h.Deliverer.Outcomes);
+    }
+
+    /// <summary>#14646: a digest rule without a metric and a server matches the digest too, and the digest is what carries the
+    /// alerts that the rule holds.</summary>
+    [Fact]
+    public async Task ADigestRuleThatMatchesEverything_DoesNotHoldTheDigestItself()
+    {
+        var h = new Harness { DigestWindow = _ => "nightly batch" };
+
+        await ApplyAsync(h, h.Build(), ThreeSinglesOnTwoServers());
+
+        var fired = Assert.Single(h.Deliverer.Outcomes);
+        Assert.Null(fired.Hold);
+        Assert.False(fired.Muted);
     }
 
     [Fact]
