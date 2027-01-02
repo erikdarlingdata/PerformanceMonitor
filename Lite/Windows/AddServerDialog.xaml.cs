@@ -54,6 +54,9 @@ public partial class AddServerDialog : Window
     private readonly ServerConnection? _opened;
     private bool _closed;
 
+    /// <summary>Whether an edit was saved, also when the window was closed before it could answer.</summary>
+    internal bool EditSaved { get; private set; }
+
     /// <summary>The saved password or client secret the dialog put in its box when it opened (null when it put none), so a
     /// secret the user typed can be told apart from the saved one.</summary>
     private string? _prefilledSecret;
@@ -1067,18 +1070,19 @@ public partial class AddServerDialog : Window
 
                 /* #9640: the write Save makes is shared with the edit_server MCP tool, so the two store an edit the same way. */
                 var muteRulesMove = ServerEditSave.Persist(_serverManager, edited, _opened!, useProfile, username, password);
+                EditSaved = true;
                 IsEnabled = false;
                 var muteRulesMoved = await muteRulesMove;
-                /* The title bar's X closes the window while it is disabled. The edit is already saved. */
+                IsEnabled = true;
+                /* The title bar's X closes the window while it is disabled, and a closed window cannot own a message. */
+                if (!muteRulesMoved)
+                {
+                    PendingRestoreNotice.Show(_closed ? null : this, PendingRestoreNotice.MuteMoveFailedText, "Mute rules not moved");
+                }
+
                 if (_closed)
                 {
                     return;
-                }
-
-                IsEnabled = true;
-                if (!muteRulesMoved)
-                {
-                    PendingRestoreNotice.Show(this, PendingRestoreNotice.MuteMoveFailedText, "Mute rules not moved");
                 }
             }
             else

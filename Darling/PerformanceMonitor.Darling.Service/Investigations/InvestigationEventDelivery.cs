@@ -247,7 +247,7 @@ public sealed class InvestigationEventDelivery
                 continue;
             }
 
-            /* The sentence is read before the mark, so a read that fails is tried again next pass instead of losing the notice. */
+            /* The approval is read before the mark, so a read that fails is tried again next pass instead of losing the notice. */
             var approval = await _store.RequestApprovalAsync(candidate.RequestId,
                 (connection, _, token) => Mcp.DarlingAgentActionGate.LoadRoutesAsync(connection, _logger, token), cancellationToken);
             var nobody = approval is { } state

@@ -2868,10 +2868,13 @@ public partial class MainWindow : Window
         var server = GetServerFromContextMenu(sender);
         if (server == null) return;
 
-        /* Refreshed whatever the dialog returned: a window closed while its mute rules move has already saved the edit. */
+        /* A window closed while its mute rules move returns false for an edit that is saved. */
         var dialog = new AddServerDialog(_serverManager, _profileManager, server) { Owner = this };
         dialog.ShowDialog();
-        RefreshServerList();
+        if (dialog.EditSaved)
+        {
+            RefreshServerList();
+        }
     }
 
     private async void ServerContextMenu_Remove_Click(object sender, RoutedEventArgs e)

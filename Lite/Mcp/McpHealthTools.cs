@@ -754,7 +754,7 @@ public sealed class McpHealthTools
                says how many rows it kept and names every row it leaves off. */
             var cutEntries = result
                 .Select((row, index) => index < listedRows.Count
-                    ? (Row: row, Names: (IReadOnlyList<string>)[listedRows[index].CollectorName], Rank: CollectionHealthCutRank(listedRows[index]))
+                    ? (Row: row, Names: (IReadOnlyList<string>)[listedRows[index].CollectorName], Rank: full_detail ? CollectionHealthCutRank(listedRows[index]) : Math.Min(CollectionHealthCutRank(listedRows[index]), McpResponseBudget.CutNeedsLook))
                     /* #13491: a missed row follows the logged rows and is cut like a row with a band other than HEALTHY. */
                     : (Row: row, Names: [missedRows[index - listedRows.Count].CollectorName], Rank: McpResponseBudget.CollectionHealthCutRank(false, false, CollectorDetailNote.NoRecentRunStatus, 0, 0)))
                 .ToList();
