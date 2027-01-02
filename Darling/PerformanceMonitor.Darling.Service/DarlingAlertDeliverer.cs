@@ -1045,7 +1045,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
             var context = new AlertMuteContext
             {
                 ServerName = resolution.ServerName,
-                ServerId = int.TryParse(resolution.ServerKey, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) ? id : null,
+                ServerId = AlertHistoryServerIdentity.MuteServerId(resolution.ServerKey),
                 ExternalSource = options.ExternalSource,
                 MetricName = resolution.MetricName,
             };
