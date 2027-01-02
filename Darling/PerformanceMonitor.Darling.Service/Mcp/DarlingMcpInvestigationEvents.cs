@@ -26,7 +26,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// #9259: the newly filed investigation request event of the MCP Events extension (beta), served by <c>events/list</c> and
-/// <c>events/poll</c> (poll only: this host is stateless). The source is the long poll's <c>opened</c> journal events via
+/// <c>events/poll</c> (poll only: this host is stateless). The source is the long poll's <c>opened</c> and <c>hold_released</c> journal events via
 /// <see cref="DarlingMcpInvestigationTools.WaitCursor"/>, so a request is delivered once, with the store as the queue.
 /// Data is the <c>list_investigation_requests</c> row under the same <c>mcp.dataDetail</c> masking.
 /// <para>Served only with the investigation tools and <c>mcp.allowEvents</c> on, else a poll is an unknown event.</para>
@@ -130,7 +130,7 @@ internal static class DarlingMcpInvestigationEvents
                 ["title"] = "Investigation request opened",
                 ["description"] = "Fires when an alert opens a new investigation request for your agent. The data is the request as "
                     + "list_investigation_requests returns it. Claim it with claim_investigation_request. A request held by a planned change "
-                    + "window fires nothing. A cursor resumes where the last poll stopped.",
+                    + "window fires once, when it is released. A cursor resumes where the last poll stopped.",
                 ["delivery"] = new JsonArray("poll"),
                 ["inputSchema"] = new JsonObject
                 {
@@ -166,9 +166,9 @@ internal static class DarlingMcpInvestigationEvents
     }
 
     /// <summary>
-    /// The <c>events/poll</c> answer. A null cursor starts now and returns no events. Otherwise it returns the <c>opened</c>
-    /// events journaled after the cursor, oldest first, at most <c>maxEvents</c> (100 at most). The cursor moves past every
-    /// event kind the read met (<see cref="DarlingMcpInvestigationTools.WaitCursor"/>).
+    /// The <c>events/poll</c> answer. A null cursor starts now and returns no events. Otherwise it returns one event for each
+    /// request opened, or released from a change window, after the cursor, oldest first, at most <c>maxEvents</c> (100 at most).
+    /// The cursor moves past every event kind the read met (<see cref="DarlingMcpInvestigationTools.WaitCursor"/>).
     /// </summary>
     internal static async Task<JsonNode> PollAsync(
         JsonNode? parameters, OpenedReader read, RequestReader rows, ServerResolver resolveServer, Protector protect,
@@ -252,13 +252,17 @@ internal static class DarlingMcpInvestigationEvents
         var nextRead = cursor.Watermark - DarlingMcpInvestigationTools.CursorOverlap;
         var hasMore = fresh.Count >= max && cursor.Advance(seen.Where(r => r.CursorTimeUtc > nextRead).ToList(), 1).Fresh.Count > 0;
 
-        var opened = fresh.Where(r => string.Equals(r.Event, InvestigationEvents.Opened, StringComparison.Ordinal)).ToList();
+        /* A request a change window held has its opened row kept back, so its release is its opening here. One event per request. */
+        var opened = fresh.Where(r => r.Event is InvestigationEvents.Opened or InvestigationEvents.HoldReleased)
+            .DistinctBy(r => r.RequestId).ToList();
         var events = new JsonArray();
         if (opened.Count > 0)
         {
-            var found = (await rows(opened.Select(r => r.RequestId).Distinct().ToArray(), serverId, cancellationToken))
+            var found = (await rows(opened.Select(r => r.RequestId).ToArray(), serverId, cancellationToken))
                 .ToDictionary(r => r.RequestId);
-            var matched = opened.Where(r => found.ContainsKey(r.RequestId)).ToList();
+            /* A release can be read after its request ended, and an ended request is not an opening. */
+            var matched = opened.Where(r => found.TryGetValue(r.RequestId, out var row)
+                && (r.Event is InvestigationEvents.Opened || row.State is "open" or "claimed")).ToList();
             if (matched.Count > 0)
             {
                 var data = new JsonArray(matched.Select(r => (JsonNode?)DarlingMcpInvestigationTools.WithHeldBy(found[r.RequestId])).ToArray());

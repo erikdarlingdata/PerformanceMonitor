@@ -59,7 +59,8 @@ public static class AlertFamily
     /// <summary>Every family, in the order the settings surfaces list them.</summary>
     public static readonly IReadOnlyList<string> All = new[] { SelfMonitor, Reports, AgentJobs, Performance, External };
 
-    /// <summary>#6003, D8: the self-alert for an investigation request that expired with no agent on it and nowhere else to go.
+    /// <summary>#6003, D8: the self-alert for an investigation request that expires with no agent holding it, or runs out of claims without a report,
+    /// and has nowhere else to go.
     /// A WEBHOOK AUTOMATION KEY like every metric name, so it must stay stable across releases.</summary>
     public const string InvestigationUnansweredMetric = "Investigation Not Picked Up";
 
@@ -185,8 +186,8 @@ public static class AlertFamily
         /* #5654: external alerts the drain could not deliver (expired, interrupted or failed rows). Its
            "External Alerts Delivered Again" recovery is a resolution row, like "Custom Alert Rules Recovered". */
         ["External Alerts Undelivered"] = SelfMonitor,
-        /* #6003, D8: an investigation request expired with no agent on it, and its agent route has no fallback route and no
-           human channel. Never an investigation itself (InvestigationFamily.Of). */
+        /* #6003, D8: an investigation request expires with no agent holding it, or runs out of claims without a report, and its
+           agent route has no fallback route and no human channel. Never an investigation itself (InvestigationFamily.Of). */
         [InvestigationUnansweredMetric] = SelfMonitor,
         ["Stale Mute Rules"] = SelfMonitor,
         ["Web TLS Certificate Expiring"] = SelfMonitor,

@@ -180,19 +180,22 @@ SET summarized_at = $1
 FROM due AS d
 WHERE w.window_id = d.window_id";
 
-    /* A chat request (#7659) is counted apart, by ChatCountsSql, so a busy thread cannot block the route's alerts. A request that is still held by a
+    /* Which requests count toward a route's limits, for the limit's own count and the use an operator reads. A chat request (#7659) is counted
+       apart, by ChatCountsSql, so a busy thread cannot block the route's alerts. A request that is still held by a
        change window (#9485) is left out, so one window cannot use up a route's limit and make a real request after the tail read limit_reached. A
        released request counts, and so does a held one an agent has claimed (claim_count above 0): a claim ignores the hold, so an agent that
        lists held=only could otherwise claim more than the route allows. */
+    private const string CountsTowardRouteLimitSql = @"practice_of IS NULL
+  AND force_check_of IS NULL
+  AND trigger_kind <> 'chat'
+  AND (held_window_id IS NULL OR hold_released_at IS NOT NULL OR claim_count > 0)";
+
     internal const string CountRouteSql = @"
 SELECT count(*) FILTER (WHERE opened_at > $2 - interval '1 hour'),
        count(*)
 FROM config.investigation_requests
 WHERE route_id = $1
-  AND practice_of IS NULL
-  AND force_check_of IS NULL
-  AND trigger_kind <> 'chat'
-  AND (held_window_id IS NULL OR hold_released_at IS NOT NULL OR claim_count > 0)
+  AND " + CountsTowardRouteLimitSql + @"
   AND opened_at > $2 - interval '1 day'";
 
     /* #8578: server_name is the registry's display name for server_id when the server is registered, else the name the caller passed. An alert
@@ -334,6 +337,10 @@ WHERE r.state = 'reported'
 ORDER BY r.follow_up_at, r.request_id
 LIMIT 50";
 
+    /* #14636: held while a fallback mark is written, so a report is stored before it or after it. $1 the request. */
+    internal const string LockUnreportedSql = @"
+SELECT 1 FROM config.investigation_requests WHERE request_id = $1 AND state <> 'reported' FOR UPDATE";
+
     /* #13646: held while one follow-up opens. OpenFollowUpSql runs after it, so its check sees what a pass that held the lock before wrote:
        two passes never open one twice. $1 the request. */
     internal const string LockFollowUpSql = @"
@@ -471,16 +478,18 @@ WHERE j.event_time > $1
 ORDER BY j.journal_id
 LIMIT $3";
 
-    /* #6003, D8: requests that expired with no agent holding them, journaled after $1, whose fallback has not been sent. */
+    /* #6003, D8: requests that expired with no agent holding them, or that ran out of claims, journaled after $1, whose fallback has not been
+       sent. An expired request still takes the report of its last claim, and a reported one needs no fallback. */
     internal const string UnclaimedExpiriesSql = @"
-SELECT r.request_id, r.route_id, r.server_id, r.server_name, r.family, r.first_metric, r.opened_at, j.event_time
+SELECT r.request_id, r.route_id, r.server_id, r.server_name, r.family, r.first_metric, r.opened_at, j.event_time, j.event
 FROM config.investigation_journal AS j
 JOIN config.investigation_requests AS r ON r.request_id = j.request_id
-WHERE j.event = 'expired'
+WHERE j.event IN ('expired', 'claims_exhausted')
   AND j.event_time > $1
+  AND r.state <> 'reported'
   AND r.practice_of IS NULL
   AND (r.held_window_id IS NULL OR r.hold_released_at IS NOT NULL)
-  AND COALESCE((j.detail ->> 'unclaimed')::boolean, false)
+  AND (j.event = 'claims_exhausted' OR COALESCE((j.detail ->> 'unclaimed')::boolean, false))
   AND NOT EXISTS (SELECT 1 FROM config.investigation_journal AS f
                   WHERE f.once_key = 'fallback:' || r.request_id::text)
 ORDER BY j.journal_id
@@ -598,15 +607,14 @@ FROM config.investigation_requests
 WHERE request_id = $1
   AND claim_id = $2";
 
-    /* get_notification_routes: each route's use, the requests it opened in the last hour and day (the limits' windows). */
+    /* get_notification_routes: each route's use, the requests that count toward its limits in the last hour and day. */
     internal const string RouteUseSql = @"
 SELECT route_id,
        count(*) FILTER (WHERE opened_at > $1 - interval '1 hour'),
        count(*)
 FROM config.investigation_requests
 WHERE opened_at > $1 - interval '1 day'
-  AND practice_of IS NULL
-  AND (held_window_id IS NULL OR hold_released_at IS NOT NULL OR claim_count > 0)
+  AND " + CountsTowardRouteLimitSql + @"
 GROUP BY route_id";
 
     internal const string RefusalServerSql = @"
@@ -1221,7 +1229,7 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
         return await command.ExecuteScalarAsync(cancellationToken) as string;
     }
 
-    /// <summary>Each route's requests opened in the last hour and the last day, by route id; a route that opened none is
+    /// <summary>Each route's requests that count toward its limits in the last hour and the last day, by route id; a route with none is
     /// absent. Writes nothing.</summary>
     public async Task<IReadOnlyDictionary<int, (int LastHour, int LastDay)>> RouteUseAsync(CancellationToken cancellationToken = default)
     {
@@ -1636,7 +1644,7 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
             cancellationToken);
     }
 
-    /// <summary>#6003, D8: up to <paramref name="limit"/> requests that expired unclaimed after <paramref name="sinceUtc"/>
+    /// <summary>#6003, D8: up to <paramref name="limit"/> requests that expired unclaimed or ran out of claims after <paramref name="sinceUtc"/>
     /// and have no fallback yet, oldest first.</summary>
     public async Task<IReadOnlyList<InvestigationUnclaimedExpiry>> UnclaimedExpiriesAsync(
         DateTime sinceUtc, int limit, CancellationToken cancellationToken = default)
@@ -1651,7 +1659,8 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
         {
             rows.Add(new InvestigationUnclaimedExpiry(
                 reader.GetGuid(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetString(3), reader.GetString(4),
-                reader.GetString(5), reader.GetFieldValue<DateTime>(6), reader.GetFieldValue<DateTime>(7)));
+                reader.GetString(5), reader.GetFieldValue<DateTime>(6), reader.GetFieldValue<DateTime>(7),
+                reader.GetString(8)));
         }
 
         return rows;
@@ -1659,20 +1668,30 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
 
     /// <summary>
     /// #6003, D8: writes the request's fallback mark naming <paramref name="target"/> and answers whether THIS call wrote it;
-    /// the caller sends only on true, so a fallback goes out at most once per request.
+    /// the caller sends only on true, so a fallback goes out at most once per request. False too when a report came after
+    /// <see cref="UnclaimedExpiriesAsync"/> listed the request: the sends before this one can take minutes.
     /// </summary>
     public Task<bool> MarkFallbackAsync(InvestigationUnclaimedExpiry expiry, string target, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(expiry);
         return MarkOnceAsync(expiry.RequestId, expiry.RouteId, expiry.ServerId, InvestigationEvents.FallbackSent, target,
-            InvestigationEvents.FallbackOnceKey(expiry.RequestId), cancellationToken);
+            InvestigationEvents.FallbackOnceKey(expiry.RequestId), cancellationToken, unlessReported: true);
     }
 
     private async Task<bool> MarkOnceAsync(Guid requestId, int routeId, int serverId, string journalEvent, string reason,
-        string onceKey, CancellationToken cancellationToken)
+        string onceKey, CancellationToken cancellationToken, bool unlessReported = false)
     {
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        if (unlessReported)
+        {
+            await using var check = Command(connection, transaction, LockUnreportedSql, P(requestId));
+            if (await check.ExecuteScalarAsync(cancellationToken) is null)
+            {
+                return false;
+            }
+        }
+
         var written = await JournalAsync(connection, transaction, Now(), requestId, routeId, serverId, journalEvent, "service",
             reason, null, onceKey, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
