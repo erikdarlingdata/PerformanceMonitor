@@ -37,7 +37,7 @@ public static class AlertResolutionRecords
     /// <summary>The database whose alert a stored resolution row closes; null when its subject names no database.</summary>
     public static string? ReadResolvedDatabase(string? contextJson) => ReadResolves(contextJson) switch
     {
-        DatabaseStateTokens.MetricName => ReadResolvesSubject(contextJson),
+        DatabaseStateTokens.MetricName or PostgresAlertEvaluator.IdleInTransactionMetric => ReadResolvesSubject(contextJson),
         ForcePlanTokens.MetricName => ForcePlanTokens.DatabaseOfPlanKey(ReadResolvesSubject(contextJson)),
         _ => null,
     };

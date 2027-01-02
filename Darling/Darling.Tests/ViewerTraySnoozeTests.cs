@@ -240,6 +240,7 @@ public sealed class ViewerTraySnoozeTests
     /// <summary>#14614: the row of an ended per-database alert names its database only in the context JSON.</summary>
     [Theory]
     [InlineData("Database State", "Sales", "Sales")]
+    [InlineData("PostgreSQL Idle In Transaction", "Sales", "Sales")]
     [InlineData("Forced Plan Failing", "forceplan:Sales:2026:41:7", "Sales:2026")]
     [InlineData("Forced Plan Failing", "forceplan:Sales:7", null)]
     public void ToMuteContext_OfAnEndedAlertsRow_KeepsTheDatabaseOfTheAlert(string metric, string subject, string? database)
