@@ -8,6 +8,7 @@
 
 using System;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -61,12 +62,18 @@ public sealed class ViewerServerDefinitionReadsLiveTests
                     Assert.Equal((5301, Role, true), (row.ServerId, row.AwsRoleArn, row.AwsExternalIdSet));
                     Assert.True(string.IsNullOrEmpty(row.EncryptedPassword));
                 }
+
+                Assert.Equal(5302, (await seat.GetMonitoredServerAsync(5302, ct))!.ServerId);
+                Assert.Equal(5302, (await seat.GetMonitoredServerByAddressAsync("beta.example.test", null, false, cancellationToken: ct))!.ServerId);
             }
 
             await using var admin = new ViewerDataService(ownerString);
             Assert.False(await admin.DetectReadOnlyAsync(ct));
             var edited = await admin.GetMonitoredServerAsync(5301, ct);
             Assert.Equal((5301, "blob-alpha", Role, true), (edited!.ServerId, edited.EncryptedPassword, edited.AwsRoleArn, edited.AwsExternalIdSet));
+            /* The external ID is write-only, for an admin seat too. */
+            Assert.DoesNotContain("external-alpha", JsonSerializer.Serialize(edited), StringComparison.Ordinal);
+            Assert.Equal("blob-beta", (await admin.GetMonitoredServerAsync(5302, ct))!.EncryptedPassword);
             ok = true;
         }
         finally

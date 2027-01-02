@@ -23,6 +23,7 @@ public sealed class ViewerBlockingRowsLiveTests
     private const int XeServerId = 14681;
     private const int DmvServerId = 14682;
     private const int OtherServerId = 14683;
+    private const int ColumnsServerId = 14688;
     private const string Skip = "Set DARLING_TEST_PG to a PostgreSQL connection string to run the live viewer blocking reads.";
 
     private static readonly DateTime Start = new(2026, 7, 18, 12, 0, 0, DateTimeKind.Utc);
@@ -72,6 +73,12 @@ public sealed class ViewerBlockingRowsLiveTests
             await AddBlockAsync(connection, table, OtherServerId, 30, tens + 9, ct);
         }
 
+        /* Two columns of one type side by side, so a swapped pair shows. */
+        await StoreRowSeed.InsertAsync(connection, "blocked_process_reports", ColumnsServerId, "viewer14673-columns", Start.AddMinutes(10), ct,
+            ("blocked_spid", 71), ("blocking_spid", 72), ("blocked_ecid", 73), ("blocking_ecid", 74), ("blocked_priority", 75), ("blocking_priority", 76),
+            ("blocked_log_used", 77L), ("blocked_transaction_name", "blocked tran"), ("blocking_transaction_name", "blocking tran"),
+            ("blocked_isolation_level", "blocked level"), ("blocking_isolation_level", "blocking level"));
+
         await AddBlockAsync(connection, "blocked_process_reports", XeServerId, 20, 55, ct, blocking: 0);           /* the blocker is unknown */
         await AddBlockAsync(connection, "blocked_process_reports", XeServerId, 15, 57, ct, collectedMinute: 200);  /* collected late */
         await AddBlockAsync(connection, "blocked_process_reports", XeServerId, -5, 58, ct, collectedMinute: 5);
@@ -82,6 +89,12 @@ public sealed class ViewerBlockingRowsLiveTests
         Assert.Equal(new[] { 52, 55, 57, 51 }, xe.Select(r => r.BlockedSpid));
         var dmv = await viewer.GetRecentBlockedProcessReportsAsync(DmvServerId, Start, End);
         Assert.Equal(new[] { 62, 61 }, dmv.Select(r => r.BlockedSpid));
+
+        var columns = Assert.Single(await viewer.GetRecentBlockedProcessReportsAsync(ColumnsServerId, Start, End));
+        Assert.Equal((71, 72, 73, 74, 75, 76, 77L),
+            (columns.BlockedSpid, columns.BlockingSpid, columns.BlockedEcid, columns.BlockingEcid, columns.BlockedPriority, columns.BlockingPriority, columns.BlockedLogUsed));
+        Assert.Equal(("blocked tran", "blocking tran", "blocked level", "blocking level"),
+            (columns.BlockedTransactionName, columns.BlockingTransactionName, columns.BlockedIsolationLevel, columns.BlockingIsolationLevel));
 
         /* The chain read takes the window's first instant too, and no row without a blocker. */
         var pairs = await viewer.GetBlockingPairRowsAsync(XeServerId, Start, End, ct);
