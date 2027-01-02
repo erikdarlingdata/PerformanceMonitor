@@ -65,6 +65,22 @@ public static class PgCurrentCapture
     /// <summary>The CTE for the autovacuum collector. Join it as <c>cw</c>.</summary>
     public const string AutovacuumCte = Head + "pg_autovacuum_stats" + Tail;
 
+    /// <summary>
+    /// The log time of the newest autovacuum run that read every database and stored no row, so no table had pending work then. NULL without one.
+    /// Any note leaves a run out: it can name a database that was not read. $1 server_id, $2/$3 window (naive UTC).
+    /// </summary>
+    public const string AutovacuumLastEmptyRun = """
+        (SELECT MAX(collection_time)
+         FROM collection_log
+         WHERE server_id = $1
+         AND   collector_name = 'pg_autovacuum_stats'
+         AND   status = 'SUCCESS'
+         AND   rows_collected = 0
+         AND   error_message IS NULL
+         AND   collection_time >= $2
+         AND   collection_time <= $3)
+        """;
+
     /// <summary>The CTE for the replication slot collector. Join it as <c>cw</c>.</summary>
     public const string SlotsCte = Head + "pg_replication_slots" + Tail;
 
