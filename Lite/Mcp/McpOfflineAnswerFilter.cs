@@ -49,6 +49,11 @@ internal static partial class McpOfflineAnswerFilter
     /// <summary>What a read of any database data asks to learn which databases are secondary copies. Its age does not date that data.</summary>
     private static readonly string[] s_replicaScopeCollectors = ["ag_replica_states", "ag_database_replica_states"];
 
+    /// <summary>The app's own records, and the collectors their reads ask only whether the range was watched. A later record is in the
+    /// answer, so those collectors do not date it.</summary>
+    private static readonly HashSet<string> s_ownRecords = new(StringComparer.OrdinalIgnoreCase) { "analysis_findings", "config_alert_log" };
+    private static readonly string[] s_coverageCollectors = ["wait_stats"];
+
     [GeneratedRegex(@"\b(?:FROM|JOIN)\s+""?(?:main\.)?(?:v_)?(\w+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex RelationRead();
 
@@ -88,7 +93,7 @@ internal static partial class McpOfflineAnswerFilter
             return null;
         }
 
-        var (collectors, readLog) = SourcesOf(scope.StatementTexts());
+        var (collectors, readLog, readOwnRecords) = SourcesOf(scope.StatementTexts());
         if ((collectors.Count == 0 && !(readLog && StatusOf(answer) == "unavailable"))
             || request.Services?.GetService(typeof(LocalDataService)) is not LocalDataService dataService)
         {
@@ -101,20 +106,22 @@ internal static partial class McpOfflineAnswerFilter
             return offline;
         }
 
-        return StatusOf(answer) == "empty" && !McpQueryTools.SaysOffline(dataService, serverId, answer)
+        return StatusOf(answer) == "empty" && !(readOwnRecords && collectors.IsSubsetOf(s_coverageCollectors)) && !McpQueryTools.SaysOffline(dataService, serverId, answer)
             && await dataService.GetCompleteToAsync(serverId, collectors, start) is { } newest
                 ? McpHelpers.WithNewestCollection(answer, newest, end)
                 : null;
     }
 
-    /// <summary>The collectors whose tables, archive views or built tables the statements read, and whether one read the collection log.</summary>
-    private static (HashSet<string> Collectors, bool ReadLog) SourcesOf(IEnumerable<string> statements)
+    /// <summary>The collectors whose tables, archive views or built tables the statements read, and whether one read the collection log or the app's own records.</summary>
+    private static (HashSet<string> Collectors, bool ReadLog, bool ReadOwnRecords) SourcesOf(IEnumerable<string> statements)
     {
         var collectors = new HashSet<string>(StringComparer.Ordinal);
         var readLog = false;
+        var readOwnRecords = false;
         foreach (var relation in statements.SelectMany(sql => RelationRead().Matches(sql)).Select(match => match.Groups[1].Value))
         {
             readLog |= relation.Equals(CollectionLog, StringComparison.OrdinalIgnoreCase);
+            readOwnRecords |= s_ownRecords.Contains(relation);
             collectors.UnionWith(s_collectorsByTable[s_builtFrom.GetValueOrDefault(relation, relation)]);
         }
 
@@ -123,7 +130,7 @@ internal static partial class McpOfflineAnswerFilter
             collectors.ExceptWith(s_replicaScopeCollectors);
         }
 
-        return (collectors, readLog);
+        return (collectors, readLog, readOwnRecords);
     }
 
     /// <summary>The range the call names, ending now when its arguments name no end. An end still to come is cut to now.</summary>

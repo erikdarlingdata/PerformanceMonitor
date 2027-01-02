@@ -43,6 +43,11 @@ internal static partial class DarlingOfflineAnswerFilter
     /// <summary>What a read of any database data asks to learn which databases are secondary copies. Its age does not date that data.</summary>
     private static readonly string[] s_replicaScopeCollectors = ["ag_replica_states", "ag_database_replica_states"];
 
+    /// <summary>The app's own records, and the collectors their reads ask only whether the range was watched. A later record is in the
+    /// answer, so those collectors do not date it.</summary>
+    private static readonly HashSet<string> s_ownRecords = new(StringComparer.Ordinal) { "analysis_findings", "config_alert_log" };
+    private static readonly string[] s_coverageCollectors = ["wait_stats", "pg_database_stats"];
+
     [GeneratedRegex(@"\b(?:FROM|JOIN)\s+(?:ONLY\s+)?(?:collect\.)?(?:v_)?(\w+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex RelationRead();
 
@@ -93,7 +98,7 @@ internal static partial class DarlingOfflineAnswerFilter
             return null;
         }
 
-        var (collectors, readLog) = SourcesOf(scope.KeptStatementTexts());
+        var (collectors, readLog, readOwnRecords) = SourcesOf(scope.KeptStatementTexts());
         if ((collectors.Count == 0 && !(readLog && StatusOf(answer) == "unavailable"))
             || request.Services?.GetService(typeof(NpgsqlDataSource)) is not NpgsqlDataSource postgres)
         {
@@ -106,20 +111,22 @@ internal static partial class DarlingOfflineAnswerFilter
             return offline;
         }
 
-        return StatusOf(answer) == "empty" && !DarlingServerOfflineNote.SaysOffline(answer, server.DisplayName)
+        return StatusOf(answer) == "empty" && !(readOwnRecords && collectors.IsSubsetOf(s_coverageCollectors)) && !DarlingServerOfflineNote.SaysOffline(answer, server.DisplayName)
             && await CollectorWatchReader.CompleteToAsync(postgres, server.ServerId, collectors, start, cancellationToken) is { } newest
                 ? McpHelpers.WithNewestCollection(answer, newest, end)
                 : null;
     }
 
-    /// <summary>The collectors whose tables, or rollups of them, the statements read, and whether one read the collection log.</summary>
-    private static (HashSet<string> Collectors, bool ReadLog) SourcesOf(IEnumerable<string> statements)
+    /// <summary>The collectors whose tables, or rollups of them, the statements read, and whether one read the collection log or the app's own records.</summary>
+    private static (HashSet<string> Collectors, bool ReadLog, bool ReadOwnRecords) SourcesOf(IEnumerable<string> statements)
     {
         var collectors = new HashSet<string>(StringComparer.Ordinal);
         var readLog = false;
+        var readOwnRecords = false;
         foreach (var relation in statements.SelectMany(sql => RelationRead().Matches(sql)).Select(match => match.Groups[1].Value))
         {
             readLog |= relation == CollectionLog;
+            readOwnRecords |= s_ownRecords.Contains(relation);
             collectors.UnionWith(s_collectorsByTable[RollupSuffix().Replace(relation, string.Empty)]);
         }
 
@@ -128,7 +135,7 @@ internal static partial class DarlingOfflineAnswerFilter
             collectors.ExceptWith(s_replicaScopeCollectors);
         }
 
-        return (collectors, readLog);
+        return (collectors, readLog, readOwnRecords);
     }
 
     /// <summary>

@@ -310,6 +310,26 @@ VALUES ($1, $2, $3, $4, 'max degree of parallelism', 4, 4, true, true)", NextIds
         Assert.DoesNotContain("not in this answer yet", (string?)past["message"], StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task AReadOfTheAppsOwnRecords_IsNotDatedByItsCoverageCollector()
+    {
+        const string server = "OnlineRecords";
+        var now = DateTime.UtcNow;
+        var id = await AddServerAsync(server, now.AddMinutes(-6));
+        /* The finding is newer than the newest wait sample. */
+        await ExecuteAsync(@"
+INSERT INTO analysis_findings (finding_id, analysis_time, server_id, server_name, database_name, severity, confidence, category, story_path, story_path_hash, story_text, root_fact_key, fact_count)
+VALUES ($1, $2, $3, $4, 'AppDb', 0.8, 0.6, 'queries', 'path', 'hash', 'story', 'LATER_FACT', 2)", NextIds(), Naive(now.AddMinutes(-1)), id, server);
+
+        var findings = await CallAsync("get_analysis_findings", server, ("hours_back", 4), ("root_fact", "NO_SUCH_FACT"));
+        Assert.Contains("LATER_FACT", findings.ToJsonString(), StringComparison.Ordinal);
+        foreach (var answer in new[] { findings, await CallAsync("get_alert_history", server, ("hours_back", 4)) })
+        {
+            Assert.True((string?)answer["status"] == "empty" && !answer.ContainsKey("newest_collection_at"), Short(answer));
+            Assert.DoesNotContain("not in this answer yet", (string?)answer["message"], StringComparison.Ordinal);
+        }
+    }
+
     [Theory]
     [InlineData(40, 30)]
     [InlineData(50, 50)]

@@ -308,6 +308,19 @@ FROM collect.servers CROSS JOIN generate_series(0, 1) AS n WHERE server_name = $
         await DatedAtAsync(now.AddMinutes(-21));
         await AgeAsync("3 days");
         await DatedAtAsync(now.AddMinutes(-1));
+
+        /* Stored findings are on analysis time: one newer than the newest wait sample is in the answer, so that sample does not date it. */
+        await _store.ExecuteAsync(@"
+INSERT INTO collect.analysis_findings (finding_id, analysis_time, server_id, server_name, database_name, severity, confidence, category, story_path, story_path_hash, story_text, root_fact_key, fact_count)
+SELECT server_id::bigint * 1000000, $2, server_id, server_name, 'AppDb', 0.8, 0.6, 'queries', 'path', 'hash', 'story', 'LATER_FACT', 2
+FROM collect.servers WHERE server_name = $1", ct, server, DateTime.SpecifyKind(now, DateTimeKind.Unspecified));
+        var findings = await CallAsync("get_analysis_findings", server, ("hours_back", 4), ("root_fact", "NO_SUCH_FACT"));
+        Assert.Contains("LATER_FACT", findings.ToJsonString(), StringComparison.Ordinal);
+        foreach (var answer in new[] { findings, await CallAsync("get_alert_history", server, ("hours_back", 4)) })
+        {
+            Assert.True((string?)answer["status"] == "empty" && !answer.ContainsKey("newest_collection_at"), answer.ToJsonString());
+            Assert.DoesNotContain("not in this answer yet", (string?)answer["message"], StringComparison.Ordinal);
+        }
     }
 
     [Fact]

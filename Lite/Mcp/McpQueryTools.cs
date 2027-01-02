@@ -921,7 +921,7 @@ public sealed class McpQueryTools
 
             if (rows.Count == 0)
                 return McpHelpers.WithDatabasesLeftOut(
-                    await EmptyRegressionsAsync(dataService, resolved.ServerId, resolved.DisplayName, hours_back, windowEnd, notice, databases, floor, baselineStart, !string.IsNullOrWhiteSpace(as_of), readHasBaseline, readHasRecent), leftOut)!;
+                    await EmptyRegressionsAsync(dataService, resolved.ServerId, resolved.DisplayName, hours_back, windowEnd, notice, databases, floor, baselineStart, !string.IsNullOrWhiteSpace(as_of), readHasBaseline, readHasRecent, droppedDatabases?.ToList()), leftOut)!;
 
             if (offset > 0 && rows.Count <= offset)
                 return McpHelpers.Status("empty", $"No query regressions past offset {offset}: the window holds {rows.Count}.");
@@ -1182,15 +1182,15 @@ public sealed class McpQueryTools
     /// </summary>
     private static async Task<string> EmptyRegressionsAsync(
         LocalDataService dataService, int serverId, string serverName, int hours_back, DateTime windowEnd, McpWindowNotice notice,
-        string[]? databases, DateTime? floor, DateTime baselineStart, bool replay, bool readHasBaseline, bool readHasRecent) =>
+        string[]? databases, DateTime? floor, DateTime baselineStart, bool replay, bool readHasBaseline, bool readHasRecent, IReadOnlyList<string>? droppedDatabases) =>
         /* #7167: the all-clear rungs below are true negatives only while the server is being collected. */
         await OfflineInsteadOfEmptyAsync(
             dataService, serverId, windowEnd,
-            await EmptyRegressionRungsAsync(dataService, serverId, serverName, hours_back, windowEnd, notice, databases, floor, baselineStart, replay, readHasBaseline, readHasRecent), windowEnd.AddHours(-hours_back));
+            await EmptyRegressionRungsAsync(dataService, serverId, serverName, hours_back, windowEnd, notice, databases, floor, baselineStart, replay, readHasBaseline, readHasRecent, droppedDatabases), windowEnd.AddHours(-hours_back));
 
     private static async Task<string> EmptyRegressionRungsAsync(
         LocalDataService dataService, int serverId, string serverName, int hours_back, DateTime windowEnd, McpWindowNotice notice,
-        string[]? databases, DateTime? floor, DateTime baselineStart, bool replay, bool readHasBaseline, bool readHasRecent)
+        string[]? databases, DateTime? floor, DateTime baselineStart, bool replay, bool readHasBaseline, bool readHasRecent, IReadOnlyList<string>? droppedDatabases)
     {
         /* #10212: the engine gate first (permanent outranks fixable). The collector's newest run comes later, only where the window holds no
            measured answer: an all-clear or a missing side read from the window's rows is not replaced by today's run. Darling's twin does the same. */
@@ -1312,12 +1312,21 @@ public sealed class McpQueryTools
         /* #13021: "no query regressed" is a claim about the recent window, so that is the range judged. Darling's twin does the same. */
         notice = notice.Judged(await dataService.JudgeWatchedRangeAsync(serverId, "query_store", windowEnd.AddHours(-hours_back), windowEnd), windowEnd);
 
-        return McpHelpers.Status(
-            "empty",
-            notice.QuietUnlessCut(
+        var (queriesWithoutBaseline, databasesNotCompared, anyCompared) =
+            await dataService.GetQueryStoreNotComparedAsync(serverId, hours_back, databases, windowEnd, droppedDatabases);
+        var nothingCompared = databasesNotCompared.Count > 0 && !anyCompared;
+        var answer = System.Text.Json.Nodes.JsonNode.Parse(McpHelpers.Status(
+            nothingCompared ? "unavailable" : "empty",
+            nothingCompared ? QueryStoreRegressionRules.NothingComparedMessage(serverName, databasesNotCompared, queriesWithoutBaseline) : notice.QuietUnlessCut(
                 factual: $"No query on {serverName} regressed {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. Both a baseline and this window were collected and no query's Regular average CPU is more than 25% worse than its baseline with at least 1 s of added CPU, and none of their timeouts or errors rose",
-                coveredClaim: ": this is the all-clear for this read."),
-            notice.AsHints());
+                coveredClaim: databasesNotCompared.Count > 0 ? QueryStoreRegressionRules.LimitedAllClearClaim : ": this is the all-clear for this read.")
+                + QueryStoreRegressionRules.AllClearTail(databasesNotCompared, queriesWithoutBaseline, LocalDataService.BaselineLookbackDays, plansRead: null),
+            notice.AsHints()))!.AsObject();
+        var hints = answer["hints"] as System.Text.Json.Nodes.JsonObject ?? new System.Text.Json.Nodes.JsonObject();
+        hints["queries_without_baseline"] = queriesWithoutBaseline;
+        hints["databases_not_compared"] = JsonSerializer.SerializeToNode(databasesNotCompared);
+        answer["hints"] = hints;
+        return answer.ToJsonString(McpHelpers.JsonOptions);
     }
 
     [McpServerTool(Name = "get_query_heatmap"), Description("Draws the desktop viewer's Query Heatmap as a table: how many distinct queries fell into each (time bin x log-magnitude bucket) cell over a window, plus the most-executed query in each cell (a WAITFOR only when the cell holds nothing else). It answers when a server was slow and how slow at the same time - get_top_queries_by_cpu ranks queries over a whole window and cannot show that the window had two very different halves. Bins are 5 minutes wide by default because that is exactly what the desktop viewer uses, so a browser, an agent and a desktop pointed at the same server draw the same picture; raise bucket_minutes for a longer window, which is also the lever that fits more of the window inside the cell cap. Magnitude buckets are the viewer's seven, in the metric's own unit: under 1, 1-10, 10-100, 100-1K, 1K-10K, 10K-100K and over 100K." + McpHelpers.UtcStampsDescription)]
