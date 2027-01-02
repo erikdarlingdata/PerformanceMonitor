@@ -155,6 +155,17 @@ public sealed class ComposeServerScopeByIdTests
     private const string ArmedScopePattern =
         @"(\(\w*\.?server_id = ANY\(ARRAY\(SELECT reg\.server_id FROM collect\.servers AS reg WHERE reg\.server_name = ANY\(\$\d+\)\)\)) OR [\w.]*server_name = ANY\(\$\d+\)\)";
 
+    /// <summary>The hourly-raw-edges statement scopes its fact alias once, outside the union, and the planner pushes the id list into
+    /// each arm; the procedure_stats overlay CTE carries its own scope, on the registry rows it reads per server (#5811).</summary>
+    [Fact]
+    public void HourlyRawEdges_ScopeTheFactAndTheModuleOverlay_ByIdAndTheMapByName()
+    {
+        var sql = ScopedStatements(null).Single(s => s.Label.StartsWith("hourly raw edges", StringComparison.Ordinal)).Sql;
+        Assert.Contains("    WHERE srv." + ByIdScope(3) + "\n", sql, StringComparison.Ordinal);
+        Assert.Contains("  AND f." + ByIdScope(3) + "\n", sql, StringComparison.Ordinal);
+        Assert.Contains("      AND mm.server_name = ANY($3)\n", sql, StringComparison.Ordinal);
+    }
+
     /// <summary>A scoped name with no registry row can resolve to no id, so only those names also match the row's stored name. Every
     /// emitter adds the branch, bound once, and the parameter set stays fully cited.</summary>
     [Fact]

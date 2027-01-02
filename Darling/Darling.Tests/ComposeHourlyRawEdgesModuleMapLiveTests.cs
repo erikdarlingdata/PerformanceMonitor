@@ -357,6 +357,20 @@ public sealed class ComposeHourlyRawEdgesModuleMapLiveTests
             var executed = (string)(await explain.ExecuteScalarAsync(store.Ct))!;
             Assert.True(ScannedRows(JsonNode.Parse(executed), "srv") == 1, executed);
             Assert.True(ScannedRows(JsonNode.Parse(executed), "mm") == 2, executed);
+
+            /* The other server's fact row has no module in scope, so without the fact scope it answers as an ad hoc row. */
+            explain.CommandText = compiled.Sql;
+            var names = new System.Collections.Generic.List<string>();
+            await using var reader = await explain.ExecuteReaderAsync(store.Ct);
+            while (await reader.ReadAsync(store.Ct))
+            {
+                if (reader.GetString(reader.GetOrdinal("database_name")) == Database)
+                {
+                    names.Add(reader.GetString(reader.GetOrdinal("object_name")));
+                }
+            }
+
+            Assert.Equal("usp_A", Assert.Single(names));
         });
     }
 
