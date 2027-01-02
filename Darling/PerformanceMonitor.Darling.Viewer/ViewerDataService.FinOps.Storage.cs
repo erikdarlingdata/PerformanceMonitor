@@ -29,12 +29,6 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// </summary>
 public sealed partial class ViewerDataService
 {
-    /// <summary>The windowed half of the at-or-before snapshot probe; lives in <see cref="DarlingFinOpsStorageGrowthReader"/>.</summary>
-    public const string DatabaseSizeSnapshotWindowedProbeSql = DarlingFinOpsStorageGrowthReader.DatabaseSizeSnapshotWindowedProbeSql;
-
-    /// <summary>The unbounded fallback half of the at-or-before snapshot probe; lives in <see cref="DarlingFinOpsStorageGrowthReader"/>.</summary>
-    public const string DatabaseSizeSnapshotFallbackProbeSql = DarlingFinOpsStorageGrowthReader.DatabaseSizeSnapshotFallbackProbeSql;
-
     /// <summary>The windowed half of the latest snapshot probe; lives in <see cref="DarlingFinOpsStorageGrowthReader"/>.</summary>
     public const string DatabaseSizeLatestSnapshotWindowedProbeSql = DarlingFinOpsStorageGrowthReader.DatabaseSizeLatestSnapshotWindowedProbeSql;
 
