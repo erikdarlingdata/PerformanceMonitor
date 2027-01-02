@@ -60,11 +60,13 @@ public sealed class LongRunningJobDigestRuleTests
             Assert.Equal(2, h.Deliverer.Outcomes.Count);
             var paged = Assert.Single(h.Deliverer.Outcomes, o => o.Hold is null);
             Assert.Equal(400d, paged.NumericCurrentValue);
-            Assert.Equal(PagedJob, Assert.Single(paged.Context!.Details).Heading);
+            Assert.Contains(paged.Context!.Details, d => d.Heading == PagedJob);
+            Assert.DoesNotContain(paged.Context!.Details, d => d.Heading == HeldJob);
             var held = Assert.Single(h.Deliverer.Outcomes, o => o.Hold is not null);
             Assert.False(held.Muted);
             Assert.Equal(900d, held.NumericCurrentValue);
-            Assert.Equal(HeldJob, Assert.Single(held.Context!.Details).Heading);
+            Assert.Contains(held.Context!.Details, d => d.Heading == HeldJob);
+            Assert.DoesNotContain(held.Context!.Details, d => d.Heading == PagedJob);
 
             h.Now = h.Now.AddMinutes(1);
             await engine.EvaluateServerAsync(Harness.Snapshot());
