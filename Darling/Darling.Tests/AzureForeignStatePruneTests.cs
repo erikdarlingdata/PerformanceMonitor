@@ -8,7 +8,6 @@
 
 using System.Linq;
 using PerformanceMonitor.Collectors;
-using PerformanceMonitor.Darling.Service;
 using Xunit;
 
 namespace Darling.Tests;
