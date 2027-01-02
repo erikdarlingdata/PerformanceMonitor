@@ -27,12 +27,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <summary>
     /// Closes the alerts about a server that left monitoring. The history says which are open and reached somebody, because
     /// <see cref="Forget"/> has dropped the state by then. An alert sent after <paramref name="leftAtUtc"/> belongs to a server that was
-    /// added again, and stays open. While its alerts are off the close only goes to the history.
+    /// added again, and stays open. While its alerts are off the close only goes to the history. <paramref name="onlyMetric"/> limits it to
+    /// one alert.
     /// </summary>
-    internal async Task EndServerAsync(int serverId, string serverName, DateTime leftAtUtc, CancellationToken cancellationToken)
+    internal async Task EndServerAsync(int serverId, string serverName, DateTime leftAtUtc, CancellationToken cancellationToken, string? onlyMetric = null)
     {
         var key = Key(serverId);
-        foreach (var metric in s_endedWithServer)
+        foreach (var metric in onlyMetric is null ? s_endedWithServer : [onlyMetric])
         {
             var titles = StateAlertResolutionTitles[metric];
             try

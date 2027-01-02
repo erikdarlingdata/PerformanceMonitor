@@ -182,7 +182,8 @@ public sealed class AlertServerEndTests
         Assert.DoesNotContain("Restored", posts[1], StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>The pass that ends the removed server's alerts ran while this one was still sending.</summary>
+    /// <summary>The pass that ends the removed server's alerts ran while this one was still sending. By the time it is sent, the server can
+    /// be back with alerts of its own.</summary>
     [Fact]
     public async Task AServerRemovedWhileItsUnreachableAlertIsSending_GetsThatAlertClosed()
     {
@@ -195,15 +196,13 @@ public sealed class AlertServerEndTests
         {
             evaluator.Forget(7);
             await evaluator.EndServerAsync(7, "SQL01", h.Now, Ct);
-            h.History.StandingFor = (_, metric) => metric == "Server Unreachable"
-                ? AlertHistoryStanding.Of(new AlertHistoryFire(h.Now, 0, null))
-                : AlertHistoryStanding.Empty;
+            h.History.StandingFor = (_, _) => AlertHistoryStanding.Of(new AlertHistoryFire(h.Now, 0, null));
         };
 
         await evaluator.ApplyConnectionOutcomeAsync(7, "SQL01", online: false, "no route", Ct);
 
         Assert.Equal("Server Unreachable", Assert.Single(h.Deliverer.Outcomes).MetricName);
-        Assert.Single(h.History.Records, r => r.MetricName == "Server Restored");
+        Assert.Equal("Server Restored", Assert.Single(h.History.Records).MetricName);
     }
 
     private sealed class ActingDeliverer : IAlertDeliverer
