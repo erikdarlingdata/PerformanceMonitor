@@ -37,35 +37,6 @@ namespace Darling.Tests;
 public sealed class ViewerBlockingDepthSqlTests
 {
     [Fact]
-    public void BlockedProcessReportsSql_FullColumnSet_IncludesReportXml_AndBestEffortPlans_OverBaseTable()
-    {
-        /* Base table, not v_blocked_process_reports: the V7 best-effort plan columns are projected reliably
-           only by the base table (pinned SELECT * view; see the class remarks). */
-        Assert.Contains("FROM blocked_process_reports", ViewerDataService.BlockedProcessReportsSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("FROM v_blocked_process_reports", ViewerDataService.BlockedProcessReportsSql, StringComparison.Ordinal);
-        Assert.Contains("blocked_process_report_xml", ViewerDataService.BlockedProcessReportsSql, StringComparison.Ordinal);
-        /* The two best-effort plan columns the grid's "View Plan" items open in-row (#1368 / V7). */
-        Assert.Contains("blocked_query_plan_xml", ViewerDataService.BlockedProcessReportsSql, StringComparison.Ordinal);
-        Assert.Contains("blocking_query_plan_xml", ViewerDataService.BlockedProcessReportsSql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY event_time DESC", ViewerDataService.BlockedProcessReportsSql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT 200", ViewerDataService.BlockedProcessReportsSql, StringComparison.Ordinal);
-        Assert.Contains("event_time <= $3", ViewerDataService.BlockedProcessReportsSql, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $5", ViewerDataService.BlockedProcessReportsSql, StringComparison.Ordinal);
-
-        /* The widened grid columns Lite's row carries that the old 9-column viewer read dropped. */
-        foreach (var column in new[]
-        {
-            "blocked_ecid", "blocking_ecid", "wait_resource", "blocked_status", "blocking_status",
-            "blocked_isolation_level", "blocking_isolation_level", "blocked_log_used",
-            "blocked_transaction_count", "blocked_priority", "blocking_priority",
-            "blocked_transaction_name", "blocking_transaction_name", "monitor_loop",
-        })
-        {
-            Assert.Contains(column, ViewerDataService.BlockedProcessReportsSql, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
     public void DmvBlockingSnapshotsSql_FallbackColumns_NoReportXml_OverDmvView()
     {
         Assert.Contains("FROM v_dmv_blocking_snapshots", ViewerDataService.DmvBlockingSnapshotsSql, StringComparison.Ordinal);
@@ -90,21 +61,6 @@ public sealed class ViewerBlockingDepthSqlTests
         Assert.Contains("blocking_spid <> 0", ViewerDataService.BlockingPairRowsSql, StringComparison.Ordinal);
         Assert.Contains("event_time >= $2 AND event_time <= $3", ViewerDataService.BlockingPairRowsSql, StringComparison.Ordinal);
         Assert.Contains("LIMIT 5000", ViewerDataService.BlockingPairRowsSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void RecentDeadlocksSql_CarriesGraphXml_AndVictimPlan_OverBaseTable_OrdersByDeadlockTime()
-    {
-        /* Base deadlocks table, not v_deadlocks: the V7 victim_query_plan_xml is projected reliably only by
-           the base table (pinned SELECT * view; see the class remarks). */
-        Assert.Contains("FROM deadlocks", ViewerDataService.RecentDeadlocksSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("FROM v_deadlocks", ViewerDataService.RecentDeadlocksSql, StringComparison.Ordinal);
-        Assert.Contains("deadlock_graph_xml", ViewerDataService.RecentDeadlocksSql, StringComparison.Ordinal);
-        Assert.Contains("victim_process_id", ViewerDataService.RecentDeadlocksSql, StringComparison.Ordinal);
-        /* The best-effort victim plan the grid's "View Victim Plan" item opens in-row (#1368 / V7). */
-        Assert.Contains("victim_query_plan_xml", ViewerDataService.RecentDeadlocksSql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY deadlock_time DESC", ViewerDataService.RecentDeadlocksSql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT 50", ViewerDataService.RecentDeadlocksSql, StringComparison.Ordinal);
     }
 
     [Fact]

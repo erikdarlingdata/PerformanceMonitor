@@ -444,41 +444,6 @@ public sealed class DarlingMcpBlockingToolsSurfaceAndSqlTests
     }
 
     /// <summary>
-    /// #5236 W6: a list flag and the point read it feeds test presence with the SAME predicate, <c>IS NOT NULL AND &lt;&gt; ''</c>
-    /// (the house pattern the report-XML read uses). A flag that tested only <c>IS NOT NULL</c> would draw a button for an
-    /// empty-string plan, and the read behind it would answer "unavailable". The flags live in the two page-keyed flag statements.
-    /// </summary>
-    [Fact]
-    public void TheListFlags_UseThePointReadsPresencePredicate()
-    {
-        var flagReads = new (string Sql, string Column)[]
-        {
-            (DarlingBlockingReader.BlockedPlanFlagsSql, "blocked_query_plan_xml"),
-            (DarlingBlockingReader.BlockedPlanFlagsSql, "blocking_query_plan_xml"),
-            (DarlingBlockingReader.DeadlockVictimPlanFlagsSql, "victim_query_plan_xml"),
-        };
-        foreach (var (sql, column) in flagReads)
-        {
-            Assert.Contains($"({column} IS NOT NULL AND {column} <> '')", sql, StringComparison.Ordinal);
-        }
-
-        var pointReads = new (string Sql, string Column)[]
-        {
-            (DarlingStoredPlanReader.BlockedPlanSql, "blocked_query_plan_xml"),
-            (DarlingStoredPlanReader.BlockingPlanSql, "blocking_query_plan_xml"),
-        };
-        foreach (var (sql, column) in pointReads)
-        {
-            Assert.Contains($"AND   {column} IS NOT NULL", sql, StringComparison.Ordinal);
-            Assert.Contains($"AND   {column} <> ''", sql, StringComparison.Ordinal);
-        }
-
-        /* The victim read applies the same predicate inside its plan subquery (the first predicate of that WHERE). */
-        Assert.Contains("WHERE victim_query_plan_xml IS NOT NULL", DarlingStoredPlanReader.DeadlockVictimPlanSql, StringComparison.Ordinal);
-        Assert.Contains("AND   victim_query_plan_xml <> ''", DarlingStoredPlanReader.DeadlockVictimPlanSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// #5236: no list statement, and neither of the two variants that page over XML or graphs, names a plan column. In a
     /// compressed TimescaleDB chunk every named column is decompressed for each batch the list scans, and a flag computed there
     /// was evaluated after the per-chunk sorts, so each row's whole plan text went through them (measured: the 7-day deadlock

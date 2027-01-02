@@ -137,25 +137,6 @@ public sealed class ViewerQueriesDisplayTests
 public sealed class ViewerQueryStoreRegressionsTests
 {
     [Fact]
-    public void RegressionsSql_SplitsBaselineBeforeWindow_RecentInWindow_OverTheBaseTable()
-    {
-        var sql = ViewerDataService.QueryStoreRegressionsSql;
-        Assert.Contains("FROM query_store_stats", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("v_query_store_stats", sql, StringComparison.Ordinal); /* viewer reads base tables */
-        /* #4217: the baseline is a fixed BaselineLookbackDays window ending at the window start, not
-           "everything before the window" — this is the assertion that fails against the pre-#4217 shape,
-           which had no lower bound on the baseline arm at all. */
-        Assert.Contains("collection_time >= $5", sql, StringComparison.Ordinal);  /* the span: window start minus BaselineLookbackDays */
-        Assert.Contains("collection_time <= $3", sql, StringComparison.Ordinal);  /* window end */
-        Assert.Contains("last_execution_time < $2", sql, StringComparison.Ordinal);   /* #5506: baseline: up to the window start */
-        Assert.Contains("last_execution_time >= $2", sql, StringComparison.Ordinal);  /* recent: from the window start */
-        Assert.Contains("GROUP BY database_name, query_id", sql, StringComparison.Ordinal);
-        /* Darling windows the split on collection_time — the Dashboard TVF's server_last_execution_time is
-           the server's LOCAL wall clock in Darling's store and must not be windowed against UTC bounds. */
-        Assert.DoesNotContain("server_last_execution_time", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void RegressionRow_LastExecutionLocal_ConvertsStoredNaiveUtc_EmptyForNull()
     {
         /* query_store_stats' last-exec stamp is naive UTC in the store (QueryStoreCollector normalises

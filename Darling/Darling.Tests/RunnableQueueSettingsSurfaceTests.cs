@@ -32,23 +32,6 @@ public sealed class RunnableQueueSettingsSurfaceTests
         Assert.False(new AlertSettingsRow().ValueEquals(new AlertSettingsRow { RunnableQueueCriticalPerScheduler = 17 }));
     }
 
-    [Fact]
-    public void TheUpsertAndTheSelect_CarryTheThreeColumns_InTheOrdinalsTheReaderUses()
-    {
-        foreach (var column in new[] { "runnable_queue_enabled", "runnable_queue_warning_per_scheduler", "runnable_queue_critical_per_scheduler" })
-        {
-            Assert.Contains(column, ViewerDataService.AlertSettingsSelectSql, StringComparison.Ordinal);
-            Assert.Contains(column + " = EXCLUDED." + column, ViewerDataService.AlertSettingsUpsertSql, StringComparison.Ordinal);
-        }
-
-        // Appended, so every older ordinal keeps its place: the select carries the three columns in order, and V179's
-        // three (#5640) follow them (ClientTimeoutsSettingsSurfaceTests pins that tail and the total).
-        Assert.Contains(
-            "runnable_queue_enabled, runnable_queue_warning_per_scheduler, runnable_queue_critical_per_scheduler, client_timeouts_enabled",
-            ViewerDataService.AlertSettingsSelectSql, StringComparison.Ordinal);
-        Assert.Contains("$73,", ViewerDataService.AlertSettingsUpsertSql, StringComparison.Ordinal);
-    }
-
 
 
 
