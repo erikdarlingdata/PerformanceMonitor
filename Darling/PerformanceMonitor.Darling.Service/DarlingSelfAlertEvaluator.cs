@@ -120,6 +120,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
        history-seeded email/webhook cooldown, not these. */
     private readonly ConcurrentDictionary<string, bool> _activeCollectionStopped = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastCollectionStoppedAlert = new();
+
+    /// <summary>#14705: how often the collection-stopped check asks the store about one server. The alert can be this much later.</summary>
+    internal static readonly TimeSpan CollectionStoppedCheckInterval = TimeSpan.FromMinutes(1);
+
+    /// <summary>When each server's last collection-stopped check that found a successful run began.</summary>
+    private readonly ConcurrentDictionary<string, DateTime> _lastCollectionStoppedCheck = new();
     private readonly ConcurrentDictionary<string, bool> _activeCaptureDown = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastCaptureDownAlert = new();
     /* #6912: the captures the standing alert is about, so it ends when those are settled and says which came back. */
@@ -1289,20 +1295,28 @@ internal sealed partial class DarlingSelfAlertEvaluator
            server_id is a hash of its storage name, so it comes back under the same id). */
         var generation = GenerationOf(serverId);
 
-        /* Collection-stopped is judged on every pass, whether or not the service has seen this server online
-           this run (#4757): JudgeCollectionStopped measures staleness from the later of the last success and
+        /* Collection-stopped is judged at most once a CollectionStoppedCheckInterval (a check between two reads would measure
+           staleness from an old success and fire early), whether or not the service has seen this server online this run (#4757): JudgeCollectionStopped measures staleness from the later of the last success and
            the moment the service began watching, so pre-restart / pre-re-add rows cannot false-alarm before
            the first fresh collection lands, and a server that stays down across a restart still fires. */
         var collectionReadClock = Stopwatch.StartNew();
         try
         {
-            /* #2107: store-backed window/threshold (clamped on read); the constants remain
-               only as the shipped defaults. */
-            var (lastSuccess, recentRuns, recentSuccess) =
-                await ReadCollectionSignalsAsync(postgres, serverId, _settings.CollectionFailureThreshold, cancellationToken);
-            collectionReadClock.Restart();
-            await JudgeAndApplyCollectionStoppedAsync(
-                serverId, serverName, lastSuccess, recentRuns, recentSuccess, cancellationToken, sweepGeneration: generation);
+            var checkedAt = _utcNow();
+            if (!_lastCollectionStoppedCheck.TryGetValue(Key(serverId), out var lastCheck) || (checkedAt - lastCheck).Duration() >= CollectionStoppedCheckInterval)
+            {
+                /* #2107: store-backed window/threshold (clamped on read); the constants remain
+                   only as the shipped defaults. */
+                var (lastSuccess, recentRuns, recentSuccess) =
+                    await ReadCollectionSignalsAsync(postgres, serverId, _settings.CollectionFailureThreshold, cancellationToken);
+                collectionReadClock.Restart();
+                await JudgeAndApplyCollectionStoppedAsync(
+                    serverId, serverName, lastSuccess, recentRuns, recentSuccess, cancellationToken, sweepGeneration: generation);
+                if (lastSuccess is not null)
+                {
+                    _lastCollectionStoppedCheck[Key(serverId)] = checkedAt;
+                }
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

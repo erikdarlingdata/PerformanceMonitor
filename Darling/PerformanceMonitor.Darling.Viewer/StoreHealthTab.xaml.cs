@@ -239,7 +239,7 @@ public partial class StoreHealthTab : UserControl
         }
     }
 
-    /// <summary>#10112: a store measurement younger than this (the service measures hourly, so two missed measurements) is shown as the open's
+    /// <summary>#10112: a store measurement younger than this is shown as the open's
     /// sizes with no live read behind it. An older one is shown and a live read follows. The Refresh button always reads live.</summary>
     internal static readonly TimeSpan FreshMeasurementAge = TimeSpan.FromHours(2);
 

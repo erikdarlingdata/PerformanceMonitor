@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -57,28 +58,56 @@ LEFT JOIN config_monitored_servers AS m ON m.server_id = s.server_id";
     /// </summary>
     public static async Task<Dictionary<int, HashSet<string>>> ReadAsync(NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
-        /* #8913: read first, so this call never holds two connections. An Aurora server that does not offer an optional extension gates the
-           collector that reads it, as the reads' not_collected answer does. */
-        var notOffered = await ExtensionsNotOffered.ReadAsync(postgres, null, commandTimeoutSeconds, cancellationToken);
+        List<EngineFacts> servers;
         try
         {
             await using var command = postgres.CreateCommand(Sql);
             command.CommandTimeout = commandTimeoutSeconds;
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            return await ReadRowsAsync(reader, notOffered, cancellationToken);
+            servers = await ReadRowsAsync(reader, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return new Dictionary<int, HashSet<string>>();
         }
+
+        /* The reader above is closed by now, so this call never holds two connections. */
+        return await GateAsync(servers, () => ExtensionsNotOffered.ReadAsync(postgres, null, commandTimeoutSeconds, cancellationToken));
     }
 
-    /// <summary>The answer in <paramref name="reader"/>'s current result set, the rows of <see cref="Sql"/>, with the extensions
-    /// <see cref="ExtensionsNotOffered"/> read. A failure throws.</summary>
-    public static async Task<Dictionary<int, HashSet<string>>> ReadRowsAsync(
-        NpgsqlDataReader reader, IReadOnlyDictionary<int, HashSet<string>> notOffered, CancellationToken cancellationToken)
+    /// <summary>
+    /// The gated collectors of every server in <paramref name="servers"/> that has any. #8913: an Aurora server that does not offer an optional
+    /// extension gates the collector that reads it, so <paramref name="readNotOffered"/> runs only when a server is Aurora (#14705).
+    /// </summary>
+    public static async Task<Dictionary<int, HashSet<string>>> GateAsync(
+        IReadOnlyCollection<EngineFacts> servers, Func<Task<Dictionary<int, HashSet<string>>>> readNotOffered)
     {
+        ArgumentNullException.ThrowIfNull(servers);
+        ArgumentNullException.ThrowIfNull(readNotOffered);
+        var notOffered = servers.Any(s => MonitoredEngineKind.IsAurora(s.EngineKind)) ? await readNotOffered() : null;
         var byServer = new Dictionary<int, HashSet<string>>();
+        foreach (var s in servers)
+        {
+            var gated = For(s.EngineEdition, s.EngineKind, s.AwsRdsKind, notOffered?.GetValueOrDefault(s.ServerId), s.SqlMajorVersion, s.PostgresMajorVersion,
+                s.PostgresIsInRecovery, s.Addresses);
+            if (gated.Count > 0)
+            {
+                byServer[s.ServerId] = gated;
+            }
+        }
+
+        return byServer;
+    }
+
+    /// <summary>One server's row of <see cref="Sql"/>.</summary>
+    public sealed record EngineFacts(
+        int ServerId, int EngineEdition, string? EngineKind, AwsRdsKind AwsRdsKind, int SqlMajorVersion, int PostgresMajorVersion, bool? PostgresIsInRecovery,
+        CollectorAddresses? Addresses);
+
+    /// <summary>The rows of <see cref="Sql"/> in <paramref name="reader"/>'s current result set, for <see cref="GateAsync"/>. A failure throws.</summary>
+    public static async Task<List<EngineFacts>> ReadRowsAsync(NpgsqlDataReader reader, CancellationToken cancellationToken)
+    {
+        var servers = new List<EngineFacts>();
         while (await reader.ReadAsync(cancellationToken))
         {
             var edition = reader.IsDBNull(1) ? CollectorEngineCapability.UnknownEngineEdition : reader.GetInt32(1);
@@ -89,14 +118,9 @@ LEFT JOIN config_monitored_servers AS m ON m.server_id = s.server_id";
             var postgresMajor = reader.IsDBNull(6) ? 0 : reader.GetInt32(6);
             /* V366: NULL is a role no connect has reported, and keeps the writer-only collectors due. */
             bool? inRecovery = reader.IsDBNull(7) ? null : reader.GetBoolean(7);
-            var gated = For(edition, kind, rds, notOffered.GetValueOrDefault(reader.GetInt32(0)), major, postgresMajor, inRecovery,
-                CollectorAddresses.Read(reader, 8));
-            if (gated.Count > 0)
-            {
-                byServer[reader.GetInt32(0)] = gated;
-            }
+            servers.Add(new EngineFacts(reader.GetInt32(0), edition, kind, rds, major, postgresMajor, inRecovery, CollectorAddresses.Read(reader, 8)));
         }
 
-        return byServer;
+        return servers;
     }
 }

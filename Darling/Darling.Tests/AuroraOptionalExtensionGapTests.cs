@@ -339,4 +339,54 @@ public sealed class AuroraOptionalExtensionGapTests
         await using var command = source.CreateCommand(sql);
         await command.ExecuteNonQueryAsync(ct);
     }
+
+    /* #14705: the census only changes what an Aurora server is told, so a fleet without one never asks for it. */
+    [Fact]
+    public async Task The_fleet_reads_ask_for_the_census_only_when_a_server_is_Aurora()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live census test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            async Task AddServerAsync(int id, string kind) => await ExecAsync(
+                source,
+                $"INSERT INTO servers (server_id, server_name, display_name, is_enabled, engine_kind, created_date, modified_date) VALUES ({id}, 'srv{id}', 'srv{id}', TRUE, '{kind}', now(), now())",
+                ct);
+            await AddServerAsync(1, "postgres");
+            await AddServerAsync(2, "sqlserver");
+
+            var database = new NpgsqlConnectionStringBuilder(scratch.ConnectionString).Database!;
+            using var census = new StatementCount(database, "FROM pg_extension_availability");
+            using var gateRows = new StatementCount(database, "s.is_aws_rds_web_or_express");
+
+            await FleetEngineGatedCollectors.ReadAsync(source, 30, ct);
+            await using (var viewer = new PerformanceMonitor.Darling.Viewer.ViewerDataService(scratch.ConnectionString))
+            {
+                await viewer.GetFleetCollectionHealthByServerAsync(ct);
+            }
+
+            Assert.Equal(2, gateRows.Value);
+            Assert.Equal(0, census.Value);
+
+            await AddServerAsync(3, "aurora-postgres");
+            Assert.Contains("pg_kernel_stats", (await FleetEngineGatedCollectors.ReadAsync(source, 30, ct))[3]);
+            Assert.Equal(1, census.Value);
+            await using (var viewer = new PerformanceMonitor.Darling.Viewer.ViewerDataService(scratch.ConnectionString))
+            {
+                await viewer.GetFleetCollectionHealthByServerAsync(ct);
+            }
+
+            Assert.Equal(2, census.Value);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
 }

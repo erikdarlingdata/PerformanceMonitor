@@ -15,7 +15,7 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #10112: true while a store retention pass runs in this process, so the hourly relation-size measurement (<see cref="StoreRelationSizesWriter"/>)
+/// #10112: true while a store retention pass runs in this process, so the relation-size measurement (<see cref="StoreRelationSizesWriter"/>)
 /// waits for it. A counter, so two overlapping passes keep it busy until both end.
 /// <para>TimescaleDB policy jobs run in the store's own workers, which this counter cannot see. <see cref="PolicyJobRunningAsync"/> asks the store.</para>
 /// </summary>

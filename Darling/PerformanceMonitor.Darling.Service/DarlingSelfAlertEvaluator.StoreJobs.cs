@@ -1822,6 +1822,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         var key = Key(serverId);
         _activeCollectionStopped.TryRemove(key, out _);
         _lastCollectionStoppedAlert.TryRemove(key, out _);
+        _lastCollectionStoppedCheck.TryRemove(key, out _);
         _activeCaptureDown.TryRemove(key, out _);
         _lastCaptureDownAlert.TryRemove(key, out _);
         _standingCaptureDown.TryRemove(key, out _);

@@ -873,7 +873,7 @@ LIMIT 1";
         IReadOnlyList<CollectorScheduleRow> Schedules, HashSet<int> AlwaysOnOff, Dictionary<int, HashSet<string>> EngineGated,
         CollectionHealthRollupSupport.RollupMark? Rollup);
 
-    /// <summary>#13938: the six statements that need no other's answer, sent as one batch, so they cost one trip to the store. When one
+    /// <summary>#13938: the five statements that need no other's answer, sent as one batch, so they cost one trip to the store. When one
     /// fails, the batch gives no answer and each is read alone, because each has its own answer for a failure. The connection the batch ran on
     /// is the caller's for the rest of the read, so a load that wants many connections cannot take it in between.</summary>
     private async Task<(NpgsqlConnection Connection, FleetHealthInputs Inputs)> ReadFleetHealthInputsAsync(FleetHealthReadLog log)
@@ -889,9 +889,6 @@ LIMIT 1";
             batch.BatchCommands.Add(new NpgsqlBatchCommand(CollectorSchedulesSelectSql));
             batch.BatchCommands.Add(new NpgsqlBatchCommand(CollectorRunTimesSelectSql));
             batch.BatchCommands.Add(new NpgsqlBatchCommand(FleetAlwaysOnOff.Sql));
-            var extensions = new NpgsqlBatchCommand(ExtensionsNotOffered.Sql);
-            ExtensionsNotOffered.AddParameters(extensions.Parameters, null);
-            batch.BatchCommands.Add(extensions);
             batch.BatchCommands.Add(new NpgsqlBatchCommand(FleetEngineGatedCollectors.Sql));
             batch.BatchCommands.Add(new NpgsqlBatchCommand(CollectionHealthRollupSupport.RollupMarkSql));
 
@@ -902,11 +899,13 @@ LIMIT 1";
             await reader.NextResultAsync(CancellationToken.None);
             var alwaysOnOff = await FleetAlwaysOnOff.ReadRowsAsync(reader, CancellationToken.None);
             await reader.NextResultAsync(CancellationToken.None);
-            var notOffered = await ExtensionsNotOffered.ReadRowsAsync(reader, CancellationToken.None);
-            await reader.NextResultAsync(CancellationToken.None);
-            var engineGated = await FleetEngineGatedCollectors.ReadRowsAsync(reader, notOffered, CancellationToken.None);
+            var engineFacts = await FleetEngineGatedCollectors.ReadRowsAsync(reader, CancellationToken.None);
             await reader.NextResultAsync(CancellationToken.None);
             var rollup = await CollectionHealthRollupSupport.ReadRollupMarkAsync(reader, CancellationToken.None);
+            await reader.DisposeAsync();
+            var held = connection;
+            var engineGated = await FleetEngineGatedCollectors.GateAsync(
+                engineFacts, () => ExtensionsNotOffered.ReadAsync(held.CreateCommand(), null, seconds, CancellationToken.None));
             return (connection, new FleetHealthInputs(CollectorScheduleOverlay.WithRunTimes(schedules, runTimes), alwaysOnOff, engineGated, rollup));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

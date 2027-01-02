@@ -1455,17 +1455,86 @@ LEFT JOIN pg_catalog.pg_index AS x ON x.indexrelid = c.oid";
     internal static readonly TimeSpan SizePassLifetime = TimeSpan.FromSeconds(15);
 
     /// <summary>The main pass: per relation its oid, the heap its index hangs under (0 for a heap) and its main-fork size.</summary>
-    private sealed record MainSizePass(long[] Oids, long[] Parents, long[] Main)
+    internal sealed record MainSizePass(long[] Oids, long[] Parents, long[] Main)
     {
         /// <summary>The relation list this pass sized (#9374), so a main pass and an extras pass are only combined when they sized the same list.</summary>
-        public long[]? Listed { get; init; }
+        public RelationList? Listed { get; init; }
+
+        /// <summary>When the pass finished.</summary>
+        public DateTime MeasuredAtUtc { get; init; }
     }
 
     /// <summary>The extras pass: per relation its oid, the size of its other forks (indexes only) and its TOAST total (heaps only).</summary>
-    private sealed record ExtraSizePass(long[] Oids, long[] OtherForks, long[] Toast)
+    internal sealed record ExtraSizePass(long[] Oids, long[] OtherForks, long[] Toast)
     {
         /// <summary>The relation list this pass sized (#9374).</summary>
-        public long[]? Listed { get; init; }
+        public RelationList? Listed { get; init; }
+
+        /// <summary>When the pass finished.</summary>
+        public DateTime MeasuredAtUtc { get; init; }
+    }
+
+    /// <summary>The relations a main pass and an extras pass size, and when the store listed them.</summary>
+    internal sealed record RelationList(long[] Oids, DateTime ListedAtUtc);
+
+    /// <summary>
+    /// #14705: the one size pass a service start takes, for every data source <see cref="ShareStartSizes"/> gives it to. The first source to need a
+    /// part measures it and the others wait for it or take it, while the relation list behind it is younger than the source's own limit.
+    /// </summary>
+    public sealed class StartSizePass
+    {
+        internal StartPart<RelationList> List { get; } = new(static list => list.ListedAtUtc);
+
+        internal StartPart<MainSizePass> Main { get; } = new(static pass => pass.Listed!.ListedAtUtc);
+
+        internal StartPart<ExtraSizePass> Extras { get; } = new(static pass => pass.Listed!.ListedAtUtc);
+    }
+
+    /// <summary>One part of <see cref="StartSizePass"/>: the first measurement of it that succeeds is kept and never replaced.</summary>
+    internal sealed class StartPart<T>(Func<T, DateTime> listedAtUtc)
+    {
+        private readonly object _gate = new();
+        private Task<T>? _measurement;
+
+        /// <summary>The start measurement, or the answer of <paramref name="measure"/> when it is older than <paramref name="maxAge"/>. When another
+        /// source's measurement fails, this source measures the part itself, so only the source whose own read failed sees the failure.</summary>
+        public async Task<T> TakeAsync(Func<Task<T>> measure, TimeSpan maxAge)
+        {
+            while (true)
+            {
+                Task<T> measurement;
+                var own = false;
+                lock (_gate)
+                {
+                    if (_measurement is null || _measurement.IsFaulted || _measurement.IsCanceled)
+                    {
+                        _measurement = Task.Run(measure);
+                        own = true;
+                    }
+
+                    measurement = _measurement;
+                }
+
+                if (own)
+                {
+                    return await measurement;
+                }
+
+                T shared;
+                try
+                {
+                    shared = await measurement;
+                }
+#pragma warning disable CA1031 // The source that ran the failed measurement reports it; this one tries its own.
+                catch (Exception)
+#pragma warning restore CA1031
+                {
+                    continue;
+                }
+
+                return DateTime.UtcNow - listedAtUtc(shared) < maxAge ? shared : await measure();
+            }
+        }
     }
 
     /// <summary>What one relation list's main pass and extras pass sized together (#9374): per relation its oid, the heap its index hangs under
@@ -1503,18 +1572,25 @@ LEFT JOIN pg_catalog.pg_index AS x ON x.indexrelid = c.oid";
         public int Held;
         public int PeakHeld;
         public Func<SizePassPart, Task>? SliceHook;
-        public readonly SingleFlightTtlCache<long[]> List = new(lifetime);
+        public readonly SingleFlightTtlCache<RelationList> List = new(lifetime);
         public readonly SingleFlightTtlCache<MainSizePass> Main = new(lifetime);
         public readonly SingleFlightTtlCache<ExtraSizePass> Extras = new(lifetime);
         public long MainRelationsSized;
         public long ExtraRelationsSized;
         public Exception? ExtrasFault;
 
+        /// <summary>#14705: the service start's shared pass and how old it may be for this data source, or null for a source that shares none.</summary>
+        public (StartSizePass Pass, TimeSpan MaxAge)? Start;
+
+        /// <summary>A part of the start pass while it is young enough for this source, otherwise <paramref name="measure"/>'s answer.</summary>
+        public Task<T> StartPassOrAsync<T>(Func<StartSizePass, StartPart<T>> part, Func<Task<T>> measure) =>
+            Start is { } start ? part(start.Pass).TakeAsync(measure, start.MaxAge) : measure();
+
         private readonly object _pairLock = new();
         private MainSizePass? _pendingMain;
         private ExtraSizePass? _pendingExtras;
 
-        /// <summary>The newest combined pass that finished on this data source and when it did (#9374), so the service writes the sizes a read just
+        /// <summary>The newest combined pass this data source measured or took from the start pass, and when it finished (#9374), so the service writes the sizes a read just
         /// took instead of taking them again.</summary>
         public MeasuredSizePass? Last;
 
@@ -1528,7 +1604,7 @@ LEFT JOIN pg_catalog.pg_index AS x ON x.indexrelid = c.oid";
                 _pendingExtras = extras ?? _pendingExtras;
                 if (_pendingMain is { } m && _pendingExtras is { } e && m.Listed is not null && ReferenceEquals(m.Listed, e.Listed))
                 {
-                    Last = new MeasuredSizePass(Combine(m, e), DateTime.UtcNow);
+                    Last = new MeasuredSizePass(Combine(m, e), m.MeasuredAtUtc > e.MeasuredAtUtc ? m.MeasuredAtUtc : e.MeasuredAtUtc);
                     _pendingMain = null;
                     _pendingExtras = null;
                 }
@@ -1664,6 +1740,14 @@ LEFT JOIN pg_catalog.pg_index AS x ON x.indexrelid = c.oid";
 
     private static SizePassSlot SlotFor(NpgsqlDataSource postgres) => SizePasses.GetValue(postgres, static _ => new SizePassSlot(SizePassLifetime));
 
+    /// <summary>#14705: lets the size passes of <paramref name="postgres"/> use <paramref name="start"/> while it is younger than
+    /// <paramref name="maxAge"/>. Past that the source measures for itself.</summary>
+    public static void ShareStartSizes(NpgsqlDataSource postgres, StartSizePass start, TimeSpan maxAge)
+    {
+        ArgumentNullException.ThrowIfNull(start);
+        SlotFor(postgres).Start = (start, maxAge);
+    }
+
     /// <summary>The newest combined size pass that finished on <paramref name="postgres"/> (#9374), with the time it finished, or null when none has.
     /// It is recorded when both the main pass and the extras pass of one relation list have finished, so the service writes it to the store without a
     /// second pass. A failed extras pass records nothing.</summary>
@@ -1717,7 +1801,7 @@ LEFT JOIN pg_catalog.pg_index AS x ON x.indexrelid = c.oid";
            before any extras slice can ask for a grant. The count drops when the shared pass ends, not when this caller's wait is
            cancelled: the pass keeps running for the others. */
         slot.Gate.MainCallerStarted();
-        var shared = slot.Main.GetOrStartAsync(() => ReadMainSizePassAsync(postgres, timescale, slot), CancellationToken.None);
+        var shared = slot.Main.GetOrStartAsync(() => TakeMainSizePassAsync(postgres, timescale, slot), CancellationToken.None);
         _ = shared.ContinueWith(
             static (done, state) =>
             {
@@ -1736,17 +1820,17 @@ LEFT JOIN pg_catalog.pg_index AS x ON x.indexrelid = c.oid";
     private static Task<ExtraSizePass> GetExtraSizePassAsync(NpgsqlDataSource postgres, bool timescale, CancellationToken cancellationToken)
     {
         var slot = SlotFor(postgres);
-        return slot.Extras.GetOrStartAsync(() => ReadExtraSizePassAsync(postgres, timescale, slot), cancellationToken);
+        return slot.Extras.GetOrStartAsync(() => TakeExtraSizePassAsync(postgres, timescale, slot), cancellationToken);
     }
 
     /// <summary>The relations both passes size, listed once per pair of passes: whichever pass starts first lists them and the other
     /// takes the held list.</summary>
-    private static Task<long[]> GetRelationListAsync(NpgsqlDataSource postgres, bool timescale, SizePassSlot slot)
-        => slot.List.GetOrStartAsync(() => ReadRelationListAsync(postgres, timescale, slot), CancellationToken.None);
+    private static Task<RelationList> GetRelationListAsync(NpgsqlDataSource postgres, bool timescale, SizePassSlot slot)
+        => slot.List.GetOrStartAsync(() => slot.StartPassOrAsync(static start => start.List, () => ReadRelationListAsync(postgres, timescale, slot)), CancellationToken.None);
 
     /// <summary>Whichever pass starts the list, it takes a main grant: the main pass waits for the list, and an extras grant would
     /// wait for the main pass.</summary>
-    private static Task<long[]> ReadRelationListAsync(NpgsqlDataSource postgres, bool timescale, SizePassSlot slot)
+    private static Task<RelationList> ReadRelationListAsync(NpgsqlDataSource postgres, bool timescale, SizePassSlot slot)
         => HoldingAGrantAsync(slot, SizePassPart.RelationList, async () =>
         {
             var oids = new List<long>();
@@ -1760,7 +1844,7 @@ LEFT JOIN pg_catalog.pg_index AS x ON x.indexrelid = c.oid";
                 }
             }
 
-            return oids.ToArray();
+            return new RelationList(oids.ToArray(), DateTime.UtcNow);
         });
 
     private static long[][] SliceForConnections(long[] oids)
@@ -1771,19 +1855,33 @@ LEFT JOIN pg_catalog.pg_index AS x ON x.indexrelid = c.oid";
             .ToArray();
     }
 
+    private static async Task<MainSizePass> TakeMainSizePassAsync(NpgsqlDataSource postgres, bool timescale, SizePassSlot slot)
+    {
+        var pass = await slot.StartPassOrAsync(static start => start.Main, () => ReadMainSizePassAsync(postgres, timescale, slot));
+        slot.Finished(pass, null);
+        return pass;
+    }
+
+    private static async Task<ExtraSizePass> TakeExtraSizePassAsync(NpgsqlDataSource postgres, bool timescale, SizePassSlot slot)
+    {
+        var pass = await slot.StartPassOrAsync(static start => start.Extras, () => ReadExtraSizePassAsync(postgres, timescale, slot));
+        slot.Finished(null, pass);
+        return pass;
+    }
+
     private static async Task<MainSizePass> ReadMainSizePassAsync(NpgsqlDataSource postgres, bool timescale, SizePassSlot slot)
     {
-        var oids = await GetRelationListAsync(postgres, timescale, slot);
-        var parts = await Task.WhenAll(SliceForConnections(oids).Select(slice => ReadMainSliceAsync(postgres, slot, slice)));
+        var list = await GetRelationListAsync(postgres, timescale, slot);
+        var parts = await Task.WhenAll(SliceForConnections(list.Oids).Select(slice => ReadMainSliceAsync(postgres, slot, slice)));
         var pass = new MainSizePass(
             parts.SelectMany(p => p.Oids).ToArray(),
             parts.SelectMany(p => p.Parents).ToArray(),
             parts.SelectMany(p => p.Main).ToArray())
         {
-            Listed = oids,
+            Listed = list,
+            MeasuredAtUtc = DateTime.UtcNow,
         };
-        Interlocked.Add(ref slot.MainRelationsSized, oids.Length);
-        slot.Finished(pass, null);
+        Interlocked.Add(ref slot.MainRelationsSized, list.Oids.Length);
         return pass;
     }
 
@@ -1795,17 +1893,17 @@ LEFT JOIN pg_catalog.pg_index AS x ON x.indexrelid = c.oid";
             throw fault;
         }
 
-        var oids = await GetRelationListAsync(postgres, timescale, slot);
-        var parts = await Task.WhenAll(SliceForConnections(oids).Select(slice => ReadExtraSliceAsync(postgres, slot, slice)));
+        var list = await GetRelationListAsync(postgres, timescale, slot);
+        var parts = await Task.WhenAll(SliceForConnections(list.Oids).Select(slice => ReadExtraSliceAsync(postgres, slot, slice)));
         var pass = new ExtraSizePass(
             parts.SelectMany(p => p.Oids).ToArray(),
             parts.SelectMany(p => p.OtherForks).ToArray(),
             parts.SelectMany(p => p.Toast).ToArray())
         {
-            Listed = oids,
+            Listed = list,
+            MeasuredAtUtc = DateTime.UtcNow,
         };
-        Interlocked.Add(ref slot.ExtraRelationsSized, oids.Length);
-        slot.Finished(null, pass);
+        Interlocked.Add(ref slot.ExtraRelationsSized, list.Oids.Length);
         return pass;
     }
 
