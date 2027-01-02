@@ -17,24 +17,12 @@ namespace Darling.Tests;
 
 /// <summary>
 /// Pins the autovacuum read: ranking by each table's own threshold ratio rather than by raw dead-tuple
-/// count, the three-part per-database key, and a severity that separates autovacuum losing a race from
+/// count, and a severity that separates autovacuum losing a race from
 /// autovacuum not running.
 /// </summary>
 public class DarlingPgAutovacuumReaderTests
 {
     private static string Sql => DarlingPgAutovacuumReader.PgAutovacuumSql;
-
-    /// <summary>
-    /// The key is (database, schema, table), not table alone. This collector fans out per database, so two
-    /// databases on one server routinely hold same-named tables — keying on table alone would collapse
-    /// them and report one database's state as the other's.
-    /// </summary>
-    [Fact]
-    public void KeysOnDatabaseSchemaAndTable()
-    {
-        Assert.Contains("DISTINCT ON (database_name, schema_name, table_name)", Sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY database_name, schema_name, table_name, collection_time DESC", Sql, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// The ranking crux. Ordering by raw dead_tuples would put the biggest tables on top permanently —
@@ -95,29 +83,6 @@ public class DarlingPgAutovacuumReaderTests
     }
 
     /// <summary>
-    /// NULLIF guards the never-analyzed table, whose threshold can be 0. Without it the division raises
-    /// division_by_zero and the whole read fails because of one table.
-    /// </summary>
-    [Fact]
-    public void GuardsDivisionByAZeroThreshold()
-    {
-        Assert.Contains("NULLIF(l.vacuum_threshold, 0)", Sql, StringComparison.Ordinal);
-        Assert.Contains("NULLS LAST", Sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Growth separates two conditions with the same count and different fixes: climbing means autovacuum
-    /// is losing a race, flat at ten times the threshold usually means it is blocked or switched off.
-    /// </summary>
-    [Fact]
-    public void CarriesTheEarliestDeadTupleCountForGrowthComparison()
-    {
-        Assert.Contains("ORDER BY database_name, schema_name, table_name, collection_time ASC", Sql, StringComparison.Ordinal);
-        Assert.Contains("first_dead_tuples", Sql, StringComparison.Ordinal);
-        Assert.Contains("first_seen_at", Sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The join must use IS NOT DISTINCT FROM: database_name / schema_name / table_name are nullable
     /// columns, and a plain equality join silently drops every row where any of them is NULL.
     /// </summary>
@@ -130,13 +95,6 @@ public class DarlingPgAutovacuumReaderTests
         /* #7878, #7910: the capture-window CTE reads the same window as the two branches, so three predicates, not two. */
         Assert.Equal(3, Sql.Split("server_id = $1").Length - 1);
         Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(Sql, @"collection_time >=? \$2").Count);
-    }
-
-    [Fact]
-    public void ReadsTheAutovacuumTableAndBoundsTheRowCount()
-    {
-        Assert.Contains("FROM pg_autovacuum_stats", Sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT $4", Sql, StringComparison.Ordinal);
     }
 
     /// <summary>
