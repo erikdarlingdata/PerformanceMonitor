@@ -40,6 +40,21 @@ internal static partial class DarlingOfflineAnswerFilter
     private static readonly ILookup<string, string> s_collectorsByTable =
         CollectorCatalog.All.ToLookup(c => c.TargetTable, c => c.Name, StringComparer.Ordinal);
 
+    /// <summary>What a rollup's name starts with, to the collector of the data it is built from: a collector's table or name, or a name of its own.</summary>
+    private static readonly ILookup<string, string> s_collectorsByRollupPrefix =
+        CollectorCatalog.All.SelectMany(c => new[] { (Prefix: c.TargetTable, Collector: c.Name), (Prefix: c.Name, Collector: c.Name) })
+            .Concat(new (string Prefix, string Collector)[]
+            {
+                ("object_executions", "query_store"),
+                ("object_references", "query_store"),
+                ("plan_regression", "query_store"),
+                ("query_heatmap", "query_stats"),
+                ("job_outcome", "job_history"),
+                ("pg_statement_fingerprint", "pg_statement_stats"),
+            })
+            .Distinct()
+            .ToLookup(p => p.Prefix, p => p.Collector, StringComparer.Ordinal);
+
     /// <summary>The app's own records, and the collectors their reads ask only whether the range was watched. A later record is in the
     /// answer, so those collectors do not date it.</summary>
     private static readonly HashSet<string> s_ownRecords = new(StringComparer.Ordinal) { "analysis_findings", "config_alert_log" };
@@ -47,9 +62,6 @@ internal static partial class DarlingOfflineAnswerFilter
 
     [GeneratedRegex(@"\b(?:FROM|JOIN)\s+(?:ONLY\s+)?(?:collect\.)?(?:v_)?(\w+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex RelationRead();
-
-    [GeneratedRegex(@"_(?:hourly|daily)(?:_built)?$", RegexOptions.CultureInvariant)]
-    private static partial Regex RollupSuffix();
 
     /// <summary>The filter, with the statement listener it learns a read's tables from registered.</summary>
     internal static McpRequestFilter<CallToolRequestParams, CallToolResult> Create()
@@ -95,7 +107,7 @@ internal static partial class DarlingOfflineAnswerFilter
             return null;
         }
 
-        var (collectors, readLog, readOwnRecords) = SourcesOf(scope.KeptStatementTexts());
+        var (collectors, readLog, readOwnRecords) = SourcesOf(scope.KeptStatementTexts(), request.Params?.Name);
         if ((collectors.Count == 0 && !(readLog && StatusOf(answer) == "unavailable"))
             || request.Services?.GetService(typeof(NpgsqlDataSource)) is not NpgsqlDataSource postgres)
         {
@@ -116,7 +128,7 @@ internal static partial class DarlingOfflineAnswerFilter
     }
 
     /// <summary>The collectors that hold the data the statements read, from their tables or rollups of them, and whether one read the collection log or the app's own records.</summary>
-    private static (HashSet<string> Collectors, bool ReadLog, bool ReadOwnRecords) SourcesOf(IEnumerable<string> statements)
+    private static (HashSet<string> Collectors, bool ReadLog, bool ReadOwnRecords) SourcesOf(IEnumerable<string> statements, string? toolName)
     {
         var collectors = new HashSet<string>(StringComparer.Ordinal);
         var readLog = false;
@@ -125,11 +137,25 @@ internal static partial class DarlingOfflineAnswerFilter
         {
             readLog |= relation == CollectionLog;
             readOwnRecords |= s_ownRecords.Contains(relation);
-            collectors.UnionWith(s_collectorsByTable[RollupSuffix().Replace(relation, string.Empty)]);
+            collectors.UnionWith(CollectorsOf(relation));
         }
 
-        CollectorWatchRules.KeepDataCollectors(collectors);
+        CollectorWatchRules.KeepDataCollectors(collectors, toolName);
         return (collectors, readLog, readOwnRecords);
+    }
+
+    /// <summary>The collectors whose data <paramref name="relation"/> holds: a collector's table by its exact name, a rollup by the longest prefix it starts with.</summary>
+    internal static IEnumerable<string> CollectorsOf(string relation)
+    {
+        if (s_collectorsByTable.Contains(relation)
+            || !(relation.Contains("_hourly", StringComparison.Ordinal) || relation.Contains("_daily", StringComparison.Ordinal)))
+        {
+            return s_collectorsByTable[relation];
+        }
+
+        return s_collectorsByRollupPrefix
+            .Where(p => relation.StartsWith(p.Key + "_", StringComparison.Ordinal))
+            .MaxBy(p => p.Key.Length) ?? Enumerable.Empty<string>();
     }
 
     /// <summary>

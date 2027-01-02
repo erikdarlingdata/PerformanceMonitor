@@ -86,7 +86,7 @@ public sealed class OfflineEmptyAnswerBoundaryTests
     public void ASupportingCollector_IsKeptOnlyWhenItHoldsTheReadsData(string read, string kept)
     {
         var collectors = read.Split(',').ToHashSet();
-        PerformanceMonitor.Collectors.CollectorWatchRules.KeepDataCollectors(collectors);
+        PerformanceMonitor.Collectors.CollectorWatchRules.KeepDataCollectors(collectors, "get_any_other_read");
         Assert.Equal(kept.Split(','), collectors.Order(StringComparer.Ordinal));
     }
 }

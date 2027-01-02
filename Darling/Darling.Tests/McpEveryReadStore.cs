@@ -142,6 +142,9 @@ public sealed class McpEveryReadStore : IAsyncLifetime
 
     public static string AsOfText(DateTime end) => end.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
 
+    /// <summary>Makes the store a TimescaleDB one with its continuous aggregates, which hold nothing until a test refreshes them.</summary>
+    internal bool WithRollups { get; init; }
+
     public async ValueTask InitializeAsync()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -151,11 +154,19 @@ public sealed class McpEveryReadStore : IAsyncLifetime
         }
 
         var ct = CancellationToken.None;
-        _scratch = await ScratchPostgres.CreateAsync(baseConnectionString, ct, plainPostgres: true);
+        _scratch = await ScratchPostgres.CreateAsync(baseConnectionString, ct, plainPostgres: !WithRollups);
         await using (var connection = new NpgsqlConnection(_scratch.ConnectionString))
         {
             await connection.OpenAsync(ct);
             await PgMigrations.MigrateAsync(connection, ct);
+            if (WithRollups)
+            {
+                Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(_scratch.ConnectionString, ct), "The rollups are TimescaleDB continuous aggregates.");
+                await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+                await ScratchPostgres.StopSchedulerAsync(connection, ct);
+                await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+            }
+
             await SeedAsync(connection, ct);
         }
 

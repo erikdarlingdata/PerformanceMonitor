@@ -369,6 +369,29 @@ WHERE server_id = $1 AND collector_name NOT IN ('deadlocks', 'trace_flags', 'pla
         Assert.True(wrong.Count == 0, string.Join("\n", wrong));
     }
 
+    /// <summary>Every collector last ran at its own time, and the plan cache collector ran last.</summary>
+    [Theory]
+    [InlineData("get_top_queries_by_cpu")]
+    [InlineData("get_cpu_by_database")]
+    public async Task AnEmptyAnswer_IsDatedByTheCollectorItIsAbout_WhenEveryCollectorRanAtItsOwnTime(string tool)
+    {
+        const string server = "OnlineOwnTimes";
+        var newest = DateTime.UtcNow.AddMinutes(-1);
+        var id = await AddServerAsync(server, newest);
+        /* get_cpu_by_database is empty only while the plan cache collector ran in a part of the range. */
+        await ExecuteAsync("DELETE FROM collection_log WHERE server_id = $1 AND collector_name = 'query_stats' AND collection_time < $2", id, Naive(newest.AddHours(-6)));
+        var age = 7200.0;
+        foreach (var collector in DuckDbSchemaGenerator.StoredCollectors.Select(c => c.Name).Where(name => name != "query_stats"))
+        {
+            await ExecuteAsync("UPDATE collection_log SET collection_time = collection_time - to_seconds($1) WHERE server_id = $2 AND collector_name = $3", age += 5, id, collector);
+        }
+
+        var answer = await CallAsync(tool, server);
+
+        Assert.True((string?)answer["status"] == "empty", Short(answer));
+        Assert.StartsWith(newest.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture), (string?)answer["newest_collection_at"], StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(40, 30)]
     [InlineData(50, 50)]
