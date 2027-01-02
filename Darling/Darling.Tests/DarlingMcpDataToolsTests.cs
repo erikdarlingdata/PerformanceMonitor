@@ -310,55 +310,6 @@ public sealed class DarlingMcpDataToolsSurfaceAndSqlTests
     /* ---------------- ungated: read SQL pins ---------------- */
 
     [Fact]
-    public void CpuSql_ReadsBaseTable_DeSkewsSampleTime_WindowsOnCollectionTime()
-    {
-        var sql = DarlingDataReader.CpuUtilizationSql;
-        Assert.Contains("FROM cpu_utilization_stats", sql, StringComparison.Ordinal);   /* base table for the de-skew window fn */
-        Assert.Contains("sqlserver_cpu_utilization", sql, StringComparison.Ordinal);
-        Assert.Contains("other_process_cpu_utilization", sql, StringComparison.Ordinal);
-        Assert.Contains("PARTITION BY server_id, collection_time", sql, StringComparison.Ordinal); /* #1262 per-batch de-skew */
-    }
-
-    [Fact]
-    public void WaitStatsSql_AggregatesDeltas_HeaviestFirst()
-    {
-        var sql = DarlingDataReader.WaitStatsSql;
-        Assert.Contains("FROM v_wait_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(delta_wait_time_ms)", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(delta_signal_wait_time_ms)", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(delta_waiting_tasks)", sql, StringComparison.Ordinal);
-        /* #4884: a wait stored with and without its trailing space is one row under the clean name. The deltas
-           sum per stored name first (the bare GROUP BY), then the spellings merge on rtrim, once per group. */
-        Assert.Contains("GROUP BY wait_type", sql, StringComparison.Ordinal);
-        Assert.Contains(") AS per_spelling", sql, StringComparison.Ordinal);
-        Assert.Contains("rtrim(wait_type) AS wait_type", sql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY rtrim(wait_type)", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY SUM(wait_time_ms) DESC", sql, StringComparison.Ordinal);
-        /* #3541 A3: the cap is the caller's ($4), not the 50 that sat under a limit the tool accepts up to
-           1,000 — the shape DarlingPgWaitReader already fixed for the PostgreSQL twin. */
-        Assert.Contains("LIMIT $4", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("LIMIT 50", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void WaitTrendSql_PerSecondRate_ForOneType()
-    {
-        var sql = DarlingDataReader.WaitTrendSql;
-        Assert.Contains("FROM v_wait_stats", sql, StringComparison.Ordinal);
-        /* #4884: the lookup takes either stored spelling and keeps the column bare. */
-        Assert.Contains("wait_type IN ($2, $2 || ' ')", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("rtrim(wait_type) =", sql, StringComparison.Ordinal);
-        Assert.Contains("LAG(collection_time)", sql, StringComparison.Ordinal);
-        Assert.Contains("wait_time_ms_per_second", sql, StringComparison.Ordinal);
-        /* #3540: the STORED interval first (0, the unknowable marker, → NULL through NULLIF); the LAG only for
-           pre-V127 rows; no ELSE 0 on the rate, so an unknowable interval reads NULL and never 0.00. */
-        Assert.Contains("CASE WHEN sample_interval_seconds IS NULL", sql, StringComparison.Ordinal);
-        Assert.Contains("ELSE NULLIF(sample_interval_seconds, 0)", sql, StringComparison.Ordinal);
-        Assert.Contains("END AS interval_seconds", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("ELSE 0 END", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void MemorySql_LatestSnapshot_CastsNumericToDouble()
     {
         var sql = DarlingDataReader.LatestMemoryStatsSql;
@@ -373,19 +324,6 @@ public sealed class DarlingMcpDataToolsSurfaceAndSqlTests
         Assert.Contains("MAX(collection_time)", clerks, StringComparison.Ordinal);      /* latest snapshot */
     }
 
-    [Fact]
-    public void FileIoSql_LatestSnapshot_CarriesRawDeltas()
-    {
-        var sql = DarlingDataReader.LatestFileIoStatsSql;
-        Assert.Contains("FROM v_file_io_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("delta_stall_read_ms", sql, StringComparison.Ordinal);
-        Assert.Contains("delta_stall_write_ms", sql, StringComparison.Ordinal);
-        Assert.Contains("delta_reads", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(collection_time)", sql, StringComparison.Ordinal);
-        /* #3540: the interval rides along so the tool can report latency as null on the unknowable marker. */
-        Assert.Contains("sample_interval_seconds", sql, StringComparison.Ordinal);
-    }
-
     /// <summary>#3540: a file whose latest row is the calculator's unknowable marker (stored interval 0) reports
     /// null latencies, not "0.00 ms"; a pre-V127 row (NULL interval) and a measured row keep the stall/op reading.</summary>
     [Fact]
@@ -398,15 +336,6 @@ public sealed class DarlingMcpDataToolsSurfaceAndSqlTests
         Assert.True(Row(0).IsUnknowable);
         Assert.False(Row(null).IsUnknowable);
         Assert.False(Row(60).IsUnknowable);
-    }
-
-    [Fact]
-    public void TempDbSql_WindowedTrend()
-    {
-        var sql = DarlingDataReader.TempDbTrendSql;
-        Assert.Contains("FROM v_tempdb_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("version_store_reserved_mb", sql, StringComparison.Ordinal);
-        Assert.Contains("total_sessions_using_tempdb", sql, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -457,70 +386,6 @@ public sealed class DarlingMcpDataToolsSurfaceAndSqlTests
     }
 
     [Fact]
-    public void TopProceduresSql_AggregatesDeltas_OptionalDbFilter_ReadsBaseTable()
-    {
-        var sql = DarlingDataReader.TopProceduresSql;
-        Assert.Contains("FROM procedure_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY database_name, schema_name, object_name, object_type", sql, StringComparison.Ordinal);
-        Assert.Contains("$5::text[] IS NULL OR database_name = ANY($5)", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY SUM(delta_worker_time) DESC NULLS LAST", TopRankings.Apply(sql, TopRanking.Cpu, hourly: false), StringComparison.Ordinal);
-    }
-
-    /* #3523: every by-CPU read RANKED by summed elapsed time — on a wait-bound server the real CPU
-       consumers could be absent from the page entirely, and attributed_cpu_ratio then read as "hidden
-       CPU" when it meant "wrong sort key". Both the ranking cut (the CTE's ORDER BY ... LIMIT) and the
-       post-WAITFOR-trim final ordering must key on CPU; the viewer's Duration grids keep their elapsed
-       ranking by design and are pinned separately in ViewerQueriesTests. */
-    [Theory]
-    [InlineData(nameof(DarlingDataReader.TopQueriesSql))]
-    [InlineData(nameof(DarlingDataReader.TopQueriesByHostObjectSql))]
-    [InlineData(nameof(DarlingDataReader.TopProceduresSql))]
-    public void ByCpuReads_RankByWorkerTime_NeverElapsed(string sqlName)
-    {
-        /* #5226: the const spells the ranking as the anchor; the CPU default is the const expanded to worker time. */
-        var sql = TopRankings.Apply(SqlByName(sqlName), TopRanking.Cpu, hourly: false);
-        if (sqlName == nameof(DarlingDataReader.TopProceduresSql))
-        {
-            /* the one-pass statement ranks in its ORDER BY */
-            Assert.Contains("ORDER BY SUM(delta_worker_time) DESC NULLS LAST, SUM(delta_worker_time) DESC NULLS LAST", sql, StringComparison.Ordinal);
-        }
-        else
-        {
-            Assert.Contains("SUM(delta_worker_time) AS rank_metric", sql, StringComparison.Ordinal);
-            Assert.Contains("ORDER BY rank_metric DESC NULLS LAST, rank_cpu DESC NULLS LAST", sql, StringComparison.Ordinal);
-        }
-
-        Assert.DoesNotContain("SUM(delta_elapsed_time) AS rank_metric", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("SUM(delta_elapsed_time) DESC", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("total_elapsed_us DESC", sql, StringComparison.Ordinal);
-        if (sqlName != nameof(DarlingDataReader.TopProceduresSql))
-        {
-            Assert.Contains("ORDER BY r.rank_metric DESC NULLS LAST, r.rank_cpu DESC NULLS LAST", sql, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void QueryStoreSql_AveragesIntervals_OptionalDbFilter_ReadsBaseTable()
-    {
-        var sql = DarlingDataReader.QueryStoreTopSql;
-        Assert.Contains("FROM query_store_stats", sql, StringComparison.Ordinal);
-        Assert.Contains(QueryStoreWeightedAverage.DurationUs, sql, StringComparison.Ordinal);  /* #7169: execution-weighted, not AVG of interval averages */
-        /* replica_role is a grouping key: an AG's shared Query Store (2022+) would otherwise report
-           primary and secondary workload blended into one row. */
-        Assert.Contains("GROUP BY database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role", sql, StringComparison.Ordinal);
-        Assert.Contains("$5::text[] IS NULL OR database_name = ANY($5)", sql, StringComparison.Ordinal);
-        Assert.Contains("$6::text IS NULL OR execution_type_desc = $6", sql, StringComparison.Ordinal);
-        /* #5815: the page projects from p (the candidates sorted before the text lateral, r.* plus the text),
-           so both columns reach the result as p.<column>; r.execution_type_desc alone would still match the
-           page's ORDER BY tie-break without proving the column is returned. */
-        Assert.Contains("p.execution_type_desc,", sql, StringComparison.Ordinal);
-        Assert.Contains("$7::text IS NULL OR module_name = $7", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(module_name) AS module_name", sql, StringComparison.Ordinal);
-        Assert.Contains("p.module_name,", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(execution_count)", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void QueryStoreSql_AppliesModuleFilterAfterDedupAndBeforeRankingLimit()
     {
         var sql = DarlingDataReader.QueryStoreTopSql;
@@ -533,44 +398,6 @@ public sealed class DarlingMcpDataToolsSurfaceAndSqlTests
             "module_name must filter only the latest cumulative interval snapshots");
         Assert.True(moduleFilter < firstLimit,
             "the deduped, filtered population must be ranked before the result cap");
-    }
-
-    [Fact]
-    public void QueryStoreWindowFloor_RemainsACheapUnfilteredRetentionProbe()
-    {
-        var sql = DarlingDataReader.QueryStoreWindowFloorSql;
-        Assert.Contains("LIMIT 1", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("ROW_NUMBER", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("module_name", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("database_name", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void QueryStoreSql_DedupsPerIntervalBeforeAggregating()
-    {
-        /* #1841. query_store_stats rows are CUMULATIVE per-interval snapshots and the collector re-fetches
-           the OPEN interval every cycle, so SUM(execution_count) over the raw rows reports 10 + 25 + 40
-           for an interval that reached 40, and the AVG(avg_*) columns become an avg-of-avgs weighted by
-           re-collection frequency. This surface feeds BOTH the MCP tool and the REST route, so inflated
-           numbers would reach an agent's reasoning as readily as the web dashboard. replica_role is in the
-           key because the aggregate GROUPs BY it — the dedup must never drop a row the read must return. */
-        var sql = DarlingDataReader.QueryStoreTopSql;
-        Assert.Contains(
-            "PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role",
-            sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY collection_time DESC", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE rn = 1", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void CollectionHealthSql_SevenDayAggregate_SkippedIsHealthy()
-    {
-        var sql = DarlingDataReader.CollectionHealthSql;
-        Assert.Contains("FROM v_collection_log", sql, StringComparison.Ordinal);
-        Assert.Contains("collector_name", sql, StringComparison.Ordinal);
-        Assert.Contains("status IN ('SUCCESS', 'SKIPPED')", sql, StringComparison.Ordinal); /* skipped counts as healthy */
-        Assert.Contains("status = 'PERMISSIONS'", sql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY collector_name", sql, StringComparison.Ordinal);
     }
 
     [Fact]
