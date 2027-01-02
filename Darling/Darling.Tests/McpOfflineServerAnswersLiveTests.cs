@@ -441,7 +441,7 @@ FROM collect.servers s CROSS JOIN unnest(ARRAY['query_stats', 'procedure_stats']
 CROSS JOIN generate_series($2::timestamp - interval '10 days', $2::timestamp - interval '25 hours', interval '1 hour') t(at)
 WHERE s.server_name = $1", ct, server, Naive(lastRun));
                 await store.ExecuteAsync(
-                    "UPDATE collect.collection_log SET collection_time = collection_time - interval '29 minutes' WHERE server_name = $1 AND collector_name = 'query_stats'", ct, server);
+                    "DELETE FROM collect.collection_log WHERE server_name = $1 AND collector_name = 'query_stats' AND collection_time > $2", ct, server, Naive(lastRun.AddMinutes(-30)));
                 var arguments = new Dictionary<string, object?> { ["server_name"] = server, ["hours_back"] = 168 };
                 return (server, JsonNode.Parse((await store.CallAsync("get_cpu_by_database", arguments)).Text)!.AsObject());
             }
@@ -450,7 +450,7 @@ WHERE s.server_name = $1", ct, server, Naive(lastRun));
             Assert.True((string?)online["status"] == "empty", online.ToJsonString());
             Assert.Equal("hourly", (string?)online["hints"]?["statements_window"]?["tier"]);
             Assert.True(((string?)online["newest_collection_at"])?.StartsWith(
-                now.AddMinutes(-30).ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture), StringComparison.Ordinal) == true, online.ToJsonString());
+                now.AddMinutes(-61).ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture), StringComparison.Ordinal) == true, online.ToJsonString());
 
             var (gone, offline) = await ReadAsync("rollup-gone", now.AddDays(-2));
             Assert.True(SaysOffline(offline, gone), offline.ToJsonString());
