@@ -195,7 +195,7 @@ public sealed class PgDeadlockNormalizationTests
             await PlantAsync(connection, at, 3101, rawHash, LegacyVictimStatement, LegacyGraph, ct);
 
             var rows = await DarlingPgDeadlockReader.GetDeadlocksAsync(postgres, ServerId, at.AddHours(-1), at.AddHours(1), 50, ct);
-            var incidents = rows.Select(DarlingWorker.BuildPgDeadlockIncident).ToList();
+            var incidents = rows.Select(row => DarlingWorker.BuildPgDeadlockIncident(row)).ToList();
             var context = new AlertContext { Incidents = incidents };
             AlertIncidentRenderer.Apply(context, incidents);
 
