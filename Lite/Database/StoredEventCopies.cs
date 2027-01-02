@@ -6,6 +6,8 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using PerformanceMonitor.Collectors;
@@ -122,6 +124,52 @@ internal static class StoredEventCopies
     /// not filter on collection_time from below.</param>
     public static string SystemHealthEvents(string where, string? collectedFrom = null) =>
         Read("v_system_health_events", SystemHealthEventIdentity, where, collectedFrom);
+
+    /// <summary>A statement that counts the rows <see cref="SystemHealthEvents"/> returns for <paramref name="where"/>, in one scan:
+    /// per identity, the rows of its first batch. It holds the keys only, never the XML.</summary>
+    public static string SystemHealthEventCount(string where)
+    {
+        var keys = string.Join(", ", SystemHealthEventIdentity.Select((part, i) => $"{part} AS k{i}"));
+        var names = string.Join(", ", SystemHealthEventIdentity.Select((_, i) => $"k{i}"));
+        return $"SELECT COALESCE(SUM(n), 0)::BIGINT FROM (SELECT arg_min(n, ct) AS n FROM (SELECT {names}, ct, COUNT(*) AS n FROM "
+            + $"(SELECT {keys}, collection_time AS ct FROM v_system_health_events WHERE ({where})) GROUP BY {names}, ct) GROUP BY {names})";
+    }
+
+    /// <summary>The XML of the events <see cref="SystemHealthEvents"/> keeps, in the order given, from plain view rows of one server
+    /// sorted by event time. Copies share an event time, so only a time stored by two batches compares any XML.</summary>
+    public static List<string> FirstSystemHealthCopies(IReadOnlyList<SystemHealthRow> rows)
+    {
+        var kept = new List<string>(rows.Count);
+        for (int start = 0, end; start < rows.Count; start = end)
+        {
+            var oneBatch = true;
+            for (end = start + 1; end < rows.Count && rows[end].EventTime == rows[start].EventTime; end++)
+                oneBatch &= rows[end].Collected == rows[start].Collected;
+
+            var firstBatch = new Dictionary<(string Xml, string? MarkerType), DateTime>();
+            for (var i = start; !oneBatch && i < end; i++)
+            {
+                var key = CopyKey(rows[i]);
+                if (!firstBatch.TryGetValue(key, out var first) || rows[i].Collected < first)
+                    firstBatch[key] = rows[i].Collected;
+            }
+
+            for (var i = start; i < end; i++)
+            {
+                if (oneBatch || rows[i].Xml.Length == 0 || rows[i].Collected == firstBatch[CopyKey(rows[i])])
+                    kept.Add(rows[i].Xml);
+            }
+        }
+
+        return kept;
+    }
+
+    /* The identity of SystemHealthEventIdentity within one server and event time. */
+    private static (string Xml, string? MarkerType) CopyKey(SystemHealthRow row) =>
+        (row.Xml, row.Xml == SensitiveStatements.PlaceholderText ? row.EventType : null);
+
+    /// <summary>A stored system_health event, as <see cref="FirstSystemHealthCopies"/> compares it.</summary>
+    internal readonly record struct SystemHealthRow(string Xml, string EventType, DateTime EventTime, DateTime Collected);
 
     /// <summary>The deadlocks that match <paramref name="where"/>, each stored deadlock once (the copy the startup cleanup keeps).</summary>
     /// <param name="where">The read's own filter, without its collection_time lower bound when it has one.</param>
