@@ -58,6 +58,12 @@ public sealed class QueryStoreRegressionReusedIdLiveTests
     /// <summary>First compiled at the window start. The earlier statement failed as often in the baseline as this one does since.</summary>
     private const long ReusedAndFailingAsBefore = 20;
 
+    /// <summary>The earlier statement failed in the baseline and in the window's first two days. The one first compiled after them never fails.</summary>
+    private const long FailingUntilReused = 25;
+
+    /// <summary>As <see cref="FailingUntilReused"/>, and the one first compiled after them fails too, at a tenth of the cost per run.</summary>
+    private const long FailingBeforeAndAfterReuse = 30;
+
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private const string SkipReason = "Set DARLING_TEST_PG to a Postgres connection string to run the #14177 live tests.";
@@ -103,17 +109,19 @@ SET avg_cpu_time_us = CASE WHEN {isRecent} THEN 400000 ELSE 100000 END,
     query_hash = CASE WHEN {isRecent} THEN '0xBB' ELSE '0xAA' END
 WHERE server_id = {ServerId} AND query_id IN ({Reused}, {ReusedInsideBaseline}, {LivingStatement}, {UnknownFirstCompile}, {ReusedAndFailing}, {ReusedAfterTheWindow});
 
-/* The wide table: every Regular interval, and beside each one of the two failing ids an Aborted and an Exception row. */
+/* The wide table: every Regular interval, and beside each one of the failing ids an Aborted and an Exception row. */
 INSERT INTO collect.query_store_interval_wide
 (collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,
  query_text, query_hash, execution_count, avg_duration_us, avg_cpu_time_us, runtime_stats_interval_id)
 SELECT l.collection_time, l.server_id, l.database_name, l.query_id, l.plan_id, o.outcome, l.first_execution_time, l.last_execution_time,
-       l.query_text, l.query_hash, CASE WHEN o.outcome = 'Regular' THEN l.execution_count WHEN l.{isRecent} OR l.query_id = {ReusedAndFailingAsBefore} THEN 20 ELSE 1 END,
-       l.avg_duration_us, l.avg_cpu_time_us, l.runtime_stats_interval_id
+       l.query_text, l.query_hash, CASE WHEN o.outcome = 'Regular' THEN l.execution_count WHEN l.{isRecent} OR l.query_id IN ({ReusedAndFailingAsBefore}, {FailingUntilReused}, {FailingBeforeAndAfterReuse}) THEN 20 ELSE 1 END,
+       l.avg_duration_us * f.factor, l.avg_cpu_time_us * f.factor, l.runtime_stats_interval_id
 FROM collect.query_store_interval_latest AS l
 CROSS JOIN (VALUES ('Regular'), ('Aborted'), ('Exception')) AS o(outcome)
+CROSS JOIN LATERAL (SELECT CASE WHEN o.outcome <> 'Regular' AND l.query_id = {FailingBeforeAndAfterReuse} AND l.last_execution_time < TIMESTAMP '{reusedInside}' THEN 10 ELSE 1 END AS factor) AS f
 WHERE l.server_id = {ServerId}
-AND   (o.outcome = 'Regular' OR l.query_id IN ({ReusedAndFailing}, {ReusedAndFailingAsBefore})
+AND   (o.outcome = 'Regular' OR l.query_id IN ({ReusedAndFailing}, {ReusedAndFailingAsBefore}, {FailingBeforeAndAfterReuse})
+       OR (l.query_id = {FailingUntilReused} AND l.last_execution_time < TIMESTAMP '{reusedInside}')
        OR (l.query_id IN ({ReusedInsideTheWindowAndFailing}, {NewInTheWindowReusedAndFailing}) AND l.last_execution_time >= TIMESTAMP '{reusedInside}'));
 
 DELETE FROM collect.query_store_interval_wide
@@ -129,7 +137,7 @@ WHERE server_id = {ServerId} AND query_id IN ({ReusedInsideTheWindowAndFailing},
 AND   (last_execution_time >= TIMESTAMP '{reusedInside}' OR (query_id = {NewInTheWindowReusedAndFailing} AND NOT {isRecent}));
 
 DELETE FROM collect.query_store_text
-WHERE server_id = {ServerId} AND query_id IN ({Reused}, {ReusedInsideBaseline}, {LivingStatement}, {UnknownFirstCompile}, {ReusedAndFailing}, {ReusedAfterTheWindow}, {ReusedInsideTheWindowAndFailing}, {NewInTheWindowReusedAndFailing}, {ReusedAndFailingAsBefore});
+WHERE server_id = {ServerId} AND query_id IN ({Reused}, {ReusedInsideBaseline}, {LivingStatement}, {UnknownFirstCompile}, {ReusedAndFailing}, {ReusedAfterTheWindow}, {ReusedInsideTheWindowAndFailing}, {NewInTheWindowReusedAndFailing}, {ReusedAndFailingAsBefore}, {FailingUntilReused}, {FailingBeforeAndAfterReuse});
 INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, last_seen, first_compiled)
 SELECT DISTINCT w.server_id, w.database_name, w.query_id, 'SELECT ' || w.query_id, TIMESTAMP '{Stamp(s.Now)}',
        CASE w.query_id
@@ -139,10 +147,12 @@ SELECT DISTINCT w.server_id, w.database_name, w.query_id, 'SELECT ' || w.query_i
            WHEN {ReusedAfterTheWindow} THEN TIMESTAMP '{Stamp(s.Now.AddDays(1))}'
            WHEN {ReusedInsideTheWindowAndFailing} THEN TIMESTAMP '{reusedInside}'
            WHEN {NewInTheWindowReusedAndFailing} THEN TIMESTAMP '{reusedInside}'
+           WHEN {FailingUntilReused} THEN TIMESTAMP '{reusedInside}'
+           WHEN {FailingBeforeAndAfterReuse} THEN TIMESTAMP '{reusedInside}'
            ELSE TIMESTAMP '{Stamp(start)}' END
 FROM collect.query_store_interval_wide AS w
 WHERE w.server_id = {ServerId}
-AND   w.query_id IN ({Reused}, {ReusedInsideBaseline}, {LivingStatement}, {UnknownFirstCompile}, {ReusedAndFailing}, {ReusedAfterTheWindow}, {ReusedInsideTheWindowAndFailing}, {NewInTheWindowReusedAndFailing}, {ReusedAndFailingAsBefore});
+AND   w.query_id IN ({Reused}, {ReusedInsideBaseline}, {LivingStatement}, {UnknownFirstCompile}, {ReusedAndFailing}, {ReusedAfterTheWindow}, {ReusedInsideTheWindowAndFailing}, {NewInTheWindowReusedAndFailing}, {ReusedAndFailingAsBefore}, {FailingUntilReused}, {FailingBeforeAndAfterReuse});
 
 /* The raw fallback reads the same rows from query_store_stats. */
 INSERT INTO collect.query_store_stats
@@ -231,10 +241,31 @@ DELETE FROM collect.plan_regression_daily_built WHERE server_id = {ServerId};", 
         await using var seeded = await PartialDay.SeedAsync(15 * 60, 60, ct);
         var s = await SeedReusedIdsAsync(seeded, ct);
 
+        /* The Aborted and the Exception rows hold the same figures, so one group stands for both. */
+        long ownFailures;
+        double ownCpuMs;
+        await using (var own = new NpgsqlCommand($@"
+SELECT CAST(SUM(execution_count) AS bigint), CAST(SUM(avg_cpu_time_us * execution_count) / SUM(execution_count) / 1000.0 AS double precision)
+FROM collect.query_store_interval_wide
+WHERE server_id = {ServerId} AND query_id = {FailingBeforeAndAfterReuse} AND execution_type_desc = 'Aborted'
+AND   last_execution_time >= TIMESTAMP '{Stamp(s.Start.AddDays(2))}'", s.Connection))
+        await using (var reader = await own.ExecuteReaderAsync(ct))
+        {
+            Assert.True(await reader.ReadAsync(ct));
+            ownFailures = reader.GetInt64(0);
+            ownCpuMs = reader.GetDouble(1);
+        }
+
         var wrong = new List<string>();
         foreach (var (form, rows) in await ReadEveryFormAsync(s, ct))
         {
-            foreach (var id in new[] { Reused, ReusedInsideBaseline })
+            if (rows.SingleOrDefault(r => r.QueryId == FailingBeforeAndAfterReuse) is { } both
+                && new[] { both.Aborted, both.Exception }.Any(g => g?.RecentCount != ownFailures || Math.Abs((g.RecentCpuMs ?? 0) - ownCpuMs) > 0.01))
+            {
+                wrong.Add($"{form}: id {both.QueryId} should hold {ownFailures} failed runs of {ownCpuMs} ms of each kind, got {both}");
+            }
+
+            foreach (var id in new[] { Reused, ReusedInsideBaseline, FailingUntilReused })
             {
                 if (rows.SingleOrDefault(r => r.QueryId == id) is { } row)
                 {
@@ -255,7 +286,7 @@ DELETE FROM collect.plan_regression_daily_built WHERE server_id = {ServerId};", 
             }
 
             /* The failures are the current statement's, so the row carries its text and no figure of the earlier statement's baseline. */
-            foreach (var id in new[] { NewInTheWindowReusedAndFailing, ReusedAndFailing, ReusedInsideTheWindowAndFailing, ReusedAndFailingAsBefore })
+            foreach (var id in new[] { NewInTheWindowReusedAndFailing, ReusedAndFailing, ReusedInsideTheWindowAndFailing, ReusedAndFailingAsBefore, FailingBeforeAndAfterReuse })
             {
                 var failing = rows.SingleOrDefault(r => r.QueryId == id);
                 if (failing is not
@@ -281,7 +312,7 @@ DELETE FROM collect.plan_regression_daily_built WHERE server_id = {ServerId};", 
         Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
     }
 
-    /// <summary>The first compile is looked up once for each row that can be listed: every listed one, and the two reused ids with a cost rise.</summary>
+    /// <summary>The first compile is looked up once for each row that can be listed: every listed one, the two reused ids with a cost rise, and the one whose failures are all the earlier statement's.</summary>
     [Fact]
     public async Task TheReusedIdLookup_RunsOncePerRowThatCanBeListed()
     {
@@ -317,7 +348,7 @@ DELETE FROM collect.plan_regression_daily_built WHERE server_id = {ServerId};", 
         }
 
         TestContext.Current.TestOutputHelper?.WriteLine($"lookup loops {string.Join(", ", lookups)}, rows listed {listed}");
-        Assert.Equal([listed + 2L], lookups);
+        Assert.Equal([listed + 3L], lookups);
     }
 
     /// <summary>#14517: where the window's only query has a reused id, every form counts it as having no baseline, and its database too.</summary>
