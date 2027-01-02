@@ -416,6 +416,7 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
         /// <summary>One sample of the counters and the run that stored it.</summary>
         public async Task SampleAsync(int minutesAgo, params (string Database, long Deadlocks)[] counters)
         {
+            var sampledAt = Ago(minutesAgo);
             foreach (var (database, deadlocks) in counters)
             {
                 await ExecAsync(
@@ -423,7 +424,7 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
                     INSERT INTO collect.pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, deadlocks)
                     VALUES ($1, $2, $3, $4, $5, $6)
                     """,
-                    CollectionIdGenerator.Next(), Ago(minutesAgo), ServerId, ServerName, database, deadlocks);
+                    CollectionIdGenerator.Next(), sampledAt, ServerId, ServerName, database, deadlocks);
             }
 
             await LogRunAsync("pg_database_stats", minutesAgo, "SUCCESS", null);
