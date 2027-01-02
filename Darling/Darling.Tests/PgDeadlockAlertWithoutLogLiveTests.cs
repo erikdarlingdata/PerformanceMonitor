@@ -290,7 +290,7 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
         }
 
         await life.SampleAsync(50, ("appdb", 7), ("otherdb", 4));
-        await life.SampleAsync(6, ("appdb", 8), ("otherdb", 4));
+        await life.SampleAsync(6, ("appdb", 9), ("otherdb", 4));
         await life.ReportAsync(55, "FIRSTREPORT", "update a set x = 1");
         await life.ReportAsync(10, "SECONDREPORT", "delete from b where y = 2");
         await life.LogRunAsync("pg_deadlocks", 1, "SUCCESS", null);

@@ -1326,14 +1326,14 @@ public sealed partial class DarlingWorker
     /// near the start of the window would be missing from the rises (#14638).</summary>
     private static readonly TimeSpan PgDeadlockRiseLeadIn = TimeSpan.FromMinutes(15);
 
-    /// <summary>The counter's rises in the window of the reports an alert is about to send and shortly before it, or none when the read failed.</summary>
-    private async Task<IReadOnlyList<DarlingPgDeadlockReader.CounterRise>> ReadPgDeadlockRisesAsync(
+    /// <summary>What the counter says about the window of the reports an alert is about to send and shortly before it, or null when the read failed.</summary>
+    private async Task<DarlingPgDeadlockReader.CounterAnswer?> ReadPgDeadlockRisesAsync(
         ServerRuntime runtime, string key, DateTime windowStart, DateTime now, CancellationToken cancellationToken)
     {
         var risesClock = Stopwatch.StartNew();
         try
         {
-            return await DarlingPgDeadlockReader.GetCounterRisesAsync(
+            return await DarlingPgDeadlockReader.GetCounterAnswerAsync(
                 _postgres!, runtime.ServerId, windowStart - PgDeadlockRiseLeadIn, now, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -1341,7 +1341,7 @@ public sealed partial class DarlingWorker
             _logger.LogError(ex, "[{Server}] PostgreSQL deadlock database read failed after {ElapsedMs} ms, sending the alert without the database: {Message}",
                 runtime.Config.DisplayName, risesClock.ElapsedMilliseconds, ex.Message);
             _readFailures.RecordReadFailure(key, "PostgreSQL deadlock database read", risesClock.ElapsedMilliseconds);
-            return [];
+            return null;
         }
     }
 
@@ -3125,6 +3125,7 @@ public sealed partial class DarlingWorker
                     : AlertContextBuilders.TruncateText(row.VictimStatement!),
             },
             DetailFields: PgDeadlockDetailFields(row, database),
+            Database: database,
             MuteEvents: new[] { PgDeadlockMuteEvent(row, database) });
 
     /* A per-event row is built from the incident alone, and its mute form reads these lines (#14637). */

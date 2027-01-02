@@ -246,12 +246,12 @@ internal sealed class PgDeadlockAlert
     /// <summary>
     /// Judges one answered read: the distinct reports of the rolling window and the statement pairs they hold, or
     /// <paramref name="counter"/> with no reports. <paramref name="risesOfHour"/> only goes into the text of the clear.
-    /// <paramref name="readRises"/> gives the counter's rises of the same window, and runs only when reports send an alert.
+    /// <paramref name="readRises"/> gives what the counter says about the same window, or null, and runs only when reports send an alert.
     /// </summary>
     public async Task ApplyAsync(
         AlertServerSnapshot snapshot, int serverId, IReadOnlyList<DarlingPgDeadlockReader.PgDeadlockRow> rows,
         DarlingWorker.PgDeadlockPatterns patterns, PgDeadlockCounter? counter, int? risesOfHour,
-        Func<Task<IReadOnlyList<DarlingPgDeadlockReader.CounterRise>>> readRises, int threshold, DeadlockRateThresholds rateTiers, TimeSpan cooldown, DateTime now,
+        Func<Task<DarlingPgDeadlockReader.CounterAnswer?>> readRises, int threshold, DeadlockRateThresholds rateTiers, TimeSpan cooldown, DateTime now,
         IAlertStateStore stateStore, Func<string, IReadOnlyCollection<string>, Task> replaceSavedPairs, Action restartReadClock, CancellationToken cancellationToken)
     {
         var key = snapshot.ServerKey;
@@ -351,15 +351,17 @@ internal sealed class PgDeadlockAlert
     }
 
     /// <summary>
-    /// The database of the reports, which name none themselves: the only one whose counter rose in the window. Null while no sample
-    /// shows a rise after the newest report, and while the rises are fewer than the reports: a deadlock that the first sample after a
-    /// gap already counts shows no rise, and it can be of another database.
+    /// The database of the reports, which name none themselves: the only one whose counter rose in the window. A deadlock of another
+    /// database can be one that the counter does not show. So it is null unless the counter did not break, its samples reach from
+    /// before the oldest report to a rise after the newest one, and it rose at least as often as there are reports.
     /// </summary>
     private static string? DatabaseOfReports(
-        IReadOnlyList<DarlingPgDeadlockReader.PgDeadlockRow> rows, IReadOnlyList<DarlingPgDeadlockReader.CounterRise> rises) =>
-        rises.Count == 1 && !string.IsNullOrWhiteSpace(rises[0].Database) && rows.All(r => r.OccurredAtUtc <= rises[0].LastRiseUtc)
-        && rises[0].Deadlocks >= rows.Sum(r => (long)r.TimesSeen)
-            ? rises[0].Database
+        IReadOnlyList<DarlingPgDeadlockReader.PgDeadlockRow> rows, DarlingPgDeadlockReader.CounterAnswer? counter) =>
+        counter is { Verdict: DarlingPgDeadlockReader.CounterVerdict.Counted, Coverage.FirstUtc: { } firstUtc, Rises: [{ Database: { } database } rise] }
+        && !string.IsNullOrWhiteSpace(database)
+        && rows.All(r => r.OccurredAtUtc >= firstUtc && r.OccurredAtUtc <= rise.LastRiseUtc)
+        && rise.Deadlocks >= rows.Sum(r => (long)r.TimesSeen)
+            ? database
             : null;
 
     private AlertOutcome FireOutcome(
