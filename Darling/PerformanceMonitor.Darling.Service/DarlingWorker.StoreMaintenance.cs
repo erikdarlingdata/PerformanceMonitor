@@ -40,13 +40,37 @@ namespace PerformanceMonitor.Darling.Service;
 public sealed partial class DarlingWorker
 {
     /// <summary>
-    /// Materializes the baseline aggregates over existing history (#1757), concurrently with the sweep. Takes its OWN connection
-    /// because the startup one is disposed when the TimescaleDB block exits.
+    /// The start's retention pass (#14525), beside the collection loop on its own connection: it creates, converges and judges every
+    /// retention policy, then logs where each superseded hourly rollup stands (#3653). Never throws but for cancellation.
     /// </summary>
-    private async Task RunBaselineBackfillAsync(NpgsqlDataSource postgres, CancellationToken stoppingToken)
+    private async Task RunStartupRetentionAsync(NpgsqlDataSource postgres, CancellationToken stoppingToken)
+    {
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.Startup, stoppingToken);
+            await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, _logger, stoppingToken);
+            await TimescaleSupport.LogSupersededHourlyRollupCoverageAsync(connection, _logger, DateTime.UtcNow, stoppingToken);
+            _logger.LogInformation(
+                "Startup retention pass finished in {ElapsedMs} ms, beside the collection loop", clock.ElapsedMilliseconds);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(
+                "The startup retention pass could not finish. The store maintenance pass that follows it judges every retention policy again: {Message}",
+                ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Materializes the baseline aggregates over existing history (#1757), concurrently with the sweep and after the start's retention
+    /// pass. Takes its OWN connection because the startup one is disposed when the TimescaleDB block exits.
+    /// </summary>
+    private async Task RunBaselineBackfillAsync(NpgsqlDataSource postgres, Task startupRetention, CancellationToken stoppingToken)
     {
         try
         {
+            await startupRetention;
             await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.BaselineBackfill, stoppingToken);
             var backfilled = await TimescaleSupport.BackfillBaselineAggregatesAsync(connection, _logger, stoppingToken);
             /* #8549: the daily wait totals, on the same connection and the same off-the-start-path run. */

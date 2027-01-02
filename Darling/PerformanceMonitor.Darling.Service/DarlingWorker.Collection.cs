@@ -458,6 +458,9 @@ public sealed partial class DarlingWorker
            plain-PostgreSQL mode or if the TimescaleDB block faults before reaching it. Drained at shutdown. */
         Task? baselineBackfill = null;
 
+        /* The start's retention pass (#14525), launched inside the same block; same lifetime, same drain. */
+        Task? startupRetention = null;
+
         /* And the materialization-hole repair's (#3653, Q10), launched the same way right after the ensure
            sweep; same lifetime, same drain. */
         Task? holeRepair = null;
@@ -507,14 +510,6 @@ public sealed partial class DarlingWorker
                 await RunStoreObjectConvergenceSegmentAsync(
                     timescaleConnection, StoreObjectConvergenceStage.Timescale, startupConvergence, stoppingToken);
 
-                /* #3653 (Q12): one line per superseded hourly rollup — where the interval-honest successor's
-                   materialized floor stands against the legacy's and against the hourly tier's horizon — so the
-                   hand-over from legacy to successor is visible in the log while it happens. An instrument,
-                   not a mechanism (nothing here changes a policy or drops a relation; SupersededHourlyRollups
-                   states why the legacy trio stays). AFTER the ensure so both relations exist on the start that
-                   creates the successors; two min(bucket) reads per pair, failure-isolated, never fatal. */
-                await TimescaleSupport.LogSupersededHourlyRollupCoverageAsync(timescaleConnection, _logger, DateTime.UtcNow, stoppingToken);
-
                 /* #3653 (Q10): the materialization-hole repair — for every continuous aggregate, the bucket ranges
                    inside its materialized span where the source holds rows and the aggregate holds none (the
                    pre-outage tail a refresh policy can never reach back to once its window has moved past it),
@@ -523,15 +518,9 @@ public sealed partial class DarlingWorker
                    the compression and retention ensures below, on its own connection and NOT awaited — the scan
                    is a few hundred index probes per aggregate and starts at once, but a capped repair on the
                    heaviest aggregate is a policy run's worth of work, and holding a restarted service dark for
-                   it is the trade #1757 already declined for the baseline backfill. Ordering against the
-                   retention re-arm is not load-bearing (TimescaleSupport.MaterializationHoles states why in
-                   full): under #4299's design the raw purge no longer runs on its own schedule at all, so this
-                   scan and EnsureRetentionPoliciesAsync can run in either order on the same start without a
-                   race — the only trigger for an actual purge is the service's OWN hourly Periodic pass, which
-                   cannot fire before the next hourly tick. The first start after the upgrade, which still runs
-                   whichever raw job the old scheduled-based code had already armed once, and a DBA's own
-                   alter_job/run_job against a raw job, are the two named exceptions to that gate; both are
-                   unaffected by this ordering either way. Drained with the command loop at shutdown. */
+                   it is the trade #1757 already declined for the baseline backfill. It can run beside the start's retention
+                   pass (TimescaleSupport.MaterializationHoles states why): only the store-maintenance tick purges raw data.
+                   Drained with the command loop at shutdown. */
                 holeRepair = RunMaterializationHoleRepairAsync(postgres, stoppingToken);
 
                 /* #4812: the reshape sweep above rebuilt collection_health_hourly WITH NO DATA if it predated the
@@ -554,15 +543,11 @@ public sealed partial class DarlingWorker
                 await RunStoreObjectConvergenceSegmentAsync(
                     timescaleConnection, StoreObjectConvergenceStage.TimescaleAfterRepairLaunch, startupConvergence, stoppingToken);
 
-                /* AFTER the CAGGs exist: the tiered retention (raw 4d, hourly HISTORY CAGGs 90d per #1937, daily
-                   history kept indefinitely; the interval-dedup and baseline tiers carry their own, #1958). The
-                   START-PATH pass: it creates what is missing, converges horizons and judges every policy's
-                   coverage gate, and writes one WARNING per held policy plus the "Retention evaluation at
-                   startup:" tally. KEPT as-is under #3812, which ADDED the hourly re-evaluation on the
-                   compression tick (ReevaluateRetentionPoliciesAsync) rather than moving this; a fresh store
-                   still gets its policies before the first collection lands, and a restart is still when an
-                   operator is reading the log. */
-                await TimescaleSupport.EnsureRetentionPoliciesAsync(timescaleConnection, _logger, stoppingToken);
+                /* #14525: launched, not awaited, after the aggregates exist: judging coverage reads every tier's oldest rows.
+                   Launched here and not beside the loop, so a raw job found scheduled is held as early as possible (#4299).
+                   The store-maintenance tick, the only raw purge, waits for it. Drained at shutdown. */
+                startupRetention = RunStartupRetentionAsync(postgres, stoppingToken);
+                _startupRetention = startupRetention;
 
                 /* #1757: the baseline aggregates ship WITH NO DATA and their refresh policy only ever covers
                    the trailing 1-day refresh window, so without this they would answer a 30-day question with
@@ -573,7 +558,7 @@ public sealed partial class DarlingWorker
                    which is exactly when an operator is most likely to be restarting it. Coverage-gated, so it
                    is a no-op on every start after the first and resumes where it left off if cut short.
                    Drained with the command loop at shutdown. */
-                baselineBackfill = RunBaselineBackfillAsync(postgres, stoppingToken);
+                baselineBackfill = RunBaselineBackfillAsync(postgres, startupRetention, stoppingToken);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -2182,6 +2167,19 @@ public sealed partial class DarlingWorker
         catch (OperationCanceledException)
         {
             /* Expected on shutdown. */
+        }
+
+        /* And the start's retention pass (#14525): a pass cut short leaves each policy as it was, and the next start judges it again. */
+        if (startupRetention is not null)
+        {
+            try
+            {
+                await startupRetention;
+            }
+            catch (OperationCanceledException)
+            {
+                /* Expected on shutdown. */
+            }
         }
 
         /* Drain the background baseline backfill the same way (#1757). It observes the same token, and its
