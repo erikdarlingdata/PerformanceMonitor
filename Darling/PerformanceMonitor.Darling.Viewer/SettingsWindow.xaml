@@ -62,7 +62,7 @@
         <TabControl Grid.Row="1" x:Name="SettingsTabs" Margin="16,0,16,0"
                     SelectionChanged="SettingsTabs_SelectionChanged">
             <TabItem x:Name="CollectionTab" Header="Collection">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                     <StackPanel Margin="0,12,8,0">
                         <!-- Collection Control -->
                         <Border Background="{DynamicResource BackgroundLightBrush}" CornerRadius="4" Padding="12" Margin="0,0,0,12">
@@ -151,7 +151,7 @@
                 </ScrollViewer>
             </TabItem>
             <TabItem x:Name="AlertRulesTab" Header="Alert rules">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                     <StackPanel Margin="0,12,8,0">
                         <Border Background="{DynamicResource BackgroundLightBrush}" CornerRadius="4" Padding="12" Margin="0,0,0,12">
                             <StackPanel>
@@ -588,7 +588,7 @@
                 </ScrollViewer>
             </TabItem>
             <TabItem x:Name="MonitorHealthTab" Header="Monitor health">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                     <StackPanel Margin="0,12,8,0">
                         <Border Background="{DynamicResource BackgroundLightBrush}" CornerRadius="4" Padding="12" Margin="0,0,0,12">
                             <StackPanel>
@@ -647,7 +647,7 @@
                 </ScrollViewer>
             </TabItem>
             <TabItem x:Name="DeliveryTab" Header="Delivery">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                     <StackPanel Margin="0,12,8,0">
                         <Border Background="{DynamicResource BackgroundLightBrush}" CornerRadius="4" Padding="12" Margin="0,0,0,12">
                             <StackPanel>
@@ -1019,19 +1019,19 @@
                                 <TextBlock Text="Alert Severity Colors" FontWeight="SemiBold" FontSize="12"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="0,16,0,4"/>
                                 <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,2">
-                                    <Run Foreground="#DC2626" FontWeight="Bold" Text="&#x25A0; Red" />: Critical (Deadlocks, Poison Waits, Runnable Queue and Client Timeouts at the Critical bar, Server Unreachable)
+                                    <Run Foreground="#DC2626" FontWeight="Bold" Text="&#x25A0;"/> <Run Foreground="{DynamicResource ForegroundBrush}" FontWeight="Bold" Text="Red"/>: Critical (Deadlocks, Poison Waits, Runnable Queue and Client Timeouts at the Critical bar, Server Unreachable)
                                 </TextBlock>
                                 <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,2">
-                                    <Run Foreground="#D97706" FontWeight="Bold" Text="&#x25A0; Orange" />: Alert / Warning (Blocking, Long-Running Queries, Runnable Queue, Client Timeouts, tempdb, Jobs)
+                                    <Run Foreground="#D97706" FontWeight="Bold" Text="&#x25A0;"/> <Run Foreground="{DynamicResource ForegroundBrush}" FontWeight="Bold" Text="Orange"/>: Alert / Warning (Blocking, Long-Running Queries, Runnable Queue, Client Timeouts, tempdb, Jobs)
                                 </TextBlock>
                                 <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,2">
-                                    <Run Foreground="#F59E0B" FontWeight="Bold" Text="&#x25A0; Yellow" />: Warning (High CPU, Capacity at ceiling)
+                                    <Run Foreground="#F59E0B" FontWeight="Bold" Text="&#x25A0;"/> <Run Foreground="{DynamicResource ForegroundBrush}" FontWeight="Bold" Text="Yellow"/>: Warning (High CPU, Capacity at ceiling)
                                 </TextBlock>
                                 <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,2">
-                                    <Run Foreground="#16A34A" FontWeight="Bold" Text="&#x25A0; Green" />: Resolved (Server Restored)
+                                    <Run Foreground="#16A34A" FontWeight="Bold" Text="&#x25A0;"/> <Run Foreground="{DynamicResource ForegroundBrush}" FontWeight="Bold" Text="Green"/>: Resolved (Server Restored)
                                 </TextBlock>
                                 <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}">
-                                    <Run Foreground="{DynamicResource InfoBrush}" FontWeight="Bold" Text="&#x25A0; Blue" />: Info
+                                    <Run Foreground="{DynamicResource InfoBrush}" FontWeight="Bold" Text="&#x25A0;"/> <Run Foreground="{DynamicResource ForegroundBrush}" FontWeight="Bold" Text="Blue"/>: Info
                                 </TextBlock>
                             </StackPanel>
                         </Border>
@@ -1039,7 +1039,7 @@
                 </ScrollViewer>
             </TabItem>
             <TabItem x:Name="MutingTriageTab" Header="Muting &amp; triage">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                     <StackPanel Margin="0,12,8,0">
                         <TextBlock Style="{StaticResource ScopeLineStyle}" Text="Mute rules and investigations change the fleet: every viewer and the service."/>
                         <Border Background="{DynamicResource BackgroundLightBrush}" CornerRadius="4" Padding="12" Margin="0,0,0,12">
@@ -1084,7 +1084,7 @@
                 </ScrollViewer>
             </TabItem>
             <TabItem x:Name="AnalysisReportsTab" Header="Analysis">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                     <StackPanel Margin="0,12,8,0">
                         <Border Background="{DynamicResource BackgroundLightBrush}" CornerRadius="4" Padding="12" Margin="0,0,0,12">
                             <StackPanel>
@@ -1205,7 +1205,7 @@
                 </ScrollViewer>
             </TabItem>
             <TabItem x:Name="AccessTab" Header="Access">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                     <StackPanel Margin="0,12,8,0">
                         <TextBlock Style="{StaticResource ScopeLineStyle}" Text="Changes the Darling service for every viewer, browser and MCP client."/>
                         <!-- MCP Server Settings -->
@@ -1266,7 +1266,7 @@
                 </ScrollViewer>
             </TabItem>
             <TabItem x:Name="ViewerTab" Header="Viewer">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                     <StackPanel Margin="0,12,8,0">
                         <TextBlock Style="{StaticResource ScopeLineStyle}" Text="This viewer only."/>
                         <!-- Viewer Defaults -->
