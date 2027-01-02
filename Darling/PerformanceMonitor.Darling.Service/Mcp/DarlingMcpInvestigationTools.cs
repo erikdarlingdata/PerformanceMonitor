@@ -151,10 +151,10 @@ public sealed partial class DarlingMcpInvestigationTools
         "event was journaled on route_ids after the cursor; otherwise it waits up to timeout_seconds (0-25, default 20; capped " +
         "at 25 so a proxy or a client's request timeout never cuts the call) for one, and at the timeout answers empty with the " +
         "same cursor. Each row: request_id, route_id, server_name, family, opened_at, event, event_id, event_time and the " +
-        "event's detail, and detail_text for a Change Watch request; no lease and no brief. joined comes only for a new metric or a higher severity. evidence_ready's " +
+        "event's detail, and detail_text for a Change Watch request; no lease and no brief. joined: a new metric, higher severity or an alert after resolved. evidence_ready's " +
         "detail names the evidence sections ready, not_collected and pending: the brief is composed at claim, so evidence that " +
         "lands later reaches a claimed agent only through this detail. The claim stays pull: " +
-        "the first claim_investigation_request call wins, exactly as for a request found by listing, so one request can wake " +
+        "the first claim_investigation_request call wins, as for a request found by listing, so one request can wake " +
         "several agents and only one claims it. route_ids: the agent routes to wait on (get_notification_routes, agent_level " +
         "1); omit them for every route. There is one shared bearer token, so every token holder can wait on every route; a " +
         "route that is not an agent route opens no request, so a wait on it only times out. after: the opaque cursor the last " +

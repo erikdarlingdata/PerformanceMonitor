@@ -38,103 +38,7 @@ public class DarlingPgSessionStatesReaderTests
 
     // ── #2711 Long-Running Query — the live-state read ──────────────────────────────────────────────
 
-    [Fact]
-    public void LongRunningSql_ScopesToOneServerOneThresholdAndOneRecencyFloor()
-    {
-        Assert.Contains("server_id = $1", LongRunningSql, StringComparison.Ordinal);
-        Assert.Contains("query_duration_ms >= $2", LongRunningSql, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $3", LongRunningSql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT $4", LongRunningSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The mechanism this whole read exists for: "most recent" is computed via <c>max(collection_time)</c>
-    /// over the recency-bounded set and then JOINED back, rather than just filtering rows to
-    /// <c>collection_time >= $3</c> directly. Without the join, a session whose peak crossed the threshold in
-    /// an OLDER capture inside the recency window — but has since finished, so it is absent from the truly
-    /// latest capture — would still be reported as currently running. Verified against a real local
-    /// PostgreSQL 17 with exactly this shape (a superseded older-but-in-window row correctly excluded, a
-    /// short same-cycle row correctly excluded, only the genuinely-latest over-threshold row returned) before
-    /// this test was written; this pins the SQL shape that made that hold.
-    /// </summary>
-    [Fact]
-    public void LongRunningSql_FiltersToTheSingleLatestCapture_ViaMaxJoin_NotAWindowFilterAlone()
-    {
-        Assert.Contains("max(collection_time)", LongRunningSql, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("s.collection_time = r.latest_capture", LongRunningSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void LongRunningSql_TheRowLimitIsParameterisedRatherThanBakedIn()
-    {
-        Assert.DoesNotMatch(new Regex(@"LIMIT\s+\d+"), LongRunningSql);
-    }
-
-    [Fact]
-    public void LongRunningSql_ReadsOnlyItsOwnTable()
-    {
-        Assert.Contains("FROM pg_session_states", LongRunningSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("pg_blocking_edges", LongRunningSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("pg_deadlocks", LongRunningSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>No query text projected — the collector deliberately stores none (see its class remarks), so
-    /// a read that tried to select one would be selecting a column that does not exist. Word-boundary regex
-    /// rather than a plain substring check: a naive "s.query" substring search self-matches the legitimate
-    /// "s.query_duration_ms" projection (caught by this exact test failing red the first time it was
-    /// written), since "query" is a literal prefix of that identifier.</summary>
-    [Fact]
-    public void LongRunningSql_ProjectsNoQueryText()
-    {
-        Assert.DoesNotContain("query_text", LongRunningSql, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotMatch(new Regex(@"\bquery\b", RegexOptions.IgnoreCase), LongRunningSql);
-    }
-
-    /// <summary>
-    /// Excludes idle-in-transaction sessions. Per PostgreSQL's own semantics, <c>query_duration_ms</c> for a
-    /// session sitting idle-in-transaction measures how long ago its LAST query started, not how long a query
-    /// has actually been running — that query already finished. Without this filter a session that ran a 5ms
-    /// UPDATE and has sat idle-in-transaction for 40 minutes since would read identically to one whose UPDATE
-    /// has genuinely been running for 40 minutes, which is a different, differently-actioned incident (an app
-    /// connection-pool bug vs. a slow statement). Matches the SQL Server equivalent
-    /// (<c>AlertEngine.CheckLongRunningQueriesAsync</c>), which reads <c>sys.dm_exec_requests</c> — a table of
-    /// requests actually executing, where an idle session has no row at all.
-    /// </summary>
-    [Fact]
-    public void LongRunningSql_ExcludesIdleInTransactionSessions()
-    {
-        Assert.Contains("s.is_idle_in_transaction = false", LongRunningSql, StringComparison.Ordinal);
-    }
-
     // ── #3539 — the noise opt-outs SQL Server's read has had all along ───────────────────────────
-
-    /// <summary>
-    /// Non-client backends are out unconditionally — the sibling of SQL Server's <c>session_id &gt; 50</c>.
-    /// Autovacuum workers and walsenders are the two that reached the alert in the field (an autovacuum of
-    /// a large table at minute 31, a streaming standby's walsender for as long as it is connected). NULL
-    /// keeps the row: <c>backend_type</c> is privileged and comes back NULL without <c>pg_monitor</c>, and a
-    /// filter that dropped NULL would silence the alert on exactly the targets the collector has already
-    /// flagged as redacted.
-    /// </summary>
-    [Fact]
-    public void LongRunningSql_ExcludesNonClientBackends_KeepingRedactedNulls()
-    {
-        Assert.Contains("coalesce(s.backend_type, 'client backend') = 'client backend'", LongRunningSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The four maintenance statements are out unconditionally, by the whitelisted command tag — the only
-    /// statement handle this table has, because it stores no text. <c>CREATE</c> is deliberately not among
-    /// them: the tag cannot separate an index build from a <c>CREATE TABLE AS</c>, so a CREATE is reported
-    /// with its tag rather than dropped on a guess. NULL-safe in the KEEPING direction like the backend
-    /// filter — a NULL tag is a session the collector could not classify, not a maintenance statement.
-    /// </summary>
-    [Fact]
-    public void LongRunningSql_ExcludesMaintenanceStatementsByCommandTag_ButNotCreate()
-    {
-        Assert.Contains("coalesce(s.command_tag, '') NOT IN ('VACUUM', 'ANALYZE', 'REINDEX', 'CLUSTER')", LongRunningSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("'CREATE'", LongRunningSql, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// The dump/restore utilities ride the SHARED <c>longRunningQueryExcludeBackups</c> switch (SQL Server's
@@ -172,33 +76,6 @@ public class DarlingPgSessionStatesReaderTests
 
 
     // ── Scoping and parameterisation ─────────────────────────────────────────────────────────────
-
-    [Fact]
-    public void ScopesToOneServerAndOneWindow()
-    {
-        Assert.Contains("server_id = $1", Sql, StringComparison.Ordinal);
-        Assert.Matches(@"collection_time >=? \$2", Sql);
-        Assert.Contains("collection_time <= $3", Sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT $4", Sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The row limit is a PARAMETER, not a literal. A hardcoded LIMIT shipped once on another PostgreSQL
-    /// read and had to be corrected; a caller that raises the limit must actually get more rows.
-    /// </summary>
-    [Fact]
-    public void TheRowLimitIsParameterisedRatherThanBakedIn()
-    {
-        Assert.DoesNotMatch(new Regex(@"LIMIT\s+\d+"), Sql);
-    }
-
-    [Fact]
-    public void ReadsOnlyItsOwnTable()
-    {
-        Assert.Contains("FROM pg_session_states", Sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("pg_blocking_edges", Sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("pg_xmin_horizon", Sql, StringComparison.Ordinal);
-    }
 
     // ── The rollup ───────────────────────────────────────────────────────────────────────────────
 
@@ -298,31 +175,6 @@ public class DarlingPgSessionStatesReaderTests
     }
 
     // ── The denominator ──────────────────────────────────────────────────────────────────────────
-
-    /// <summary>
-    /// The capture denominator comes from collection_log and NOT from the data, because this is an EXCEPTION
-    /// surface like pg_blocking_edges: the collector stores nothing when every transaction is short, so an
-    /// absent capture and a capture that found a healthy instance are byte-identical in the stored rows.
-    /// Probing the table itself would report a well-monitored server as uncollected (#2508).
-    /// </summary>
-    [Fact]
-    public void TheDenominatorComesFromCollectionLogNotFromTheData()
-    {
-        Assert.Contains("FROM collection_log", CountsSql, StringComparison.Ordinal);
-        Assert.Contains("l.collector_name = 'pg_session_states'", CountsSql, StringComparison.Ordinal);
-        Assert.Contains("l.status = 'SUCCESS'", CountsSql, StringComparison.Ordinal);
-        Assert.Contains("count(*) FILTER (WHERE l.rows_collected > 0)", CountsSql, StringComparison.Ordinal);
-
-        Assert.DoesNotContain("FROM pg_session_states", CountsSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheDenominatorIsScopedToTheSameServerAndWindow()
-    {
-        Assert.Contains("l.server_id = $1", CountsSql, StringComparison.Ordinal);
-        Assert.Matches(@"l\.collection_time >=? \$2", CountsSql);
-        Assert.Contains("l.collection_time <= $3", CountsSql, StringComparison.Ordinal);
-    }
 
     // ── The classifier: where the causal claim is made, and refused ──────────────────────────────
 

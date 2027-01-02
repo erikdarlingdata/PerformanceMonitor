@@ -224,7 +224,7 @@ public sealed class InvestigationDispatchCore
                     _logger.LogDebug(
                         "Alert {Metric} on {Server} joined investigation request {RequestId}",
                         metricName, serverName, result.RequestId);
-                    /* #6003: a join that brought a new metric or a higher severity is an event, and wakes the long-poll. */
+                    /* #6003: a join that brought a new metric or a higher severity, or that came after the request resolved, is an event, and wakes the long-poll. */
                     if (result.Evented)
                     {
                         _opened?.Invoke(route.RouteId);

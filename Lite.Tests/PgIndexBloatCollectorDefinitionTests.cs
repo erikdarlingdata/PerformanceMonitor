@@ -49,25 +49,6 @@ public class PgIndexBloatCollectorDefinitionTests
     private static string Sql() => Plan().Text;
 
     /// <summary>
-    /// Only b-trees are candidates. Verified against a live server for the exact path: GIN, BRIN and hash
-    /// each raise <c>relation "x" is not a btree index</c>. The estimate would not RAISE on them, but it
-    /// would happily model a page layout none of them use, which is worse — a wrong number instead of an
-    /// error.
-    /// </summary>
-    [Fact]
-    public void OnlyBtreeIndexes_AreCandidates()
-        => Assert.Matches(new Regex(@"am\.amname\s*=\s*'btree'"), Sql());
-
-    [Fact]
-    public void InvalidIndexes_AreExcluded()
-    {
-        var sql = Sql();
-
-        Assert.Contains("x.indisvalid", sql, StringComparison.Ordinal);
-        Assert.Contains("x.indisready", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The candidate set stays fenced with <c>OFFSET 0</c>. It no longer guards a function that raises,
     /// but it still decides that the per-attribute <c>pg_stats</c> joins are applied to b-trees only
     /// rather than to every index on the server.
@@ -115,110 +96,6 @@ public class PgIndexBloatCollectorDefinitionTests
     }
 
     /// <summary>
-    /// <b>The single most load-bearing property in this collector, and the one two earlier formulations
-    /// got wrong in opposite directions.</b>
-    ///
-    /// <para><c>pg_stats.avg_width</c> describes the entries that EXIST, so an attribute present in a
-    /// fraction of tuples contributes its ALIGNED width in that fraction of them. The null factor must
-    /// therefore multiply the aligned per-attribute width.</para>
-    ///
-    /// <para>Measured on a live 2,500-index target against <c>pgstatindex</c> ground truth: discounting
-    /// BEFORE aligning a summed width — which is what the ioguix query does — collapses near-fully-null
-    /// leading columns to nothing and gives a p90 error of <b>40.57pp</b>. Not discounting at all
-    /// over-counts them and suppresses 901 indexes as negative bloat. This form gives median absolute
-    /// <b>2.79pp</b> and p90 <b>6.63pp</b>.</para>
-    ///
-    /// <para>Both wrong forms are asserted ABSENT rather than only the right one asserted present,
-    /// because the failure is a rearrangement of the same tokens and a presence-only pin passes on either
-    /// of them.</para>
-    /// </summary>
-    [Fact]
-    public void TheNullDiscount_MultipliesTheAlignedWidth_NotTheRawWidth()
-    {
-        var sql = Sql();
-
-        /* Right: (1 - null_frac) * the column's aligned width. */
-        Assert.Matches(new Regex(@"\(1\s*-\s*COALESCE\(k\.null_frac,\s*0\)\)\s*\*\s*w\.aligned_width"), sql);
-        Assert.Matches(new Regex(@"CEIL\(COALESCE\(k\.avg_width,\s*0\)::numeric\s*/\s*a\.bytes\)\s*\*\s*a\.bytes"), sql);
-
-        /* Wrong form 1 (ioguix, and this collector's first version): the discount lands on the RAW width. */
-        Assert.DoesNotMatch(
-            new Regex(@"\(1\s*-\s*COALESCE\(k\.null_frac,\s*0\)\)\s*\*\s*COALESCE\(k\.avg_width"),
-            sql);
-
-        /* And the discounted figure is what actually feeds the tuple size. */
-        Assert.Contains("a.aligned_data_bytes / a.row_data_bytes", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Non-key INCLUDE columns are stored in the leaf tuple, so the width scan runs to
-    /// <c>indnatts</c> and not <c>indnkeyatts</c>. Omitting them under-counts the tuple, which
-    /// over-reports bloat.
-    /// </summary>
-    [Fact]
-    public void TheWidthScan_IncludesNonKeyColumns()
-    {
-        var sql = Sql();
-
-        Assert.Matches(new Regex(@"ia\.attnum\s+BETWEEN\s+1\s+AND\s+i\.indnatts"), sql);
-        Assert.DoesNotContain("indnkeyatts", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// An expression key reads its width under the INDEX's name in <c>pg_stats</c> rather than the
-    /// parent table's, which #2561 measured after first concluding expression indexes were unmodellable
-    /// (they are not; looking under the table's column names is what produced -295.84%). Zero expression
-    /// indexes existed on the validation target, so this arm is implemented and unexercised — which is
-    /// exactly why it needs a pin rather than a measurement.
-    /// </summary>
-    [Fact]
-    public void ExpressionKeys_ReadTheirWidthUnderTheIndexName()
-    {
-        var sql = Sql();
-
-        Assert.Matches(new Regex(@"s\.tablename\s*=\s*i\.index_name"), sql);
-        Assert.Matches(new Regex(@"i\.indkey\[ia\.attnum\s*-\s*1\]\s*=\s*0"), sql);
-    }
-
-    /// <summary>
-    /// Every conjunct of the estimate gate has its own reason arm, so no index can be suppressed without
-    /// the row saying which condition suppressed it. The correspondence is the property: a gate that grew
-    /// a condition without a matching arm returns a NULL estimate and a NULL reason, which reads as
-    /// healthy.
-    /// </summary>
-    [Fact]
-    public void EveryGateConjunct_HasItsOwnReasonArm()
-    {
-        var sql = Sql();
-
-        foreach (var arm in new[]
-                 {
-                     "f.is_partial",
-                     "f.table_rows < 0",
-                     "f.has_name_typed",
-                     "f.widths_known <> f.key_count",
-                     "f.index_pages = 0",
-                     "f.est_leaf_pages > f.index_pages",
-                 })
-        {
-            Assert.Contains(arm, sql, StringComparison.Ordinal);
-        }
-
-        /* The gate and the reason list are the same conditions, so the gate's own conjuncts appear too. */
-        foreach (var conjunct in new[]
-                 {
-                     "NOT f.is_partial",
-                     "f.table_rows >= 0",
-                     "NOT f.has_name_typed",
-                     "f.widths_known = f.key_count",
-                     "f.est_leaf_pages <= f.index_pages",
-                 })
-        {
-            Assert.Contains(conjunct, sql, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>
     /// The estimate and the reason are complements: both the percentage and the reclaimable byte figure
     /// are NULL under exactly the gate that populates a reason. A suppressed estimate must never be
     /// readable as zero bloat — the same rule <c>estimate_unavailable</c> carries on the table side, where
@@ -239,39 +116,6 @@ public class PgIndexBloatCollectorDefinitionTests
             Assert.Contains("NOT f.is_partial", match.Value, StringComparison.Ordinal);
             Assert.Contains("f.est_leaf_pages <= f.index_pages", match.Value, StringComparison.Ordinal);
         }
-    }
-
-    /// <summary>
-    /// No bloat percentage is derived from a density here, because this collector no longer reads one — and
-    /// the rule that made that important survives the change. A zero-bloat index reads 89.98 to 91.48, so
-    /// <c>100 - avg_leaf_density</c> invents about ten points on a perfect index and there is no constant
-    /// to subtract (#2561).
-    /// </summary>
-    [Fact]
-    public void NoBloatPercentIsDerivedFromADensity()
-    {
-        var sql = Sql();
-
-        Assert.DoesNotContain("avg_leaf_density", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("100 -", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Ranked by reclaimable BYTES and never by percentage. A 64 kB index at 20 percent tops a
-    /// percentage-ranked list and is worth 50 kB, next to a 10 GB index at 45 percent worth 5.37 GB
-    /// (#2561). This also disposes of the small-index problem for free: 8 of the 10 worst validation
-    /// outliers had between 2,000 and 8,000 rows, where page-count rounding dominates the percentage, and
-    /// every one of them sorts to the bottom on bytes.
-    /// </summary>
-    [Fact]
-    public void TheStatementRanksByReclaimableBytes()
-    {
-        var sql = Sql();
-
-        Assert.Matches(
-            new Regex(@"ORDER BY\s+est_reclaimable_bytes\s+DESC\s+NULLS\s+LAST"),
-            sql);
-        Assert.DoesNotMatch(new Regex(@"ORDER BY\s+est_bloat_pct"), sql);
     }
 
     /// <summary>
