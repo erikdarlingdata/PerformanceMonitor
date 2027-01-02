@@ -1053,6 +1053,7 @@ public sealed class DarlingDeployRollbackRetentionTests
         var probe = new StringBuilder();
         probe.AppendLine("$ErrorActionPreference = 'Stop'");
         probe.AppendLine($"$phase = {Quote(phase)}");
+        probe.AppendLine($". {Quote(PathTo("Darling", "tools", "darling-install-common.ps1"))}");
         probe.AppendLine($"$ast = [System.Management.Automation.Language.Parser]::ParseFile({Quote(PathTo("Darling", "tools", "upgrade-darling.ps1"))}, [ref]$null, [ref]$null)");
         probe.AppendLine("""
             foreach ($definition in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {

@@ -2536,7 +2536,8 @@ function Get-CimInstance {
     /// link; and the per-path reset has no /T. The lock and the native class are the same text in both scripts.
     /// </summary>
     [Theory]
-    [InlineData("darling-install-common.ps1")]
+    [InlineData("install-darling.ps1")]
+    [InlineData("upgrade-darling.ps1")]
     public void TheOwnerStepAdvice_NamesThePrivileges_GivesHardLinksTheirOwnLine_AndDropsTheTreeWideReset(string scriptName)
     {
         var script = ReadToolScript(scriptName).Replace("\r\n", "\n");

@@ -150,7 +150,7 @@ public sealed class DarlingUpgradePreflightTests
     // Set-Acl throw, which is what a shell that cannot restrict a folder looks like to the step.
     private static string FunctionProbe(string mode)
     {
-        var script = Script();
+        var script = ReadToolScript("upgrade-darling.ps1").Replace("\r\n", "\n", StringComparison.Ordinal);
         var probe = new StringBuilder();
         foreach (var name in new[] { "Get-DarlingFileNameCount", "Protect-DarlingRollbackBackupFolder", "Test-DarlingUpgradePreflight" })
         {

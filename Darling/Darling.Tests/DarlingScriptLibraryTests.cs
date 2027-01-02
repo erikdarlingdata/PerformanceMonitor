@@ -87,13 +87,13 @@ public sealed class DarlingScriptLibraryTests
             File.WriteAllText(probe, function + "\r\n" + """
                 $library = Join-Path $PSScriptRoot 'library.ps1'
                 Set-Content -LiteralPath $library -Value '# plain'
-                function Test-Pair($name, $own, $ownSigner, $lib, $libSigner) {
+                function Test-Pair($name, $scriptStatus, $scriptSigner, $fileStatus, $fileSigner) {
                     $read = {
                         param($path)
-                        $isLibrary = $path -eq $library
-                        $subject = if ($isLibrary) { $libSigner } else { $ownSigner }
+                        $isLibrary = $path -ne 'script.ps1'
+                        $subject = if ($isLibrary) { $fileSigner } else { $scriptSigner }
                         [pscustomobject]@{
-                            Status = [System.Management.Automation.SignatureStatus]$(if ($isLibrary) { $lib } else { $own })
+                            Status = [System.Management.Automation.SignatureStatus]$(if ($isLibrary) { $fileStatus } else { $scriptStatus })
                             SignerCertificate = $(if ($subject) { [pscustomobject]@{ Subject = $subject } } else { $null })
                         }
                     }
