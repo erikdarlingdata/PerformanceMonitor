@@ -303,7 +303,7 @@ SELECT server_id, database_name, query_id, query_sql_text, query_hash, last_seen
 
         var answer = JsonDocument.Parse(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(rig.Postgres, ServerName, 168, cancellationToken: ct)).RootElement;
         Assert.Equal("empty", answer.GetProperty("status").GetString());
-        Assert.Contains("this is the all-clear", answer.GetProperty("message").GetString()!, StringComparison.Ordinal);
+        Assert.StartsWith($"No query on {ServerName} regressed", answer.GetProperty("message").GetString()!, StringComparison.Ordinal);
         Assert.Contains(DarlingMcpQueryStoreRegressionTools.UncomparedReadFailedNote, answer.GetProperty("message").GetString()!, StringComparison.Ordinal);
         var hints = answer.GetProperty("hints");
         Assert.Equal(DarlingMcpQueryStoreRegressionTools.UncomparedReadFailedNote, hints.GetProperty("uncompared_note").GetString());
