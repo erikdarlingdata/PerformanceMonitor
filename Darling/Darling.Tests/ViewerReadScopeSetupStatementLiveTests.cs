@@ -66,6 +66,7 @@ public sealed class ViewerReadScopeSetupStatementLiveTests
             ("regressions", ReadOnly, v => v.GetQueryStoreRegressionsAsync(ServerId, WindowStart, end)),
             ("regressions sort memory", "SET LOCAL work_mem", v => v.GetQueryStoreRegressionsAsync(ServerId, WindowStart, end)),
             ("comparison", ReadOnly, v => v.GetQueryStoreComparisonAsync(ServerId, WindowStart, end, WindowStart.AddDays(-7), end.AddDays(-7))),
+            ("duration trend rollup probe", TimescaleSupport.RollupProbeSql[..60], v => v.GetQueryStoreDurationTrendAsync(ServerId, WindowStart, end)),
             ("history", ReadOnly, v => v.GetQueryStoreHistoryAsync(ServerId, "db", 1, WindowStart, end)),
         ];
 

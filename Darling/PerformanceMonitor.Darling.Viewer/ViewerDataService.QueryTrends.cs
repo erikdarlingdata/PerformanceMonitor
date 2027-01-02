@@ -510,6 +510,7 @@ public sealed partial class ViewerDataService
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames, DateTime? nowUtc,
         bool coverIdleHours, List<QueryTrendPoint>? executionRatePoints, CancellationToken cancellationToken)
     {
+        cancellationToken = ViewerReadScope.Effective(cancellationToken);
         var (rollups, coverage) = await GetRollupAvailabilityAsync(cancellationToken);
         var tier = DurationTrendRouting.ResolveTier(
             startUtc, nowUtc ?? DateTime.UtcNow, hourlyAvailable(rollups), coverage.For(hourlyView, dailyView));
@@ -557,10 +558,11 @@ public sealed partial class ViewerDataService
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null,
         DateTime? literalEndUtc = null, CancellationToken cancellationToken = default)
     {
+        cancellationToken = ViewerReadScope.Effective(cancellationToken);
         if (await QueryStoreTrendHourlyRead.TryReadAsync(
                 _dataSource, serverId, startUtc, endUtc, DatabaseFilter.Of(databaseNames), ViewerCommandDeadlines.CurrentInteractiveReadSeconds,
                 ex => ViewerLogger.Warn("QueryStore", $"Query Store duration trend: the interval totals read failed ({ex.GetType().Name}: {ex.Message}), so the older route answers (#13117)"),
-                ViewerReadScope.Effective(cancellationToken)) is { } exact)
+                cancellationToken) is { } exact)
         {
             var endedBy = QueryStorePartialPoints.EndedBy();
             /* A chart has nowhere to draw an unknown rate, so an unrated point is left out, as in the reads below. */
@@ -861,6 +863,7 @@ public sealed partial class ViewerDataService
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null,
         DateTime? nowUtc = null, CancellationToken cancellationToken = default)
     {
+        cancellationToken = ViewerReadScope.Effective(cancellationToken);
         var (rollups, coverage) = await GetRollupAvailabilityAsync(cancellationToken);
         var tier = DurationTrendRouting.ResolveTier(
             startUtc, nowUtc ?? DateTime.UtcNow, rollups.QueryGrainHourly,
