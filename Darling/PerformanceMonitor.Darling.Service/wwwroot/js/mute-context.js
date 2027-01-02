@@ -157,7 +157,7 @@ export function mutePrefillParams(a) {
     server_id: Number.isInteger(id) && id !== 0 ? id : null,
     server_name: stored,
     metric_name: metric,
-    database_pattern: d.database,
+    database_pattern: d.database || a.resolves_database,
     wait_type_pattern: d.waitType,
     query_text_pattern: isWithheldMarker(d.queryText) ? null
       : d.queryText && d.queryText.length > QUERY_MAX ? d.queryText.substring(0, QUERY_MAX) : d.queryText,

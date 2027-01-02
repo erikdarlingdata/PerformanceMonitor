@@ -730,6 +730,8 @@ public partial class AlertsHistoryTab : UserControl
             MetricName = metricName
         };
         context.PopulateFromDetailText(item.DetailText, metricName);
+        /* #14614: an ended alert's detail text can lack the database, and a rule without one mutes every database. */
+        context.DatabaseName ??= PerformanceMonitor.Alerting.AlertResolutionRecords.ReadResolvedDatabase(item.ContextJson);
         return context;
     }
 

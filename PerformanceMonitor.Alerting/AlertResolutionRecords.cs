@@ -34,6 +34,14 @@ public static class AlertResolutionRecords
     /// <summary>The one subject a stored resolution row closes; null when it closes the whole metric.</summary>
     public static string? ReadResolvesSubject(string? contextJson) => ReadMember(contextJson, ResolvesSubjectMember);
 
+    /// <summary>The database whose alert a stored resolution row closes; null when its subject names no database.</summary>
+    public static string? ReadResolvedDatabase(string? contextJson) => ReadResolves(contextJson) switch
+    {
+        DatabaseStateTokens.MetricName => ReadResolvesSubject(contextJson),
+        ForcePlanTokens.MetricName => ForcePlanTokens.DatabaseOfPlanKey(ReadResolvesSubject(contextJson)),
+        _ => null,
+    };
+
     /// <summary>The one subject a stored fire row is about; null when the row names none.</summary>
     public static string? ReadFiredSubject(string? contextJson) => ReadMember(contextJson, FiredSubjectMember);
 
