@@ -46,11 +46,15 @@ This section is about docs.erikdarling.com, the site that `.github/workflows/doc
 
 1. Merge the fix to `dev` by pull request. Then the next release keeps it.
 2. Check that the fix is true for the latest release, because the site describes that release and not `dev`.
-3. Find the starting point. If a `docs-site/` branch was deployed after the latest release, use the one that was deployed last. If there is none, use the release tag. A deploy replaces the whole site. For this reason, a branch from the tag removes the fixes that an earlier branch put live.
+3. Find the commit that the live site was built from. It is the `headSha` that this command prints:
+
+       gh run list --workflow docs-site.yml --status success --limit 50 --json event,headBranch,headSha --jq '[.[] | select(.event != "pull_request")][0]'
+
+   Start from that commit and not from the release tag. A deploy replaces the whole site. For this reason, a branch from the tag removes the fixes that an earlier branch put live.
 4. Create the branch and copy the fix to it:
 
        git fetch origin
-       git switch -c docs-site/<name> <starting point>
+       git switch -c docs-site/<name> <commit of the live site>
        git cherry-pick -x <commit of the fix>
        git push origin docs-site/<name>
 

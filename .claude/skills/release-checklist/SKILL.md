@@ -153,7 +153,7 @@ Check Lite's latest dev build thoroughly:
 Quick click-through of any new features or significant changes listed in the changelog — Lite, the Darling web dashboard, and the Darling Viewer.
 
 Also open these windows before the cut, because the automated UI smoke run does not open them. In each one, check that no text is cut off and that the borders and the main button are visible in a light theme:
-- The Viewer's PostgreSQL plan tree and plan compare windows. Open a statement's detail window, then select **Open plan** or **Compare plans**. The statement needs captured plans, and the comparison needs two different plans.
+- The Viewer's PostgreSQL plan tree and plan compare windows. Open a statement's detail window, then select **Open plan** or **Compare plans**. The comparison needs a statement whose plan changed between two runs, with both plans captured. A generic (estimated) plan does not count.
 - The T-SQL box in Alert Details, in Lite and the Viewer. Open an alert whose advice has a T-SQL command.
 - Lite's Entra device code window. It opens only during a device code sign-in, so a person with an Entra account must do this check.
 
