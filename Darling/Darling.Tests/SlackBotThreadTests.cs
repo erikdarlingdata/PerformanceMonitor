@@ -289,6 +289,28 @@ internal sealed class ScriptedSlack : HttpMessageHandler
 /// </summary>
 public sealed class SlackThreadPostsTests
 {
+    /* One base character with thousands of combining marks is one cluster, wider than a part. */
+    [Theory]
+    [InlineData("a", "\u0301", 2900, " end")]
+    [InlineData("abc", "\u0301", 2900, " end")]
+    [InlineData("abc", "\U0001D165", 2900, " end")]
+    [InlineData("&amp;", "\u0301", 2900, " end")]
+    [InlineData("```\nab", "\u0301", 2900, "\n```")]
+    public async Task ACharacterClusterWiderThanAPart_IsSplit_WithNothingLost(string head, string mark, int marks, string tail)
+    {
+        var text = head + string.Concat(Enumerable.Repeat(mark, marks)) + tail;
+
+        /* The bound ends the test when the split does not. */
+        var parts = await Task.Run(() => SlackThreadPosts.SplitEscaped(text, 2770, 2800)).WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.True(parts.Count > 1, "one part");
+        Assert.All(parts, p => Assert.InRange(p.Length, 1, 2800));
+        var strict = new System.Text.UTF8Encoding(false, throwOnInvalidBytes: true);
+        Assert.All(parts, p => Assert.True(strict.GetByteCount(p) > 0));
+        static string Bare(string s) => s.Replace("```", "", StringComparison.Ordinal).Replace("\n", "", StringComparison.Ordinal).Replace(" ", "", StringComparison.Ordinal);
+        Assert.Equal(Bare(text), Bare(string.Concat(parts)));
+    }
+
     private static readonly Guid RequestId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
     private const string Base = "https://dash.example.test:5443";
 

@@ -615,6 +615,24 @@ public sealed class SlackMentionHandlerTests
     }
 
     [Fact]
+    public async Task AnAnswerSlackRejects_IsNotJournaledAsGiven_AndIsNotTriedAgain()
+    {
+        var store = new FakeChatStore();
+        var posts = new RecordingPosts();
+        var handler = new SlackMentionHandler(store, posts, () => Routes(), NullLogger.Instance, () => Now);
+        store.Threads[Channel + "|" + ThreadTs] = Thread();
+        posts.Refusals.Enqueue(new SlackPostResult(false, null, null, "channel_not_found"));
+
+        await handler.HandleEventAsync(Event(SlackMentionHandler.AppMention, "<@U0BOT> why", ts: "1700000000.000231"), CancellationToken.None);
+        await handler.HandleEventAsync(Event(SlackMentionHandler.AppMention, "<@U0BOT> why", ts: "1700000000.000232"), CancellationToken.None);
+
+        Assert.Empty(posts.Refusals);
+        Assert.Empty(posts.Posts);
+        Assert.Empty(store.Journal);
+        Assert.Single(store.Marks);
+    }
+
+    [Fact]
     public async Task AnAnswerThatNeverReachedSlack_IsGivenToTheNextMentionOfTheSameHour()
     {
         var store = new FakeChatStore();
