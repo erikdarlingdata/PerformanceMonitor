@@ -41,6 +41,8 @@ INSERT INTO servers (server_id, server_name, display_name, is_enabled, engine_ki
 VALUES (1, 'a-sql', 'a-sql', TRUE, 'sqlserver', 16, 3, NULL), (2, 'b-pg', 'b-pg', TRUE, 'aurora-postgres', NULL, 0, 17)");
         await DarlingMcpTestData.ExecAsync(connection, ct,
             "INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES (1, 'a-sql', 'a-sql'), (2, 'b-pg', 'b-pg')");
+        /* The settings row marks the store as seeded: without it the managed read falls back to the observed one. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, "INSERT INTO config.config_service (id) VALUES (1) ON CONFLICT (id) DO NOTHING");
 
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
@@ -48,7 +50,7 @@ VALUES (1, 'a-sql', 'a-sql', TRUE, 'sqlserver', 16, 3, NULL), (2, 'b-pg', 'b-pg'
 
         Assert.Equal(expected, (await viewer.GetServersAsync(ct))
             .Select(s => (s.ServerId, s.EngineKind, s.SqlMajorVersion, (int?)s.EngineEdition, s.PostgresMajorVersion)));
-        Assert.Equal(expected, (await viewer.GetManagedServersAsync(ct))
+        Assert.Equal(expected, (await viewer.GetConfigManagedServersAsync(ct))!
             .Select(s => (s.ServerId, s.EngineKind, s.SqlMajorVersion, (int?)s.EngineEdition, s.PostgresMajorVersion)));
         Assert.Equal(expected, (await DarlingDataReader.GetServerListAsync(postgres, ct))
             .Select(s => (s.ServerId, s.EngineKind, s.SqlMajorVersion, s.SqlEngineEdition, s.PostgresMajorVersion)));
