@@ -164,6 +164,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# A caller's strict mode reaches into this script, which reads properties that can be missing.
+Set-StrictMode -Off
 
 # Windows PowerShell 5.1 leaves $PSScriptRoot EMPTY inside a [CmdletBinding()] script's param() defaults when the
 # script is started with -File, so the -Source default above can resolve to nothing and the run would stop at
@@ -215,7 +217,9 @@ function Get-DarlingScriptLibraryProblem([string]$ScriptPath, [string]$LibraryPa
 $libraryPath = Join-Path $PSScriptRoot 'darling-install-common.ps1'
 $libraryProblem = Get-DarlingScriptLibraryProblem $PSCommandPath $libraryPath
 if ($libraryProblem) { Fail $libraryProblem }
-. $libraryPath
+# Read by its exact name: Windows PowerShell 5.1 takes [ ] in a dot-sourced path as a wildcard, so in a folder named a[1] it would load
+# the file of the folder a1, which was not checked.
+. ([scriptblock]::Create([System.IO.File]::ReadAllText($libraryPath)))
 
 # The upgrade's TLS key file step (#5700). The verb runs the installed exe elevated, so it runs only over a tree the upgrade has
 # locked: not when a lock reported paths ordinary users can still change, not when the lock was skipped, and not under

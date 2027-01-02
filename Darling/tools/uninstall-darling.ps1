@@ -42,6 +42,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# A caller's strict mode reaches into this script, which reads properties that can be missing.
+Set-StrictMode -Off
 $serviceName = 'PerformanceMonitor Darling'
 
 # Why the function library beside this script must not be loaded, or $null when it can be. It has to be a plain file whose signature
@@ -63,7 +65,9 @@ function Get-DarlingScriptLibraryProblem([string]$ScriptPath, [string]$LibraryPa
 $libraryPath = Join-Path $PSScriptRoot 'darling-install-common.ps1'
 $libraryProblem = Get-DarlingScriptLibraryProblem $PSCommandPath $libraryPath
 if ($libraryProblem) { Write-Host "ERROR: $libraryProblem" -ForegroundColor Red; exit 1 }
-. $libraryPath
+# Read by its exact name: Windows PowerShell 5.1 takes [ ] in a dot-sourced path as a wildcard, so in a folder named a[1] it would load
+# the file of the folder a1, which was not checked.
+. ([scriptblock]::Create([System.IO.File]::ReadAllText($libraryPath)))
 
 $identity = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {

@@ -22,7 +22,7 @@ namespace Darling.Tests;
 public sealed class DarlingScriptLibraryTests
 {
     private const string Library = "darling-install-common.ps1";
-    private const string LoadLine = ". $libraryPath\r\n";
+    private const string LoadLine = ". ([scriptblock]::Create([System.IO.File]::ReadAllText($libraryPath)))\r\n";
 
     [Theory]
     [InlineData("install-darling.ps1", "powershell.exe")]
@@ -67,6 +67,40 @@ public sealed class DarlingScriptLibraryTests
         finally
         {
             Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    /// <summary>Windows PowerShell 5.1 reads [ ] in a dot-sourced path as a wildcard. The session has strict mode on, which an
+    /// unsigned script and library must survive too.</summary>
+    [Theory]
+    [InlineData("install-darling.ps1", "powershell.exe")]
+    [InlineData("upgrade-darling.ps1", "powershell.exe")]
+    [InlineData("uninstall-darling.ps1", "powershell.exe")]
+    [InlineData("install-darling.ps1", "pwsh")]
+    public void AFolderNameWithBrackets_LoadsItsOwnLibrary_NotItsNeighbours(string scriptName, string shell)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows PowerShell scripts");
+
+        var parent = Directory.CreateTempSubdirectory("darling-14535-").FullName;
+        try
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(parent, "a[1]")).FullName;
+            var neighbour = Directory.CreateDirectory(Path.Combine(parent, "a1")).FullName;
+            File.WriteAllText(Path.Combine(neighbour, Library), "'loaded the wrong one'");
+            File.Copy(PathTo("Darling", "tools", Library), Path.Combine(folder, Library));
+            File.WriteAllText(Path.Combine(folder, scriptName), LoaderOf(scriptName) + "'loaded=' + [bool](Get-Command Get-DarlingMsiInstallRefusal -CommandType Function)\r\n");
+
+            var (code, output) = RunProcess(
+                shell,
+                $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"Set-StrictMode -Version 3; Set-Location -LiteralPath '{folder}'; .\\{scriptName}\"",
+                parent);
+
+            Assert.True(code == 0, output);
+            Assert.Equal("loaded=True", output.Trim());
+        }
+        finally
+        {
+            Directory.Delete(parent, recursive: true);
         }
     }
 
