@@ -386,6 +386,20 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
     }
 
     [Fact]
+    public async Task FiveHundredClosedRequestsWithoutEvidence_DoNotHideANewerOpenOne()
+    {
+        var old = Ts(DateTime.UtcNow.AddHours(-3));
+        await SeedAsync(
+        [
+            "INSERT INTO investigation_requests (request_id, route_id, server_id, server_name, family, first_metric, first_alert_at, last_alert_at, window_until, state, opened_at, expires_at) "
+            + $"SELECT uuid(), 1, 7, 'srv-7', 'blocking', 'Blocking', {old}, {old}, {old}, 'reported', {old}, {old} FROM range(500)",
+            EvidenceSeed(1, "open", 1, 100)[0]
+        ]);
+
+        Assert.Equal(Guid.Parse("00000001-0000-0000-0000-000000000000"), Assert.Single(await EvidenceCandidatesAsync()).RequestId);
+    }
+
+    [Fact]
     public async Task EdgeTriggerWatermarkLoads_AfterRealReset_ReturnTheSeededRows()
     {
         await SeedAsync(
