@@ -27,7 +27,7 @@ public sealed class MuteThisAlertRoundTripTests
             MetricName = seed.MetricName,
             DatabasePattern = jobs ? null : seed.DatabaseName,
             QueryTextPattern = jobs || fired.MetricName == "Deadlocks Detected" ? null : seed.SeedQueryTextPattern(t => t),
-            WaitTypePattern = fired.MetricName == "Long-Running Query" ? seed.WaitType : null,
+            WaitTypePattern = fired.MetricName == "Long-Running Query" ? seed.SeedWaitTypePattern(seed.SeedQueryTextPattern(t => t)) : null,
             JobNamePattern = jobs ? seed.JobName : null,
         };
     }

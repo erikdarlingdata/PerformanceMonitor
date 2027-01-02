@@ -73,9 +73,26 @@ const scenarios = {
   }),
   /* #12952: the pattern fields "Mute this alert" fills for each metric, from a detail text that holds all five. */
   prefillByMetric: () => Object.fromEntries(JSON.parse(process.env.MUTE_METRICS).map((metric_name) => {
-    const params = c.mutePrefillParams(alertRow({ metric_name, detail_text: "Alert\n  Database: Sales\n  Wait Type: LCK_M_X\n  Job Name: Nightly\n  Client Application: App\n  Query: SELECT 1" }));
-    return [metric_name, Object.keys(params).filter((k) => k.endsWith("_pattern") && params[k] !== null)];
+    const text = "Alert\n  Database: Sales\n  Wait Type: LCK_M_X\n  Job Name: Nightly\n  Client Application: App";
+    /* A long-running query fills its wait type only when it has no text. */
+    const texts = metric_name === "Long-Running Query" ? [text, text + "\n  Query: SELECT 1"] : [text + "\n  Query: SELECT 1"];
+    const filled = texts.map((detail_text) => c.mutePrefillParams(alertRow({ metric_name, detail_text })))
+      .flatMap((params) => Object.keys(params).filter((k) => k.endsWith("_pattern") && params[k] !== null));
+    return [metric_name, [...new Set(filled)]];
   })),
+  /* #14631: details with several items, whose values must not mix. */
+  prefillItems: () => {
+    const row = (metric_name, detail_text) => j(c.mutePrefillParams(alertRow({ metric_name, detail_text })));
+    const later = "\r\n\r\nSession #71: 50m 0s\r\n  Database: Sales\r\n  Query: SELECT 2\r\n  Wait Type: LCK_M_X\r\n";
+    return {
+      sessions: row("Long-Running Query", "Session #70: 51m 0s\r\n  Query: SELECT 1\r\n  Wait Type: CXPACKET" + later),
+      noText: row("Long-Running Query", "Session #70: 51m 0s\r\n  Wait Type: CXPACKET" + later),
+      withheld: row("Long-Running Query", "Session #70: 51m 0s\r\n  Query: -- statement text withheld (#4348)\r\n  Wait Type: CXPACKET" + later),
+      blank: row("Long-Running Query", "Session #70: 51m 0s\r\n  Query: \r\n  Wait Type: CXPACKET" + later),
+      poison: row("Poison Wait", "THREADPOOL\r\n  Wait Type: THREADPOOL\r\n  Query: SELECT 1"),
+      timeouts: row("Client Timeouts", "Client timeouts\r\n  Rate: 20 per minute\r\n\r\nTop pair\r\n  Client Application: service\r\n  Sampled Events: 50\r\n\r\nTop databases\r\n  Database: A\r\n  Sampled Events: 20"),
+    };
+  },
   /* #14637: the database "Mute this alert" fills for each given row. */
   rowDatabases: () => JSON.parse(process.env.MUTE_ROWS).map((row) => c.mutePrefillParams(alertRow(row)).database_pattern),
   /* #6286: a link fills only the fields the app's own links send; reason, external source, start and expiry are ignored. */

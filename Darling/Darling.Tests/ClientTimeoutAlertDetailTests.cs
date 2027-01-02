@@ -26,9 +26,9 @@ public sealed class ClientTimeoutAlertDetailTests
     private static readonly DateTime T0 = new(2026, 10, 12, 12, 0, 0, DateTimeKind.Unspecified);
 
     private static AttentionWindow Window(int statements = 7) => new(
-        Array.Empty<DateTime>(),
+        AttentionAlertTests.Runs(T0, 8),
         Array.Empty<AttentionCountRow>(),
-        Array.Empty<AttentionSampleGroup>(),
+        new[] { new AttentionSampleGroup(T0, "sales", "etl-job", 50) },
         Enumerable.Range(1, statements).Select(i => new AttentionTopItem($"fp-{i}", 100 - i, $"SELECT {i} FROM t")).ToList(),
         new[] { new AttentionTopItem("sales", 50), new AttentionTopItem("hr", 20) },
         new[] { new AttentionTopItem("etl-job", 60), new AttentionTopItem("web", 10) });

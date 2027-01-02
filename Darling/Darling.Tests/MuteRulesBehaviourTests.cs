@@ -28,7 +28,7 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class MuteRulesBehaviourTests
 {
-    private static bool TryRun(string scenario, out JsonElement result, string refusal = "")
+    internal static bool TryRun(string scenario, out JsonElement result, string refusal = "")
     {
         result = default;
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };

@@ -38,13 +38,14 @@ public sealed class AlertRowMuteFormTests
     {
         var seed = new AlertMuteContext { ServerName = serverName, MetricName = metric };
         seed.PopulateFromDetailText(detailText, metric);
+        var query = seed.SeedQueryTextPattern(t => t);
         return new MuteRule
         {
             ServerName = serverName,
             MetricName = metric,
             DatabasePattern = seed.DatabaseName,
-            QueryTextPattern = seed.SeedQueryTextPattern(t => t),
-            WaitTypePattern = seed.WaitType,
+            QueryTextPattern = query,
+            WaitTypePattern = seed.SeedWaitTypePattern(query),
             JobNamePattern = seed.JobName,
         };
     }

@@ -47,30 +47,42 @@ export function withheldDisplayText(text) {
 const SUBJECT_IS_DATABASE = ["PostgreSQL Replication Slot Retention", "PostgreSQL Vacuum Horizon Blocked", "PostgreSQL pg_cron Job Failed"];
 
 /** Parses an alert's detail text into the mute-context dimensions. Mirrors AlertMuteContext.PopulateFromDetailText:
- *  indented "Label: value" lines, a multi-line query value, and no parse at all for a custom alert. */
+ *  indented "Label: value" lines, a multi-line query value, and no parse at all for a custom alert.
+ *  All values come from the first item that has any of them. */
 export function parseDetailContext(detailText, metricName) {
-  const ctx = { database: null, waitType: null, jobName: null, clientApp: null, queryText: null };
-  if (!detailText) return ctx;
-  if (typeof metricName === "string" && metricName.startsWith("Custom:")) return ctx;
+  const none = { database: null, waitType: null, jobName: null, clientApp: null, queryText: null };
+  if (!detailText) return none;
+  if (typeof metricName === "string" && metricName.startsWith("Custom:")) return none;
   /* #5654: an external alert carries another service's text; no dimension is pre-filled from it. */
-  if (typeof metricName === "string" && metricName.startsWith("External:")) return ctx;
+  if (typeof metricName === "string" && metricName.startsWith("External:")) return none;
 
+  const items = [[]];
+  let blankBefore = false;
+  for (const line of String(detailText).split("\n")) {
+    if (line.trim() === "") blankBefore = true;
+    else if (blankBefore && !line.startsWith("  ")) {
+      items.push([]);
+      blankBefore = false;
+    }
+    items[items.length - 1].push(line);
+  }
+
+  return items.map((lines) => parseItem(lines, metricName)).find((item) => Object.values(item).some((v) => v !== null)) ?? none;
+}
+
+/* One item of the detail text: a heading line and its "  Label: value" lines. */
+function parseItem(lines, metricName) {
+  const ctx = { database: null, waitType: null, jobName: null, clientApp: null, queryText: null };
+  const heading = lines[0].trim();
   let query = null;
-  let heading = "";
-  let blankBefore = true;
   const longJob = metricName == null || metricName === "Long-Running Job";
   const flush = () => {
     if (query !== null && ctx.queryText === null) ctx.queryText = query;
     query = null;
   };
 
-  for (const line of String(detailText).split("\n")) {
+  for (const line of lines) {
     const trimmed = line.trimStart();
-    if (trimmed.trim() === "") blankBefore = true;
-    else {
-      if (blankBefore && !line.startsWith("  ")) heading = trimmed.trim();
-      blankBefore = false;
-    }
     const prefix = QUERY_PREFIXES.find((p) => trimmed.startsWith(p));
     if (ctx.database === null && trimmed.startsWith("Database: ")) {
       flush();
@@ -175,5 +187,7 @@ export function mutePrefillParams(a) {
   for (const field of [DB, QUERY, WAIT, JOB, APP]) {
     if (!carries(metric, field)) params[field] = null;
   }
+  /* A running query's wait type is what it waited on at that moment, so its text alone names it. */
+  if (metric === "Long-Running Query" && params[QUERY]?.trim()) params[WAIT] = null;
   return params;
 }

@@ -393,10 +393,31 @@ public static class AttentionEvaluator
     {
         ArgumentNullException.ThrowIfNull(window);
         ArgumentNullException.ThrowIfNull(reading);
+        return JudgedSamples(window, reading.NewestRunTime);
+    }
+
+    private static IEnumerable<AttentionSampleGroup> JudgedSamples(AttentionWindow window, DateTime newestRunTime)
+    {
         var boundary = SpanBoundary(window.RunTimes);
-        return window.SampleGroups.Where(g => g.CollectionTime > boundary && g.CollectionTime <= reading.NewestRunTime.AddSeconds(RowSkewSeconds)
+        return window.SampleGroups.Where(g => g.CollectionTime > boundary && g.CollectionTime <= newestRunTime.AddSeconds(RowSkewSeconds)
             && !IsExcludedApp(g.ClientAppName)
             && g.Samples > g.ShortSamples + g.AzdataMetadataSamples + g.DbatoolsMetadataSamples);
+    }
+
+    /// <summary>The judged (database, client application) pair with the most events the built-in filters keep, and that
+    /// count as its samples. A pair that names neither is passed over: no mute rule can be made for it. Null when none is left.</summary>
+    public static AttentionGroup? TopJudgedPair(AttentionWindow window, DateTime newestRunTime)
+    {
+        ArgumentNullException.ThrowIfNull(window);
+        return JudgedSamples(window, newestRunTime)
+            .Where(g => !string.IsNullOrEmpty(g.DatabaseName) || !string.IsNullOrEmpty(g.ClientAppName))
+            .GroupBy(g => (g.DatabaseName, g.ClientAppName))
+            .Select(g => new AttentionGroup(g.Key.DatabaseName, g.Key.ClientAppName,
+                g.Sum(x => x.Samples - x.ShortSamples - x.AzdataMetadataSamples - x.DbatoolsMetadataSamples)))
+            .OrderByDescending(g => g.Samples)
+            .ThenBy(g => g.DatabaseName, StringComparer.Ordinal)
+            .ThenBy(g => g.ClientAppName, StringComparer.Ordinal)
+            .FirstOrDefault();
     }
 
     private static AttentionReading Take(AttentionWindow window, List<DateTime> runs, int oldestTaken)

@@ -78,10 +78,11 @@ public partial class MuteRuleDialog : Window
             MetricScopeNote.Visibility = Visibility.Visible;
         if (MuteRulePatternFields.AllowsDatabase(context.MetricName) && !string.IsNullOrEmpty(context.DatabaseName))
             DatabasePatternBox.Text = context.DatabaseName;
-        if (MuteRulePatternFields.AllowsQueryText(context.MetricName) && context.SeedQueryTextPattern(PerformanceMonitor.Common.SensitiveStatements.Text) is { } seededQueryText)
+        var seededQueryText = context.SeedQueryTextPattern(PerformanceMonitor.Common.SensitiveStatements.Text);
+        if (MuteRulePatternFields.AllowsQueryText(context.MetricName) && seededQueryText is not null)
             QueryTextPatternBox.Text = seededQueryText;
-        if (MuteRulePatternFields.AllowsWaitType(context.MetricName) && !string.IsNullOrEmpty(context.WaitType))
-            WaitTypePatternBox.Text = context.WaitType;
+        if (MuteRulePatternFields.AllowsWaitType(context.MetricName) && context.SeedWaitTypePattern(seededQueryText) is { } seededWaitType)
+            WaitTypePatternBox.Text = seededWaitType;
         if (MuteRulePatternFields.AllowsJobName(context.MetricName) && !string.IsNullOrEmpty(context.JobName))
             JobNamePatternBox.Text = context.JobName;
         if (MuteRulePatternFields.AllowsClientApp(context.MetricName) && !string.IsNullOrEmpty(context.ClientAppName))
