@@ -6,55 +6,6 @@
         <ResourceDictionary Source="pack://application:,,,/PerformanceMonitor.Ui;component/Themes/SharedControlStyles.xaml"/>
     </ResourceDictionary.MergedDictionaries>
 
-    <Style TargetType="TabItem">
-        <Setter Property="Background" Value="{DynamicResource BackgroundLightBrush}"/>
-        <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}"/>
-        <Setter Property="BorderThickness" Value="0"/>
-        <Setter Property="Padding" Value="12,8"/>
-        <Setter Property="Margin" Value="0,0,2,0"/>
-        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisualStyle}"/>
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="TabItem">
-                    <Border x:Name="border"
-                            Background="{TemplateBinding Background}"
-                            BorderThickness="0"
-                            CornerRadius="3,3,0,0"
-                            Padding="{TemplateBinding Padding}"
-                            Margin="{TemplateBinding Margin}">
-                        <!-- #8766: a custom template has access keys only when its presenter asks for them. -->
-                        <ContentPresenter x:Name="contentPresenter"
-                                          ContentSource="Header"
-                                          RecognizesAccessKey="True"
-                                          HorizontalAlignment="Center"
-                                          VerticalAlignment="Center">
-                            <!-- #3577: the empty TextBlock style shadows the app-level one, so a string header takes the Foreground of the tab. -->
-                            <ContentPresenter.Resources>
-                                <Style TargetType="TextBlock"/>
-                            </ContentPresenter.Resources>
-                        </ContentPresenter>
-                    </Border>
-                    <ControlTemplate.Triggers>
-                        <Trigger Property="IsSelected" Value="True">
-                            <Setter TargetName="border" Property="Background" Value="{DynamicResource AccentBrush}"/>
-                            <Setter Property="Foreground" Value="{DynamicResource AccentForegroundBrush}"/>
-                        </Trigger>
-                        <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="border" Property="Background" Value="{DynamicResource BackgroundLighterBrush}"/>
-                        </Trigger>
-                        <MultiTrigger>
-                            <MultiTrigger.Conditions>
-                                <Condition Property="IsSelected" Value="True"/>
-                                <Condition Property="IsMouseOver" Value="True"/>
-                            </MultiTrigger.Conditions>
-                            <Setter TargetName="border" Property="Background" Value="{DynamicResource AccentHoverBrush}"/>
-                        </MultiTrigger>
-                    </ControlTemplate.Triggers>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
-    </Style>
-
     <!-- ============================================ -->
     <!-- ContextMenu Style                            -->
     <!-- ============================================ -->

@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -72,6 +73,34 @@ public sealed class ViewerTabHeaderAccessKeyTests
             }
         });
     }
+
+    /// <summary>#14599: the default tab is flat in every theme, with a 2 px accent line below the selected one.</summary>
+    [Theory]
+    [InlineData("DarkTheme")]
+    [InlineData("LightTheme")]
+    [InlineData("CoolBreezeTheme")]
+    public void DefaultTab_IsFlat_WithAnAccentLineBelowTheSelectedOne(string theme)
+    {
+        WithThemedTabs(theme, null, new[] { "Overview", "Wait Stats" }, tabs =>
+        {
+            var selected = (TabItem)tabs.Items[0];
+            var other = (TabItem)tabs.Items[1];
+            Assert.True(selected.IsSelected);
+
+            var border = Descendants<Border>(selected).First();
+            Assert.Equal(Colors.Transparent, Assert.IsType<SolidColorBrush>(border.Background).Color);
+            Assert.Equal(new Thickness(0, 0, 0, 2), border.BorderThickness);
+            Assert.Equal(ThemeColor(tabs, "AccentBrush"), Assert.IsType<SolidColorBrush>(border.BorderBrush).Color);
+            Assert.Equal(ThemeColor(tabs, "ForegroundBrush"), Assert.IsType<SolidColorBrush>(selected.Foreground).Color);
+
+            var otherBorder = Descendants<Border>(other).First();
+            Assert.Equal(Colors.Transparent, Assert.IsType<SolidColorBrush>(otherBorder.Background).Color);
+            Assert.Equal(new Thickness(0), otherBorder.BorderThickness);
+            Assert.Equal(ThemeColor(tabs, "ForegroundDimBrush"), Assert.IsType<SolidColorBrush>(other.Foreground).Color);
+        });
+    }
+
+    private static Color ThemeColor(FrameworkElement element, string key) => ((SolidColorBrush)element.FindResource(key)).Color;
 
     private static void AssertInkIsTheTabForeground(TabItem item, TextBlock ink)
     {
