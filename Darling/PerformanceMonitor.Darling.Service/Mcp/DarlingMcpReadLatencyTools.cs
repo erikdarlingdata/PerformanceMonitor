@@ -46,12 +46,12 @@ public sealed class DarlingMcpReadLatencyTools
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_read_latency"), Description(
         "Gets the monitoring tool's OWN read-latency history (web and MCP reads); no server_name. "
-        + "Sums hourly histograms into p50/p95/p99 bucket upper bounds, count, mean, max and timeouts per "
+        + "Sums hourly histograms into p50/p95/p99 bucket upper bounds, count, mean, max, timeouts and refused per "
         + "(surface, route, window band: 1h, 24h, 7d, 7d+ or none). "
-        + "max_in_flight is the most other reads running when one started. "
-        + "wait_total_ms is the summed wait for a store connection. "
+        + "max_in_flight is the most other reads running at a start. "
+        + "wait_total_ms sums waits for a store connection. "
         + "distinct_callers is the most different callers in one hour; no personal data. "
-        + "Sorted p95 desc. Optional surface (web/compose/mcp) and route filter. Empty means no read in the window, not a failure. "
+        + "Sorted p95 desc. Optional surface (web/compose/mcp) and route filter. Empty: no read in the window, not a failure. "
         + "split_at: before/after start. "
         + "<<GUIDE>> "
         + "Gets the monitoring tool's OWN read-latency history: how long the web dashboard's `/api/read/*` "
@@ -82,7 +82,9 @@ public sealed class DarlingMcpReadLatencyTools
         + "slot, queue_wait_ms their summed wait and queue_wait_p95_ms the 95th percentile of that wait (a bucket upper bound like the others, "
         + "null when none waited); rejected is the reads answered busy (HTTP 429 on the web) because the slots and their queue were full; "
         + "cache_hits is the reads answered from the service's short-lived read cache; cancelled is the reads whose caller left before "
-        + "they finished. A cache miss is a read that ran, so it is in count. A route whose only rows are these shows count 0. "
+        + "they finished; refused is the calls answered with status invalid or refused (a value out of range, a server that does not resolve, "
+        + "an MCP argument the tool does not take, a missing one or one of the wrong type), which read nothing, so a high refused means callers "
+        + "keep calling that read wrongly. A call to a tool name this server does not serve is not recorded. A cache miss is a read that ran, so it is in count. A route whose only rows are these shows count 0. "
         + "When the host admits long reads, admission is this service process's live state since it started (never stored): limit, "
         + "running, queued, and per route the reads admitted, background_admitted, queued, rejected, answered from the cache and missed by it. "
         + "admitted counts the long reads that visitors and MCP clients asked for. background_admitted counts the service's own long reads that took a slot "
@@ -137,7 +139,7 @@ public sealed class DarlingMcpReadLatencyTools
         ReadAdmission? admission = null,
         CancellationToken cancellationToken = default)
     {
-        var hoursError = DarlingReadWindow.ValidateHoursBack(hours);
+        var hoursError = DarlingReadWindow.ValidateHoursBack(hours, nameof(hours));
         if (hoursError != null)
         {
             return hoursError;
@@ -233,6 +235,7 @@ public sealed class DarlingMcpReadLatencyTools
                 rejected = x.Row.Rejected,
                 cache_hits = x.Row.CacheHits,
                 cancelled = x.Row.Cancelled,
+                refused = x.Row.Refused,
                 reply_bytes_total = x.Row.ReplyBytesTotal,
                 mean_reply_bytes = x.Row.MeanReplyBytes,
             }, x.Split)).ToArray();

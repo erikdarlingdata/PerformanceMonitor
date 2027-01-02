@@ -185,7 +185,7 @@ Each copy reads its source partition again. That is the price of a run that can 
 
 | Step | Limit |
 |---|---|
-| Reads through MCP and the web dashboard | 5 s. A read at or above 5 s is a slow read (`SlowReadLog.DefaultThresholdMs`). Every outcome is `ok`, `fallback_raw`, `gate_failed`, `queue_wait` or `cache_hit`; a `busy` or `cancelled` row fails the run. `wait_total_ms` and the slow reads' `wait_ms` are the wait for a store connection only. The time a read waited for a long-read slot is in `queued` and `queue_wait_ms`, from the `queue_wait` rows, and is not part of the read's own time. |
+| Reads through MCP and the web dashboard | 5 s. A read at or above 5 s is a slow read (`SlowReadLog.DefaultThresholdMs`). Every outcome is `ok`, `fallback_raw`, `gate_failed`, `queue_wait`, `cache_hit` or `refused` (a call with a bad parameter, which read nothing); a `busy` or `cancelled` row fails the run. `wait_total_ms` and the slow reads' `wait_ms` are the wait for a store connection only. The time a read waited for a long-read slot is in `queued` and `queue_wait_ms`, from the `queue_wait` rows, and is not part of the read's own time. |
 | A Custom Views panel | 45 s, which is 75% of its 60 s statement timeout (`ComposeSpec`). |
 | Hourly work | `hourly_total_ms` from the Jobs step must stay well under one hour. It is the time of the three Query Store builders and the convergence pass on one tick. A `deferred` count above 0 on tick after tick is a backlog that does not clear, and fails the limit. |
 | Daily purge | The newest `data_retention` run must finish without an error. |

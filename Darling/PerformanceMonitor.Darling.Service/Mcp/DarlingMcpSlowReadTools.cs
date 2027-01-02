@@ -49,7 +49,7 @@ public sealed class DarlingMcpSlowReadTools
         + "surface (web dashboard, composed panel, MCP tool) when the read took 5 seconds or more, or ended in a timeout, "
         + "error or limit, and an analyze_server pass that left a family or stage out for time, however short (its source_reason is time_budget). A cancelled read or a fallback is recorded only when it was also slow; their counts live in "
         + "get_read_latency. A read refused busy, a wait for a slot and a read answered from the read cache are never recorded "
-        + "here, however long the caller waited; get_read_latency counts them. Each row carries surface, route, outcome, total_ms, the server it named (server_name, null for "
+        + "here, however long the caller waited; get_read_latency counts them, and it counts refused calls, which are here only when slow. Each row carries surface, route, outcome, total_ms, the server it named (server_name, null for "
         + "a store-wide read), the arguments (short scalars only: numbers, booleans and strings of 128 characters or fewer; "
         + "any longer string or JSON-bearing string is shown as [omitted], and a key naming a secret is [redacted] at any "
         + "depth; the server replaced by its id, 4,096 bytes at most), window_start and window_end (the window the read ran with, its default included), the source that answered (raw, interval_table, hourly_edges, hourly_summary) with its reason "
@@ -89,7 +89,7 @@ public sealed class DarlingMcpSlowReadTools
         [Description("True returns every stored statement, in run order.")] bool full_detail = false,
         CancellationToken cancellationToken = default)
     {
-        var hoursError = DarlingReadWindow.ValidateHoursBack(hours);
+        var hoursError = DarlingReadWindow.ValidateHoursBack(hours, nameof(hours));
         if (hoursError != null)
         {
             return hoursError;
