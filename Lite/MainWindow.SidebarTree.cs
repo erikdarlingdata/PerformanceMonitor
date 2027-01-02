@@ -117,6 +117,7 @@ public partial class MainWindow
         var previousServerId = (ServerListView.SelectedItem as FleetServerRow)?.Server.ServerId;
         _fleet.SetSearch(ServerSearchBox.Text);
         ApplyFleetTagsAndRebind(previousServerId);
+        ServerCountText.Text = _fleet.CountText;
     }
 
     /// <summary>A plain <see cref="ListBox"/> selects a header row when it is clicked; we intercept that,

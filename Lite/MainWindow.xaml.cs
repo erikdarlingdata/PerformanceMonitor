@@ -1317,7 +1317,7 @@ public partial class MainWindow : Window
             ServerTabControl.Visibility = Visibility.Visible;
         }
 
-        ServerCountText.Text = $"Servers: {servers.Count}";
+        ServerCountText.Text = _fleet.CountText;
 
         // Refresh FinOps server dropdown when server list changes
         FinOpsContent.RefreshServerList();

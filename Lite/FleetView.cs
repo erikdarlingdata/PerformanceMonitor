@@ -47,8 +47,13 @@ internal sealed class FleetView
     /// list control; a fresh list each rebuild.</summary>
     public IReadOnlyList<FleetRow> Visible => _visible;
 
-    /// <summary>Total fleet size — what the "Servers: N" count reports.</summary>
+    /// <summary>Every registered server, whatever the sidebar shows.</summary>
     public int TotalCount => _all.Count;
+
+    /// <summary>The status bar's server count: "N of total" during a search. A server under two tags has two rows and counts once.</summary>
+    public string CountText => IsSearching
+        ? $"Servers: {_visible.OfType<FleetServerRow>().Select(r => r.Server.ServerId).Distinct().Count()} of {TotalCount}"
+        : $"Servers: {TotalCount}";
 
     /// <summary>The keys of the currently-collapsed groups, so the window can persist expand/collapse
     /// state across sessions.</summary>

@@ -362,4 +362,18 @@ public sealed class LiteFleetViewTests
     {
         Assert.False(FleetGroupKey.TryParse(stored, out _));
     }
+
+    [Fact]
+    public void CountText_DuringASearch_GivesTheMatchesOfTheTotal()
+    {
+        var fleet = FleetOf(Server(1, "alpha"), Server(2, "alpine"), Server(3, "beta"));
+        fleet.SetTags([Tag(1, "east"), Tag(2, "prod")], [Assign(1, 1), Assign(1, 2)]);
+        Assert.Equal("Servers: 3", fleet.CountText);
+
+        fleet.SetSearch("alp");
+        Assert.Equal("Servers: 2 of 3", fleet.CountText);
+
+        fleet.SetSearch("");
+        Assert.Equal("Servers: 3", fleet.CountText);
+    }
 }
