@@ -124,7 +124,7 @@ internal sealed class AzureActivityLogIngestor
         await using var command = new NpgsqlCommand($"SELECT EXISTS (SELECT 1 FROM collect.{collector.TargetTable} WHERE server_id = $1)", connection);
         command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
         command.Parameters.AddWithValue(serverId);
-        return await command.ExecuteScalarAsync(cancellationToken) is true ? CollectorWatchRules.MaxCatchup(collector.Name) : null;
+        return await command.ExecuteScalarAsync(cancellationToken) is true ? CollectorWatchRules.MaxCatchup(collector.Name, azureSqlDatabase: false) : null;
     }
 
     internal static List<PgInstanceEventsCollector.Row> Parse(string json, string sourceId, bool isHorizonDb = false)

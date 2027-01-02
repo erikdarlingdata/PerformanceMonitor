@@ -124,7 +124,7 @@ public static class CloudEventsFirstLook
         }
 
         isAws ??= (await ProviderAsync(postgres, serverId, isSqlServer, commandTimeoutSeconds, cancellationToken)).IsAws;
-        if (CollectorWatchRules.MaxCatchup(name) is not { } longLook)
+        if (CollectorWatchRules.MaxCatchup(name, azureSqlDatabase: false) is not { } longLook)
         {
             return new(first, ShortLook);
         }

@@ -163,7 +163,7 @@ public static class CollectorWatchReader
     }
 
     private const string ServerSql = """
-        SELECT server_id, server_name, created_date
+        SELECT server_id, server_name, created_date, sql_engine_edition
         FROM collect.servers
         WHERE ($1::integer IS NOT NULL AND server_id = $1)
         OR    ($1::integer IS NULL AND server_name = $2)
@@ -478,7 +478,7 @@ public static class CollectorWatchReader
         NpgsqlDataSource postgres, int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
     {
         var isAgentActivity = string.Equals(collectorName, AgentActivityCollector.Instance.Name, StringComparison.OrdinalIgnoreCase);
-        TimeSpan? reach = CloudEventsFirstLook.Serves(collectorName) ? CollectorWatchRules.MaxCatchup(collectorName) : null;
+        TimeSpan? reach = CloudEventsFirstLook.Serves(collectorName) ? CollectorWatchRules.MaxCatchup(collectorName, azureSqlDatabase: false) : null;
         if (!isAgentActivity && reach is null)
         {
             return null;
@@ -502,7 +502,7 @@ public static class CollectorWatchReader
     {
         var now = DateTime.UtcNow;
         /* A run up to now reaches back over a range that starts within its look back, so nothing in it can be lost. */
-        if (!CloudEventsFirstLook.Serves(collectorName) || CollectorWatchRules.MaxCatchup(collectorName) is not { } reach
+        if (!CloudEventsFirstLook.Serves(collectorName) || CollectorWatchRules.MaxCatchup(collectorName, azureSqlDatabase: false) is not { } reach
             || startUtc + reach >= now || CollectorCatalog.Find(collectorName) is not { } schema)
         {
             return null;
@@ -539,6 +539,7 @@ public static class CollectorWatchReader
         int id;
         string name;
         DateTime? added;
+        bool azureSqlDatabase;
         await using (var command = Command(postgres, ServerSql))
         {
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = (object?)serverId ?? DBNull.Value });
@@ -550,6 +551,7 @@ public static class CollectorWatchReader
             }
 
             (id, name, added) = (reader.GetInt32(0), reader.GetString(1), Utc(reader, 2));
+            azureSqlDatabase = !reader.IsDBNull(3) && reader.GetInt32(3) == CollectorEngineCapability.AzureSqlDatabaseEngineEdition;
         }
 
         if (await EffectiveIntervalMinutesAsync(postgres, id, collectorName, cancellationToken) is not int interval)
@@ -561,7 +563,7 @@ public static class CollectorWatchReader
         var range = new WatchedRange(
             collectorName, start, end, interval, CollectorWatchRules.CatchesUp(collectorName),
             LogFromUtc: now.AddDays(-DarlingRetentionHorizons.CollectionLogRetentionDays), ServerAddedUtc: added,
-            MaxCatchup: CollectorWatchRules.MaxCatchup(collectorName));
+            MaxCatchup: CollectorWatchRules.MaxCatchup(collectorName, azureSqlDatabase));
 
         await using (var command = Command(postgres, WatchSql))
         {

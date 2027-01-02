@@ -42,7 +42,7 @@ public static class CardWatchReader
         WHERE LOWER(collector_name) = ANY($1)
         """;
 
-    private const string AddedSql = "SELECT server_id, created_date FROM collect.servers WHERE server_id = ANY($1)";
+    private const string ServersSql = "SELECT server_id, created_date, sql_engine_edition FROM collect.servers WHERE server_id = ANY($1)";
 
     /// <summary>One range one collector is asked about.</summary>
     private readonly record struct Span(int ServerId, string Collector, DateTime StartUtc, DateTime EndUtc);
@@ -319,20 +319,22 @@ public static class CardWatchReader
         return runTimes;
     }
 
-    private static async Task<Dictionary<int, DateTime?>> ReadAddedAsync(
+    private static async Task<Dictionary<int, (DateTime? AddedUtc, bool AzureSqlDatabase)>> ReadServersAsync(
         NpgsqlDataSource postgres, int[] serverIds, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
-        var addedAt = new Dictionary<int, DateTime?>();
-        await using var command = postgres.CreateCommand(AddedSql);
+        var servers = new Dictionary<int, (DateTime? AddedUtc, bool AzureSqlDatabase)>();
+        await using var command = postgres.CreateCommand(ServersSql);
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = serverIds });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            addedAt[reader.GetInt32(0)] = reader.IsDBNull(1) ? null : DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
+            servers[reader.GetInt32(0)] = (
+                reader.IsDBNull(1) ? null : DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc),
+                !reader.IsDBNull(2) && reader.GetInt32(2) == CollectorEngineCapability.AzureSqlDatabaseEngineEdition);
         }
 
-        return addedAt;
+        return servers;
     }
 
     /// <summary>The facts for every span, in one read for all. A span of a server or collector nobody knows is not in the answer.</summary>
@@ -349,8 +351,8 @@ public static class CardWatchReader
         var collectors = spans.Select(p => p.Collector).Distinct().ToArray();
         var schedulesRead = ReadSchedulesAsync(postgres, collectors, commandTimeoutSeconds, cancellationToken);
         var runTimesRead = ReadRunTimesAsync(postgres, collectors, commandTimeoutSeconds, cancellationToken);
-        var addedRead = ReadAddedAsync(postgres, spans.Select(s => s.ServerId).Distinct().ToArray(), commandTimeoutSeconds, cancellationToken);
-        await Task.WhenAll(schedulesRead, runTimesRead, addedRead);
+        var serversRead = ReadServersAsync(postgres, spans.Select(s => s.ServerId).Distinct().ToArray(), commandTimeoutSeconds, cancellationToken);
+        await Task.WhenAll(schedulesRead, runTimesRead, serversRead);
 
         var layers = await schedulesRead;
         foreach (var (serverId, name, minute) in await runTimesRead)
@@ -368,15 +370,15 @@ public static class CardWatchReader
 
         /* A server added inside the card's range is judged from then on (#12948). */
         DateTime StartOf(Span span, DateTime? added) => startWhenAdded && added > span.StartUtc ? added.Value : span.StartUtc;
-        var addedAt = await addedRead;
+        var servers = await serversRead;
 
         var asked = new List<(Span Span, DateTime Start, int Interval)>();
         foreach (var span in spans.Distinct())
         {
-            if ((startWhenAdded || addedAt.ContainsKey(span.ServerId))
+            if ((startWhenAdded || servers.ContainsKey(span.ServerId))
                 && CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes(span.Collector, span.ServerId, layers) is int interval)
             {
-                asked.Add((span, StartOf(span, addedAt.GetValueOrDefault(span.ServerId)), interval));
+                asked.Add((span, StartOf(span, servers.GetValueOrDefault(span.ServerId).AddedUtc), interval));
             }
         }
 
@@ -412,7 +414,7 @@ public static class CardWatchReader
                     OkRuns: runs.GetInt64(0), OtherRuns: runs.GetInt64(1), LostRuns: runs.GetInt64(2),
                     HoleCount: runs.GetInt64(7), HoleFromUtc: At(8), HoleToUtc: At(9),
                     TypicalMinutes: runs.IsDBNull(10) ? null : runs.GetDouble(10), HeldFromUtc: startWhenAdded ? start : null,
-                    MaxCatchup: CollectorWatchRules.MaxCatchup(key.Collector),
+                    MaxCatchup: CollectorWatchRules.MaxCatchup(key.Collector, servers.GetValueOrDefault(key.ServerId).AzureSqlDatabase),
                     FirstOkFresh: runs.GetBoolean(13), NextOkFresh: runs.GetBoolean(14),
                     FreshHoleCount: runs.GetInt64(15), FreshHoleFromUtc: At(16), FreshHoleToUtc: At(17),
                     HoleTotal: runs.GetTimeSpan(19), FreshHoleTotal: runs.GetTimeSpan(20));
@@ -421,7 +423,7 @@ public static class CardWatchReader
                     ranges[key] = ranges[key] with
                     {
                         LogFromUtc = now.AddDays(-DarlingRetentionHorizons.CollectionLogRetentionDays),
-                        ServerAddedUtc = addedAt[key.ServerId],
+                        ServerAddedUtc = servers[key.ServerId].AddedUtc,
                         RowsStored = runs.IsDBNull(6) ? null : runs.GetInt64(6),
                         LastOtherStatus = runs.IsDBNull(11) ? null : runs.GetString(11),
                         LastOtherUtc = At(12),

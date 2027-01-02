@@ -157,7 +157,7 @@ public static class CollectorWatchRules
     /// <para>AWS: https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_DescribeEvents.html. Azure keeps 90 days, so the read is the limit:
     /// https://learn.microsoft.com/en-us/azure/azure-monitor/platform/activity-log#retention-period. Google documents no limit, so the read counts there too (#13524).</para>
     /// <para>cpu_utilization: SQL Server's ring buffer holds 256 one-minute records (#14261).</para></summary>
-    public static TimeSpan? MaxCatchup(string collectorName) =>
+    public static TimeSpan? MaxCatchup(string collectorName, bool azureSqlDatabase) =>
         string.Equals(collectorName, QueryStoreCollector.Instance.Name, StringComparison.OrdinalIgnoreCase) ? WatermarkPolicy.MaxCatchup
         : string.Equals(collectorName, InstanceCloudEventsCollector.Instance.Name, StringComparison.OrdinalIgnoreCase)
             || string.Equals(collectorName, PgInstanceEventsCollector.Instance.Name, StringComparison.OrdinalIgnoreCase) ? TimeSpan.FromDays(14) - TimeSpan.FromHours(1)

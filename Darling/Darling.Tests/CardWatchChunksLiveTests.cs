@@ -202,15 +202,44 @@ public sealed class CardWatchChunksLiveTests
         Assert.Equal(["1"], loops);
     }
 
-    private static async Task AddServerAsync(NpgsqlDataSource store, int id, DateTime created, CancellationToken ct)
+    /// <summary>#14611: an Azure SQL Database holds about an hour of CPU samples, so a two hour gap there lost some.</summary>
+    [Fact]
+    public async Task ACpuGapOfTwoHours_IsCaughtUp_ExceptOnAnAzureSqlDatabase()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live watch bounds tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        const string cpu = "cpu_utilization";
+        const int azure = Server + 1, unknown = Server + 2;
+        var end = DateTime.SpecifyKind(LiveClock.AnchoredEndNotAfterNow(), DateTimeKind.Utc);
+        var start = end.AddHours(-6);
+        foreach (var (id, edition) in new (int, int?)[] { (Server, 3), (azure, 5), (unknown, null) })
+        {
+            await AddServerAsync(store, id, end.AddDays(-20), ct, edition);
+            await RunsAsync(store, id, cpu, start, start.AddHours(2), 1, "SUCCESS", ct);
+            await RunsAsync(store, id, cpu, start.AddHours(4), end, 1, "SUCCESS", ct);
+        }
+
+        var ranges = await CardWatchReader.ReadRangesAsync(store, [(Server, cpu), (azure, cpu), (unknown, cpu)], start, end, startWhenAdded: true, 30, ct);
+
+        Assert.Equal(
+            [WatchKind.AllClear, WatchKind.PartlyWatched, WatchKind.AllClear],
+            new[] { Server, azure, unknown }.Select(id => ranges[(id, cpu)].Judge().Kind));
+    }
+
+    private static async Task AddServerAsync(NpgsqlDataSource store, int id, DateTime created, CancellationToken ct, int? engineEdition = null)
     {
         await using var command = store.CreateCommand("""
-            INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, created_date, modified_date)
-            VALUES ($1, $2, $2, TRUE, $3, $3)
+            INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, created_date, modified_date, sql_engine_edition)
+            VALUES ($1, $2, $2, TRUE, $3, $3, $4)
             """);
         command.Parameters.AddWithValue(id);
         command.Parameters.AddWithValue($"WatchChunks{id}");
         command.Parameters.AddWithValue(DateTime.SpecifyKind(created, DateTimeKind.Unspecified));
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, Value = (object?)engineEdition ?? DBNull.Value });
         await command.ExecuteNonQueryAsync(ct);
     }
 
