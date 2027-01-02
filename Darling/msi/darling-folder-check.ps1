@@ -3,8 +3,8 @@
 # DarlingPreStart runs [INSTALLFOLDER]install-darling.ps1 as SYSTEM, and that script's own step 1a (no account outside
 # SYSTEM, Administrators and TrustedInstaller can write the install tree) is read from the same folder it checks, so it
 # cannot vouch for the file it is in. This check applies the same rule before that, from code the package carries:
-# New-DarlingFolderCheck.ps1 copies step 1a's functions out of the install-darling.ps1 being packaged (the same file
-# installed in the folder), puts this file after them, and the package carries the result in its own command line
+# New-DarlingFolderCheck.ps1 copies step 1a's functions out of the install-darling.ps1 and darling-install-common.ps1 being
+# packaged (the same files installed in the folder), puts this file after them, and the package carries the result in its own command line
 # (-EncodedCommand of a loader that holds it gzipped). So the rule is step 1a's own code, never a second copy of it, and nothing it runs is
 # read from INSTALLFOLDER.
 #

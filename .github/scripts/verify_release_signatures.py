@@ -112,10 +112,10 @@ SCRIPT_SUFFIXES = (".ps1", ".psm1", ".psd1", ".ps1xml")
 SIG_BEGIN = re.compile(r"# SIG # Begin signature block")
 SIG_BODY = re.compile(r"# [A-Za-z0-9+/=]+")
 SIG_END = re.compile(r"# SIG # End signature block")
-# The three scripts the Darling service zip ships at its root (the service project links them
-# in). A Darling zip without all three AT ITS ROOT fails the census: a script that is not there
+# The scripts the Darling service zip ships at its root (the service project links them
+# in). A Darling zip without all of them AT ITS ROOT fails the census: a script that is not there
 # cannot be checked, and that is not the same as one that is signed.
-DARLING_SCRIPTS = ("install-darling.ps1", "uninstall-darling.ps1", "upgrade-darling.ps1")
+DARLING_SCRIPTS = ("install-darling.ps1", "uninstall-darling.ps1", "upgrade-darling.ps1", "darling-install-common.ps1")
 
 
 @dataclass(frozen=True)
@@ -235,7 +235,7 @@ def darling_census(archive: str, members: list[str]) -> str | None:
     missing = [script for script in DARLING_SCRIPTS if script not in present]
     if not missing:
         return None
-    return f"{archive}: the Darling zip must hold three scripts; missing {', '.join(missing)}"
+    return f"{archive}: the Darling zip must hold {len(DARLING_SCRIPTS)} scripts; missing {', '.join(missing)}"
 
 
 class ReadError(RuntimeError):
@@ -782,7 +782,7 @@ def self_test() -> int:
     DARLING_ZIP = "PerformanceMonitorDarling-3.10.0.zip"
 
     def darling_zip(**scripts: object) -> dict[str, object]:
-        """The Darling zip's members: the service exe and the three scripts at the root.
+        """The Darling zip's members: the service exe and the scripts at the root.
 
         A keyword names a script by its first word (install=False) and sets its content.
         """
@@ -795,7 +795,7 @@ def self_test() -> int:
         """Run the release guard over a synthesised release directory.
 
         Every release must carry the Darling zip (#5796), so a layout with none gets a correct one
-        (three signed scripts at its root) unless `darling` is False.
+        (every signed script at its root) unless `darling` is False.
         """
         nonlocal checks
         checks += 1
@@ -937,13 +937,18 @@ def self_test() -> int:
 
     # ------------------------------------------------------------------------------------------
     # The Darling zip's PowerShell scripts (#5796). Each one is signed like an executable, no
-    # allowance covers them, and the Darling zip must hold all three.
+    # allowance covers them, and the Darling zip must hold all of them.
     # ------------------------------------------------------------------------------------------
 
-    guard("a Darling zip with three signed scripts", {**correct_release(), DARLING_ZIP: darling_zip()}, 0)
+    guard("a Darling zip with every script signed", {**correct_release(), DARLING_ZIP: darling_zip()}, 0)
     guard(
         "a Darling zip with one unsigned script",
         {**correct_release(), DARLING_ZIP: darling_zip(upgrade=False)},
+        1,
+    )
+    guard(
+        "a Darling zip with an unsigned script library",
+        {**correct_release(), DARLING_ZIP: darling_zip(darling=False)},
         1,
     )
     guard(

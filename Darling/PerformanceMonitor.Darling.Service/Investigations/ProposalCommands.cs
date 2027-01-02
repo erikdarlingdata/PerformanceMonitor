@@ -120,6 +120,9 @@ internal static class ProposalCommands
         var nobodyAnswers = new Dictionary<(int ServerId, string Action, bool SinglePerson), bool>();
         /* The routes are read once for the whole call: every request resolves its metrics against the same list. */
         Func<string, int, AlertSeverityLevel?, NotificationRoute?>? routeResolver = null;
+        var repeatLines = await store.RepeatedRunLinesAsync(rows,
+            (failedServer, ex) => effectiveLogger.LogWarning(ex, "The earlier runs on server {ServerId} could not be read for the proposal list", failedServer),
+            cancellationToken);
         var list = new JsonArray();
         foreach (var row in rows)
         {
@@ -156,7 +159,7 @@ internal static class ProposalCommands
                 ["server_name"] = names.TryGetValue(row.ServerId, out var name) ? name : row.ServerId.ToString(CultureInfo.InvariantCulture),
                 ["target"] = target,
                 ["target_text"] = ProposalDisplay.TargetLine(row.Tool, target),
-                ["repeat_text"] = await store.RepeatedRunLineAsync(row, cancellationToken),
+                ["repeat_text"] = repeatLines.GetValueOrDefault(row.ProposalId),
                 /* #12805: the Viewer's approval question shows what the agent saw, masked as the web page's is. */
                 ["binding"] = MaskedJson(JsonNode.Parse(row.BindingJson), masker),
                 ["state"] = row.State,

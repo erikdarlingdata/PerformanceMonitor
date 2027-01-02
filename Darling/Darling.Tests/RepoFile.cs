@@ -153,6 +153,15 @@ internal static class RepoFile
     internal static string ReadRepoFileLf(params string[] segments) =>
         ReadRepoFile(segments).Replace("\r\n", "\n", StringComparison.Ordinal);
 
+    /// <summary>A Windows install script with the function library it loads after it, so a test can take any function the
+    /// script has at run time. The library's own name returns the library alone.</summary>
+    internal static string ReadToolScript(string scriptName)
+    {
+        const string library = "darling-install-common.ps1";
+        var text = ReadRepoFile("Darling", "tools", scriptName);
+        return scriptName == library ? text : text + "\r\n" + ReadRepoFile("Darling", "tools", library);
+    }
+
     /// <summary>The absolute path a repo-root-relative spelling resolves to. Existence is NOT checked here:
     /// callers naming a DIRECTORY use <see cref="Root"/> directly, and the file check belongs with the
     /// read that would otherwise return nothing.

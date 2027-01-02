@@ -3,7 +3,8 @@
     #6480: builds the install folder check the package runs before DarlingPreStart (see darling-folder-check.ps1).
 .DESCRIPTION
     Copies Get-UntrustedWriteGrantees, Get-DarlingPreLockTrustedSidsForRerun and Get-DarlingExtraServiceWriteDirectories,
-    with every function of the script they call, out of the install-darling.ps1 being packaged, drops their comments,
+    with every function of the two files they call, out of the install-darling.ps1 and darling-install-common.ps1 being
+    packaged, drops their comments,
     puts darling-folder-check.ps1 after them, and writes the result twice: as a .ps1 to read, and as a WiX include that
     defines DarlingFolderCheckCommand, the -EncodedCommand argument of a loader that decompresses that text and runs
     it. The build fails when a function is missing, the
@@ -11,6 +12,7 @@
 #>
 param(
     [Parameter(Mandatory)][string]$InstallScript,
+    [Parameter(Mandatory)][string]$Library,
     [Parameter(Mandatory)][string]$Driver,
     [Parameter(Mandatory)][string]$OutDir
 )
@@ -24,19 +26,25 @@ function Read-Ast([string]$path, [ref]$tokens) {
     return $ast
 }
 
-$tokens = $null
-$ast = Read-Ast $InstallScript ([ref]$tokens)
 $defined = @{}
-foreach ($statement in $ast.EndBlock.Statements) {
-    if ($statement -is [System.Management.Automation.Language.FunctionDefinitionAst]) { $defined[$statement.Name] = $statement }
+$comments = @{}
+foreach ($file in $Library, $InstallScript) {
+    $tokens = $null
+    $ast = Read-Ast $file ([ref]$tokens)
+    $comments[$ast.Extent.File] = @($tokens | Where-Object { $_.Kind -eq 'Comment' })
+    foreach ($statement in $ast.EndBlock.Statements) {
+        if ($statement -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) { continue }
+        if ($defined.ContainsKey($statement.Name)) { throw "$file defines $($statement.Name) again, so which copy the install folder check takes is not clear." }
+        $defined[$statement.Name] = $statement
+    }
 }
 
 # The roots are what step 1a calls (and darling-folder-check.ps1 calls the same three); the closure is every function of the
-# script any of them calls, found from the code, never listed by hand, so a helper step 1a gains is carried too.
+# two files any of them calls, found from the code, never listed by hand, so a helper step 1a gains is carried too.
 $roots = 'Get-UntrustedWriteGrantees', 'Get-DarlingPreLockTrustedSidsForRerun', 'Get-DarlingExtraServiceWriteDirectories', 'Fail'
 $queue = New-Object System.Collections.Generic.Queue[string]
 foreach ($name in $roots) {
-    if (-not $defined.ContainsKey($name)) { throw "$InstallScript has no function $name, which the install folder check is built from." }
+    if (-not $defined.ContainsKey($name)) { throw "$InstallScript and $Library have no function $name, which the install folder check is built from." }
     $queue.Enqueue($name)
 }
 $taken = New-Object System.Collections.Generic.List[string]
@@ -51,21 +59,24 @@ while ($queue.Count -gt 0) {
 }
 
 # Each function's text without its comments, cut out by the parser's own comment tokens (a # inside a string or a
-# here-string is not one), in the order the script defines them.
-function Remove-Comments([string]$text, [int]$offset) {
+# here-string is not one), the library's first, in the order each file defines them.
+function Remove-Comments([System.Management.Automation.Language.Ast]$node) {
+    $text = $node.Extent.Text
+    $offset = $node.Extent.StartOffset
     $builder = New-Object System.Text.StringBuilder $text
-    $comments = @($tokens | Where-Object { $_.Kind -eq 'Comment' -and $_.Extent.StartOffset -ge $offset -and $_.Extent.EndOffset -le ($offset + $text.Length) } | Sort-Object { $_.Extent.StartOffset } -Descending)
-    foreach ($comment in $comments) { [void]$builder.Remove($comment.Extent.StartOffset - $offset, $comment.Extent.EndOffset - $comment.Extent.StartOffset) }
+    $inside = @($comments[$node.Extent.File] | Where-Object { $_.Extent.StartOffset -ge $offset -and $_.Extent.EndOffset -le ($offset + $text.Length) } | Sort-Object { $_.Extent.StartOffset } -Descending)
+    foreach ($comment in $inside) { [void]$builder.Remove($comment.Extent.StartOffset - $offset, $comment.Extent.EndOffset - $comment.Extent.StartOffset) }
     return (($builder.ToString() -split "`r?`n" | Where-Object { $_.Trim() -ne '' } | ForEach-Object { $_.TrimEnd() }) -join "`n")
 }
-$parts = foreach ($definition in ($defined.Values | Where-Object { $taken.Contains($_.Name) } | Sort-Object { $_.Extent.StartOffset })) {
-    Remove-Comments $definition.Extent.Text $definition.Extent.StartOffset
+$installFile = $defined['Fail'].Extent.File
+$parts = foreach ($definition in ($defined.Values | Where-Object { $taken.Contains($_.Name) } | Sort-Object { $_.Extent.File -eq $installFile }, { $_.Extent.StartOffset })) {
+    Remove-Comments $definition
 }
 
 $driverTokens = $null
 $driverAst = Read-Ast $Driver ([ref]$driverTokens)
-$tokens = $driverTokens
-$driverText = Remove-Comments $driverAst.Extent.Text $driverAst.Extent.StartOffset
+$comments[$driverAst.Extent.File] = @($driverTokens | Where-Object { $_.Kind -eq 'Comment' })
+$driverText = Remove-Comments $driverAst
 $script = ((@($parts) + $driverText) -join "`n") + "`n"
 
 $checkErrors = $null
@@ -92,6 +103,6 @@ if ($encoded.Length -gt 32500) { throw "The generated install folder check is $(
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 [System.IO.File]::WriteAllText((Join-Path $OutDir 'darling-folder-check.generated.ps1'), $script, (New-Object System.Text.UTF8Encoding $false))
-$include = "<?xml version=`"1.0`" encoding=`"utf-8`"?>`n<!-- Generated by New-DarlingFolderCheck.ps1 from install-darling.ps1 and darling-folder-check.ps1. Do not edit. -->`n<Include>`n  <?define DarlingFolderCheckCommand =`"$encoded`" ?>`n</Include>`n"
+$include = "<?xml version=`"1.0`" encoding=`"utf-8`"?>`n<!-- Generated by New-DarlingFolderCheck.ps1 from install-darling.ps1, darling-install-common.ps1 and darling-folder-check.ps1. Do not edit. -->`n<Include>`n  <?define DarlingFolderCheckCommand =`"$encoded`" ?>`n</Include>`n"
 [System.IO.File]::WriteAllText((Join-Path $OutDir 'DarlingFolderCheck.wxi'), $include, (New-Object System.Text.UTF8Encoding $false))
-Write-Host "Install folder check: $($taken.Count) functions from $InstallScript ($($taken -join ', ')), $($script.Length) characters, $($encoded.Length) encoded."
+Write-Host "Install folder check: $($taken.Count) functions from $InstallScript and $Library ($($taken -join ', ')), $($script.Length) characters, $($encoded.Length) encoded."

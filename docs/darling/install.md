@@ -86,7 +86,7 @@ Expand-Archive -Path $zip -DestinationPath "C:\Program Files\PerformanceMonitorD
 
 The service runs as the unprivileged virtual account `NT SERVICE\PerformanceMonitor Darling`. That account is not you and not an administrator. A user profile grants access to nobody else. If you install there, the service installs cleanly and then cannot read its own program files. For this reason `install-darling.ps1` refuses a fresh install in those locations. The [full explanation is in the reference](#the-install-location-has-to-be-machine-scoped).
 
-**Proof:** the folder contains `PerformanceMonitor.Darling.Service.exe`, `darling.sample.json`, `install-darling.ps1`, `pg-runtime.zip`, `wwwroot\`, and a `viewer\` subfolder that holds `PerformanceMonitor.Darling.Viewer.exe`. That is the whole product. The viewer is not a separate download.
+**Proof:** the folder contains `PerformanceMonitor.Darling.Service.exe`, `darling.sample.json`, `install-darling.ps1`, `darling-install-common.ps1`, `pg-runtime.zip`, `wwwroot\`, and a `viewer\` subfolder that holds `PerformanceMonitor.Darling.Viewer.exe`. That is the whole product. The viewer is not a separate download.
 
 ## Step 4: Write `darling.json`
 
@@ -589,7 +589,7 @@ Darling needs PowerShell only to install, upgrade and uninstall, and for a few o
 
 ### Where PowerShell is used
 
-- The scripts `install-darling.ps1`, `upgrade-darling.ps1` and `uninstall-darling.ps1` are PowerShell scripts. `Install-Darling.cmd` only starts `install-darling.ps1` as administrator, with the execution policy bypassed for that one run.
+- The scripts `install-darling.ps1`, `upgrade-darling.ps1` and `uninstall-darling.ps1` are PowerShell scripts. All three load `darling-install-common.ps1` from their own folder and stop when it is missing or its signature does not match theirs, so never copy one script on its own. `Install-Darling.cmd` only starts `install-darling.ps1` as administrator, with the execution policy bypassed for that one run.
 - The MSI is not a way around PowerShell. Its custom actions run `install-darling.ps1` and `uninstall-darling.ps1` under Windows PowerShell 5.1. The install folder check runs PowerShell too, and so does the action that stops the service before an upgrade. An MSI uninstall from Settings, Apps runs it too.
 - The running service reads the firewall rules with `Get-NetFirewallRule` through `powershell.exe`. It does this once for each network surface (store, MCP and web) when the service starts. The check only reads. If `powershell.exe` cannot run, the service logs one warning for each surface it checks, so up to three. A warning is logged again only when the answer for that surface changes. Collection is not affected.
 - These command line verbs use PowerShell: `--configure-firewall`, the offer to restart the service after `--enable-*` and `--disable-*`, and the `Service:` line in the status output. Without PowerShell, `--configure-firewall` and the restart offer print a PowerShell command, which is no help on a machine without it. For the firewall, use the `netsh` rule in [install step 13](#install-by-hand) instead. To restart, use `sc stop` and `sc start`. When `powershell.exe` cannot start, the status line reads "status unavailable". Use `sc query` for the real state. A working PowerShell prints "not installed (or status unavailable)" for a service that does not exist.
