@@ -1437,7 +1437,7 @@ latest AS (
 
     /// <summary>The count and the shown rows of one answer as one string, so two answers compare in one assert.</summary>
     private static string AnswerOf(long count, IEnumerable<(string Database, long QueryId)> rows) =>
-        string.Create(CultureInfo.InvariantCulture, $"{count}|{string.Join(",", rows.Select(r => $"{r.Database}:{r.QueryId}"))}");
+        string.Create(CultureInfo.InvariantCulture, $"{count}|{string.Join(",", rows.Select(r => $"{r.Database}:{r.QueryId}").Order(StringComparer.Ordinal))}");
 
     private static string Answer(string json)
     {

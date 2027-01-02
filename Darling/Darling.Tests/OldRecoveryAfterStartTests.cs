@@ -77,6 +77,8 @@ public sealed class OldRecoveryAfterStartTests
         public Task DeliverResolutionAsync(
             AlertResolution resolution, AlertResolutionSendOptions? options = null, CancellationToken cancellationToken = default)
         {
+            /* An open Viewer shows a toast for every row that is not muted. */
+            Assert.Equal(resolution.ReachedNobody, DarlingSelfAlertEvaluator.BuildResolutionRecord(resolution).Muted);
             _sent.Add((resolution.Title, !resolution.ReachedNobody));
             History.Add(resolution.Title, Now, null, resolution.Message, resolution.ServerKey);
             return Task.CompletedTask;

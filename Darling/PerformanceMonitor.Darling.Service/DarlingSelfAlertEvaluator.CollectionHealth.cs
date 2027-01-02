@@ -1433,7 +1433,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             {
                 await RecordResolutionAsync(
                     new AlertResolution(key, serverName, ServerUnreachableMetric, "Server Restored", $"{serverName}: connection restored")
-                    { ReachedNobody = true },
+                    { ReachedNobody = true, EndedLongAgo = true },
                     cancellationToken);
             }
             else if (decision == ConnectionAlertDecision.Restored || leftOpen is not null)
@@ -2392,9 +2392,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
         {
             /* This recovery also closes the row from before the start, so a read that failed until now must not find it open. */
             _dagHistoryRead[(metric, firedId, subject)] = true;
+            var endedLongAgo = _endedLongAgo.TryRemove((metric, key, firedId), out _);
             await RecordResolutionAsync(
                 new AlertResolution(Key(firedId), firedName, metric, title, $"{firedName}: {text}", Subject: subject)
-                { ReachedNobody = _endedLongAgo.TryRemove((metric, key, firedId), out _) },
+                { ReachedNobody = endedLongAgo, EndedLongAgo = endedLongAgo },
                 cancellationToken);
         }
     }

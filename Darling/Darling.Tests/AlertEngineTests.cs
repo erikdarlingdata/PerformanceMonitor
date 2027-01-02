@@ -9478,6 +9478,7 @@ public sealed class AlertEngineTests
             Assert.Empty(h.Deliverer.Outcomes);
             var clear = Assert.Single(h.Resolutions);
             Assert.True((clears == 0) == clear.ReachedNobody, $"{metric}, page {age.TotalHours} hours old: shown {!clear.ReachedNobody}");
+            Assert.Equal(clear.ReachedNobody, AlertResolutionRecords.BuildResolutionRecord(clear).Muted);
         }
     }
 

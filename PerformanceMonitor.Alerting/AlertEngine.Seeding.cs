@@ -70,7 +70,7 @@ public sealed partial class AlertEngine
         {
             /* The old fire must not answer for a later alert that reached nobody. */
             _clearedSinceStart[id] = true;
-            await NotifyResolutionAsync(resolution with { ReachedNobody = true }, ct);
+            await NotifyResolutionAsync(resolution with { ReachedNobody = true, EndedLongAgo = true }, ct);
             return;
         }
 
