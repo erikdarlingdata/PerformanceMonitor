@@ -89,11 +89,11 @@ public sealed class DarlingBlockingTrendEmptyTests
             {
                 var root = JsonDocument.Parse(answer).RootElement;
                 Assert.Equal("unavailable", root.GetProperty("status").GetString());
-                var sentence = "Nothing was recorded through the last collection at " + expected + ". Nothing after that is known.";
-                /* The message keeps the offline lead an MCP caller needs, then the sentence; the note is the sentence alone, which the web page prints. */
+                var sentence = "Nothing after the last collection at " + expected + " is known.";
+                /* The message keeps the offline lead an MCP caller needs, then the read's own words; the note is the sentence the web page prints. */
                 var message = root.GetProperty("message").GetString()!;
                 Assert.StartsWith(ServerName + " is offline: ", message, StringComparison.Ordinal);
-                Assert.EndsWith(" " + sentence, message, StringComparison.Ordinal);
+                Assert.Contains(PerformanceMonitor.Common.McpHelpers.ReadAnsweredOpening, message, StringComparison.Ordinal);
                 Assert.Equal(sentence, root.GetProperty("collected_through_note").GetString());
                 Assert.StartsWith(expected[..19], root.GetProperty("collected_through").GetString(), StringComparison.Ordinal);
                 Assert.DoesNotContain("genuine all-clear", answer, StringComparison.Ordinal);
@@ -154,12 +154,11 @@ public sealed class DarlingBlockingTrendEmptyTests
             if (blockingRanEarlier)
             {
                 var at = DateTime.SpecifyKind(blockingRun, DateTimeKind.Utc).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
-                Assert.EndsWith("Nothing was recorded through the last collection at " + at + ". Nothing after that is known.", message, StringComparison.Ordinal);
+                Assert.Equal("Nothing after the last collection at " + at + " is known.", root.GetProperty("collected_through_note").GetString());
             }
             else
             {
                 Assert.EndsWith("collector did not run in this range, so nothing was watched.", message, StringComparison.Ordinal);
-                Assert.DoesNotContain("Nothing was recorded through", answer, StringComparison.Ordinal);
                 Assert.False(root.TryGetProperty("collected_through", out _));
             }
 

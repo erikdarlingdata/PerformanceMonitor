@@ -1216,10 +1216,8 @@ public sealed class DarlingMcpTools
             var notice = await DarlingMcpWindowNotice.ReadAsync(
                 () => DarlingMcpWindowNotice.Probe(postgres, coverageTable, resolved.ServerName, noticeStart, windowEnd, cancellationToken),
                 noticeStart, windowEnd, coverageTable, emptyAnswer: matches.Count == 0, logger: logger, cancellationToken: cancellationToken,
-                /* #14522: a filter that matched nothing over a range no collector run watched is not a true negative. */
-                watched: findings.Count > 0
-                    ? DarlingMcpWindowNotice.WatchedByTable(postgres, coverageTable, resolved.ServerName, noticeStart, windowEnd, logger, cancellationToken)
-                    : null);
+                /* #14522, #14517: nothing found over a range no collector run watched is not a true negative. */
+                watched: DarlingMcpWindowNotice.WatchedByTable(postgres, coverageTable, resolved.ServerName, noticeStart, windowEnd, logger, cancellationToken));
 
             if (findings.Count == 0)
             {

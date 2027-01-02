@@ -258,6 +258,104 @@ FROM collect.servers CROSS JOIN generate_series(0, 1) AS n WHERE server_name = $
         }
     }
 
+    [Fact]
+    public async Task AnOnlineServersEmptyAnswer_NamesItsOwnCollectorsNewestRun_AndASentenceWhenTheRangeEndsLater()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        var server = await _store.AddServerLastCollectedAsync(McpEveryReadStore.SqlServer, "hourly", now.AddMinutes(-1), ct);
+        /* The hourly collector last ran 40 minutes ago. Every other collector ran a minute ago. */
+        await _store.ExecuteAsync(
+            "UPDATE collect.collection_log SET collection_time = collection_time - interval '39 minutes' WHERE server_name = $1 AND collector_name = 'server_config'", ct, server);
+        await SeedOneConfigCaptureAsync(server, now.AddHours(-5), ct);
+
+        var changes = await CallAsync("get_server_config_changes", server, ("hours_back", 4));
+        var hourly = now.AddMinutes(-40).ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
+        Assert.Equal("empty", (string?)changes["status"]);
+        Assert.StartsWith(hourly, (string?)changes["newest_collection_at"], StringComparison.Ordinal);
+        Assert.EndsWith($" Activity after the last collection at {hourly}Z is not in this answer yet.", (string?)changes["message"], StringComparison.Ordinal);
+
+        var timeouts = await CallAsync("get_client_timeouts", server, ("hours_back", 4));
+        Assert.Equal("empty", (string?)timeouts["status"]);
+        Assert.StartsWith(now.AddMinutes(-1).ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture), (string?)timeouts["newest_collection_at"], StringComparison.Ordinal);
+
+        var past = await CallAsync("get_server_config_changes", server, ("hours_back", 2), ("as_of", McpEveryReadStore.AsOfText(now.AddHours(-3))));
+        Assert.Equal("empty", (string?)past["status"]);
+        Assert.StartsWith(hourly, (string?)past["newest_collection_at"], StringComparison.Ordinal);
+        Assert.DoesNotContain("not in this answer yet", (string?)past["message"], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ConfigChanges_OnAnOfflineServerWithOneCapture_KeepsTheCountAndItsSentence()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var lastRun = DateTime.UtcNow.AddHours(-6);
+        var server = await _store.AddServerLastCollectedAsync(McpEveryReadStore.SqlServer, "onecapture", lastRun, ct);
+        await SeedOneConfigCaptureAsync(server, lastRun.AddHours(-1), ct);
+
+        var changes = await CallAsync("get_server_config_changes", server);
+        Assert.True(SaysOffline(changes, server), changes.ToJsonString());
+        Assert.Equal(1, (int?)changes["hints"]?["snapshot_count"]);
+        Assert.Contains("nothing to compare it with", (string?)changes["message"], StringComparison.Ordinal);
+        Assert.False(changes.ContainsKey("newest_collection_at"), changes.ToJsonString());
+    }
+
+    [Fact]
+    public async Task AnalysisFindings_OverARangeNoCollectorWatched_IsUnavailable()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var server = await _store.AddServerLastCollectedAsync(McpEveryReadStore.SqlServer, "findings", DateTime.UtcNow.AddMinutes(-1), ct);
+
+        var watched = await CallAsync("get_analysis_findings", server, ("hours_back", 4));
+        Assert.Equal("empty", (string?)watched["status"]);
+
+        await _store.ExecuteAsync("DELETE FROM collect.collection_log WHERE server_name = $1 AND collector_name = 'wait_stats'", ct, server);
+        var unwatched = await CallAsync("get_analysis_findings", server, ("hours_back", 4));
+        Assert.Equal("unavailable", (string?)unwatched["status"]);
+        Assert.Equal("not_watched", (string?)unwatched["hints"]?["window_state"]);
+        Assert.False(unwatched.ContainsKey("newest_collection_at"), unwatched.ToJsonString());
+    }
+
+    [Fact]
+    public async Task TEMP_WhichCollectorSetsEachToolsTime()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var lines = new List<string>();
+        foreach (var engine in new[] { McpEveryReadStore.SqlServer, McpEveryReadStore.Postgres })
+        {
+            var now = DateTime.UtcNow;
+            var server = await _store.AddServerLastCollectedAsync(engine, "probe", now, ct);
+            var names = PerformanceMonitor.Collectors.CollectorCatalog.All.Select(c => c.Name).ToList();
+            for (var i = 0; i < names.Count; i++)
+            {
+                await _store.ExecuteAsync("UPDATE collect.collection_log SET collection_time = collection_time - $3 * interval '1 second' WHERE server_name = $1 AND collector_name = $2", ct, server, names[i], (i + 1) * 10);
+            }
+
+            foreach (var tool in _store.Tools.Where(t => t.Takes("server_name")))
+            {
+                var answer = await _store.CallAsync(tool.Name, _store.Arguments(tool, server, 4, DateTime.UtcNow));
+                if (answer.Status == "empty")
+                {
+                    var at = (string?)JsonNode.Parse(answer.Text)!["newest_collection_at"];
+                    var i = at is null ? 0 : (int)Math.Round((now - DateTime.Parse(at, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind)).TotalSeconds / 10);
+                    lines.Add($"PROBE {tool.Name}={(at is null ? "none" : i >= 1 && i <= names.Count ? names[i - 1] : "?" + i)}");
+                }
+            }
+        }
+
+        Assert.Fail(string.Join("\n", lines));
+    }
+
+    private Task SeedOneConfigCaptureAsync(string server, DateTime capturedUtc, System.Threading.CancellationToken ct) =>
+        _store.ExecuteAsync(@"
+INSERT INTO collect.server_config (config_id, capture_time, server_id, server_name, configuration_name, value_configured, value_in_use, is_dynamic, is_advanced)
+SELECT server_id::bigint * 1000000, $2, server_id, server_name, 'max degree of parallelism', 4, 4, TRUE, TRUE
+FROM collect.servers WHERE server_name = $1", ct, server, DateTime.SpecifyKind(capturedUtc, DateTimeKind.Unspecified));
+
     private async Task<JsonObject> CallAsync(string tool, string server, params (string Name, object Value)[] also)
     {
         var arguments = new Dictionary<string, object?> { ["server_name"] = server };

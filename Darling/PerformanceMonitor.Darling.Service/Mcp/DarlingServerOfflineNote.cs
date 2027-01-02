@@ -298,8 +298,7 @@ internal static class DarlingServerOfflineNote
     /// <summary>
     /// #6155: turns an <c>empty</c> <paramref name="answer"/> for an offline server into an <c>unavailable</c> one opening with
     /// <see cref="LeadAsync"/>'s sentence, because an all-clear built from missing data is not a true negative.
-    /// With <paramref name="windowStartUtc"/> and a collection inside the window (#7724) it is
-    /// <see cref="McpHelpers.OfflineEmptyAnswer"/>'s answer instead. Any other answer, a server that is not offline, and a window
+    /// It is <see cref="McpHelpers.OfflineReadAnswer"/>'s, so the read's own message and hints stay. Any other answer, a server that is not offline, and a window
     /// ending at or before the newest collection come back unchanged. But with <paramref name="snapshotCollector"/> and
     /// <paramref name="windowStartUtc"/> (#9339), an <c>empty</c> answer for a server that is not offline gains
     /// <see cref="CollectionGapNote"/> when the window holds skipped slots or that collector's failed runs.
@@ -321,7 +320,7 @@ internal static class DarlingServerOfflineNote
 
         /* The caller's window end is the read's anchor (as_of, or now for a live read), so offline is judged as of it, not as of the
            clock: an as_of read of a past window must not answer as the server is today. */
-        var (lead, newest, _) = await LeadWithNewestAsync(postgres, serverId, displayName, windowEndUtc, windowEndUtc, cancellationToken);
+        var (lead, newest, added) = await LeadWithNewestAsync(postgres, serverId, displayName, windowEndUtc, windowEndUtc, cancellationToken);
         if (lead is null)
         {
             /* #9339: a server that is online now can still have skipped or failed collection inside the window (a THREADPOOL episode
@@ -339,20 +338,23 @@ internal static class DarlingServerOfflineNote
             return McpHelpers.WatchedStatus(answer);
         }
 
-        /* #7724: the window holds a collection (the server went quiet partway through it), so say what was collected through, not that nothing is known.
-           A caller that does not pass its window start keeps the offline sentence. */
-        /* #13030: the newest collection can be another collector's, so the verdict the replaced answer carries on its own one is kept. */
-        var (unwatched, watchedTo) = McpHelpers.WatchOfAnswer(answer);
-        if (unwatched is null && watchedTo is null && snapshotCollector is not null && windowStartUtc is { } from && newest >= from && newest < windowEndUtc)
+        /* #13030: the newest collection can be another collector's, so the answer also gets the verdict on its own one. */
+        if (McpHelpers.WatchOfAnswer(answer) is (null, null) && snapshotCollector is not null && windowStartUtc is { } from && newest >= from && newest < windowEndUtc)
         {
             var verdict = await CollectorWatchReader.JudgeAsync(postgres, serverId, null, snapshotCollector, from, windowEndUtc, cancellationToken: cancellationToken);
-            var notice = default(McpWindowNotice).Judged(verdict, windowEndUtc);
-            (unwatched, watchedTo) = McpHelpers.WatchOf(notice.WindowState, notice.TruncationNote, notice.EffectiveEnd);
+            answer = DarlingMcpWindowNotice.WithWatchSentence(answer, verdict, windowEndUtc);
         }
 
-        return McpHelpers.OfflineEmptyAnswer(lead, newest, windowEndUtc, windowStartUtc, OfflineInsteadOfEmpty(lead), unwatched, watchedTo)
-            ?? McpHelpers.WatchedStatus(answer);
+        return OfflineOrWatched(answer, lead, newest, added, windowEndUtc, windowStartUtc);
     }
+
+    /// <summary><see cref="McpHelpers.OfflineReadAnswer"/> over an answer's text, or the watched answer when it gives none.</summary>
+    private static string OfflineOrWatched(
+        string answer, string lead, DateTime? newest, DateTime? added, DateTime windowEndUtc, DateTime? windowStartUtc) =>
+        JsonNode.Parse(answer) is JsonObject node
+        && McpHelpers.OfflineReadAnswer(lead, newest, added, windowEndUtc, windowStartUtc, node) is { } offline
+            ? offline.ToJsonString(McpHelpers.JsonOptions)
+            : McpHelpers.WatchedStatus(answer);
 
     /// <summary>
     /// #13180: for an <c>empty</c> answer that names what the window recorded, where <see cref="EmptyAsync"/>'s "nothing was recorded" would be false:
@@ -369,20 +371,15 @@ internal static class DarlingServerOfflineNote
 
     /// <summary>
     /// #7459: <see cref="EmptyAsync"/> for a read whose own answer to a window nobody looked at is already <c>unavailable</c>. On an offline server the
-    /// reason is known, so the offline answer replaces it whichever of the two words the read chose. Judged as of the window end, so a window inside
+    /// reason is known, so the offline sentence goes in front of it whichever of the two words the read chose. Judged as of the window end, so a window inside
     /// collected history keeps the read's own answer.
     /// </summary>
     internal static async Task<string> UnavailableOrEmptyAsync(
         NpgsqlDataSource postgres, int serverId, string displayName, DateTime windowEndUtc, string answer, CancellationToken cancellationToken)
     {
-        var lead = await LeadAsync(postgres, serverId, displayName, windowEndUtc, cancellationToken, windowEndUtc);
-        return lead is null ? McpHelpers.WatchedStatus(answer) : OfflineInsteadOfEmpty(lead);
+        var (lead, newest, added) = await LeadWithNewestAsync(postgres, serverId, displayName, windowEndUtc, windowEndUtc, cancellationToken);
+        return lead is null ? McpHelpers.WatchedStatus(answer) : OfflineOrWatched(answer, lead, newest, added, windowEndUtc, null);
     }
-
-    /// <summary>The <c>unavailable</c> answer that replaces an offline server's empty read.</summary>
-    /* The hint tells the web page that the reason holds for every panel of the read, not for one collector's (#13143). */
-    internal static string OfflineInsteadOfEmpty(string lead) =>
-        McpHelpers.Status("unavailable", lead + " " + McpHelpers.MissingDataSentence, new { server_offline = true });
 
     /// <summary>
     /// #14514: what <see cref="DarlingOfflineAnswerFilter"/> puts in place of a one-server read's <c>empty</c> or <c>unavailable</c>
@@ -393,7 +390,7 @@ internal static class DarlingServerOfflineNote
         NpgsqlDataSource postgres, int serverId, string displayName, JsonObject answer, DateTime? windowStartUtc, DateTime windowEndUtc,
         CancellationToken cancellationToken)
     {
-        if (WordOf(answer, "message") is { } message && message.Contains($"{displayName} is offline: ", StringComparison.Ordinal))
+        if (SaysOffline(answer, displayName))
         {
             return WordOf(answer, "status") == "unavailable" ? McpHelpers.WithServerOfflineHint(answer) : null;
         }
@@ -401,6 +398,10 @@ internal static class DarlingServerOfflineNote
         var (lead, newest, added) = await LeadWithNewestAsync(postgres, serverId, displayName, windowEndUtc, windowEndUtc, cancellationToken);
         return lead is null ? null : McpHelpers.OfflineReadAnswer(lead, newest, added, windowEndUtc, windowStartUtc, answer);
     }
+
+    /// <summary>Whether the answer's <c>message</c> already has <see cref="LeadAsync"/>'s sentence.</summary>
+    internal static bool SaysOffline(JsonObject answer, string displayName) =>
+        WordOf(answer, "message") is { } message && message.Contains($"{displayName} is offline: ", StringComparison.Ordinal);
 
     /// <summary>True when <paramref name="answer"/> is a JSON object whose <c>status</c> is <c>empty</c>.</summary>
     internal static bool IsEmptyAnswer(string answer)
