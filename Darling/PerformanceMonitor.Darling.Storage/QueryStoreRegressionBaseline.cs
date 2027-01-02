@@ -990,10 +990,11 @@ CROSS JOIN LATERAL
     /// <summary>
     /// The statement both twins run before <see cref="Bind"/> (#5506). <paramref name="recentFromDaily"/> (latest only) reads
     /// the recent window's whole days from the daily totals.
+    /// <paramref name="uncompared"/> swaps the ranked rows for <see cref="UncomparedSuffixSql"/>.
     /// </summary>
     public static string Statement(
         bool wide, bool useDailyTotals, bool regularFromLatest = false, bool recentFromDaily = false, bool splitAtEnd = false,
-        bool runBlocks = false, bool recentBlocks = false, bool firstDayCut = false)
+        bool runBlocks = false, bool recentBlocks = false, bool firstDayCut = false, bool uncompared = false)
     {
         var recent = wide && regularFromLatest && recentFromDaily;
         /* #11220: a block is read only by an arm that reads its days from the daily totals. */
@@ -1013,7 +1014,7 @@ CROSS JOIN LATERAL
         }
 
         return (wide ? (splitAtEnd || recentBlocks ? TableArms(regularFromLatest, recent, splitAtEnd, recentBlocks, firstDayCut) : TableArmsSql(regularFromLatest, recent)) : RawArmsSql)
-            + "\n" + AggregatesSql(useDailyTotals, runBlocks) + "\n" + suffix;
+            + "\n" + (uncompared ? BaselineRunsSql(useDailyTotals, runBlocks) + UncomparedSuffixSql : AggregatesSql(useDailyTotals, runBlocks) + "\n" + suffix);
     }
 
     /// <summary>#11340, #13005: the sentence for the intervals an as-of read counted from a snapshot collected after its end.
@@ -1601,6 +1602,27 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
         "        baseline_parts AS (\n" + (useDailyTotals ? (runBlocks ? DailyAndBlockPartSql : DailyPartSql) : "") + LivePartSql + "        ),\n"
         + AggregatesTailSql;
 
+    /// <summary>#14517: the baseline's Regular runs by key and time, from the sources <see cref="AggregatesSql"/> sums, one row or more per query.</summary>
+    private static string BaselineRunsSql(bool useDailyTotals, bool runBlocks)
+    {
+        static string Totals(string table, string days) => $"""
+                        SELECT database_name, query_id, last_exec AS base_first_exec
+                        FROM {table}
+                        WHERE server_id = $1
+                        AND   {days}
+                        AND   ($4::text[] IS NULL OR database_name = ANY($4))
+
+                        UNION ALL
+
+
+            """;
+
+        var totals = !useDailyTotals ? ""
+            : runBlocks ? Totals("plan_regression_daily", "day = ANY(@@LOOSEDAYS)") + Totals("plan_regression_block", "block_start = ANY(@@RUNBLOCKS)")
+            : Totals("plan_regression_daily", "day = ANY(@@DAYS)");
+        return "baseline_runs AS (\n" + totals + "            SELECT database_name, query_id, base_first_exec FROM deduped_baseline\n        ),\n";
+    }
+
     private const string AggregatesTailSql = """
         baseline_performance AS (
             /* #9148: summed per plan first, then per query. COUNT(DISTINCT plan_id) over the parts forced a sort of every part
@@ -1714,6 +1736,63 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
         var close = open < 0 ? -1 : sql.IndexOf(SelfTestClose, open, StringComparison.Ordinal);
         return close < 0 ? sql : string.Concat(sql.AsSpan(0, open + SelfTestOpen.Length), SelfKeysTest, sql.AsSpan(close));
     }
+
+    /// <summary>
+    /// #14517: per database that ran in the window, whether it has a baseline and how many of its queries have no Regular run there. It reads
+    /// the main statement's own arms, in one hash aggregate over both sides. The monitor's own statements are not counted.
+    /// </summary>
+    /// <remarks>It names none of the ranking's aggregates: a second reference to an arm materializes the arm with its cost sums.</remarks>
+    internal static readonly string UncomparedSuffixSql = $$"""
+        query_sides AS (
+            SELECT k.database_name, k.query_id, MAX(k.query_text_sample) AS query_text_sample,
+                   bool_or(k.is_recent) AS ran,
+                   bool_or(k.is_regular AND NOT k.is_recent) AS has_cost_baseline,
+                   bool_or(NOT k.is_recent) AS has_baseline,
+                   MIN(k.exec_time) FILTER (WHERE NOT k.is_recent) AS base_first_exec,
+                   MAX(k.exec_time) FILTER (WHERE k.is_recent) AS recent_last_run
+            FROM (
+                SELECT database_name, query_id, query_text_sample, true AS is_recent, true AS is_regular, last_execution_time AS exec_time FROM deduped_recent
+                UNION ALL
+                SELECT database_name, query_id, CAST(NULL AS text), false, true, base_first_exec FROM baseline_runs
+                UNION ALL
+                SELECT database_name, query_id, CAST(NULL AS text), is_recent, false, last_execution_time FROM nonregular_rows
+            ) AS k
+            WHERE true{{DatabaseFilter.ExcludeClause("k.database_name", ExcludeToken)}}
+            GROUP BY k.database_name, k.query_id
+        ),
+        sides AS (
+            /* #14177: the ranking's reused-id rule. Such a query's baseline is an earlier statement's, so it has none of its own. */
+            SELECT q.database_name, q.query_id, q.query_text_sample,
+                   q.has_cost_baseline AND t.query_id IS NULL AS has_cost_baseline,
+                   q.has_baseline AND t.query_id IS NULL AS has_baseline
+            FROM query_sides AS q
+            LEFT JOIN query_store_text AS t
+              ON  t.server_id = $1
+              AND t.database_name = q.database_name
+              AND t.query_id = q.query_id
+              AND t.first_compiled > q.base_first_exec
+              AND {{QueryStoreTextStore.OfThisStatement("t", "q.recent_last_run")}}
+            WHERE q.ran
+        ),
+        missing AS (
+            SELECT f.database_name, COUNT(*) AS queries
+            FROM sides AS f
+            WHERE NOT f.has_cost_baseline
+            AND   {{SelfTestOpen}}{{QueryStoreSelfStatement.NotSelfOfKeyedText("$1", "f.database_name", "f.query_id", "f.query_text_sample")}}{{SelfTestClose}}
+            GROUP BY f.database_name
+        ),
+        ran_databases AS (
+            SELECT s.database_name,
+                   bool_or(s.has_baseline)
+                   OR EXISTS (SELECT 1 FROM query_sides AS q WHERE q.database_name = s.database_name AND NOT q.ran) AS has_baseline
+            FROM sides AS s
+            GROUP BY s.database_name
+        )
+        SELECT d.database_name, d.has_baseline, COALESCE(m.queries, 0) AS queries_without_baseline
+        FROM ran_databases AS d
+        LEFT JOIN missing AS m ON m.database_name = d.database_name
+        ORDER BY d.database_name
+        """;
 
     /// <summary>
     /// <see cref="SuffixSql"/> for the recent-days form (#5506). The daily totals hold no <c>query_text</c>, so where the text

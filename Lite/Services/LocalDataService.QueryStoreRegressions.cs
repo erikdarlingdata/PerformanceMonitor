@@ -239,19 +239,13 @@ public partial class LocalDataService
 
         var relation = plan.SourceFor("query_store_stats");
 
-        /* #14177: a baseline under another hash is another statement's only when its text is another one too. A text that is not stored or
-           was withheld (the filter's time ran out in one pass) proves nothing, so that row is compared as any other. */
         var toJudge = pageRows.Where(p => p.OtherHashBaseline is not null).ToList();
-        var texts = await ReadTextsAsync(toJudge.SelectMany(p => new[] { p.Recent, p.OtherHashBaseline! }), baselineStartTime);
-        var reused = toJudge
-            .Where(p => texts.TryGetValue(p.Recent, out var recent) && texts.TryGetValue(p.OtherHashBaseline!, out var baseline)
-                && recent != SensitiveStatements.PlaceholderText && baseline != SensitiveStatements.PlaceholderText
-                && !string.Equals(recent, baseline, StringComparison.Ordinal))
-            .ToHashSet();
+        var texts = await ReadTextsAsync(connection, serverId, relation, toJudge.SelectMany(p => new[] { p.Recent, p.OtherHashBaseline! }), baselineStartTime, endTime);
+        var reused = toJudge.Where(p => IsAnotherStatement(texts, p.Recent, p.OtherHashBaseline!)).ToHashSet();
         var listed = CutToLimit(pageRows.Where(p => !reused.Contains(p)).ToList(), maxRows);
 
         /* #5381: the text sample, read by key for the listed rows only, from the latest kept row of each query. */
-        var samples = await ReadTextsAsync(listed.Select(p => p.Recent), startTime);
+        var samples = await ReadTextsAsync(connection, serverId, relation, listed.Select(p => p.Recent), startTime, endTime);
         foreach (var page in listed)
         {
             page.Row.QueryTextSample = samples.GetValueOrDefault(page.Recent, "");
@@ -259,41 +253,53 @@ public partial class LocalDataService
         }
 
         return (listed.ConvertAll(p => p.Row), hasBaseline, hasRecent);
-
-        /* The text of each named row. A row that holds none takes the text its query has under the same hash after windowStart
-           (#11659: one read for all such rows). A key with no text is absent. */
-        async Task<Dictionary<TextKey, string>> ReadTextsAsync(IEnumerable<TextKey> wanted, DateTime windowStart)
-        {
-            var keys = wanted.Distinct().ToList();
-            var found = new Dictionary<TextKey, string>();
-            if (keys.Count == 0)
-                return found;
-
-            var byRow = await ReadQueryStoreTextByRowAsync(connection, serverId, keys.Select(k => (k.CollectionId, k.CollectionTime)), relation);
-            var without = new List<TextKey>();
-            foreach (var key in keys)
-            {
-                if (byRow.TryGetValue((key.CollectionId, key.CollectionTime), out var text) && text is not null)
-                    found[key] = text;
-                else
-                    without.Add(key);
-            }
-
-            if (without.Count > 0)
-            {
-                var byHash = await ReadQueryStoreWindowTextsAsync(
-                    connection, serverId, without.Select(k => (k.DatabaseName, k.QueryId, k.QueryHash)), windowStart, endTime);
-                foreach (var key in without)
-                {
-                    if (byHash.TryGetValue((key.DatabaseName, key.QueryId, key.QueryHash), out var text))
-                        found[key] = text;
-                }
-            }
-
-            return found;
-        }
         }
     }
+
+    /// <summary>
+    /// The text of each named row. A row that holds none takes the text its query has under the same hash after <paramref name="windowStart"/>
+    /// (#11659: one read for all such rows). A key with no text is absent.
+    /// </summary>
+    private static async Task<Dictionary<TextKey, string>> ReadTextsAsync(
+        LockedConnection connection, int serverId, string relation, IEnumerable<TextKey> wanted, DateTime windowStart, DateTime endTime)
+    {
+        var keys = wanted.Distinct().ToList();
+        var found = new Dictionary<TextKey, string>();
+        if (keys.Count == 0)
+            return found;
+
+        var byRow = await ReadQueryStoreTextByRowAsync(connection, serverId, keys.Select(k => (k.CollectionId, k.CollectionTime)), relation);
+        var without = new List<TextKey>();
+        foreach (var key in keys)
+        {
+            if (byRow.TryGetValue((key.CollectionId, key.CollectionTime), out var text) && text is not null)
+                found[key] = text;
+            else
+                without.Add(key);
+        }
+
+        if (without.Count > 0)
+        {
+            var byHash = await ReadQueryStoreWindowTextsAsync(
+                connection, serverId, without.Select(k => (k.DatabaseName, k.QueryId, k.QueryHash)), windowStart, endTime);
+            foreach (var key in without)
+            {
+                if (byHash.TryGetValue((key.DatabaseName, key.QueryId, key.QueryHash), out var text))
+                    found[key] = text;
+            }
+        }
+
+        return found;
+    }
+
+    /// <summary>
+    /// #14177: whether a baseline under another hash is another statement's, under a reused query_id: only when its text is another one too.
+    /// A text that is not stored or was withheld proves nothing, so that query is compared as any other.
+    /// </summary>
+    private static bool IsAnotherStatement(Dictionary<TextKey, string> texts, TextKey recentKey, TextKey baselineKey) =>
+        texts.TryGetValue(recentKey, out var recent) && texts.TryGetValue(baselineKey, out var baseline)
+        && recent != SensitiveStatements.PlaceholderText && baseline != SensitiveStatements.PlaceholderText
+        && !string.Equals(recent, baseline, StringComparison.Ordinal);
 
     /// <summary>The <c>query_store_stats</c> row a text is read from, and the query and hash it belongs to.</summary>
     private sealed record TextKey(string DatabaseName, long QueryId, string? QueryHash, long CollectionId, DateTime CollectionTime);
@@ -690,6 +696,131 @@ ORDER BY p.page_ord";
         BaselinePerHour = reader.IsDBNull(baselinePerHour) ? null : ToDouble(reader.GetValue(baselinePerHour)),
         RecentPerHour = reader.IsDBNull(recentPerHour) ? null : ToDouble(reader.GetValue(recentPerHour)),
     };
+
+    /// <summary>
+    /// #14517: what the regressions read did not compare. <c>Queries</c> counts the (database, query_id) pairs that ran in the window with no
+    /// Regular run in the baseline, and those whose id another statement had there (<see cref="IsAnotherStatement"/>).
+    /// <c>Databases</c> ran in the window and have no baseline. <c>AnyCompared</c>: one that ran has one.
+    /// The time bounds, filters and side of each interval are <see cref="GetQueryStoreRegressionsWithCoverageAsync"/>'s.
+    /// </summary>
+    public async Task<(long Queries, List<string> Databases, bool AnyCompared)> GetQueryStoreNotComparedAsync(
+        int serverId, int hoursBack, IReadOnlyList<string>? databaseNames, DateTime? asOfUtc, IReadOnlyList<string>? excludedDatabases)
+    {
+        var (startTime, endTime) = GetTimeRange(hoursBack, null, null, asOfUtc);
+        var baselineStartTime = startTime.AddDays(-BaselineLookbackDays);
+        var plan = await PlanArchiveReadAsync(CancellationToken.None, new ArchiveWindow("query_store_stats", "collection_time", baselineStartTime));
+
+        using var connection = await OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+        var dbClause = BuildDbInClause(databaseNames, "database_name", 5, out var dbValues);
+        var excludeClause = BuildDbExcludeClause(excludedDatabases, "database_name", 5 + dbValues.Count, out var excludeValues);
+        command.CommandText = @"
+WITH latest AS (
+    SELECT
+        collection_id,
+        collection_time,
+        database_name,
+        query_id,
+        query_hash,
+        execution_type_desc,
+        execution_count,
+        last_execution_time,
+        ROW_NUMBER() OVER
+        (
+            PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+            ORDER BY collection_time DESC, execution_count DESC
+        ) AS rn
+    FROM /*QSS*/v_query_store_stats
+    WHERE server_id = $1
+    AND   collection_time >= $4
+    AND   collection_time <= $3" + dbClause + excludeClause + @"
+),
+queries AS (
+    SELECT
+        database_name,
+        query_id,
+        COALESCE(BOOL_OR(last_execution_time >= $2), FALSE) AS ran,
+        COALESCE(BOOL_OR(last_execution_time >= $4 AND last_execution_time < $2), FALSE) AS has_baseline,
+        COALESCE(BOOL_OR(last_execution_time >= $4 AND last_execution_time < $2 AND execution_type_desc = 'Regular' AND execution_count > 0), FALSE) AS has_cost,
+        arg_min({'collection_id': collection_id, 'collection_time': collection_time, 'query_hash': query_hash}, (collection_time, collection_id))
+            FILTER (WHERE last_execution_time >= $4 AND last_execution_time < $2) AS oldest,
+        arg_max({'collection_id': collection_id, 'collection_time': collection_time, 'query_hash': query_hash}, (collection_time, collection_id))
+            FILTER (WHERE last_execution_time >= $2) AS newest
+    FROM latest
+    WHERE rn = 1
+    GROUP BY database_name, query_id
+),
+/* A query whose baseline has another hash is a row of its own (other_hash_id), for its texts to be compared. The rest are one row per database. */
+marked AS (
+    SELECT *, CASE WHEN oldest.query_hash <> newest.query_hash THEN query_id END AS other_hash_id
+    FROM queries
+)
+SELECT
+    database_name,
+    COUNT(*) FILTER (WHERE ran AND NOT has_cost) AS without_cost,
+    BOOL_OR(has_baseline) AS has_baseline,
+    BOOL_OR(ran) AS ran,
+    other_hash_id,
+    MAX(oldest.collection_id) AS oldest_id,
+    MAX(oldest.collection_time) AS oldest_time,
+    MAX(oldest.query_hash) AS oldest_hash,
+    MAX(newest.collection_id) AS newest_id,
+    MAX(newest.collection_time) AS newest_time,
+    MAX(newest.query_hash) AS newest_hash
+FROM marked
+GROUP BY database_name, other_hash_id
+ORDER BY database_name";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = startTime });
+        command.Parameters.Add(new DuckDBParameter { Value = endTime });
+        command.Parameters.Add(new DuckDBParameter { Value = baselineStartTime });
+        foreach (var value in dbValues.Concat(excludeValues))
+            command.Parameters.Add(new DuckDBParameter { Value = value });
+
+        var groups = new List<(string Database, long WithoutCost, bool HasBaseline, bool Ran, TextKey? Recent, TextKey? OtherHashBaseline)>();
+        await QueryStoreReducedSource.RunAsync(
+            connection.Connection, _duckDb, plan, serverId, [new QueryStoreReducedSource.Window(baselineStartTime, endTime)],
+            async source =>
+            {
+                command.CommandText = source.Apply(command, command.CommandText);
+                using var reader = await command.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                {
+                    var database = reader.GetString(0);
+                    TextKey? Key(int first) => reader.IsDBNull(4)
+                        ? null
+                        : new TextKey(database, reader.GetInt64(4), reader.GetString(first + 2), reader.GetInt64(first), reader.GetDateTime(first + 1));
+                    groups.Add((database, reader.GetInt64(1), reader.GetBoolean(2), reader.GetBoolean(3), Key(8), Key(5)));
+                }
+
+                return 0;
+            },
+            CancellationToken.None, QueryStoreReducedSource.Kind.Regressions);
+
+        var texts = await ReadTextsAsync(
+            connection, serverId, plan.SourceFor("query_store_stats"),
+            groups.Where(g => g.Recent is not null).SelectMany(g => new[] { g.Recent!, g.OtherHashBaseline! }), baselineStartTime, endTime);
+        long queries = 0;
+        var databases = new List<string>();
+        var anyCompared = false;
+        foreach (var database in groups.GroupBy(g => g.Database))
+        {
+            var (ran, hasBaseline) = (false, false);
+            foreach (var group in database)
+            {
+                var reused = group.Recent is not null && IsAnotherStatement(texts, group.Recent, group.OtherHashBaseline!);
+                queries += reused ? 1 : group.WithoutCost;
+                ran |= group.Ran;
+                hasBaseline |= group.HasBaseline && !reused;
+            }
+
+            anyCompared |= ran && hasBaseline;
+            if (ran && !hasBaseline)
+                databases.Add(database.Key);
+        }
+
+        return (queries, databases, anyCompared);
+    }
 
     /// <summary>
     /// Whether this server has Query Store rows in the baseline lookback before the window, and whether it has any inside it. Run only

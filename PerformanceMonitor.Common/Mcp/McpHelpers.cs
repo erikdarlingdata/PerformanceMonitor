@@ -1196,10 +1196,10 @@ internal static class McpHelpers
         windowState is "not_watched" or "every_run_failed" or "not_held" or "unknown" or "partly_read";
 
     /// <summary>
-    /// #13030: what a notice's window keys say about the answer's own collector, for <see cref="OfflineEmptyAnswer"/>: the sentence of a
+    /// #13030: what a notice's window keys say about the answer's own collector, for <see cref="OfflineReadAnswer"/>: the sentence of a
     /// range nobody watched, or the time a partly watched one was watched to. Both null for any other state.
     /// </summary>
-    public static (string? UnwatchedSentence, DateTime? WatchedToUtc) WatchOf(string? windowState, string? truncationNote, string? effectiveEnd)
+    private static (string? UnwatchedSentence, DateTime? WatchedToUtc) WatchOf(string? windowState, string? truncationNote, string? effectiveEnd)
     {
         if (IsNothingWatched(windowState))
         {
@@ -1239,78 +1239,10 @@ internal static class McpHelpers
     private static string? WordAt(System.Text.Json.Nodes.JsonObject? node, string key) =>
         node?[key] is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<string>(out var word) ? word : null;
 
-    /// <summary><c>empty</c>, or the <c>unavailable</c> <see cref="WatchedStatus"/> writes for it, so a more exact reason can still replace it.</summary>
+    /// <summary><c>empty</c>, or the <c>unavailable</c> <see cref="WatchedStatus"/> writes for it, so a more exact reason can still replace it.
+    /// An offline server's answer already has its reason.</summary>
     private static bool IsEmptyOrUnwatched(System.Text.Json.Nodes.JsonObject node) =>
-        WordAt(node, "status") is { } word && (word == "empty" || (word == "unavailable" && SaysNothingWatched(node)));
-
-    /// <summary>The first words of <see cref="CollectedThroughSentence"/>; a client or a product's own check can tell the answer by them.</summary>
-    public const string CollectedThroughOpening = "Nothing was recorded through the last collection at ";
-
-    /// <summary>
-    /// #7724: what an offline server's empty window says when part of it was collected: the newest collection, and that nothing after it is
-    /// known. The time is ISO-8601 UTC, which the web page shows in the viewer's local time.
-    /// </summary>
-    public static string CollectedThroughSentence(DateTime newestCollectionUtc) =>
-        CollectedThroughOpening
-        + DateTime.SpecifyKind(newestCollectionUtc, DateTimeKind.Utc).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture)
-        + ". Nothing after that is known.";
-
-    /// <summary>
-    /// #7724: the answer for an offline server whose window holds collected history up to <paramref name="newestCollectionUtc"/>.
-    /// The word stays <c>unavailable</c>, so no client reads it as an all-clear. The <c>message</c> opens with
-    /// <paramref name="offlineLead"/> then <see cref="CollectedThroughSentence"/>, and <c>collected_through_note</c> is that second
-    /// sentence alone, for the web page whose red strip carries the lead.
-    /// </summary>
-    public static string CollectedThroughStatus(DateTime newestCollectionUtc, string? offlineLead = null)
-    {
-        var sentence = CollectedThroughSentence(newestCollectionUtc);
-        return JsonSerializer.Serialize(new
-        {
-            status = "unavailable",
-            message = string.IsNullOrWhiteSpace(offlineLead) ? sentence : offlineLead.TrimEnd() + " " + sentence,
-            collected_through = FormatEffectiveStart(newestCollectionUtc),
-            collected_through_note = sentence,
-        }, JsonOptions);
-    }
-
-    /// <summary>
-    /// #7724: what an empty read answers for a server already judged offline. A window that ends at or before the newest collection
-    /// is inside collected history, so <c>null</c>. A window that starts at or before it gets <see cref="CollectedThroughStatus"/>.
-    /// Any other window gets <paramref name="offlineAnswerJson"/>.
-    /// <para>#13030: the newest collection can be another collector's. <paramref name="unwatchedSentence"/> (the answer's own collector watched
-    /// nothing) replaces the claim, with no <c>collected_through</c>. <paramref name="watchedToUtc"/> inside the window replaces a later newest collection.</para>
-    /// </summary>
-    public static string? OfflineEmptyAnswer(
-        string offlineLead, DateTime? newestCollectionUtc, DateTime windowEndUtc, DateTime? windowStartUtc, string offlineAnswerJson,
-        string? unwatchedSentence = null, DateTime? watchedToUtc = null)
-    {
-        if (newestCollectionUtc is not { } through)
-        {
-            return offlineAnswerJson;
-        }
-
-        if (windowEndUtc <= through)
-        {
-            return null;
-        }
-
-        if (windowStartUtc is not { } start || through < start)
-        {
-            return offlineAnswerJson;
-        }
-
-        if (!string.IsNullOrWhiteSpace(unwatchedSentence))
-        {
-            return JsonSerializer.Serialize(new
-            {
-                status = "unavailable",
-                message = offlineLead.TrimEnd() + " " + unwatchedSentence,
-                collected_through_note = unwatchedSentence,
-            }, JsonOptions);
-        }
-
-        return CollectedThroughStatus(watchedToUtc is { } to && to >= start && to < through ? to : through, offlineLead);
-    }
+        WordAt(node, "status") is { } word && (word == "empty" || (word == "unavailable" && SaysNothingWatched(node) && node["hints"]?["server_offline"] is null));
 
     /// <summary>What an offline server's answer says when the read has no message of its own.</summary>
     public const string MissingDataSentence = "An empty result here is missing data, not a finding.";
@@ -1323,8 +1255,8 @@ internal static class McpHelpers
     /// judged offline. The <c>message</c> is <paramref name="offlineLead"/> and then the read's own message, because only the read knows what
     /// the window recorded. Every other key stays. Null, with the answer untouched, when the window ends at or before the newest collection, or
     /// when the server was added after the range (by <paramref name="serverAddedUtc"/> or by the answer's own words): it was not offline before it existed.
-    /// <para>An <c>empty</c> answer whose window holds that collection also gains <c>collected_through</c> and <c>collected_through_note</c>,
-    /// by the rules of <see cref="OfflineEmptyAnswer"/>.</para>
+    /// <para>An <c>empty</c> answer whose window holds that collection also gains <c>collected_through</c> and <c>collected_through_note</c>.
+    /// #13030: that collection can be another collector's, so what the answer's window keys say of its own one (<see cref="WatchOf"/>) comes first.</para>
     /// </summary>
     public static System.Text.Json.Nodes.JsonObject? OfflineReadAnswer(
         string offlineLead, DateTime? newestCollectionUtc, DateTime? serverAddedUtc, DateTime windowEndUtc, DateTime? windowStartUtc,
@@ -1354,6 +1286,31 @@ internal static class McpHelpers
         answer["status"] = "unavailable";
         answer["message"] = offlineLead.TrimEnd() + " " + (string.IsNullOrWhiteSpace(own) ? MissingDataSentence : ReadAnsweredOpening + own);
         return WithServerOfflineHint(answer);
+    }
+
+    /// <summary>
+    /// #14517: an online server's <c>empty</c> <paramref name="answer"/>, changed in place to carry <c>newest_collection_at</c>: the time up to
+    /// which the collectors that fed the answer have succeeded. When the window ends later, the <c>message</c> ends with a sentence that names it,
+    /// unless the answer's window keys already say where its collector stopped. Any other status, and a range nobody watched, stays as it is.
+    /// </summary>
+    public static System.Text.Json.Nodes.JsonObject WithNewestCollection(
+        System.Text.Json.Nodes.JsonObject answer, DateTime newestUtc, DateTime windowEndUtc)
+    {
+        ArgumentNullException.ThrowIfNull(answer);
+        if (WordAt(answer, "status") != "empty" || SaysNothingWatched(answer))
+        {
+            return answer;
+        }
+
+        answer["newest_collection_at"] = FormatUtcInstant(newestUtc);
+        if (newestUtc < windowEndUtc && WatchOfAnswer(answer).WatchedToUtc is null)
+        {
+            var sentence = string.Create(CultureInfo.InvariantCulture,
+                $"Activity after the last collection at {newestUtc:yyyy-MM-dd'T'HH:mm:ss'Z'} is not in this answer yet.");
+            answer["message"] = $"{WordAt(answer, "message")?.TrimEnd()} {sentence}".TrimStart();
+        }
+
+        return answer;
     }
 
     /// <summary><paramref name="answer"/> with <c>server_offline</c> set in its <c>hints</c>, beside the hints it has.</summary>

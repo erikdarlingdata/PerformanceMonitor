@@ -437,6 +437,43 @@ public static class CollectorWatchReader
             : null;
     }
 
+    /// <summary>$1 server_id, $2 collectors. The newest good run of each. One descent of <c>idx_collection_log_watermark</c> for each collector.</summary>
+    private const string CompleteToSql = $$"""
+        SELECT c.name, newest.collection_time
+        FROM unnest($2::text[]) AS c(name)
+        CROSS JOIN LATERAL (
+            SELECT collection_time
+            FROM collect.collection_log
+            WHERE server_id = $1
+            AND   collector_name = c.name
+            AND   {{CollectorWatchRules.GoodRunPredicateSql}}
+            ORDER BY collection_time DESC
+            LIMIT 1
+        ) AS newest
+        """;
+
+    /// <summary>
+    /// The time up to which an answer from <paramref name="collectorNames"/> is complete (#14517), by
+    /// <see cref="CollectorWatchRules.CompleteTo"/>. Null when no collector has a good run in the log.
+    /// </summary>
+    public static async Task<DateTime?> CompleteToAsync(
+        NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<string> collectorNames, DateTime? windowStartUtc, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        ArgumentNullException.ThrowIfNull(collectorNames);
+        await using var command = Command(postgres, CompleteToSql);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = System.Linq.Enumerable.ToArray(collectorNames) });
+        var runs = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            runs[reader.GetString(0)] = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
+        }
+
+        return CollectorWatchRules.CompleteTo(runs, windowStartUtc);
+    }
+
     private static async Task<DateTime?> PartReadAtAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
     {

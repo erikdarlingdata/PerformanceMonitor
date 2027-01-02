@@ -16,6 +16,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
@@ -24,7 +25,9 @@ namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
 /// #14514: gives every read's <c>empty</c> or <c>unavailable</c> answer about one offline server the offline sentence
-/// (<see cref="McpQueryTools.OfflineAnswerAsync"/>), so no tool has to ask for it. Darling's twin is <c>DarlingOfflineAnswerFilter</c>.
+/// (<see cref="McpQueryTools.OfflineAnswerAsync"/>), so no tool has to ask for it. #14517: an <c>empty</c> answer about an
+/// online server gets the time of the newest collection its tables hold (<see cref="McpHelpers.WithNewestCollection"/>). Darling's twin is
+/// <c>DarlingOfflineAnswerFilter</c>.
 /// <para>A read is about collected data when a statement it ran reads a collector's table. A read of settings, registrations or the
 /// store's own records reads none, and keeps its answer. An <c>unavailable</c> answer also counts when the read asked the collection log.</para>
 /// </summary>
@@ -32,11 +35,22 @@ internal static partial class McpOfflineAnswerFilter
 {
     private const string CollectionLog = "collection_log";
 
-    /* The named tables are built from index_object_stats and agent_permission_snapshots. */
-    private static readonly HashSet<string> s_collectedTables =
-        DuckDbSchemaGenerator.StoredCollectors.Select(c => c.TargetTable)
-            .Concat(["object_usage_deltas", "object_usage_runs", "object_usage_snapshots", "agent_permission_changes"])
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The tables the app builds from a collector's table, and that table.</summary>
+    private static readonly Dictionary<string, string> s_builtFrom = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["object_usage_deltas"] = "index_object_stats",
+        ["object_usage_runs"] = "index_object_stats",
+        ["object_usage_snapshots"] = "index_object_stats",
+        ["agent_permission_changes"] = "agent_permission_snapshots",
+    };
+
+    private static readonly ILookup<string, string> s_collectorsByTable =
+        DuckDbSchemaGenerator.StoredCollectors.ToLookup(c => c.TargetTable, c => c.Name, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The app's own records, and the collectors their reads ask only whether the range was watched. A later record is in the
+    /// answer, so those collectors do not date it.</summary>
+    private static readonly HashSet<string> s_ownRecords = new(StringComparer.OrdinalIgnoreCase) { "analysis_findings", "config_alert_log" };
+    private static readonly string[] s_coverageCollectors = ["wait_stats"];
 
     [GeneratedRegex(@"\b(?:FROM|JOIN)\s+""?(?:main\.)?(?:v_)?(\w+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex RelationRead();
@@ -53,10 +67,10 @@ internal static partial class McpOfflineAnswerFilter
 
             try
             {
-                return await OfflineAsync(request, scope, answer) is { } offline
+                return await ChangedAsync(request, scope, answer) is { } changed
                     ? new CallToolResult
                     {
-                        Content = new List<ContentBlock> { new TextContentBlock { Text = offline.ToJsonString(McpHelpers.JsonOptions) } },
+                        Content = new List<ContentBlock> { new TextContentBlock { Text = changed.ToJsonString(McpHelpers.JsonOptions) } },
                         StructuredContent = result.StructuredContent,
                         IsError = result.IsError,
                         Meta = result.Meta,
@@ -65,30 +79,54 @@ internal static partial class McpOfflineAnswerFilter
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
-                AppLogger.Warn("MCP", $"Whether the server of {request.Params?.Name} is offline was not read, so its answer is unchanged: {ex.Message}");
+                AppLogger.Warn("MCP", $"Whether the server of {request.Params?.Name} is offline, or when it was last collected, was not read, so the answer is unchanged: {ex.Message}");
                 return result;
             }
         };
 
-    private static async Task<JsonObject?> OfflineAsync(RequestContext<CallToolRequestParams> request, StoreReadScope scope, JsonObject answer)
+    private static async Task<JsonObject?> ChangedAsync(RequestContext<CallToolRequestParams> request, StoreReadScope scope, JsonObject answer)
     {
-        var unavailable = StatusOf(answer) == "unavailable";
-        if (scope.OnlyServerId is not { } serverId
-            || scope.AnswersFromOwnRecords
-            || !scope.RanStatement(sql => ReadsCollectedData(sql, unavailable))
+        if (scope.OnlyServerId is not { } serverId || scope.AnswersFromOwnRecords)
+        {
+            return null;
+        }
+
+        var (collectors, readLog, readOwnRecords) = SourcesOf(scope.StatementTexts());
+        if ((collectors.Count == 0 && !(readLog && StatusOf(answer) == "unavailable"))
             || request.Services?.GetService(typeof(LocalDataService)) is not LocalDataService dataService)
         {
             return null;
         }
 
+        var hasLaterRecords = readOwnRecords && collectors.IsSubsetOf(s_coverageCollectors);
         var (start, end) = WindowOf(request);
-        return await McpQueryTools.OfflineAnswerAsync(dataService, serverId, answer, start, end);
+        if (await McpQueryTools.OfflineAnswerAsync(dataService, serverId, answer, hasLaterRecords ? null : start, end) is { } offline)
+        {
+            return offline;
+        }
+
+        return StatusOf(answer) == "empty" && !hasLaterRecords && !McpQueryTools.SaysOffline(dataService, serverId, answer)
+            && await dataService.GetCompleteToAsync(serverId, collectors, start) is { } newest
+                ? McpHelpers.WithNewestCollection(answer, newest, end)
+                : null;
     }
 
-    /// <summary>Whether a statement reads a collected table or its archive view, or, with <paramref name="orCollectionLog"/>, the collection log.</summary>
-    private static bool ReadsCollectedData(string sql, bool orCollectionLog) =>
-        RelationRead().Matches(sql).Select(match => match.Groups[1].Value)
-            .Any(relation => relation.Equals(CollectionLog, StringComparison.OrdinalIgnoreCase) ? orCollectionLog : s_collectedTables.Contains(relation));
+    /// <summary>The collectors that hold the data the statements read, from their tables, archive views or built tables, and whether one read the collection log or the app's own records.</summary>
+    private static (HashSet<string> Collectors, bool ReadLog, bool ReadOwnRecords) SourcesOf(IEnumerable<string> statements)
+    {
+        var collectors = new HashSet<string>(StringComparer.Ordinal);
+        var readLog = false;
+        var readOwnRecords = false;
+        foreach (var relation in statements.SelectMany(sql => RelationRead().Matches(sql)).Select(match => match.Groups[1].Value))
+        {
+            readLog |= relation.Equals(CollectionLog, StringComparison.OrdinalIgnoreCase);
+            readOwnRecords |= s_ownRecords.Contains(relation);
+            collectors.UnionWith(s_collectorsByTable[s_builtFrom.GetValueOrDefault(relation, relation)]);
+        }
+
+        CollectorWatchRules.KeepDataCollectors(collectors);
+        return (collectors, readLog, readOwnRecords);
+    }
 
     /// <summary>The range the call names, ending now when its arguments name no end. An end still to come is cut to now.</summary>
     private static (DateTime? Start, DateTime End) WindowOf(RequestContext<CallToolRequestParams> request)

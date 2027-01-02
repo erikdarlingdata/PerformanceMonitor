@@ -258,6 +258,159 @@ FROM collect.servers CROSS JOIN generate_series(0, 1) AS n WHERE server_name = $
         }
     }
 
+    [Fact]
+    public async Task AnOnlineServersEmptyAnswer_NamesItsOwnCollectorsNewestRun_AndASentenceWhenTheRangeEndsLater()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        var server = await _store.AddServerLastCollectedAsync(McpEveryReadStore.SqlServer, "hourly", now.AddMinutes(-1), ct);
+        /* The hourly collector last ran 40 minutes ago. Every other collector ran a minute ago. */
+        await _store.ExecuteAsync(
+            "UPDATE collect.collection_log SET collection_time = collection_time - interval '39 minutes' WHERE server_name = $1 AND collector_name = 'server_config'", ct, server);
+        await SeedOneConfigCaptureAsync(server, now.AddHours(-5), ct);
+
+        var changes = await CallAsync("get_server_config_changes", server, ("hours_back", 4));
+        var hourly = now.AddMinutes(-40).ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
+        Assert.Equal("empty", (string?)changes["status"]);
+        Assert.StartsWith(hourly, (string?)changes["newest_collection_at"], StringComparison.Ordinal);
+        Assert.EndsWith($" Activity after the last collection at {hourly}Z is not in this answer yet.", (string?)changes["message"], StringComparison.Ordinal);
+
+        var timeouts = await CallAsync("get_client_timeouts", server, ("hours_back", 4));
+        Assert.Equal("empty", (string?)timeouts["status"]);
+        Assert.StartsWith(now.AddMinutes(-1).ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture), (string?)timeouts["newest_collection_at"], StringComparison.Ordinal);
+
+        var past = await CallAsync("get_server_config_changes", server, ("hours_back", 2), ("as_of", McpEveryReadStore.AsOfText(now.AddHours(-3))));
+        Assert.Equal("empty", (string?)past["status"]);
+        Assert.StartsWith(hourly, (string?)past["newest_collection_at"], StringComparison.Ordinal);
+        Assert.DoesNotContain("not in this answer yet", (string?)past["message"], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnEmptyBlockingAnswer_IsDatedByTheNewerOfItsTwoFeeds()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        var server = await _store.AddServerLastCollectedAsync(McpEveryReadStore.SqlServer, "twocollectors", now.AddMinutes(-1), ct);
+        Task AgeAsync(string by) => _store.ExecuteAsync(
+            $"UPDATE collect.collection_log SET collection_time = collection_time - interval '{by}' WHERE server_name = $1 AND collector_name = 'dmv_blocking_snapshot'", ct, server);
+        async Task DatedAtAsync(DateTime at)
+        {
+            var second = at.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
+            var blocking = await CallAsync("get_blocking", server, ("hours_back", 4));
+            Assert.True((string?)blocking["status"] == "empty", blocking.ToJsonString());
+            Assert.StartsWith(second, (string?)blocking["newest_collection_at"], StringComparison.Ordinal);
+            Assert.EndsWith($" Activity after the last collection at {second}Z is not in this answer yet.", (string?)blocking["message"], StringComparison.Ordinal);
+        }
+
+        /* The reports ran to the end, and either collector shows blocking. */
+        await AgeAsync("20 minutes");
+        await DatedAtAsync(now.AddMinutes(-1));
+        await AgeAsync("3 days");
+        await DatedAtAsync(now.AddMinutes(-1));
+
+        /* Stored findings are on analysis time: one newer than the newest wait sample is in the answer, so that sample does not date it. */
+        await _store.ExecuteAsync(@"
+INSERT INTO collect.analysis_findings (finding_id, analysis_time, server_id, server_name, database_name, severity, confidence, category, story_path, story_path_hash, story_text, root_fact_key, fact_count)
+SELECT server_id::bigint * 1000000, $2, server_id, server_name, 'AppDb', 0.8, 0.6, 'queries', 'path', 'hash', 'story', 'LATER_FACT', 2
+FROM collect.servers WHERE server_name = $1", ct, server, DateTime.SpecifyKind(now, DateTimeKind.Unspecified));
+        var findings = await CallAsync("get_analysis_findings", server, ("hours_back", 4), ("root_fact", "NO_SUCH_FACT"));
+        Assert.Contains("LATER_FACT", findings.ToJsonString(), StringComparison.Ordinal);
+        foreach (var answer in new[] { findings, await CallAsync("get_alert_history", server, ("hours_back", 4)) })
+        {
+            Assert.True((string?)answer["status"] == "empty" && !answer.ContainsKey("newest_collection_at"), answer.ToJsonString());
+            Assert.DoesNotContain("not in this answer yet", (string?)answer["message"], StringComparison.Ordinal);
+        }
+
+        /* The server went offline before the finding was written. */
+        await _store.ExecuteAsync("UPDATE collect.collection_log SET collection_time = collection_time - interval '3 hours' WHERE server_name = $1", ct, server);
+        findings = await CallAsync("get_analysis_findings", server, ("hours_back", 4), ("root_fact", "NO_SUCH_FACT"));
+        Assert.Contains("LATER_FACT", findings.ToJsonString(), StringComparison.Ordinal);
+        foreach (var answer in new[] { findings, await CallAsync("get_alert_history", server, ("hours_back", 4)) })
+        {
+            Assert.True(SaysOffline(answer, server), answer.ToJsonString());
+            Assert.False(answer.ContainsKey("collected_through") || answer.ContainsKey("collected_through_note"), answer.ToJsonString());
+        }
+    }
+
+    /// <summary>The collectors that hold these reads' data ran a minute ago, and every other one, which a read can ask to qualify it, three hours ago.</summary>
+    [Fact]
+    public async Task AnEmptyAnswer_IsDatedByTheCollectorThatHoldsItsData_NotByAnOlderSupportingOne()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var wrong = new List<string>();
+        foreach (var (engine, holders, tools) in new (string, string[], string[])[]
+        {
+            (McpEveryReadStore.SqlServer,
+                ["query_store", "query_stats", "procedure_stats", "plan_correction", "job_history", "index_object_stats", "default_trace_events"],
+                ["get_query_store_top", "get_query_store_aborts", "get_query_store_duration_trend", "get_query_store_query_history", "get_top_queries_by_cpu",
+                    "get_top_procedures_by_cpu", "get_plan_corrections", "get_job_history", "get_object_locking", "get_default_trace_events"]),
+            (McpEveryReadStore.Postgres,
+                ["pg_deadlocks", "pg_database_stats", "pg_io_stats", "pg_log_events", "pg_function_stats", "pg_column_stats", "pg_plan_capture", "pg_wait_sampling",
+                    "pg_wait_insights", "pg_index_gaps", "pg_predicate_stats"],
+                ["get_pg_deadlocks", "get_pg_io_stats", "get_pg_log_summary", "get_pg_top_functions", "get_pg_column_stats", "get_pg_plans", "get_pg_wait_sampling",
+                    "get_pg_index_gaps", "get_pg_index_candidates"]),
+        })
+        {
+            var now = DateTime.UtcNow;
+            var server = await _store.AddServerLastCollectedAsync(engine, "supporting", now.AddMinutes(-1), ct);
+            await _store.ExecuteAsync(
+                "UPDATE collect.collection_log SET collection_time = collection_time - interval '3 hours' WHERE server_name = $1 AND collector_name <> ALL($2)", ct, server, holders);
+            var expected = now.AddMinutes(-1).ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
+            foreach (var tool in _store.Tools.Where(t => tools.Contains(t.Name)))
+            {
+                var answer = JsonNode.Parse((await _store.CallAsync(tool.Name, _store.Arguments(tool, server, 24, DateTime.UtcNow))).Text)!.AsObject();
+                if ((string?)answer["status"] != "empty" || (string?)answer["newest_collection_at"] is not { } at || !at.StartsWith(expected, StringComparison.Ordinal))
+                {
+                    wrong.Add($"{tool.Name}: {answer["newest_collection_at"]} {answer.ToJsonString()[..Math.Min(200, answer.ToJsonString().Length)]}");
+                }
+            }
+        }
+
+        Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+    }
+
+    [Fact]
+    public async Task ConfigChanges_OnAnOfflineServerWithOneCapture_KeepsTheCountAndItsSentence()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var lastRun = DateTime.UtcNow.AddHours(-6);
+        var server = await _store.AddServerLastCollectedAsync(McpEveryReadStore.SqlServer, "onecapture", lastRun, ct);
+        await SeedOneConfigCaptureAsync(server, lastRun.AddHours(-1), ct);
+
+        var changes = await CallAsync("get_server_config_changes", server);
+        Assert.True(SaysOffline(changes, server), changes.ToJsonString());
+        Assert.Equal(1, (int?)changes["hints"]?["snapshot_count"]);
+        Assert.Contains("nothing to compare it with", (string?)changes["message"], StringComparison.Ordinal);
+        Assert.False(changes.ContainsKey("newest_collection_at"), changes.ToJsonString());
+    }
+
+    [Fact]
+    public async Task AnalysisFindings_OverARangeNoCollectorWatched_IsUnavailable()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var server = await _store.AddServerLastCollectedAsync(McpEveryReadStore.SqlServer, "findings", DateTime.UtcNow.AddMinutes(-1), ct);
+
+        var watched = await CallAsync("get_analysis_findings", server, ("hours_back", 4));
+        Assert.Equal("empty", (string?)watched["status"]);
+
+        await _store.ExecuteAsync("DELETE FROM collect.collection_log WHERE server_name = $1 AND collector_name = 'wait_stats'", ct, server);
+        var unwatched = await CallAsync("get_analysis_findings", server, ("hours_back", 4));
+        Assert.Equal("unavailable", (string?)unwatched["status"]);
+        Assert.Equal("not_watched", (string?)unwatched["hints"]?["window_state"]);
+        Assert.False(unwatched.ContainsKey("newest_collection_at"), unwatched.ToJsonString());
+    }
+
+    private Task SeedOneConfigCaptureAsync(string server, DateTime capturedUtc, System.Threading.CancellationToken ct) =>
+        _store.ExecuteAsync(@"
+INSERT INTO collect.server_config (config_id, capture_time, server_id, server_name, configuration_name, value_configured, value_in_use, is_dynamic, is_advanced)
+SELECT server_id::bigint * 1000000, $2, server_id, server_name, 'max degree of parallelism', 4, 4, TRUE, TRUE
+FROM collect.servers WHERE server_name = $1", ct, server, DateTime.SpecifyKind(capturedUtc, DateTimeKind.Unspecified));
+
     /* #14556: a server's only attempt failed five minutes after it was added. A range that ends before it holds no failed collection. */
     [Fact]
     public async Task ARangeThatEndsBeforeTheFirstFailedAttempt_IsNotCalledOffline_AndOneThatEndsAfterItIs()

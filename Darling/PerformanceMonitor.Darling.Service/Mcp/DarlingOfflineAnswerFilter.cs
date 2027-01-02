@@ -21,12 +21,14 @@ using ModelContextProtocol.Server;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// #14514: gives every read's <c>empty</c> or <c>unavailable</c> answer about one offline server the offline sentence
-/// (<see cref="DarlingServerOfflineNote.OfflineAnswerAsync"/>), so no tool has to ask for it.
+/// (<see cref="DarlingServerOfflineNote.OfflineAnswerAsync"/>), so no tool has to ask for it. #14517: an <c>empty</c> answer about an online
+/// server gets the time of the newest collection its tables hold (<see cref="McpHelpers.WithNewestCollection"/>).
 /// <para>A read is about collected data when a statement it ran reads a table in <see cref="CollectorCatalog"/>. A read of settings,
 /// registrations or the store's own records reads none, and keeps its answer. An <c>unavailable</c> answer also counts when the read
 /// asked the collection log.</para>
@@ -35,8 +37,13 @@ internal static partial class DarlingOfflineAnswerFilter
 {
     private const string CollectionLog = "collection_log";
 
-    private static readonly HashSet<string> s_collectedTables =
-        CollectorCatalog.All.Select(c => c.TargetTable).ToHashSet(StringComparer.Ordinal);
+    private static readonly ILookup<string, string> s_collectorsByTable =
+        CollectorCatalog.All.ToLookup(c => c.TargetTable, c => c.Name, StringComparer.Ordinal);
+
+    /// <summary>The app's own records, and the collectors their reads ask only whether the range was watched. A later record is in the
+    /// answer, so those collectors do not date it.</summary>
+    private static readonly HashSet<string> s_ownRecords = new(StringComparer.Ordinal) { "analysis_findings", "config_alert_log" };
+    private static readonly string[] s_coverageCollectors = ["wait_stats", "pg_database_stats"];
 
     [GeneratedRegex(@"\b(?:FROM|JOIN)\s+(?:ONLY\s+)?(?:collect\.)?(?:v_)?(\w+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex RelationRead();
@@ -61,10 +68,10 @@ internal static partial class DarlingOfflineAnswerFilter
 
             try
             {
-                return await OfflineAsync(request, scope, answer, cancellationToken) is { } offline
+                return await ChangedAsync(request, scope, answer, cancellationToken) is { } changed
                     ? new CallToolResult
                     {
-                        Content = new List<ContentBlock> { new TextContentBlock { Text = offline.ToJsonString(McpHelpers.JsonOptions) } },
+                        Content = new List<ContentBlock> { new TextContentBlock { Text = changed.ToJsonString(McpHelpers.JsonOptions) } },
                         StructuredContent = result.StructuredContent,
                         IsError = result.IsError,
                         Meta = result.Meta,
@@ -74,41 +81,55 @@ internal static partial class DarlingOfflineAnswerFilter
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 (request.Services?.GetService(typeof(ILoggerFactory)) as ILoggerFactory)?.CreateLogger(typeof(DarlingOfflineAnswerFilter).FullName!)
-                    .LogWarning(ex, "Whether the server of {Tool} is offline was not read, so its answer is unchanged.", request.Params?.Name);
+                    .LogWarning(ex, "Whether the server of {Tool} is offline, or when it was last collected, was not read, so the answer is unchanged.", request.Params?.Name);
                 return result;
             }
         };
     }
 
-    private static async Task<JsonObject?> OfflineAsync(
+    private static async Task<JsonObject?> ChangedAsync(
         RequestContext<CallToolRequestParams> request, ReadScope scope, JsonObject answer, CancellationToken cancellationToken)
     {
-        var unavailable = StatusOf(answer) == "unavailable";
-        if (scope.OnlyServer is not { } server
-            || scope.AnswersFromSettings
-            || !scope.RanStatement(sql => ReadsCollectedData(sql, unavailable))
+        if (scope.OnlyServer is not { } server || scope.AnswersFromSettings)
+        {
+            return null;
+        }
+
+        var (collectors, readLog, readOwnRecords) = SourcesOf(scope.KeptStatementTexts());
+        if ((collectors.Count == 0 && !(readLog && StatusOf(answer) == "unavailable"))
             || request.Services?.GetService(typeof(NpgsqlDataSource)) is not NpgsqlDataSource postgres)
         {
             return null;
         }
 
+        var hasLaterRecords = readOwnRecords && collectors.IsSubsetOf(s_coverageCollectors);
         var (start, end) = WindowOf(request, scope);
-        return await DarlingServerOfflineNote.OfflineAnswerAsync(postgres, server.ServerId, server.DisplayName, answer, start, end, cancellationToken);
-    }
-
-    /// <summary>Whether a statement reads a collected table or a rollup of one, or, with <paramref name="orCollectionLog"/>, the collection log.</summary>
-    internal static bool ReadsCollectedData(string sql, bool orCollectionLog)
-    {
-        foreach (Match match in RelationRead().Matches(sql))
+        if (await DarlingServerOfflineNote.OfflineAnswerAsync(postgres, server.ServerId, server.DisplayName, answer, hasLaterRecords ? null : start, end, cancellationToken) is { } offline)
         {
-            var relation = match.Groups[1].Value;
-            if (relation == CollectionLog ? orCollectionLog : s_collectedTables.Contains(RollupSuffix().Replace(relation, string.Empty)))
-            {
-                return true;
-            }
+            return offline;
         }
 
-        return false;
+        return StatusOf(answer) == "empty" && !hasLaterRecords && !DarlingServerOfflineNote.SaysOffline(answer, server.DisplayName)
+            && await CollectorWatchReader.CompleteToAsync(postgres, server.ServerId, collectors, start, cancellationToken) is { } newest
+                ? McpHelpers.WithNewestCollection(answer, newest, end)
+                : null;
+    }
+
+    /// <summary>The collectors that hold the data the statements read, from their tables or rollups of them, and whether one read the collection log or the app's own records.</summary>
+    private static (HashSet<string> Collectors, bool ReadLog, bool ReadOwnRecords) SourcesOf(IEnumerable<string> statements)
+    {
+        var collectors = new HashSet<string>(StringComparer.Ordinal);
+        var readLog = false;
+        var readOwnRecords = false;
+        foreach (var relation in statements.SelectMany(sql => RelationRead().Matches(sql)).Select(match => match.Groups[1].Value))
+        {
+            readLog |= relation == CollectionLog;
+            readOwnRecords |= s_ownRecords.Contains(relation);
+            collectors.UnionWith(s_collectorsByTable[RollupSuffix().Replace(relation, string.Empty)]);
+        }
+
+        CollectorWatchRules.KeepDataCollectors(collectors);
+        return (collectors, readLog, readOwnRecords);
     }
 
     /// <summary>

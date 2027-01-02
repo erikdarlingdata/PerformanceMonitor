@@ -375,6 +375,81 @@ AND   {CollectionRunSql.SuccessfulCollectorRun}";
     internal Func<int, string?>? ServerDisplayNameLookup { get; set; }
 
     /// <summary>
+    /// The time up to which an answer from <paramref name="collectorNames"/> is complete (#14517), by
+    /// <see cref="CollectorWatchRules.CompleteTo"/>. Null when no collector has a good run stored.
+    /// Darling's twin is <c>CollectorWatchReader.CompleteToAsync</c>.
+    /// </summary>
+    internal async Task<DateTime?> GetCompleteToAsync(int serverId, IReadOnlyCollection<string> collectorNames, DateTime? windowStartUtc)
+    {
+        /* A run in the newest day is newer than any other, so the rest of the log is read only for a feed with no run there: the
+           good-run test reads the run notes, which is slow over the whole log. */
+        var runs = await ReadAsync("collection_log", collectorNames, DateTime.UtcNow.AddDays(-1));
+        if (Absent() is { Count: > 0 } notInDay)
+        {
+            await AddAsync("collection_log", notInDay);
+        }
+
+        /* An archived run is older than any run in the hot table, so the archive is read only for a feed with no hot run, and only
+           when its run can be inside the window or no feed has one (a store just reset to Parquet). */
+        if (Absent() is { Count: > 0 } absent
+            && (runs.Count == 0
+                || (windowStartUtc is { } start
+                    && !ArchiveHoldsNothingFrom(await GetArchiveSpanAsync("collection_log", "collection_time", System.Threading.CancellationToken.None), start))))
+        {
+            await AddAsync("v_collection_log", absent);
+        }
+
+        return CollectorWatchRules.CompleteTo(runs, windowStartUtc);
+
+        List<string> Absent()
+        {
+            var feeds = runs.Keys.Select(CollectorWatchRules.FeedOf).ToHashSet(StringComparer.Ordinal);
+            return collectorNames.Where(name => !feeds.Contains(CollectorWatchRules.FeedOf(name))).ToList();
+        }
+
+        async Task AddAsync(string relation, IReadOnlyCollection<string> names)
+        {
+            foreach (var (name, newest) in await ReadAsync(relation, names, notBeforeUtc: null))
+            {
+                runs[name] = newest;
+            }
+        }
+
+        async Task<Dictionary<string, DateTime>> ReadAsync(string relation, IReadOnlyCollection<string> names, DateTime? notBeforeUtc)
+        {
+            using var connection = await OpenConnectionAsync();
+            using var command = connection.CreateCommand();
+            command.CommandText = $@"
+SELECT collector_name, MAX(collection_time)
+FROM {relation}
+WHERE server_id = $1
+AND   collector_name IN ({string.Join(", ", names.Select((_, i) => $"${i + 2}"))})
+AND   {CollectorWatchRules.GoodRunPredicateSql}
+{(notBeforeUtc is null ? "" : $"AND   collection_time >= ${names.Count + 2}")}
+GROUP BY collector_name";
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            foreach (var name in names)
+            {
+                command.Parameters.Add(new DuckDBParameter { Value = name });
+            }
+
+            if (notBeforeUtc is { } notBefore)
+            {
+                command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(notBefore, DateTimeKind.Unspecified) });
+            }
+
+            var found = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                found[reader.GetString(0)] = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
+            }
+
+            return found;
+        }
+    }
+
+    /// <summary>
     /// #7167: when this server's newest successful collector run landed (<c>collection_log.status = 'SUCCESS'</c>), or null when
     /// the store holds none. An unreachable server logs ERROR, PERMISSIONS, SKIPPED or CANCELLED rows every cycle, so they are left
     /// out, as the card's Last Collect read in <see cref="GetServerSummaryAsync"/> does (#8304). The loop's skipped-slots row is not

@@ -161,8 +161,8 @@ DELETE FROM collect.plan_regression_daily_built WHERE server_id = {ServerId};", 
         return s;
     }
 
-    /// <summary>The answer of each form of the statement over the store.</summary>
-    private static async Task<List<(string Form, List<DarlingQueryStoreRegressionReader.RegressionRow> Rows)>> ReadEveryFormAsync(PartialDay.Store s, CancellationToken ct)
+    /// <summary>The plan of each form of the statement over the store.</summary>
+    private static async Task<List<(string Form, QueryStoreRegressionBaseline.Plan Plan, bool Wide)>> FormsAsync(PartialDay.Store s, CancellationToken ct)
     {
         QueryStoreRegressionBaseline.Plan blocks;
         await using (var transaction = await s.Connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct))
@@ -180,22 +180,31 @@ DELETE FROM collect.plan_regression_daily_built WHERE server_id = {ServerId};", 
         Assert.False(QueryStoreRegressionBaseline.TakesRunBlocks(daily) || QueryStoreRegressionBaseline.TakesRecentBlocks(daily), "the daily form takes a block");
 
         var live = QueryStoreRegressionBaseline.AllLive(s.Start);
-        var answers = new List<(string, List<DarlingQueryStoreRegressionReader.RegressionRow>)>();
-        foreach (var (form, plan) in new[]
-        {
-            ("blocks", blocks),
-            ("daily totals", daily),
-            ("latest with baseline daily totals", daily with { RecentDays = [] }),
-            ("latest", live with { RegularFromLatest = true }),
-            ("wide", live),
-        })
-        {
-            await using var command = PartialDay.Command(s, s.Connection, plan, s.Margin);
-            answers.Add((form, await ReadAsync(command, ct)));
-        }
+        return
+        [
+            ("blocks", blocks, true),
+            ("daily totals", daily, true),
+            ("latest with baseline daily totals", daily with { RecentDays = [] }, true),
+            ("latest", live with { RegularFromLatest = true }, true),
+            ("wide", live, true),
+            ("raw with baseline daily totals", daily with { RecentDays = [] }, false),
+            ("raw", live, false),
+        ];
+    }
 
-        foreach (var (form, plan) in new[] { ("raw with baseline daily totals", daily with { RecentDays = [] }), ("raw", live) })
+    /// <summary>The answer of each form of the statement over the store.</summary>
+    private static async Task<List<(string Form, List<DarlingQueryStoreRegressionReader.RegressionRow> Rows)>> ReadEveryFormAsync(PartialDay.Store s, CancellationToken ct)
+    {
+        var answers = new List<(string, List<DarlingQueryStoreRegressionReader.RegressionRow>)>();
+        foreach (var (form, plan, wide) in await FormsAsync(s, ct))
         {
+            if (wide)
+            {
+                await using var tableCommand = PartialDay.Command(s, s.Connection, plan, s.Margin);
+                answers.Add((form, await ReadAsync(tableCommand, ct)));
+                continue;
+            }
+
             await using var command = new NpgsqlCommand(
                 DarlingQueryStoreRegressionReader.BuildSql(wide: false, useDailyTotals: plan.BuiltDayCount > 0), s.Connection) { CommandTimeout = 300 };
             DarlingQueryStoreRegressionReader.AddParameters(command, ServerId, s.Start, s.Now, DatabaseFilter.All, 5000, s.BaselineStart, plan);
@@ -252,6 +261,40 @@ DELETE FROM collect.plan_regression_daily_built WHERE server_id = {ServerId};", 
             if (rows.Any(r => r.TotalCount != rows.Count))
             {
                 wrong.Add($"{form}: {rows.Count} rows listed, total {rows[0].TotalCount}");
+            }
+        }
+
+        Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
+    }
+
+    /// <summary>#14517: where the window's only query has a reused id, every form counts it as having no baseline, and its database too.</summary>
+    [Fact]
+    public async Task AWindowWhoseOnlyQueryHasAReusedId_HasNoBaseline_OnEveryForm()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var seeded = await PartialDay.SeedAsync(15 * 60, 60, ct);
+        var s = await SeedReusedIdsAsync(seeded, ct);
+        foreach (var table in new[] { "query_store_interval_latest", "query_store_interval_wide", "query_store_stats", "plan_regression_daily", "plan_regression_block" })
+        {
+            await ExecAsync(s.Connection, $"DELETE FROM collect.{table} WHERE server_id = {ServerId} AND query_id <> {Reused}", ct);
+        }
+
+        var wrong = new List<string>();
+        foreach (var (form, plan, wide) in await FormsAsync(s, ct))
+        {
+            await using var command = new NpgsqlCommand(DarlingQueryStoreRegressionReader.UncomparedSqlFor(plan, wide), s.Connection) { CommandTimeout = 300 };
+            DarlingQueryStoreRegressionReader.AddParameters(command, ServerId, s.Start, s.Now, DatabaseFilter.All, 5000, s.BaselineStart, plan);
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            var databases = new List<(bool HasBaseline, long Queries)>();
+            while (await reader.ReadAsync(ct))
+            {
+                databases.Add((reader.GetBoolean(1), reader.GetInt64(2)));
+            }
+
+            if (databases is not [(false, 1)])
+            {
+                wrong.Add($"{form}: expected one database with no baseline and 1 query, got {string.Join(", ", databases)}");
             }
         }
 

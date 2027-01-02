@@ -131,5 +131,16 @@ FROM (VALUES ('deadlocks', 0), ('query_stats', 5)) AS r (collector, stored), gen
         /* Every run failed. */
         await ExecAsync("UPDATE collect.collection_log SET status = 'ERROR' WHERE collector_name = 'waiting_tasks'");
         Assert.DoesNotContain("genuine all-clear", await AnswerAsync(DarlingMcpDataTools.GetCurrentWaitsTrend(store, ServerName, 24), "every_run_failed"), StringComparison.Ordinal);
+
+        /* #14517: the two blocking collectors are one feed, as new as the newer of them, beside the deadlocks. */
+        await ExecAsync("DELETE FROM collect.collection_log");
+        foreach (var (collector, hour) in new[] { ("dmv_blocking_snapshot", 0.75), ("blocked_process_report", 0.25), ("deadlocks", 0.5), ("wait_stats", 3) }) await RunAsync(collector, hour);
+        Task<DateTime?> CompleteAsync(double? startHours, params string[] collectors) =>
+            CollectorWatchReader.CompleteToAsync(store, ServerId, collectors, startHours is { } hours ? end.AddHours(-hours) : null, ct);
+        Assert.Equal(end.AddHours(-0.25), await CompleteAsync(1, "dmv_blocking_snapshot", "blocked_process_report"));
+        Assert.Equal(end.AddHours(-0.5), await CompleteAsync(1, "dmv_blocking_snapshot", "blocked_process_report", "deadlocks", "wait_stats", "never_ran"));
+        Assert.Equal(end.AddHours(-3), await CompleteAsync(4, "blocked_process_report", "wait_stats"));
+        Assert.Equal(end.AddHours(-0.25), await CompleteAsync(null, "blocked_process_report", "deadlocks"));
+        Assert.Null(await CompleteAsync(1, "never_ran"));
     }
 }

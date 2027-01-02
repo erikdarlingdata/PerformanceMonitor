@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using DuckDB.NET.Data;
 
@@ -76,12 +77,12 @@ internal sealed class StoreReadScope : IDisposable
         }
     }
 
-    /// <summary>Whether the text of a command the call created meets <paramref name="test"/>. A disposed command keeps its text.</summary>
-    internal bool RanStatement(Func<string, bool> test)
+    /// <summary>The texts of the commands the call created. A disposed command keeps its text.</summary>
+    internal string[] StatementTexts()
     {
         DuckDBCommand[] commands;
         lock (_gate) commands = [.. _commands];
-        return Array.Exists(commands, command => command.CommandText is { Length: > 0 } sql && test(sql));
+        return [.. commands.Select(command => command.CommandText).OfType<string>()];
     }
 
     public void Dispose() => s_current.Value = _outer;

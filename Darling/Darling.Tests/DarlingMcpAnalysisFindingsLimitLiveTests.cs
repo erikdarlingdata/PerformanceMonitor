@@ -64,8 +64,8 @@ public sealed class DarlingMcpAnalysisFindingsLimitLiveTests
                 var json = await DarlingMcpTools.GetAnalysisFindings(analysisService, postgres, ServerName, 24, limit: limit, cancellationToken: ct);
                 Assert.False(McpHelpers.IsRefusalEnvelope(json), $"limit {limit} was refused: {json}");
                 using var doc = JsonDocument.Parse(json);
-                /* No finding is planted, so the window's answer is the shared empty envelope. */
-                Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+                /* No finding and no collector run is planted, so nothing watched the window. */
+                Assert.Equal("unavailable", doc.RootElement.GetProperty("status").GetString());
             }
 
             bodySucceeded = true;

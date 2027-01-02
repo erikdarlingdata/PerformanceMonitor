@@ -163,6 +163,17 @@ public sealed class QueryStoreReadsDatabaseFilterLiveTests
             Assert.Equal("empty", quiet.GetProperty("status").GetString());
             Assert.DoesNotContain("NOT the all-clear", quiet.GetProperty("message").GetString()!, StringComparison.Ordinal);
 
+            // #14517: one chosen database has no baseline, so it is named and the rest is still compared.
+            var oneMissing = Root(await Regressions(postgres, Of(QuietH, RecentOnlyD)));
+            Assert.Equal("empty", oneMissing.GetProperty("status").GetString());
+            Assert.Equal(RecentOnlyD, Assert.Single(oneMissing.GetProperty("hints").GetProperty("databases_not_compared").EnumerateArray()).GetString());
+            Assert.DoesNotContain("this is the all-clear", oneMissing.GetProperty("message").GetString()!, StringComparison.Ordinal);
+
+            // The chosen databases' baseline is one database's and their window another's: nothing was compared.
+            var nothingCompared = Root(await Regressions(postgres, Of(BaseOnlyF, RecentOnlyD)));
+            Assert.Equal("unavailable", nothingCompared.GetProperty("status").GetString());
+            Assert.Contains(RecentOnlyD, nothingCompared.GetProperty("message").GetString()!, StringComparison.Ordinal);
+
             // One name: the three filtered answers read exactly as they did (the public method, which passes one name).
             var oneNeither = Root(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, ServerName, 24, "QsNoSuchOne"));
             Assert.Contains("matched database_name 'QsNoSuchOne', so the filter matched nothing and this is NOT the all-clear: no query in that database was compared. Check the database name, or drop", oneNeither.GetProperty("message").GetString()!, StringComparison.Ordinal);

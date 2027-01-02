@@ -610,6 +610,97 @@ VALUES ($1, $2, $3, 'query_store', $4, 'SUCCESS', 5)";
         return _seedConn;
     }
 
+    /// <summary>#14517: an all-clear names what it did not compare. A query new to the window, and a database with no baseline, can be slow and unlisted.</summary>
+    [Fact]
+    public async Task AnAllClear_CountsTheQueriesAndNamesTheDatabases_ItDidNotCompare()
+    {
+        var service = new LocalDataService(_duckDb);
+        var now = Truncate(DateTime.UtcNow);
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_store", 24);
+        await SeedAsync(now.AddDays(-10), 100, 1_000, 1_000, 3, 99);
+
+        /* Two databases ran and neither has a baseline. Another one has a baseline and did not run. */
+        await SeedAsync(now.AddHours(-40), 100, 1_000, 1_000, 4, 50, database: "IdleDb");
+        await SeedAsync(now.AddMinutes(-30), 100, 9_000_000, 9_000_000, 5, 7, database: "NewDb");
+        var nothing = Root(await McpQueryTools.GetQueryStoreRegressions(service, _serverManager, ServerName, 24));
+        Assert.Equal("unavailable", nothing.GetProperty("status").GetString());
+        Assert.Contains("NOT a clean bill of health", nothing.GetProperty("message").GetString(), StringComparison.Ordinal);
+
+        /* Query 1 is compared. Query 2 only timed out in the baseline and query 3 is new, so neither has a cost to compare with. */
+        await SeedAsync(now.AddHours(-40), 100, 1_000, 1_000, 4, 1);
+        await SeedAsync(now.AddMinutes(-30), 100, 1_000, 1_000, 5, 1);
+        await SeedAsync(now.AddHours(-40), 1, 1_000, 1_000, 4, 2, executionType: "Aborted");
+        await SeedAsync(now.AddMinutes(-30), 100, 9_000_000, 9_000_000, 5, 2);
+        await SeedAsync(now.AddMinutes(-30), 100, 9_000_000, 9_000_000, 5, 3);
+        var partly = Root(await McpQueryTools.GetQueryStoreRegressions(service, _serverManager, ServerName, 24));
+        var text = partly.GetProperty("message").GetString()!;
+        Assert.Equal("empty", partly.GetProperty("status").GetString());
+        Assert.Contains("not an all-clear for the databases without one", text, StringComparison.Ordinal);
+        Assert.Equal(3, partly.GetProperty("hints").GetProperty("queries_without_baseline").GetInt64());
+        Assert.Equal(new[] { "NewDb" }, partly.GetProperty("hints").GetProperty("databases_not_compared").EnumerateArray().Select(d => d.GetString()));
+        Assert.DoesNotContain(QueryStoreRegressionRules.QueryHistoryRead, text, StringComparison.Ordinal);
+
+        /* The filter names a compared database, so the other one is no gap of this answer. */
+        var filtered = Root(await McpQueryTools.GetQueryStoreRegressions(service, _serverManager, ServerName, 24, database_name: Db));
+        Assert.Equal(2, filtered.GetProperty("hints").GetProperty("queries_without_baseline").GetInt64());
+        Assert.Equal(0, filtered.GetProperty("hints").GetProperty("databases_not_compared").GetArrayLength());
+
+        /* The text sends the reader to get_query_store_top for them. */
+        var top = await McpQueryTools.GetQueryStoreTop(service, _serverManager, ServerName, 24);
+        Assert.Equal(new long[] { 2, 3, 7 }, Root(top).GetProperty("queries").EnumerateArray().Select(q => q.GetProperty("query_id").GetInt64()).Where(id => id != 1).Order());
+
+        /* Queries 5 and 8 took an old id, and 8 is the only one of its database. Query 4 is one statement under a new hash, so it is compared. */
+        foreach (var (id, database, oldText) in new[] { (4, Db, "SELECT new"), (5, Db, "SELECT old"), (8, "ReusedDb", "SELECT old") })
+        {
+            await SeedAsync(now.AddHours(-40), 100, 1_000, 1_000, 4, id, database, queryHash: "0xA", queryText: oldText);
+            await SeedAsync(now.AddMinutes(-30), 100, id == 4 ? 1_000 : 9_000_000, id == 4 ? 1_000 : 9_000_000, 5, id, database, queryHash: "0xB", queryText: "SELECT new");
+        }
+
+        var reused = Root(await McpQueryTools.GetQueryStoreRegressions(service, _serverManager, ServerName, 24));
+        Assert.Equal("empty", reused.GetProperty("status").GetString());
+        Assert.Equal(5, reused.GetProperty("hints").GetProperty("queries_without_baseline").GetInt64());
+        Assert.Equal(new[] { "NewDb", "ReusedDb" }, reused.GetProperty("hints").GetProperty("databases_not_compared").EnumerateArray().Select(d => d.GetString()));
+    }
+
+    /// <summary>#14517: the all-clear outlives a failure of the read that names its gaps, and says so. A cancelled one is no all-clear.</summary>
+    [Fact]
+    public async Task AnAllClear_WhoseGapsCouldNotBeRead_StaysAndSaysSo()
+    {
+        var now = Truncate(DateTime.UtcNow);
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_store", 24);
+        await SeedAsync(now.AddDays(-10), 100, 1_000, 1_000, 3, 99);
+        await SeedAsync(now.AddHours(-40), 100, 1_000, 1_000, 4, 1);
+        await SeedAsync(now.AddMinutes(-30), 100, 1_000, 1_000, 5, 1);
+
+        /* Fails one connection of the call at a time: the one that reads the gaps is among them. */
+        async Task<JsonElement> FailingAsync(int at, Exception failure)
+        {
+            var opened = 0;
+            var service = new LocalDataService(_duckDb) { ConnectionOpened = _ => { if (++opened == at) throw failure; } };
+            return Root(await McpQueryTools.GetQueryStoreRegressions(service, _serverManager, ServerName, 24));
+        }
+
+        static bool Unread(JsonElement answer) =>
+            answer.TryGetProperty("hints", out var hints) && hints.ValueKind == JsonValueKind.Object && hints.TryGetProperty(QueryStoreRegressionRules.NotComparedUnreadHint, out _);
+        var (position, unread) = (0, default(JsonElement));
+        while (position < 30 && !Unread(unread = await FailingAsync(++position, new InvalidOperationException("planted failure"))))
+        {
+        }
+
+        Assert.True(Unread(unread), "No failed connection gave the answer whose gaps were not read.");
+        var text = unread.GetProperty("message").GetString()!;
+        Assert.Equal("empty", unread.GetProperty("status").GetString());
+        Assert.Contains("this is the all-clear for this read", text, StringComparison.Ordinal);
+        Assert.Contains(QueryStoreRegressionRules.NotComparedUnreadSentence, text, StringComparison.Ordinal);
+        Assert.False(unread.GetProperty("hints").TryGetProperty("queries_without_baseline", out _), text);
+
+        Exception? thrown = null;
+        JsonElement cancelled = default;
+        try { cancelled = await FailingAsync(position, new OperationCanceledException()); }
+        catch (OperationCanceledException ex) { thrown = ex; }
+        Assert.True(thrown is not null || cancelled.GetProperty("status").GetString() == "error", cancelled.ToString());
+    }
+
     private async Task SeedAsync(
         DateTime collectionTime, long executions, long avgDurationUs, long avgCpuUs, long intervalId, long queryId = 1, string database = Db, string executionType = "Regular", string? queryHash = null,
         string? queryText = "SELECT * FROM dbo.Widgets")

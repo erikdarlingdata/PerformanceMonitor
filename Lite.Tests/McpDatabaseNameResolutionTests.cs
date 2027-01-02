@@ -408,10 +408,13 @@ VALUES ($1, $2, $3, $4, $5, 5, 'ONLINE', false)",
         Assert.StartsWith(McpDatabaseNameResolver.NotSeenMessage(given), answer.GetProperty(McpDatabaseNameResolver.NoteField).GetString(), StringComparison.Ordinal);
         Assert.False(Has(answer, McpDatabaseNameResolver.ResolvedField));
 
-        /* The tool's own empty answer is still there, word for word: the note is the only thing added. */
+        /* The tool's own empty answer is still there, word for word, and only the sentence about the last collection follows it. */
         var direct = JsonDocument.Parse(await McpLongQueryTools.GetLongQueryCompletions(
             _service, _serverManager, Listed, 24, 30, database_name: given)).RootElement;
-        Assert.Equal(direct.GetProperty("message").GetString(), answer.GetProperty("message").GetString());
+        var newest = answer.GetProperty("newest_collection_at").GetDateTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(
+            $"{direct.GetProperty("message").GetString()} Activity after the last collection at {newest} is not in this answer yet.",
+            answer.GetProperty("message").GetString());
     }
 
     [Fact]

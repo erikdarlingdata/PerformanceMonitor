@@ -7,6 +7,8 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace PerformanceMonitor.Common;
 
@@ -154,4 +156,62 @@ public static class QueryStoreRegressionRules
     /// <summary>Rows with no cost rise (timeouts or errors only) may take at most this share of the row cap, as
     /// <c>cap / FailureShareDivisor</c>, so a flood of error rows cannot push every cost row past the cap.</summary>
     public const int FailureShareDivisor = 3;
+
+    /// <summary>#14517: how many databases <see cref="DatabasesNotComparedSentence"/> names before it counts the rest.</summary>
+    public const int MaxDatabasesNamedInText = 5;
+
+    /// <summary>#14517: the claim after the all-clear's factual sentence when a database that ran in the window has no baseline.</summary>
+    public const string LimitedAllClearClaim =
+        ", in the databases that have a baseline. This is not an all-clear for the databases without one.";
+
+    /// <summary>#14517: Darling's read of one query's plans. Lite has none.</summary>
+    public const string QueryHistoryRead = "get_query_store_query_history";
+
+    /// <summary>#14517: what the cost comparison can and cannot show, and <paramref name="plansRead"/>, the read that shows one query's plans
+    /// (null names none).</summary>
+    public static string ComparedSentence(int baselineDays, string? plansRead = QueryHistoryRead) =>
+        $"Cost compares a query's average CPU per run in this window with its average over the {CountText.Plural(baselineDays, "day")} before it, so a query that was already slow, or that switches between a fast and a slow plan, is not listed."
+        + (plansRead is null ? "" : $" {plansRead} shows one query's plans.");
+
+    /// <summary>#14517: the queries that ran in the window with no Regular run in the baseline, or empty at 0.</summary>
+    public static string QueriesWithoutBaselineSentence(long queries) => queries <= 0
+        ? ""
+        : $"{CountText.Plural(queries, "query", "queries")} that ran in this window had no completed run in the baseline, so {(queries == 1 ? "its" : "their")} cost was not compared, however slow. get_query_store_top lists the window's queries by cost.";
+
+    /// <summary>#14517: the databases that ran in the window and have no baseline, the first few by name, or empty when there are none.</summary>
+    public static string DatabasesNotComparedSentence(IReadOnlyList<string> databases)
+    {
+        ArgumentNullException.ThrowIfNull(databases);
+        if (databases.Count == 0)
+        {
+            return "";
+        }
+
+        return $"{CountText.Plural(databases.Count, "database")} ran queries in this window but {(databases.Count == 1 ? "has" : "have")} no baseline, so nothing in {(databases.Count == 1 ? "it" : "them")} was compared: "
+            + CountText.Names(databases, MaxDatabasesNamedInText) + ".";
+    }
+
+    /// <summary>#14517: the sentences after the all-clear, each with its leading space: the gaps first, then what is compared.</summary>
+    public static string AllClearTail(IReadOnlyList<string> databasesNotCompared, long queriesWithoutBaseline, int baselineDays, string? plansRead = QueryHistoryRead) =>
+        string.Concat(new[]
+        {
+            DatabasesNotComparedSentence(databasesNotCompared),
+            QueriesWithoutBaselineSentence(queriesWithoutBaseline),
+            ComparedSentence(baselineDays, plansRead),
+        }.Where(sentence => sentence.Length > 0).Select(sentence => " " + sentence));
+
+    /// <summary>#14517: said after the all-clear when the read of what was not compared failed.</summary>
+    public const string NotComparedUnreadSentence =
+        "Which queries and databases had no baseline could not be read, so any that had none were not compared and are not named here.";
+
+    /// <summary>#14517: the hint, true, that goes with <see cref="NotComparedUnreadSentence"/> in place of the count and the database list.</summary>
+    public const string NotComparedUnreadHint = "not_compared_unread";
+
+    /// <summary>#14517: <see cref="AllClearTail"/> when the read of what was not compared failed.</summary>
+    public static string UnreadAllClearTail(int baselineDays, string? plansRead = QueryHistoryRead) =>
+        " " + NotComparedUnreadSentence + " " + ComparedSentence(baselineDays, plansRead);
+
+    /// <summary>#14517: the <c>unavailable</c> text when every database that ran in the window has no baseline.</summary>
+    public static string NothingComparedMessage(string serverName, IReadOnlyList<string> databasesNotCompared, long queriesWithoutBaseline) =>
+        $"No query on {serverName} could be compared, so this is NOT a clean bill of health. {DatabasesNotComparedSentence(databasesNotCompared)} {QueriesWithoutBaselineSentence(queriesWithoutBaseline)}";
 }

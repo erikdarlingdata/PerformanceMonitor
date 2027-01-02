@@ -810,7 +810,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
         /* #4966: the window is cut, so the all-clear claim gives way to the shared cut sentence; the 25% threshold stays. */
         var message = root.GetProperty("message").GetString()!;
         Assert.Contains("more than 25% worse than its baseline", message, StringComparison.Ordinal);
-        Assert.EndsWith(". " + McpHelpers.CutWindowNothingMessage, message, StringComparison.Ordinal);
+        Assert.Contains(". " + McpHelpers.CutWindowNothingMessage + QueryStoreRegressionRules.AllClearTail([], 0, LocalDataService.BaselineLookbackDays, plansRead: null), message, StringComparison.Ordinal);
         Assert.DoesNotContain("this is the all-clear", message, StringComparison.Ordinal);
         AssertTruncatedAt(EmptyHints(root), floor, "query_store_stats");
         Assert.Contains("baseline_start", EmptyHints(root).GetProperty("truncation_note").GetString(), StringComparison.Ordinal);

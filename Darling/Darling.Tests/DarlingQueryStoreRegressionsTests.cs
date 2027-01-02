@@ -715,6 +715,41 @@ public sealed class DarlingQueryStoreRegressionsLiveTests
             Assert.False(clear.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
             Assert.Contains("this is the all-clear", clear.GetProperty("message").GetString()!, StringComparison.Ordinal);
 
+            /* #14517: everything was compared, so nothing is added but what the read compares. */
+            Assert.Equal(0, clear.GetProperty("hints").GetProperty("queries_without_baseline").GetInt64());
+            Assert.Equal(0, clear.GetProperty("hints").GetProperty("databases_not_compared").GetArrayLength());
+            Assert.DoesNotContain("get_query_store_top", clear.GetProperty("message").GetString()!, StringComparison.Ordinal);
+            Assert.Contains("get_query_store_query_history", clear.GetProperty("message").GetString()!, StringComparison.Ordinal);
+
+            /* A slow query new in the window, one whose only baseline run timed out, and the monitor's own statement, which is not counted. */
+            await SeedAsync(connection, ct, baseNow.AddMinutes(-30), 100, avgDurationUs: 9_000_000, avgCpuUs: 9_000_000, intervalId: 1, queryId: 2);
+            await SeedAsync(connection, ct, baseNow.AddDays(-3), 1, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 2, queryId: 3, executionType: "Aborted");
+            await SeedAsync(connection, ct, baseNow.AddMinutes(-30), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 1, queryId: 3);
+            await SeedAsync(connection, ct, baseNow.AddMinutes(-30), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 1, queryId: 4);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE query_store_stats SET query_text = $2 WHERE server_id = $1 AND query_id = 4",
+                ServerId, "/* " + QueryStoreSelfStatement.Marker + " */ SELECT 1");
+            /* #14177: a query id first compiled after its baseline runs is another statement, so it has no baseline. */
+            await SeedAsync(connection, ct, baseNow.AddDays(-3), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 2, queryId: 5);
+            await SeedAsync(connection, ct, baseNow.AddMinutes(-30), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 1, queryId: 5);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO query_store_text (server_id, database_name, query_id, query_sql_text, last_seen, first_compiled) VALUES ($1, $2, 5, 'SELECT 5', $3, $3)",
+                ServerId, Db, DarlingMcpTestData.Naive(baseNow.AddHours(-1)));
+            var newQueries = Root(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, ServerName, 24));
+            Assert.Equal("empty", newQueries.GetProperty("status").GetString());
+            Assert.Equal(3, newQueries.GetProperty("hints").GetProperty("queries_without_baseline").GetInt64());
+            Assert.Equal(0, newQueries.GetProperty("hints").GetProperty("databases_not_compared").GetArrayLength());
+            Assert.Contains("3 queries that ran in this window had no completed run in the baseline", newQueries.GetProperty("message").GetString()!, StringComparison.Ordinal);
+            Assert.Contains("get_query_store_top", newQueries.GetProperty("message").GetString()!, StringComparison.Ordinal);
+
+            /* A database that first ran in the window: named, and the all-clear is limited to the others. */
+            await SeedAsync(connection, ct, baseNow.AddMinutes(-30), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 1, queryId: 1, database: "QsNewDb");
+            var newDatabase = Root(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, ServerName, 24));
+            Assert.Equal("empty", newDatabase.GetProperty("status").GetString());
+            Assert.Equal(4, newDatabase.GetProperty("hints").GetProperty("queries_without_baseline").GetInt64());
+            Assert.Equal("QsNewDb", Assert.Single(newDatabase.GetProperty("hints").GetProperty("databases_not_compared").EnumerateArray()).GetString());
+            Assert.Contains("nothing in it was compared: QsNewDb.", newDatabase.GetProperty("message").GetString()!, StringComparison.Ordinal);
+            Assert.DoesNotContain("this is the all-clear", newDatabase.GetProperty("message").GetString()!, StringComparison.Ordinal);
+
             bodySucceeded = true;
         }
         finally
@@ -782,7 +817,7 @@ public sealed class DarlingQueryStoreRegressionsLiveTests
         Assert.Contains("more than 25% worse than its baseline", message, StringComparison.Ordinal);
         /* Every fixture here has a baseline that starts 40 hours back, so the notice names a start: the CutWindowNothingMessage variant. */
         Assert.NotEqual(System.Text.Json.JsonValueKind.Null, answer.GetProperty("hints").GetProperty("effective_start").ValueKind);
-        Assert.EndsWith(". " + McpHelpers.CutWindowNothingMessage, message, StringComparison.Ordinal);
+        Assert.EndsWith(". " + McpHelpers.CutWindowNothingMessage + QueryStoreRegressionRules.AllClearTail([], 0, DarlingQueryStoreRegressionReader.BaselineLookbackDays), message, StringComparison.Ordinal);
         Assert.DoesNotContain("this is the all-clear", message, StringComparison.Ordinal);
     }
 
@@ -812,6 +847,7 @@ SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, 'query_store', $3, 12, $4, 5, $5 FR
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM query_store_stats WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM query_store_text WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config_monitored_servers WHERE server_id = $1", ServerId);
