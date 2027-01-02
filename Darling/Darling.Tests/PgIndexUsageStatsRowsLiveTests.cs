@@ -67,7 +67,7 @@ public sealed class PgIndexUsageStatsRowsLiveTests
         var scanned = await UtcInstantAsync(connection, "SELECT last_idx_scan FROM pg_stat_user_indexes WHERE indexrelname = 'ix_orders'", ct);
         var reset = await UtcInstantAsync(connection, "SELECT stats_reset FROM pg_stat_database WHERE datname = current_database()", ct);
 
-        foreach (var statement in new[] { 16, major })
+        foreach (var statement in new[] { 16, 17, 18 })
         {
             var row = Assert.Single(await CollectAsync(PgIndexUsageStatsCollector.Instance, connection, statement, ct));
             AssertNaiveUtc(scanned, row.LastScan);

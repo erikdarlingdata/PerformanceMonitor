@@ -16,7 +16,7 @@ namespace Darling.Tests;
 
 /// <summary>The rows the database statistics collector returns (#14673), from a throwaway database.</summary>
 [Collection("live-postgres")]
-public sealed class PgDatabaseStatsRowsLiveTests
+public sealed class PgDatabaseStatsCollectorRowsLiveTests
 {
     [Fact]
     public async Task StatsReset_IsUtc_InASessionWithAnotherTimeZone()
