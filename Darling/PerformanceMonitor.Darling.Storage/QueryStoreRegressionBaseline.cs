@@ -1893,6 +1893,59 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
             LEFT JOIN failure_performance AS f ON f.database_name = k.database_name AND f.query_id = k.query_id
             CROSS JOIN windows AS w
         ),
+        /* #14177: a baseline older than the text's first compile belongs to an earlier statement of this query id. An unknown time,
+           or a compile after the window's last run, keeps the baseline. The CASE runs the probe only for rows that can be listed,
+           and MATERIALIZED runs it once per row (#5506): inlined, every use of id_reused below would be a probe of its own. */
+        reuse_checked AS MATERIALIZED (
+            SELECT
+                j.*,
+                CASE WHEN {{PerformanceMonitor.Common.QueryStoreRegressionRules.CostTestSql("j")}}
+                          OR j.recent_aborted_execs >= {{FailureMinRecentRuns}}
+                          OR j.recent_exception_execs >= {{FailureMinRecentRuns}}
+                     THEN EXISTS (SELECT 1 FROM query_store_text AS t
+                                  WHERE t.server_id = $1
+                                  AND   t.database_name = j.database_name
+                                  AND   t.query_id = j.query_id
+                                  AND   t.first_compiled > j.base_first_exec
+                                  AND   {{QueryStoreTextStore.OfThisStatement("t", "j.recent_last_run")}})
+                     ELSE false END AS id_reused
+            FROM joined AS j
+        ),
+        /* #14603: a reused id has no baseline, so its cost is not compared and its failures are judged as a new query's. */
+        compared AS (
+            SELECT
+                c.database_name,
+                c.query_id,
+                CASE WHEN NOT c.id_reused THEN c.base_dur_ms END AS base_dur_ms,
+                c.recent_dur_ms,
+                CASE WHEN NOT c.id_reused THEN c.base_cpu_ms END AS base_cpu_ms,
+                c.recent_cpu_ms,
+                CASE WHEN c.id_reused THEN 0 ELSE c.base_execs END AS base_execs,
+                c.recent_execs,
+                CASE WHEN c.id_reused THEN 0 ELSE c.base_plans END AS base_plans,
+                c.recent_plans,
+                c.query_text_sample,
+                c.last_execution_time,
+                c.recent_last_run,
+                CASE WHEN c.id_reused THEN 0 ELSE c.base_aborted_execs END AS base_aborted_execs,
+                c.recent_aborted_execs,
+                CASE WHEN NOT c.id_reused THEN c.base_aborted_cpu_us END AS base_aborted_cpu_us,
+                c.recent_aborted_cpu_us,
+                CASE WHEN NOT c.id_reused THEN c.base_aborted_dur_us END AS base_aborted_dur_us,
+                c.recent_aborted_dur_us,
+                CASE WHEN c.id_reused THEN 0 ELSE c.base_exception_execs END AS base_exception_execs,
+                c.recent_exception_execs,
+                CASE WHEN NOT c.id_reused THEN c.base_exception_cpu_us END AS base_exception_cpu_us,
+                c.recent_exception_cpu_us,
+                CASE WHEN NOT c.id_reused THEN c.base_exception_dur_us END AS base_exception_dur_us,
+                c.recent_exception_dur_us,
+                c.base_hours,
+                c.recent_hours,
+                c.base_fail_hours,
+                c.recent_fail_hours,
+                c.last_plan
+            FROM reuse_checked AS c
+        ),
         flagged AS (
             SELECT
                 j.*,
@@ -1906,7 +1959,7 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
                 COALESCE(j.recent_exception_execs >= {{FailureMinRecentRuns}}
                     AND (j.base_exception_execs = 0 OR j.base_fail_hours = 0
                          OR (j.recent_exception_execs / NULLIF(j.recent_fail_hours, 0)) >= {{FailureRateMultiple}} * (j.base_exception_execs / NULLIF(j.base_fail_hours, 0))), false) AS is_errors
-            FROM joined AS j
+            FROM compared AS j
         ),
         qualified AS (
             SELECT
@@ -1944,15 +1997,6 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
                drop was dropped by the WHERE above anyway. */
             AND   CASE WHEN (f.is_cost OR f.is_timeouts OR f.is_errors)
                        THEN {{SelfTestOpen}}{{QueryStoreSelfStatement.NotSelfOfKeyedText("$1", "f.database_name", "f.query_id", flaggedSample)}}{{SelfTestClose}}
-                            /* #14177: a baseline older than the text's first compile belongs to an earlier statement of this query id.
-                               A window that ended before that compile holds the earlier statement on both sides, and stays. An unknown
-                               time keeps the row. */
-                            AND NOT EXISTS (SELECT 1 FROM query_store_text AS t
-                                            WHERE t.server_id = $1
-                                            AND   t.database_name = f.database_name
-                                            AND   t.query_id = f.query_id
-                                            AND   t.first_compiled > f.base_first_exec
-                                            AND   {{QueryStoreTextStore.OfThisStatement("t", "f.recent_last_run")}})
                        ELSE false END
         ),
         ranked AS (
