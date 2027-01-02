@@ -16,9 +16,8 @@ using Xunit;
 namespace Lite.Tests;
 
 /// <summary>
-/// Pins the replication-slot collector: the recovery-safe LSN reference, the computed retained-WAL
-/// measure that does not depend on a column which is NULL by default, and the version gating that keeps
-/// the table shape constant across a mixed-version fleet.
+/// Pins the replication-slot collector's table, its targets, and the version gating that keeps the table shape
+/// constant across a mixed-version fleet. PgReplicationSlotsCollectorRowsLiveTests in Darling.Tests checks its rows.
 /// </summary>
 [Trait("Stage", "Guard")]
 public class PgReplicationSlotsCollectorDefinitionTests

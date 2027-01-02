@@ -20,9 +20,8 @@ namespace Lite.Tests;
 
 /// <summary>
 /// Pins the session-states collector (#2540): that no raw statement text can reach the store, that the
-/// horizon sentinel survives the reader instead of being floored into a claim, that the version floor is
-/// handled by substitution rather than by gating the collector off, and that the query text cannot re-enter
-/// through the command-tag column.
+/// horizon sentinel survives the reader instead of being floored into a claim, and that the version floor does
+/// not gate the collector off. PgSessionStatesCollectorRowsLiveTests in Darling.Tests checks the rows of its query.
 /// </summary>
 [Trait("Stage", "Guard")]
 public class PgSessionStatesCollectorDefinitionTests
