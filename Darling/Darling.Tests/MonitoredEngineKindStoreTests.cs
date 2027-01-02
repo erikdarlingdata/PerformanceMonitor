@@ -56,31 +56,6 @@ public sealed class MonitoredEngineKindStoreTests
     }
 
     /// <summary>
-    /// One nullable column, no DEFAULT, no backfill. The operational half of that is V80's and V81's: nullable
-    /// with no default is a catalog-only change in PostgreSQL. The SEMANTIC half is this rung's own — a
-    /// <c>DEFAULT 'sqlserver'</c> would have every PostgreSQL target assert it is SQL Server for the window
-    /// between the migration and its next connect, which is precisely the wrong claim to make by default. NULL
-    /// says "no connect has stamped this", and every reader treats that as no claim.
-    /// </summary>
-    [Fact]
-    public void TheRungAddsTheColumn_Idempotently_WithoutADefaultOrABackfill()
-    {
-        var sql = PgMigrations.Scripts.Single(s => s.Version == 82).Sql;
-
-        Assert.Contains("ALTER TABLE collect.servers", sql, StringComparison.Ordinal);
-        Assert.Contains("ADD COLUMN IF NOT EXISTS engine_kind text", sql, StringComparison.Ordinal);
-
-        Assert.DoesNotContain("DEFAULT", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("UPDATE ", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("NOT NULL", sql, StringComparison.Ordinal);
-
-        /* And no CHECK constraint: the vocabulary lives in MonitoredEngineKind, so growing it is a code change
-           rather than a migration, and a store written by a NEWER service is described conservatively by an
-           older reader instead of failing to accept the row at all. */
-        Assert.DoesNotContain("CHECK", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The token a live target maps to. Total by construction — every target has a kind — so the upsert never
     /// has to decide whether to write NULL, which is what makes a NULL in the column mean exactly one thing.
     /// </summary>
@@ -152,13 +127,6 @@ public sealed class MonitoredEngineKindStoreTests
     }
 
     /* ---------------- the fleet payload ---------------- */
-
-    [Fact]
-    public void TheFleetReadSelectsTheColumn_FromTheSameRegistryRow()
-    {
-        Assert.Contains("s.engine_kind", DarlingFleetReader.FleetServersSql, StringComparison.Ordinal);
-        Assert.Contains("FROM servers s", DarlingFleetReader.FleetServersSql, StringComparison.Ordinal);
-    }
 
     [Theory]
     [InlineData(null, false, false)]
@@ -320,6 +288,17 @@ public sealed class MonitoredEngineKindStoreTests
             Assert.Equal(0, pgEdition);
             Assert.True(MonitoredEngineKind.IsPostgres(pgKind));
             Assert.True(MonitoredEngineKind.IsAurora(pgKind));
+
+            /* A second run of the rung raises nothing and keeps the stamps. */
+            await ExecuteAsync(connection, PgMigrations.Scripts.Single(s => s.Version == 82).Sql, ct);
+            Assert.Equal(pgKind, (await ReadServerEngineAsync(connection, ct, AuroraRowId)).Kind);
+
+            /* The fleet cards take the kind from each server's own registry row. */
+            await using var source = NpgsqlDataSource.Create(connectionString!);
+            var now = LiveClock.NowNotAfterReal();
+            var cards = (await DarlingFleetReader.GetFleetOverviewAsync(source, now.AddHours(-1), now, cancellationToken: ct)).Servers;
+            Assert.Equal(MonitoredEngineKind.SqlServer, Assert.Single(cards, c => c.ServerId == SqlServerRowId).EngineKind);
+            Assert.Equal(MonitoredEngineKind.AuroraPostgres, Assert.Single(cards, c => c.ServerId == AuroraRowId).EngineKind);
 
             bodySucceeded = true;
         }

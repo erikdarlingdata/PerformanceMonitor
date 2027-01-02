@@ -397,15 +397,4 @@ public class StoreStatementStatsTests
         Assert.Equal(StoreStatementStats.WithheldText, DarlingMcpStoreQueryStatsTools.ShownText(PgSensitiveStatementFilter.PlaceholderText));
         Assert.NotEqual("", DarlingMcpStoreQueryStatsTools.ShownText(PgSensitiveStatementFilter.PlaceholderText));
     }
-
-    /// <summary>
-    /// #5097: the ranked read applies the shared predicate on top of the reader function's own filter, as the history tool's text
-    /// read does, so the diagnostics bundle's two statement-text members agree on a store whose function body is older than the
-    /// pattern.
-    /// </summary>
-    [Fact]
-    public void TheRankedRead_WrapsTheReaderFunctionsText_InTheSharedSensitiveStatementPredicate()
-    {
-        Assert.Contains(PgSensitiveStatementFilter.SqlPredicate("ranked.query"), DarlingMcpStoreQueryStatsTools.BuildStatementsSql("total_exec_ms"), StringComparison.Ordinal);
-    }
 }

@@ -33,6 +33,10 @@ public sealed class StoreLogReaderRowsLiveTests
             var loud = StoreLogClassifier.ClassNames[0];
             var late = StoreLogClassifier.UnclassifiedClass;
 
+            /* The writer's session is nine hours ahead: a column that holds a time zone would move every row. */
+            await ExecAsync(store, "SET TIME ZONE 'Asia/Tokyo'", ct);
+            await ExecAsync(store, "INSERT INTO config.store_log_read_marker (log_file, byte_offset, last_size, updated_at) VALUES ('a.log', 1, 1, '2026-03-01 10:30')", ct);
+
             /* 10:30 read two files. The rows at 10:00 and 13:01 are outside the window, the one at 13:00 is its end. */
             await ExecAsync(store, """
                 INSERT INTO collect.store_log_captures (capture_time, log_file, bytes_read, bytes_pending, lines_read, entries_read, offset_reset, groups_dropped) VALUES
@@ -73,6 +77,9 @@ public sealed class StoreLogReaderRowsLiveTests
             var (retained, _, total) = await DarlingStoreLogReader.GetRetainedEventsAsync(postgres, start, end, 10, 0, null, cancellationToken: ct);
             Assert.Equal("division by zero", Assert.Single(retained).MessageText);
             Assert.Equal(1, total);
+
+            await using var marker = postgres.CreateCommand("SELECT updated_at::text FROM config.store_log_read_marker");
+            Assert.Equal("2026-03-01 10:30:00", await marker.ExecuteScalarAsync(ct));
         });
     }
 
