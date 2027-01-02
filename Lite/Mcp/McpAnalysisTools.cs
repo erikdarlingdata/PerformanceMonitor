@@ -964,7 +964,7 @@ public sealed class McpAnalysisTools
                 return McpHelpers.Status(
                     "unavailable",
                     (findings.Count == 0 ? "No findings" : "No matching findings")
-                    + " can be read for the requested time range, and this is not an all-clear: a reset of the local store has not put every saved row back yet, so earlier findings can be missing. Restart Lite to finish the restore.");
+                    + " can be read for the requested time range, and this is not an all-clear. " + FindingStore.RestorePendingText);
             }
 
             var leftOutTo = await analysisService.GetFindingsLeftOutToAsync(resolved.ServerId, windowEnd.AddHours(-hours_back));

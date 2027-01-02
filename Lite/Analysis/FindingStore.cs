@@ -337,6 +337,13 @@ AND   state_key = $3";
         return await cmd.ExecuteScalarAsync(stop) is DateTime leftOutTo && windowStart <= leftOutTo ? leftOutTo : null;
     }
 
+    /// <summary>True while a database reset has not put every saved row back. The findings can be among them, so a read can miss them (#14684).</summary>
+    internal bool RestorePending => PreservedTableRestore.IsRestorePendingFor(_duckDb.ArchivePath, "analysis_findings");
+
+    /// <summary>What a reader says while <see cref="RestorePending"/>.</summary>
+    internal const string RestorePendingText =
+        "A reset of the local store has not put every saved row back yet, so earlier findings can be missing. Restart Lite to finish the restore.";
+
     /// <summary>What a reader says when <see cref="GetFindingsLeftOutToAsync"/> gives a time.</summary>
     internal static string LeftOutText(string? leftOutTo) =>
         $"A reset of the local store kept only the newest findings, so those up to {leftOutTo} may be gone.";

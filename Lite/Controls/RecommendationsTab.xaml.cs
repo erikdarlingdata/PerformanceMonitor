@@ -294,11 +294,17 @@ public partial class RecommendationsTab : UserControl
     }
 
     /// <summary>
-    /// Why an empty list is not "All clear" after a store reset left out findings of the last <paramref name="hoursBack"/> hours (#14684).
-    /// Null when a later pass found nothing (<paramref name="quietPassUtc"/>), because that pass is the current state.
+    /// Why an empty list is not "All clear" after a store reset left out findings of the last <paramref name="hoursBack"/> hours, or has not
+    /// put the saved ones back (#14684). A left-out finding needs no note when a later pass found nothing (<paramref name="quietPassUtc"/>),
+    /// because that pass is the current state.
     /// </summary>
     internal static async Task<string?> LeftOutNoteAsync(FindingStore store, int serverId, int hoursBack, DateTime? quietPassUtc, ServerClock clock)
     {
+        if (await Task.Run(() => store.RestorePending))
+        {
+            return FindingStore.RestorePendingText;
+        }
+
         var leftOutTo = await Task.Run(() => store.GetFindingsLeftOutToAsync(serverId, DateTime.UtcNow.AddHours(-hoursBack)));
         if (leftOutTo is not { } upTo || quietPassUtc > upTo)
         {

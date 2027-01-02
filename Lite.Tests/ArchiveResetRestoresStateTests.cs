@@ -637,6 +637,9 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         await store.InsertFindingsAsync([Finding(server, "before", now.AddHours(-2))], new AnalysisContext());
         await ResetWithFailedRestoreAsync("analysis_findings");
 
+        var findingServerId = Finding(server, "before", now).ServerId;
+        Assert.Equal(FindingStore.RestorePendingText, await RecommendationsTab.LeftOutNoteAsync(store, findingServerId, 24, null, ServerClock.Utc));
+
         var missing = await FindingsAnswerAsync(manager);
         Assert.Equal("unavailable", missing.GetProperty("status").GetString());
         Assert.Contains("not an all-clear", missing.GetProperty("message").GetString(), StringComparison.Ordinal);
@@ -655,6 +658,7 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
 
         await _duckDb.InitializeAsync();
         Assert.Equal(["before", "pending"], Hashes(await FindingsAnswerAsync(manager)));
+        Assert.Null(await RecommendationsTab.LeftOutNoteAsync(store, findingServerId, 24, null, ServerClock.Utc));
         Assert.Equal(2, await CountAsync("SELECT COUNT(*) FROM analysis_findings"));
         AssertNoRestoreMarkerOrPreserveDirectory();
     }
