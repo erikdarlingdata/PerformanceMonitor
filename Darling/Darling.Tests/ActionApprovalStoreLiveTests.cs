@@ -8,12 +8,15 @@
 
 using System;
 using System.Globalization;
+using System.Linq;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Hosting;
+using PerformanceMonitor.Darling.Service.Investigations;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Notifications;
@@ -224,6 +227,99 @@ public sealed class ActionApprovalStoreLiveTests
 
             Assert.False(await store.NobodyCanApproveAsync(7, ServerActionNames.KillSession, singlePerson: false, ct));
             Assert.True(await store.NobodyCanApproveAsync(8, ServerActionNames.KillSession, singlePerson: false, ct));
+        });
+    }
+
+    private static async Task RanAsync(NpgsqlConnection connection, Guid request, string kind, string before, DateTime at, CancellationToken ct,
+        int server = 7, string result = "action_done")
+    {
+        await using var command = new NpgsqlCommand(@"
+WITH c AS (
+    INSERT INTO config.investigation_journal (event_time, request_id, server_id, event, actor, detail)
+    VALUES ($1, $2, $3, 'action_called', 'agent:agent-a', jsonb_build_object('kind', $4::text, 'before', $5::jsonb))
+    RETURNING journal_id)
+INSERT INTO config.investigation_journal (event_time, request_id, server_id, event, actor, detail)
+SELECT $1, $2, $3, $6, 'agent:agent-a', jsonb_build_object('called_id', journal_id) FROM c", connection);
+        foreach (var value in new object[] { at, request, server, kind, before, result })
+            command.Parameters.AddWithValue(value);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task<string?> LineAsync(InvestigationRequestStore store, Guid request, string tool, string target, string binding, CancellationToken ct)
+    {
+        var made = await store.CreateProposalAsync(new ActionProposalDraft(request, 1, "agent-a", tool, 7,
+            JsonNode.Parse(target)!.AsObject(), JsonNode.Parse(binding)!.AsObject(), "why"), ct);
+        return await store.ProposalRepeatLineAsync(made.ProposalId, ct);
+    }
+
+    private static string Force(string database, int query, int plan) => $$"""{"database":"{{database}}","query_id":{{query}},"plan_id":{{plan}}}""";
+
+    [Fact]
+    public async Task EarlierRuns_CountOnlyChangesToThisTargetOnThisServerInThirtyDays_AndReachTheApprovalAndTheBrief()
+    {
+        await RunAsync(async (store, connection, source, ct) =>
+        {
+            var (request, _) = await OpenAndClaimAsync(store, connection, chat: false, ct);
+            await RanAsync(connection, request, AgentChangeKinds.PlanForce, Force("Shop", 42, 1), T0.AddDays(-20), ct);
+            await RanAsync(connection, request, AgentChangeKinds.PlanForce, Force("Shop", 42, 2), T0.AddDays(-2), ct);
+            await RanAsync(connection, request, AgentChangeKinds.PlanForce, Force("Shop", 43, 1), T0.AddDays(-3), ct);
+            await RanAsync(connection, request, AgentChangeKinds.PlanForce, Force("Other", 42, 1), T0.AddDays(-4), ct);
+            await RanAsync(connection, request, AgentChangeKinds.PlanForce, Force("Shop", 42, 1), T0.AddDays(-1), ct, server: 8);
+            await RanAsync(connection, request, AgentChangeKinds.PlanForce, Force("Shop", 42, 1), T0.AddDays(-1), ct, result: "action_failed");
+            await RanAsync(connection, request, AgentChangeKinds.PlanForce, Force("Shop", 42, 1), T0.AddDays(-31), ct);
+            await ExecAsync(connection, "INSERT INTO config.investigation_journal (event_time, server_id, event, actor, reason, detail) VALUES (now(), 7, 'refused', 'agent:agent-a', 'dry', '{}')", ct);
+
+            const string expected = "Ran 2 times on this target in the last 30 days, last on 2026-10-16 12:00 UTC.";
+            Assert.Equal(expected, await LineAsync(store, request, "force_query_store_plan", Force("Shop", 42, 9), "{}", ct));
+            Assert.Null(await LineAsync(store, request, "force_query_store_plan", Force("Shop", 99, 9), "{}", ct));
+            Assert.Null(await LineAsync(store, request, "unforce_query_store_plan", Force("Shop", 42, 9), "{}", ct));
+
+            var viewer = await ProposalCommands.ReadAsync(source, null, request, null, McpDataDetail.Full, null, ct);
+            var listed = JsonNode.Parse(viewer.ResultJson!)!["proposals"]!.AsArray();
+            Assert.Equal(3, listed.Count);
+            Assert.Equal(expected, Assert.Single(listed, p => p!["repeat_text"] is not null)!["repeat_text"]!.GetValue<string>());
+
+            var reader = new PgInvestigationBriefSourceReader(source, utcNow: () => T0);
+            var json = await new InvestigationBriefComposer(reader, new McpDataDetailSetting(McpDataDetail.Full), DarlingInvestigationBriefTools.Tools, () => T0)
+                .ComposeAsync(request, ct);
+            var brief = JsonNode.Parse(json!)!;
+            var ran = brief["repeated_actions"]!.AsArray();
+            Assert.Equal(new[] { "Shop/42/2", "Shop/43/1", "Other/42/1" }, ran.Select(r => $"{r!["database"]}/{r["query_id"]}/{r["runs"]}").ToArray());
+            Assert.Contains(brief["read_rules"]!.AsArray(), r => r!.GetValue<string>() == InvestigationBriefComposer.RepeatedActionsRule);
+        });
+    }
+
+    [Fact]
+    public async Task EarlierRuns_EachActionFindsItsOwnTarget_AndAKillCountsTheServer()
+    {
+        await RunAsync(async (store, connection, source, ct) =>
+        {
+            var (request, _) = await OpenAndClaimAsync(store, connection, chat: false, ct);
+            var at = T0.AddDays(-1);
+            await RanAsync(connection, request, AgentChangeKinds.PlanEvict, """{"plan_handle":"0x01","statements":[{"query_hash":"0xAA"},{"query_hash":"0xAA"},{"query_hash":"0xBB"}]}""", at, ct);
+            await RanAsync(connection, request, AgentChangeKinds.ModuleRecompile, """{"database":"Shop","module":"[dbo].[Pay]"}""", at, ct);
+            await RanAsync(connection, request, AgentChangeKinds.PlanGuideDrop, """{"database":"Shop","guide":{"name":"g1","statement":"SELECT 1","module_or_batch":null}}""", at, ct);
+            await RanAsync(connection, request, AgentChangeKinds.SessionKill, """{"session":{"session_id":51,"login_name":"app","program_name":"etl","database_name":"Shop"}}""", at, ct);
+            await RanAsync(connection, request, AgentChangeKinds.SessionKill, """{"session":{"session_id":60,"login_name":"app","application_name":"etl","database":"Shop"}}""", T0.AddDays(-2), ct);
+            await RanAsync(connection, request, AgentChangeKinds.SessionKill, """{"session":null}""", T0.AddDays(-3), ct);
+            await ExecAsync(connection, $"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, query_hash, plan_handle) VALUES (1, '{T0.AddHours(-1):yyyy-MM-dd HH:mm}', 7, 'srv-7', '0xBB', '0x02')", ct);
+
+            const string once = "Ran 1 time on this target in the last 30 days, last on 2026-10-17 12:00 UTC.";
+            Assert.Equal(once, await LineAsync(store, request, "evict_cached_plan", """{"plan_handle":"0x02"}""", "{}", ct));
+            Assert.Null(await LineAsync(store, request, "evict_cached_plan", """{"plan_handle":"0x03"}""", "{}", ct));
+            Assert.Equal(once, await LineAsync(store, request, "recompile_module", """{"database":"shop","module":"[dbo].[pay]"}""", "{}", ct));
+            Assert.Equal(once, await LineAsync(store, request, "drop_plan_guide", """{"database":"Shop","guide_name":"g2"}""", """{"guide":{"name":"g2","statement":"SELECT 1","module_or_batch":null}}""", ct));
+            Assert.Equal("3 sessions ended on this server in the last 30 days, last on 2026-10-17 12:00 UTC.",
+                await LineAsync(store, request, "kill_session", """{"session_id":77}""", "{}", ct));
+
+            var sources = await new PgInvestigationBriefSourceReader(source, utcNow: () => T0).ReadAsync(request, ct);
+            var ran = sources!.RepeatedActions!;
+            Assert.Equal(new[] { "0xAA", "0xBB" }, Assert.Single(ran, r => r.Tool == "evict_cached_plan").QueryHashes!.Order());
+            Assert.Equal(2, Assert.Single(ran, r => r.Login == "app" && r.Program == "etl" && r.Database == "Shop").Runs);
+            Assert.Equal("3 sessions ended on this server in the last 30 days", Assert.Single(ran, r => r.Scope is not null).Scope);
+
+            await ExecAsync(connection, $"UPDATE config.investigation_requests SET practice_of = request_id WHERE request_id = '{request}'", ct);
+            Assert.Empty(await store.RepeatedActionsAsync(7, T0.AddDays(-30), ct));
         });
     }
 

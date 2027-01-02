@@ -60,6 +60,7 @@ public sealed class WebProposalsBehaviourTests
     {
         var r = Run("person");
 
+        Assert.Contains("Ran 2 times on this target", r.GetProperty("repeat").GetString()!);
         var reason = r.GetProperty("reason").GetString()!;
         Assert.Contains("The agent's reason", reason);
         Assert.Contains("<b>blocks</b> everyone", reason);

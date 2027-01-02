@@ -54,11 +54,16 @@ public static class ProposalNotice
     }
 
     /// <summary>The notice's current value (the kind) and detail (the sentence, the link or the line that stands in for it).</summary>
-    public static (string CurrentValue, string Detail) Build(ProposalNoticeCandidate candidate, string? baseUrl, bool nobodyCanApprove)
+    public static (string CurrentValue, string Detail) Build(ProposalNoticeCandidate candidate, string? baseUrl, bool nobodyCanApprove, string? repeatLine = null)
     {
         ArgumentNullException.ThrowIfNull(candidate);
         var kind = KindOf(candidate.Tool);
         var detail = $"An agent proposed to {kind} on {candidate.ServerName}. A person has to approve it before it runs.";
+        if (repeatLine is not null)
+        {
+            detail += " " + repeatLine;
+        }
+
         detail += LinkFor(baseUrl, candidate.ProposalId) is { } link ? " " + link : " " + NoLinkLine;
         if (nobodyCanApprove)
         {

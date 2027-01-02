@@ -227,7 +227,7 @@ public static class SlackThreadPosts
     /// <summary>The proposal card with its buttons (#7658): Approve and Refuse, each carrying the proposal id, when <paramref name="pendingProposalId"/>
     /// names the pending proposal the card is made for. Approve takes two presses; the first answers the presser alone with the facts.</summary>
     public static SlackThreadPostContent ProposalPost(string tool, string serverName, string state, string? statement, string? proposalUrl, McpDataDetail mode,
-        DateTime? expiresUtc, Guid? pendingProposalId)
+        DateTime? expiresUtc, Guid? pendingProposalId, string? repeatLine = null)
     {
         var kind = Bounded(tool, 50);
         var server = Bounded(serverName, TextLimit);
@@ -236,6 +236,11 @@ public static class SlackThreadPosts
         if (expiresUtc is DateTime expires)
         {
             lines.Add("*Expires:* " + expires.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC");
+        }
+
+        if (repeatLine is not null)
+        {
+            lines.Add(repeatLine);
         }
 
         if (!string.IsNullOrWhiteSpace(statement) && mode != McpDataDetail.MetadataOnly)

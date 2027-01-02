@@ -130,7 +130,7 @@ export async function buildList(body, isCurrent = () => true) {
   const lines = rows.map((p) => el("tr", { "data-role": "proposal-row" }, [
     el("td", {}, [el("a", { href: "#/proposals?proposal=" + encodeURIComponent(p.proposal_id), text: KIND_LABELS[p.kind] || p.kind })]),
     el("td", { text: p.server_name || "Server " + p.server_id }),
-    el("td", { text: targetLine(p) }),
+    p.repeat_text ? el("td", {}, [el("div", { text: targetLine(p) }), el("div", { text: p.repeat_text })]) : el("td", { text: targetLine(p) }),
     el("td", { text: STATE_LABELS[p.state] || p.state }),
     el("td", { text: p.agent_reason || "—" }),
     el("td", { text: localTime(p.proposed_at_utc) }),
@@ -172,6 +172,7 @@ export async function buildProposal(body, id, isCurrent = () => true) {
     field("State", STATE_LABELS[p.state] || p.state, "state"),
     el("div", { class: "kv" }, [el("strong", { text: "Target:" })]),
     factList(p.target, "target"),
+    ...(p.repeat_text ? [field("Earlier runs", p.repeat_text, "earlier-runs")] : []),
     field("The agent's reason (written by the agent " + (p.agent || "") + ")", p.agent_reason || "—", "agent-reason"),
     el("div", { class: "kv", "data-role": "request" }, [
       el("strong", { text: "Request: " }),
