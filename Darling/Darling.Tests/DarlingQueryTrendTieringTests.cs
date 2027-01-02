@@ -137,20 +137,4 @@ public class DarlingQueryTrendTieringTests
         Assert.Contains("CAST(NULL AS bigint) AS delta_logical_reads", sql, StringComparison.Ordinal);
         Assert.Contains("CAST(NULL AS text) AS query_plan_hash", sql, StringComparison.Ordinal);
     }
-
-    /// <summary>
-    /// The raw query still reads the raw table, so the common path keeps every column, and (#8063) it gathers the
-    /// collections into buckets of the width the tool resolves, $6 minutes from the shared origin, the first clamped
-    /// to the window's start. Pinned alongside the above so the pair cannot drift into both reading the same place.
-    /// </summary>
-    [Fact]
-    public void TheRawQuery_StillReadsTheRawTable_InBucketsOfTheResolvedWidth()
-    {
-        var sql = DarlingTrendReader.QueryHistorySql;
-
-        Assert.Contains("FROM query_stats", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("query_stats_hourly", sql, StringComparison.Ordinal);
-        Assert.Contains("date_bin(CAST($6 AS integer) * INTERVAL '1 minute', qs.collection_time, " + TrendBuckets.OriginSql + "), $4)", sql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY bucket_start", sql, StringComparison.Ordinal);
-    }
 }

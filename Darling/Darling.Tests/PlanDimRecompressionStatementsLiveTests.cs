@@ -24,7 +24,7 @@ public sealed class PlanDimRecompressionStatementsLiveTests
     private static readonly byte[] KeptGzip = Encoding.UTF8.GetBytes("gzip already in the row");
 
     [Fact]
-    public async Task TheSample_StopsAtItsSize_AndTheRunLeavesARowThatAlreadyHasItsGzip()
+    public async Task TheSample_StopsAtItsSize_AndTheRunTakesOnlyRowsWithTextAndNoGzip()
     {
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString(), ct);
@@ -32,6 +32,7 @@ public sealed class PlanDimRecompressionStatementsLiveTests
         const int Pending = PlanDimRecompression.DryRunSampleSize + 5;
         await ExecAsync(connection, $"INSERT INTO query_plan_dim (digest, query_plan_xml, last_seen) SELECT sha256(convert_to('p' || n, 'UTF8')), '<ShowPlanXML n=\"' || n || '\"/>', TIMESTAMP '2026-04-01' FROM generate_series(1, {Pending}) AS n", ct);
         await ExecAsync(connection, "INSERT INTO query_plan_dim (digest, query_plan_xml, query_plan_gz, last_seen) VALUES (sha256('both'), '<ShowPlanXML/>', $1, TIMESTAMP '2026-04-01')", ct, KeptGzip);
+        await ExecAsync(connection, "INSERT INTO query_plan_dim (digest, last_seen) VALUES (sha256('neither'), TIMESTAMP '2026-04-01')", ct);
 
         Assert.Equal(PlanDimRecompression.DryRunSampleSize, (await PlanDimRecompression.SampleAsync(connection, ct)).Rows);
         Assert.Equal(Pending, (await PlanDimRecompression.ConvertAsync(connection, null, ct)).Rows);
