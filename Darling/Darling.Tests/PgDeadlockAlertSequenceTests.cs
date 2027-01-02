@@ -321,7 +321,7 @@ public sealed class PgDeadlockAlertSequenceTests
                 snapshot, 1, logUnreadable ? [] : [.. w.Window.Select(Row)],
                 logUnreadable ? new DarlingWorker.PgDeadlockPatterns() : pairs.Count(alert, w.Window, w.StoreFails),
                 logUnreadable ? Rises(w.Window) : null,
-                risesOfHour: null, w.CountBar, DeadlockRateThresholds.Default, cooldown, w.Now, store,
+                risesOfHour: null, () => Task.FromResult<DarlingPgDeadlockReader.CounterAnswer?>(null), w.CountBar, DeadlockRateThresholds.Default, cooldown, w.Now, store,
                 (_, waiting) => { pairs.Saved.Clear(); pairs.Saved.UnionWith(waiting); return Task.CompletedTask; }, () => { }, CancellationToken.None);
 
             var expected = model.Check(w);
