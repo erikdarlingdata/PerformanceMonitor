@@ -94,7 +94,7 @@ public static partial class DarlingWebEndpoints
             {
                 if (!await DecisionStore(context).ApproveNoteAsync(id, decidedBy, context.RequestAborted))
                 {
-                    return ErrorResult("That note is not pending: it was already decided, or it is gone.", StatusCodes.Status404NotFound);
+                    return ErrorResult("That note cannot be approved: it was already decided, it expired, or it is gone.", StatusCodes.Status404NotFound);
                 }
 
                 return DarlingWebStatementSweep.JsonText(

@@ -37,7 +37,7 @@ public sealed class DarlingMcpInvestigationAdminTools
         "The service's mcp store role may not write the investigation tables this tool changes. A bring-your-own store needs " +
         DarlingManagedRoles.ProvisionRolesScriptPath + " re-run (it is idempotent) as a superuser. Managed and compose stores grant it themselves on start.";
 
-    private const string NotPendingSentence = "That note is not pending: it was already decided, or it is gone.";
+    private const string NotPendingSentence = "That note is not pending: it was already decided, it expired, or it is gone.";
     private const string NotOpenSentence = "That request is not open: it is already closed or expired, or it is gone.";
 
     [DarlingToolAccess(ToolAccess.Write)]
@@ -115,7 +115,7 @@ public sealed class DarlingMcpInvestigationAdminTools
     [McpServerTool(Name = "approve_investigation_note"), Description(
         "Approves a pending agent note so it reaches the briefs of the next investigations (the web's Approve on the pending notes screen). Changes the monitoring store only. " +
         "<<GUIDE>>" +
-        "note_id is a pending note's id from the pending agent notes screen or the submit_investigation_report answer. Only a pending note can be approved: a note that is already approved or rejected, or not there, is refused and nothing is written. " +
+        "note_id is a pending note's id from the pending agent notes screen or the submit_investigation_report answer. Only a pending note can be approved: a note that is already approved or rejected, expired or not there is refused and nothing is written. " +
         "Answer: {status:\"approved\", note: {before, after}, undo: null}; before and after are the note's state, decided_by and decided_at. There is no undo: a decided note cannot return to pending. " +
         "Needs mcp.allowWrites or a named operator token; an agent investigation can never call it.")]
     public static Task<string> ApproveInvestigationNote(

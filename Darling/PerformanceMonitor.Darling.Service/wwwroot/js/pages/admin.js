@@ -1896,7 +1896,7 @@ const NOTES_NOTE_EDITING = "Only approved notes that have not expired are sent t
 const NOTES_NOTE_LISTED = NOTES_NOTE_EDITING;
 const NOTES_NOTE_READ_ONLY = NOTES_NOTE_EDITING + " This sign-in is read-only.";
 const NOTES_NOTE_UNCONFIRMED = NOTES_NOTE_EDITING + " Could not check whether this sign-in can decide them. Reload the page.";
-const NOTE_NOT_PENDING = "That note is not pending: it was already decided, or it is gone.";
+const NOTE_NOT_PENDING = "That note is not pending: it was already decided, it expired, or it is gone.";
 const NOTE_PAST = { approve: "approved", reject: "rejected" };
 
 const shortId = (v) => (typeof v === "string" && v.length > 8 ? v.slice(0, 8) : v || null);
@@ -1961,8 +1961,10 @@ let notesStatus = null;
 let noteStatusShown = null;
 let notesBusy = false;
 
+/* An expired note can only be rejected. */
 function noteButtons(row) {
-  if (!row || !Number.isInteger(row.note_id) || (row.state && row.state !== "pending")) return null;
+  const expired = !!row && row.state === "expired";
+  if (!row || !Number.isInteger(row.note_id) || (row.state && row.state !== "pending" && !expired)) return null;
   const make = (verb, label) => {
     const button = el("button", {
       class: "btn" + (verb === "approve" ? " primary" : ""),
@@ -1975,7 +1977,7 @@ function noteButtons(row) {
     button.disabled = notesBusy;
     return button;
   };
-  return el("span", { class: "row-actions" }, [make("approve", "Approve"), make("reject", "Reject")]);
+  return el("span", { class: "row-actions" }, expired ? [make("reject", "Reject")] : [make("approve", "Approve"), make("reject", "Reject")]);
 }
 
 /** The pending-notes grid's columns: NOTE_COLUMNS, plus Approve and Reject for a seat whose session reports can_edit. */

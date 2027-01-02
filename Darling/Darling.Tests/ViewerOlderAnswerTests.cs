@@ -2153,6 +2153,47 @@ public sealed class ViewerOlderAnswerTests
         window.Close();
     });
 
+    /// <summary>#14654: feedback saved while its request's detail is still read starts a second read, and that answer is the one shown.</summary>
+    [Fact]
+    public void FeedbackSavedWhileTheDetailIsRead_ReadsTheDetailAgain() => RunThemed(async () =>
+    {
+        var window = new InvestigationsWindow(new ViewerDataService(NoStore), false, "tester");
+        var reads = new List<TaskCompletionSource<InvestigationRequestDetail>>();
+        window.ReadDetail = _ =>
+        {
+            reads.Add(new TaskCompletionSource<InvestigationRequestDetail>());
+            return reads[^1].Task;
+        };
+        var saved = new List<Guid>();
+        window.RecordFeedback = (id, _, _, _, _) =>
+        {
+            saved.Add(id);
+            return Task.FromResult(new InvestigationFeedbackResult(InvestigationFeedbackOutcome.Recorded, null));
+        };
+        var request = new InvestigationRequestViewRow { RequestId = Guid.NewGuid(), State = "reported" };
+        ((System.Collections.ObjectModel.ObservableCollection<InvestigationRequestViewRow>)window.RequestsGrid.ItemsSource).Add(request);
+        var report = new InvestigationsWindow.FeedbackReportItem(new InvestigationFeedbackListRow(
+            request.RequestId, "srv", "blocking", "Blocking", Day, Day, "agent-a", "real", "root", null, Array.Empty<InvestigationFeedbackRow>()));
+        ((System.Collections.ObjectModel.ObservableCollection<InvestigationsWindow.FeedbackReportItem>)window.FeedbackReportsGrid.ItemsSource).Add(report);
+
+        window.RequestsGrid.SelectedItem = request;
+        Assert.Single(reads);
+        window.FeedbackReportsGrid.SelectedItem = report;
+        window.FeedbackVerdictBox.SelectedItem = window.FeedbackVerdictBox.Items.Cast<ComboBoxItem>().Single(i => i.Tag as string == "right");
+        var save = window.SaveFeedbackCommandAsync();
+        await UntilAsync(() => reads.Count == 2 || save.IsCompleted);
+        Assert.Equal([request.RequestId], saved);
+        Assert.Equal(2, reads.Count);
+
+        reads[1].SetResult(new InvestigationRequestDetail { RequestId = request.RequestId, BriefJson = "after" });
+        await UntilAsync(() => save.IsCompleted);
+        await save;
+        reads[0].SetResult(new InvestigationRequestDetail { RequestId = request.RequestId, BriefJson = "before" });
+        await SettleAsync();
+        Assert.Equal("after", window.BriefBox.Text);
+        window.Close();
+    });
+
     /// <summary>#14654: while a picked request's detail is read, and after that read fails, nothing of the request shown before is left.</summary>
     [Fact]
     public void APickedRequest_NeverShowsTheDetailOfTheOneBefore() => RunThemed(async () =>

@@ -37,6 +37,29 @@ public sealed class ViewerInvestigationsLiveTests
     private static InvestigationAlert Alert(DateTime at) =>
         new(1, 7, "srv-7", "blocking", "Blocking", at, new[] { "key-1" }, null, 20, 100, LeaseMinutes: 15, ExpiryMinutes: 240);
 
+    /// <summary>#14654: a pending note past its expiry is listed as expired, after the pending ones and not under that filter.</summary>
+    [Fact]
+    public async Task APendingNotePastItsExpiry_IsListedAsExpired_AndCanOnlyBeRejected()
+    {
+        await RunAsRoleAsync("admin", async (viewer, owner, requestId, ct) =>
+        {
+            async Task<long> ProposeAsync(string text, string created, string expires) => long.Parse((await ScalarAsync(owner, $@"
+INSERT INTO config.investigation_notes (server_id, note_text, author, source_request_id, created_at, expires_at)
+VALUES (7, '{text}', 'agent:agent-a', '{requestId}', now() - interval '{created}', now() + interval '{expires}') RETURNING note_id", ct))!, CultureInfo.InvariantCulture);
+            var waiting = await ProposeAsync("waits", "5 days", "1 day");
+            var stale = await ProposeAsync("too old", "2 days", "-1 day");
+
+            Assert.Equal([(waiting, "pending"), (stale, "expired")],
+                (await viewer.GetInvestigationNotesAsync(null, ct)).Select(n => (n.NoteId, n.State)));
+            Assert.Equal(waiting, Assert.Single(await viewer.GetInvestigationNotesAsync("pending", ct)).NoteId);
+            Assert.Equal(stale, Assert.Single(await viewer.GetInvestigationNotesAsync("expired", ct)).NoteId);
+
+            Assert.False(await viewer.DecideInvestigationNoteAsync(stale, approve: true, "tester", ct));
+            Assert.True(await viewer.DecideInvestigationNoteAsync(stale, approve: false, "tester", ct));
+            Assert.Equal(stale, Assert.Single(await viewer.GetInvestigationNotesAsync("rejected", ct)).NoteId);
+        });
+    }
+
     [Fact]
     public async Task AnAdminSeat_ClosesARequest_DecidesAndWritesNotes_AndSavesAProfilePerScope()
     {

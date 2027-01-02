@@ -1092,7 +1092,7 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
     public async Task FailedNoteRestore_RefusesANoteDecision_ThenRestartKeepsTheNotePending()
     {
         await SeedAsync(
-            $"INSERT INTO investigation_notes (note_id, note_text, author, state, created_at, expires_at) VALUES (1, 'n', 'agent:a', 'pending', {Ts(T1)}, {Ts(T2)})");
+            $"INSERT INTO investigation_notes (note_id, note_text, author, state, created_at, expires_at) VALUES (1, 'n', 'agent:a', 'pending', {Ts(T1)}, {Ts(T1.AddYears(100))})");
         await ResetWithFailedRestoreAsync("investigation_notes");
 
         var store = new DuckDbInvestigationStore(_duckDb);

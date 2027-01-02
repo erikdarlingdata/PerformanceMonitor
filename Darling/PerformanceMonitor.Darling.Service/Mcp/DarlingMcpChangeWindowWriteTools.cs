@@ -399,7 +399,7 @@ SELECT route_id FROM released WHERE live";
                 await update.ExecuteNonQueryAsync(ct);
             }
 
-            /* The window now holds nothing, so what it still holds goes to the runner at once (the same release a late join makes). The routes
+            /* The window ends, so every request it still holds is released, and one an agent can still work on goes to the runner at once. The routes
                woken are collected here and woken after the commit, so a waiter never reads a row that is not yet visible. */
             var releasedRoutes = new List<int>();
             await using (var release = new NpgsqlCommand(ReleaseOnClearSql, connection, transaction) { CommandTimeout = McpCommandDeadlines.ReadSeconds })

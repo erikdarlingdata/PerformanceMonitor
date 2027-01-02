@@ -106,14 +106,16 @@ WHERE request_id = $1
 ORDER BY event_time, journal_id
 LIMIT 500";
 
-    /// <summary>The notes, pending first, then newest first. $1 is the state filter (NULL for every state).</summary>
+    /// <summary>The notes, pending first, then newest first. A pending note past its expiry has the state <c>expired</c>.
+    /// $1 is the filter on that state (NULL for every state).</summary>
     public const string InvestigationNotesSelectSql = @"
-SELECT n.note_id, n.server_id, s.server_name, n.metric_name, n.note_text, n.author, n.source_request_id, n.state,
+SELECT n.note_id, n.server_id, s.server_name, n.metric_name, n.note_text, n.author, n.source_request_id, e.state,
        n.created_at, n.expires_at, n.decided_at, n.decided_by
 FROM config.investigation_notes AS n
 LEFT JOIN servers AS s ON s.server_id = n.server_id
-WHERE ($1::text IS NULL OR n.state = $1)
-ORDER BY (n.state = 'pending') DESC, n.created_at DESC, n.note_id DESC
+CROSS JOIN LATERAL (SELECT CASE WHEN n.state = 'pending' AND n.expires_at <= now() THEN 'expired' ELSE n.state END AS state) AS e
+WHERE ($1::text IS NULL OR e.state = $1)
+ORDER BY (e.state = 'pending') DESC, n.created_at DESC, n.note_id DESC
 LIMIT 500";
 
     /// <summary>The journal actor for a person: <c>person:&lt;login&gt;</c>, as the V184 journal records people.</summary>
@@ -250,7 +252,7 @@ LIMIT 500";
         return detail;
     }
 
-    /// <summary>The notes, pending first. <paramref name="state"/> is pending, approved or rejected, or null for all.</summary>
+    /// <summary>The notes, pending first. <paramref name="state"/> is pending, expired, approved or rejected, or null for all.</summary>
     public async Task<IReadOnlyList<InvestigationNoteViewRow>> GetInvestigationNotesAsync(
         string? state, CancellationToken cancellationToken = default)
     {
@@ -331,7 +333,8 @@ LIMIT 500";
 
     /// <summary>
     /// Approves or rejects a pending note and journals <c>note_approved</c> or <c>note_rejected</c> against the request that
-    /// proposed it, in one transaction. False when the note is gone or already decided.
+    /// proposed it, in one transaction. False when the note is gone or already decided, or when an approval comes after
+    /// the note expired.
     /// </summary>
     public async Task<bool> DecideInvestigationNoteAsync(
         long noteId, bool approve, string login, CancellationToken cancellationToken = default)
@@ -577,7 +580,7 @@ public sealed class InvestigationRequestViewRow
     /// <summary>The planned change window that held the request when it opened (#9485); null when none did.</summary>
     public InvestigationRequestHold? HeldBy { get; init; }
 
-    /// <summary>Why no agent takes a request that waits or expired, empty when no window holds it. A hold outlasts its window's
+    /// <summary>The change window that holds a request that waits or expired, empty when none does. An agent can still claim one that waits. A hold outlasts its window's
     /// end until an alert or a cleared window releases it, so a past end is worded as past.</summary>
     public string HeldDisplay => HeldBy is { IsHeld: true } held && State is ("open" or "expired")
         ? (held.EndsAtUtc > DateTime.UtcNow ? "Held until " : "Held by a change window that ended ")

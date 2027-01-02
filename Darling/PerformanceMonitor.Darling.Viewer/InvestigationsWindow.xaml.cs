@@ -45,11 +45,17 @@ public partial class InvestigationsWindow : Window
     /// <summary>The request whose detail is on screen; null while another one is read.</summary>
     private InvestigationRequestViewRow? _shownRequest;
 
+    /// <summary>The request whose detail is being read; null when no read is out.</summary>
+    private InvestigationRequestViewRow? _loadingRequest;
+
     /// <summary>The detail read. Tests replace it to choose which read ends last.</summary>
     internal Func<Guid, Task<InvestigationRequestDetail>> ReadDetail { get; set; }
 
     /// <summary>The write that closes a request. Tests replace it to see which request it closes.</summary>
     internal Func<Guid, string, Task<bool>> CloseRequest { get; set; }
+
+    /// <summary>The write that records feedback (request, verdict, corrected verdict, missed step, comment). Tests replace it.</summary>
+    internal Func<Guid, string, string?, string?, string?, Task<InvestigationFeedbackResult>> RecordFeedback { get; set; }
 
     /// <summary>False on a read-only seat; set once at construction.</summary>
     public bool IsEditable { get; }
@@ -71,6 +77,8 @@ public partial class InvestigationsWindow : Window
         ReadDetail = id => _dataService.GetInvestigationRequestDetailAsync(id);
         _login = login;
         CloseRequest = (id, reason) => _dataService.CloseInvestigationRequestAsync(id, _login, reason);
+        RecordFeedback = (id, verdict, corrected, missed, comment) =>
+            _dataService.RecordInvestigationFeedbackAsync(id, verdict, corrected, missed, comment, _login);
         IsEditable = !readOnly;
         RequestsGrid.ItemsSource = _requests;
         NotesGrid.ItemsSource = _notes;
@@ -138,8 +146,9 @@ public partial class InvestigationsWindow : Window
     }
 
     /// <summary>Why Approve or Reject cannot run, or null when it can.</summary>
-    internal static string? DecideError(InvestigationNoteViewRow? selected) =>
+    internal static string? DecideError(InvestigationNoteViewRow? selected, bool approve) =>
         selected is null ? "Select a note to approve or reject."
+        : selected.State == "expired" ? (approve ? "This note has expired, so it can only be rejected." : null)
         : !selected.IsPending ? "This note is " + selected.State + " already; only a pending note can be approved or rejected."
         : null;
 
@@ -451,9 +460,15 @@ public partial class InvestigationsWindow : Window
 
     private async Task LoadNotesAsync()
     {
+        var gen = _loads.Claim(nameof(LoadNotesAsync));
         try
         {
             var rows = await _dataService.GetInvestigationNotesAsync(null);
+            if (_loads.Superseded(nameof(LoadNotesAsync), gen))
+            {
+                return;
+            }
+
             _notes.Clear();
             foreach (var row in rows)
             {
@@ -462,7 +477,10 @@ public partial class InvestigationsWindow : Window
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            ShowStatus("Could not read the notes: " + ex.Message);
+            if (!_loads.Superseded(nameof(LoadNotesAsync), gen))
+            {
+                ShowStatus("Could not read the notes: " + ex.Message);
+            }
         }
     }
 
@@ -634,6 +652,7 @@ public partial class InvestigationsWindow : Window
     {
         var gen = _loads.Claim(nameof(ShowDetailAsync));
         _shownRequest = null;
+        _loadingRequest = row;
         if (row is null)
         {
             DetailHeader.Text = "Select a request to see its brief, alerts, report and journal.";
@@ -659,11 +678,13 @@ public partial class InvestigationsWindow : Window
             ReportBox.Text = FormatReports(detail.Reports);
             ShowReportLinks(detail.Reports.Count == 0 ? null : detail.Reports[0]);
             _shownRequest = row;
+            _loadingRequest = null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             if (!_loads.Superseded(nameof(ShowDetailAsync), gen))
             {
+                _loadingRequest = null;
                 var failure = "Could not read the request's detail: " + ex.Message;
                 ClearDetail(failure);
                 ShowStatus(failure);
@@ -941,8 +962,8 @@ public partial class InvestigationsWindow : Window
         try
         {
             var sent = ReadFeedbackInput();
-            var result = await _dataService.RecordInvestigationFeedbackAsync(
-                selected!.Row.RequestId, verdict!, CorrectedVerdictOf(corrected), FeedbackMissedBox.Text, FeedbackCommentBox.Text, _login);
+            var result = await RecordFeedback(
+                selected!.Row.RequestId, verdict!, CorrectedVerdictOf(corrected), FeedbackMissedBox.Text, FeedbackCommentBox.Text);
             ShowStatus(result.Outcome switch
             {
                 InvestigationFeedbackOutcome.Recorded => "Feedback recorded.",
@@ -953,7 +974,7 @@ public partial class InvestigationsWindow : Window
             {
                 ClearFeedbackInput(selected.Row.RequestId, sent);
                 await LoadFeedbackAsync();
-                if (_shownRequest is { } shown && shown.RequestId == selected.Row.RequestId)
+                if ((_loadingRequest ?? _shownRequest) is { } shown && shown.RequestId == selected.Row.RequestId)
                 {
                     await ShowDetailAsync(shown);
                 }
@@ -969,7 +990,7 @@ public partial class InvestigationsWindow : Window
     internal async Task DecideNoteCommandAsync(bool approve)
     {
         var selected = NotesGrid.SelectedItem as InvestigationNoteViewRow;
-        if (DecideError(selected) is { } error)
+        if (DecideError(selected, approve) is { } error)
         {
             ShowStatus(error);
             return;
@@ -978,7 +999,7 @@ public partial class InvestigationsWindow : Window
         try
         {
             var decided = await _dataService.DecideInvestigationNoteAsync(selected!.NoteId, approve, _login);
-            ShowStatus(decided ? (approve ? "Note approved." : "Note rejected.") : "The note was not changed: it was decided already, or is gone.");
+            ShowStatus(decided ? (approve ? "Note approved." : "Note rejected.") : "The note was not changed: it was already decided, it expired, or it is gone.");
             await LoadNotesAsync();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

@@ -314,6 +314,24 @@ FROM generate_series(1, {count}) AS t(g)";
         Assert.Equal("fresh", Assert.Single(await _store.ListPendingNotesAsync(200, Ct)).NoteText);
     }
 
+    /// <summary>#14654: an approval of an expired note changes nothing, and a rejection of it works.</summary>
+    [Fact]
+    public async Task AnExpiredNote_CannotBeApproved_AndCanBeRejected()
+    {
+        await ProposeAsync("blocking", "stale", T0);
+        var noteId = Assert.Single(await _store.ListPendingNotesAsync(200, Ct)).NoteId;
+        string? StoredState() => Scalar($"""
+SELECT concat_ws('|', state, decided_by, (SELECT count(*) FROM investigation_journal WHERE event IN ('note_approved', 'note_rejected')))
+FROM investigation_notes WHERE note_id = {noteId}
+""");
+
+        _now = T0.AddDays(90);
+        Assert.False(await _store.ApproveNoteAsync(noteId, "person:tester", Ct));
+        Assert.Equal("pending|0", StoredState());
+        Assert.True(await _store.RejectNoteAsync(noteId, "person:tester", Ct));
+        Assert.Equal("rejected|person:tester|1", StoredState());
+    }
+
     /* #5903 round 1: one decided_by rule (1 to 128 characters once trimmed) for every surface. */
     [Fact]
     public async Task ADecidedByOutsideOneTo128Characters_IsRefused_AndNothingChanges()

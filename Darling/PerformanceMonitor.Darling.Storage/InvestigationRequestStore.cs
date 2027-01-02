@@ -642,12 +642,13 @@ WHERE n.state = 'pending' AND n.expires_at > $2
 ORDER BY n.created_at, n.note_id
 LIMIT $1";
 
-    /* #5903: a decision lands only on a pending note, so a second click or a second viewer changes nothing. $1 note,
-       $2 the new state, $3 who. The time is the store's clock (now()), returned for the journal row. */
+    /* #5903: a decision lands only on a pending note, so a second click or a second viewer changes nothing. An expired
+       note is never approved: no brief would carry it. $1 note, $2 the new state, $3 who. The time is the store's clock (now()),
+       returned for the journal row. */
     internal const string DecideNoteSql = @"
 UPDATE config.investigation_notes
 SET state = $2, decided_by = $3, decided_at = now()
-WHERE note_id = $1 AND state = 'pending'
+WHERE note_id = $1 AND state = 'pending' AND ($2 <> 'approved' OR expires_at > now())
 RETURNING source_request_id, server_id, decided_at";
 
     internal static string ReportsRequestsSql => ReportsRequestsSelect + @"
@@ -2062,7 +2063,8 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     /* The one decide statement of Darling's note decisions (#5903): the desktop Viewer, the web routes and the tests all come
        through here, so there is one statement, one clock and one decided_by rule. The update and its journal row share one
        transaction: a decision is never stamped without its audit row. */
-    /// <summary>Approves (<paramref name="approve"/>) or rejects a pending note. False when the note is gone or already decided.
+    /// <summary>Approves (<paramref name="approve"/>) or rejects a pending note. False when the note is gone or already decided,
+    /// or when an approval comes after the note expired.
     /// Throws <see cref="ArgumentException"/> when <paramref name="decidedBy"/> is not a <c>person:&lt;login&gt;</c> actor
     /// (<see cref="InvestigationPersonWrites.ValidateActor"/>, the guard close and note hold), so no caller approves a note as an agent.
     /// The decision time is the store's clock (<c>now()</c>), as the person close and note use, not the caller's.</summary>

@@ -209,9 +209,15 @@ public sealed class InvestigationsWindowStaTests
             await window.DecideNoteCommandAsync(approve: true);
             Assert.Equal("Select a note to approve or reject.", window.StatusText.Text);
         });
-        Assert.Equal("This note is approved already; only a pending note can be approved or rejected.",
-            InvestigationsWindow.DecideError(new InvestigationNoteViewRow { State = "approved" }));
-        Assert.Null(InvestigationsWindow.DecideError(new InvestigationNoteViewRow { State = "pending" }));
+        foreach (var approve in new[] { true, false })
+        {
+            Assert.Contains("approved", InvestigationsWindow.DecideError(new InvestigationNoteViewRow { State = "approved" }, approve), StringComparison.Ordinal);
+            Assert.Null(InvestigationsWindow.DecideError(new InvestigationNoteViewRow { State = "pending" }, approve));
+        }
+
+        /* #14654: an expired note can be rejected, not approved. */
+        Assert.Contains("expired", InvestigationsWindow.DecideError(new InvestigationNoteViewRow { State = "expired" }, approve: true), StringComparison.Ordinal);
+        Assert.Null(InvestigationsWindow.DecideError(new InvestigationNoteViewRow { State = "expired" }, approve: false));
     }
 
     [Fact]

@@ -1401,7 +1401,7 @@ try {
         note_id: id, server_id: 1, server_name: "alpha", metric_name: "Blocking", family: "blocking", story_path_hash: "ABCDEF0123456789",
         note_text: "note " + id, author: "agent:a", source_request_id: null, proposed_at_utc: "2026-10-01T00:00:00Z", expires_at_utc: "2026-12-30T00:00:00Z",
       });
-      let pending = [note(7), note(8)];
+      let pending = [note(7), note(8), { ...note(9), state: "expired" }];
       const answers = {
         approved: () => { pending = pending.filter((n) => n.note_id !== 7); return { status: 200, body: { status: "approved", note_id: 7 } }; },
         gone: () => { pending = pending.filter((n) => n.note_id !== 7); return { status: 404, body: { error: "That note is not pending: it was already decided, or it is gone." } }; },
@@ -1419,11 +1419,13 @@ try {
       const approveIds = () => byAttr(main, "data-note-id").filter((b) => b.textContent === "Approve").map((b) => b.attrs["data-note-id"]);
       const before = listReads();
       const rowsBefore = approveIds();
+      const rejectsBefore = byAttr(main, "data-note-id").filter((b) => b.textContent === "Reject").map((b) => b.attrs["data-note-id"]);
       const approve = byAttr(main, "data-note-id", "7").find((b) => b.textContent === "Approve");
       await fire(approve, "click");
       await settle(30);
       return {
         rowsBefore,
+        rejectsBefore,
         listReadsBefore: before,
         listReadsAfter: listReads(),
         writes: requests.filter((r) => r.method === "PUT").map((r) => r.url),

@@ -393,13 +393,17 @@ WHERE event = 'note_rejected' AND actor = 'person:tester' AND request_id = '{rej
             await ExecAsync(owner,
                 "INSERT INTO config.investigation_notes (metric_name, note_text, author, state, decided_at, decided_by) " +
                 "VALUES ('CPU', 'written by a person', 'person:erin', 'approved', now(), 'person:erin')", ct);
+            await ExecAsync(owner,
+                "INSERT INTO config.investigation_notes (metric_name, note_text, author, created_at, expires_at) " +
+                "VALUES ('CPU', 'too old', 'agent:agent-a', now() + interval '1 minute', now() - interval '1 minute')", ct);
 
             var list = await Send("GET", "/api/investigation-notes/pending?all=true", null);
 
             Assert.Equal(200, list.Status);
             var notes = list.Body!["notes"]!.AsArray();
-            Assert.Equal(3, (int)list.Body["notes_returned"]!);
+            Assert.Equal(4, (int)list.Body["notes_returned"]!);
             Assert.Equal("pending", (string)notes[0]!["state"]!);
+            Assert.Equal("too old", (string)Assert.Single(notes, n => (string)n!["state"]! == "expired")!["note_text"]!);
             Assert.Equal("blocking", (string)notes[0]!["family"]!);
             Assert.Equal("blocking", (string)Assert.Single(notes, n => (string)n!["state"]! == "rejected")!["family"]!);
             Assert.Null(Assert.Single(notes, n => (string)n!["note_text"]! == "written by a person")!["family"]);
@@ -444,6 +448,31 @@ WHERE event = 'note_rejected' AND actor = 'person:tester' AND request_id = '{rej
         Assert.True(await store.ApproveNoteAsync(pending.NoteId, InvestigationPersonWrites.PersonActor(longest), ct));
         Assert.Equal("person:" + longest, await ScalarAsync(owner,
             $"SELECT decided_by FROM config.investigation_notes WHERE note_id = {pending.NoteId}", ct));
+    }
+
+    /// <summary>#14654: an approval of an expired note changes nothing, whatever the caller's clock says, and a rejection of it works.</summary>
+    [Fact]
+    public async Task AnExpiredNote_CannotBeApproved_AndCanBeRejected()
+    {
+        var baseConnectionString = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the investigation note decision live tests.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var owner = await MigratedAsync(scratch, ct);
+        var store = new InvestigationRequestStore(owner, 30, () => DateTime.UtcNow.AddDays(-400));
+        await ProposeAsync(new InvestigationRequestStore(owner, 30, () => DateTime.UtcNow), DateTime.UtcNow.AddHours(-3), "stale", ct);
+        var noteId = long.Parse((await ScalarAsync(owner,
+            "UPDATE config.investigation_notes SET expires_at = now() - interval '1 minute' RETURNING note_id", ct))!, CultureInfo.InvariantCulture);
+        Task<string?> StoredAsync() => ScalarAsync(owner, $@"
+SELECT state || '|' || coalesce(decided_by, '') || '|' ||
+       (SELECT count(*) FROM config.investigation_journal WHERE event IN ('note_approved', 'note_rejected'))
+FROM config.investigation_notes WHERE note_id = {noteId}", ct);
+
+        Assert.False(await store.ApproveNoteAsync(noteId, "person:tester", ct));
+        Assert.Equal("pending||0", await StoredAsync());
+        Assert.True(await store.RejectNoteAsync(noteId, "person:tester", ct));
+        Assert.Equal("rejected|person:tester|1", await StoredAsync());
     }
 
     /* #6265: a decision carries the store's clock, not the caller's. A desktop whose clock is 400 days slow still stamps decided_at
