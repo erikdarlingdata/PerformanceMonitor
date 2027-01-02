@@ -246,10 +246,12 @@ internal sealed class PgDeadlockAlert
     /// <summary>
     /// Judges one answered read: the distinct reports of the rolling window and the statement pairs they hold, or
     /// <paramref name="counter"/> with no reports. <paramref name="risesOfHour"/> only goes into the text of the clear.
+    /// <paramref name="readRises"/> gives what the counter says about the same window, or null, and runs only when reports send an alert.
     /// </summary>
     public async Task ApplyAsync(
         AlertServerSnapshot snapshot, int serverId, IReadOnlyList<DarlingPgDeadlockReader.PgDeadlockRow> rows,
-        DarlingWorker.PgDeadlockPatterns patterns, PgDeadlockCounter? counter, int? risesOfHour, int threshold, DeadlockRateThresholds rateTiers, TimeSpan cooldown, DateTime now,
+        DarlingWorker.PgDeadlockPatterns patterns, PgDeadlockCounter? counter, int? risesOfHour,
+        Func<Task<DarlingPgDeadlockReader.CounterAnswer?>> readRises, int threshold, DeadlockRateThresholds rateTiers, TimeSpan cooldown, DateTime now,
         IAlertStateStore stateStore, Func<string, IReadOnlyCollection<string>, Task> replaceSavedPairs, Action restartReadClock, CancellationToken cancellationToken)
     {
         var key = snapshot.ServerKey;
@@ -306,8 +308,15 @@ internal sealed class PgDeadlockAlert
                 _lastPgDeadlockAlert[key] = now;
             }
 
+            string? database = null;
+            if (counter is null)
+            {
+                database = DatabaseOfReports(rows, await readRises());
+                restartReadClock();
+            }
+
             var delivery = await _deliver(
-                FireOutcome(snapshot, rows, patterns, counter, threshold, rateTiers, pageWorthy, now), cancellationToken);
+                FireOutcome(snapshot, rows, patterns, counter, database, threshold, rateTiers, pageWorthy, now), cancellationToken);
             restartReadClock();
             if (counter is not null && (!pageWorthy || !FailedSendBackoff.EveryChannelFailed(delivery)))
             {
@@ -341,9 +350,23 @@ internal sealed class PgDeadlockAlert
             stateStore, key, alertStands && _activePgDeadlockAlert[key] && _lastAlertedPgDeadlockCount[key] == 0, restartReadClock);
     }
 
+    /// <summary>
+    /// The database of the reports, which name none themselves: the only one whose counter rose in the window. A deadlock of another
+    /// database can be one that the counter does not show. So it is null unless the counter did not break, its samples reach from
+    /// before the oldest report to a rise after the newest one, and it rose at least as often as there are reports.
+    /// </summary>
+    private static string? DatabaseOfReports(
+        IReadOnlyList<DarlingPgDeadlockReader.PgDeadlockRow> rows, DarlingPgDeadlockReader.CounterAnswer? counter) =>
+        counter is { Verdict: DarlingPgDeadlockReader.CounterVerdict.Counted, Coverage.FirstUtc: { } firstUtc, Rises: [{ Database: { } database } rise] }
+        && !string.IsNullOrWhiteSpace(database)
+        && rows.All(r => r.OccurredAtUtc >= firstUtc && r.OccurredAtUtc <= rise.LastRiseUtc)
+        && rise.Deadlocks >= rows.Count
+            ? database
+            : null;
+
     private AlertOutcome FireOutcome(
         AlertServerSnapshot snapshot, IReadOnlyList<DarlingPgDeadlockReader.PgDeadlockRow> rows, DarlingWorker.PgDeadlockPatterns patterns,
-        PgDeadlockCounter? counter, int threshold, DeadlockRateThresholds rateTiers, bool pageWorthy, DateTime now)
+        PgDeadlockCounter? counter, string? database, int threshold, DeadlockRateThresholds rateTiers, bool pageWorthy, DateTime now)
     {
         var count = counter?.Count ?? rows.Count;
         var mute = _judgeMute(new AlertMuteContext
@@ -353,7 +376,7 @@ internal sealed class PgDeadlockAlert
             MetricName = MetricName,
             /* #12626: one event per report, so a rule naming a statement covers all of them or none. */
             Events = counter is null
-                ? rows.Select(DarlingWorker.PgDeadlockMuteEvent).ToList()
+                ? rows.Select(r => DarlingWorker.PgDeadlockMuteEvent(r, database)).ToList()
                 : CounterMuteEvents(counter),
         });
         var heldDeadlock = pageWorthy
@@ -376,10 +399,10 @@ internal sealed class PgDeadlockAlert
             Context: AlertSampleAge.Stamp(
                 new AlertContext
                 {
-                    Incidents = counter is null ? rows.Select(DarlingWorker.BuildPgDeadlockIncident).ToList() : [CounterIncident(counter)],
+                    Incidents = counter is null ? rows.Select(r => DarlingWorker.BuildPgDeadlockIncident(r, database)).ToList() : [CounterIncident(counter)],
                 },
                 "deadlock", counter is null ? AlertSampleAge.Newest(rows.Select(r => r.OccurredAtUtc)) : counter.LastRiseUtc, now),
-            DetailText: counter is null ? DarlingWorker.BuildPgDeadlockDetailText(rows, patterns) : CounterDetailText(counter),
+            DetailText: counter is null ? DarlingWorker.BuildPgDeadlockDetailText(rows, patterns, database) : CounterDetailText(counter),
             NumericCurrentValue: count,
             NumericThresholdValue: threshold,
             Muted: mute.Muted,
