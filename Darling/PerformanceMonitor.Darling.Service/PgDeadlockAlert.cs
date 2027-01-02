@@ -353,8 +353,8 @@ internal sealed class PgDeadlockAlert
             MetricName = MetricName,
             /* #12626: one event per report, so a rule naming a statement covers all of them or none. */
             Events = counter is null
-                ? rows.Select(r => new AlertMuteEvent(Queries: new[] { r.VictimStatement })).ToList()
-                : counter.Databases.Select(d => new AlertMuteEvent(d.Database)).ToList(),
+                ? rows.Select(DarlingWorker.PgDeadlockMuteEvent).ToList()
+                : CounterMuteEvents(counter),
         });
         var heldDeadlock = pageWorthy
             ? null
@@ -413,6 +413,9 @@ internal sealed class PgDeadlockAlert
             : "not known, because Darling cannot read the server log"
                 + (string.IsNullOrWhiteSpace(counter.Reason) ? "." : $": {counter.Reason.Trim()}");
 
+    private static List<AlertMuteEvent> CounterMuteEvents(PgDeadlockCounter counter) =>
+        counter.Databases.Select(d => new AlertMuteEvent(d.Database)).ToList();
+
     /// <summary>One incident for all databases. Its key moves with each rise, so the channel's cooldown holds only a rise it already sent.</summary>
     private static AlertIncident CounterIncident(PgDeadlockCounter counter) =>
         new(
@@ -422,7 +425,8 @@ internal sealed class PgDeadlockAlert
             [
                 new AlertIncidentField("Last rise", LastRiseText(counter)),
                 new AlertIncidentField("Statements", StatementsText(counter)),
-            ]);
+            ],
+            MuteEvents: CounterMuteEvents(counter));
 
     private static string CounterDetailText(PgDeadlockCounter counter) =>
         string.Join("\n", CounterLines(counter).Select(line => "  " + line))

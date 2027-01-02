@@ -114,7 +114,8 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
     /// <summary>
     /// The delivery, reporting its disposition (#3580). Every send goes through here.
     /// <para>A combined send returns the <see cref="AlertDelivery"/> the history row was written with. A Per-event split
-    /// returns <see cref="FailedSendBackoff.ReportForSplit"/>'s pick (#4822), a held one when the cooldown held all.</para>
+    /// returns <see cref="FailedSendBackoff.ReportForSplit"/>'s pick (#4822): a held one when the cooldown held all, a muted or digest one when
+    /// the rules silenced all.</para>
     /// <para>The daily documents carry no <see cref="AlertContext.Incidents"/> on purpose, so per-event splitting and the
     /// incident filter never touch them (#3834).</para>
     /// <para>A throw outside the channels answers <see cref="AlertDelivery.DelivererFailed"/> (#8246), so the engine
@@ -142,10 +143,15 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
             if (PerEventNotification.Splits(mode, outcome.Context) && !(outcome.Hold is not null && !outcome.Muted))
             {
                 var deliveries = new List<AlertDelivery?>();
-                foreach (var message in PerEventNotification.Split(outcome.Context, _settings.PerEventMax))
+                /* #14641: the engine judged the whole alert, where a scoped rule must match every event. An alert that is muted as
+                   a whole stays muted for every message. */
+                foreach (var (message, messageText, judgment) in MuteJudgment.JudgeSplit(
+                    outcome.Context, outcome.DetailText, _settings.PerEventMax, outcome.ServerName, outcome.ServerKey, outcome.MetricName,
+                    context => outcome.Muted || _isAlertMuted?.Invoke(context) == true, _digestWindowReason,
+                    ex => _logger.LogWarning("Mute check for one event of {Metric} on {Server} failed: {Message}",
+                        outcome.MetricName, outcome.ServerName, ex.Message)))
                 {
-                    var messageText = PerEventNotification.DetailText(outcome.Context, outcome.DetailText, message);
-                    var judged = outcome.Muted ? outcome : JudgeMessage(outcome, messageText);
+                    var judged = outcome with { Muted = judgment.Muted, Hold = judgment.Hold };
 
                     /* Per-incident card: message.CurrentValue is the incident's occurrence count. The row's numeric is the alert's
                        measurement (#8246): the engine reads the newest open row's value back as the level it last announced, so the history
@@ -176,26 +182,6 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
             _logger.LogError(ex, "Alert delivery failed for {Metric} on {Server}: {Message}",
                 outcome.MetricName, outcome.ServerName, ex.Message);
             return AlertDelivery.DelivererFailed(ex.Message);
-        }
-    }
-
-    /// <summary>
-    /// #14641: one message of a Per-event split, judged by the mute and digest rules on its own text. The engine judged the
-    /// whole alert, where a scoped rule must match every incident. A check that throws mutes nothing.
-    /// </summary>
-    private AlertOutcome JudgeMessage(AlertOutcome outcome, string? messageText)
-    {
-        try
-        {
-            var judgment = MuteJudgment.Judge(_isAlertMuted ?? (_ => false), _digestWindowReason, MuteJudgment.ContextFor(
-                outcome.ServerName, outcome.ServerKey, outcome.MetricName, messageText, outcome.Context?.External?.Source));
-            return outcome with { Muted = judgment.Muted, Hold = judgment.Hold };
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning("Mute check for one event of {Metric} on {Server} failed: {Message}",
-                outcome.MetricName, outcome.ServerName, ex.Message);
-            return outcome;
         }
     }
 

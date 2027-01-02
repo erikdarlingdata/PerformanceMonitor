@@ -103,6 +103,7 @@ public static class AlertContextBuilders
             context.AttachmentFileName = AlertIncidentAttachment.BlockedProcessReportFileName;
         }
 
+        context.MuteEventsOutsideIncidents = groups.Skip(maxGroups).SelectMany(g => g.Incident.MuteEvents ?? Array.Empty<AlertMuteEvent>()).ToList();
         AlertIncidentRenderer.Apply(context, Decorate(shown.Select(g => g.Incident).ToList(), decorateIncidents));
 
         return context.Details.Count == 0 ? null : context;
@@ -123,9 +124,11 @@ public static class AlertContextBuilders
         deadlocks == null
             ? Array.Empty<AlertMuteEvent>()
             : ParseDeadlocks(FilterDeadlocks(deadlocks, excludedDatabases))
-                .Select(p => new AlertMuteEvent(
-                    p.Databases.Count > 0 ? string.Join(", ", p.Databases) : null, new[] { p.Row.VictimSqlText }))
+                .Select(p => DeadlockMuteEvent(p.Databases, p.Row))
                 .ToList();
+
+    private static AlertMuteEvent DeadlockMuteEvent(IReadOnlyList<string> databases, DeadlockAlertRow row) =>
+        new(databases.Count > 0 ? string.Join(", ", databases) : null, new[] { row.VictimSqlText });
 
     /// <summary>
     /// The deadlock-alert context. Deadlocks whose processes all ran in excluded databases drop
@@ -163,6 +166,7 @@ public static class AlertContextBuilders
         /* Deadlocks the fingerprint cannot see (no parseable objects) would vanish entirely under the
            incident-only rendering, so they keep the standalone victim item — the #1140 rule that "the
            builder still displays them", now scoped to exactly the events that need it. */
+        context.MuteEventsOutsideIncidents = parsed.Where(p => p.Objects.Count == 0).Select(p => DeadlockMuteEvent(p.Databases, p.Row)).ToList();
         foreach (var p in parsed.Where(p => p.Objects.Count == 0).Take(3))
         {
             var item = new AlertDetailItem
@@ -265,15 +269,21 @@ public static class AlertContextBuilders
                 string.IsNullOrEmpty(q.DatabaseName) ? Array.Empty<string>() : new[] { q.DatabaseName },
                 database: q.DatabaseName)
                 .WithDetail(
+                    LongRunningQueryMuteEvent(q),
                     ("Database", q.DatabaseName),
                     ("Query", string.IsNullOrEmpty(q.QueryText) ? null : TruncateStatement(q.QueryText)));
 
-    /// <summary>The facts that a per-event row shows and the mute form reads back. They are no part of the dedup key, and a
-    /// summary card leaves them out. An empty value adds no field.</summary>
-    private static AlertIncident? WithDetail(this AlertIncident? incident, params (string Label, string? Value)[] facts)
+    private static AlertMuteEvent LongRunningQueryMuteEvent(LongRunningQueryInfo q) => new(q.DatabaseName, new[] { q.QueryText }, q.WaitType);
+
+    /// <summary>What the mute rules are asked about this incident, and the facts that a per-event row shows and the mute form reads
+    /// back. They are no part of the dedup key, and a summary card leaves them out. An empty value adds no field.</summary>
+    private static AlertIncident? WithDetail(
+        this AlertIncident? incident, AlertMuteEvent muteEvent, params (string Label, string? Value)[] facts)
     {
         var fields = facts.Where(f => !string.IsNullOrWhiteSpace(f.Value)).Select(f => new AlertIncidentField(f.Label, f.Value!)).ToList();
-        return incident is null || fields.Count == 0 ? incident : incident with { DetailFields = fields };
+        return incident is null
+            ? null
+            : incident with { DetailFields = fields.Count == 0 ? incident.DetailFields : fields, MuteEvents = new[] { muteEvent } };
     }
 
     /// <inheritdoc cref="LongRunningQueryIncidents"/>
@@ -305,7 +315,7 @@ public static class AlertContextBuilders
     private static AlertIncident? PvsPressureIncident(string serverName, PvsPressureInfo d) =>
         AlertFingerprint.ForKey(serverName, AlertFingerprint.Database, d.DatabaseName, new[] { d.DatabaseName },
             database: d.DatabaseName)
-            .WithDetail(("Database", d.DatabaseName));
+            .WithDetail(new AlertMuteEvent(d.DatabaseName), ("Database", d.DatabaseName));
 
     /// <inheritdoc cref="LongRunningQueryIncidents"/>
     public static IReadOnlyList<AlertIncident> AnomalousJobIncidents(
@@ -322,7 +332,7 @@ public static class AlertContextBuilders
     /// <summary>The per-job incident both job cards key on (job name, scoped to the instance via serverName).</summary>
     private static AlertIncident? JobIncident(string serverName, string jobName) =>
         AlertFingerprint.ForKey(serverName, AlertFingerprint.Job, jobName, new[] { jobName })
-            .WithDetail(("Job Name", jobName));
+            .WithDetail(new AlertMuteEvent(JobName: jobName), ("Job Name", jobName));
 
     /// <inheritdoc cref="LongRunningQueryIncidents"/>
     public static IReadOnlyList<AlertIncident> FailedJobIncidents(
@@ -354,7 +364,7 @@ public static class AlertContextBuilders
             serverName, AlertFingerprint.Disk, $"{f.DatabaseName}|{f.FileName}",
             new[] { $"{f.DatabaseName}.{f.FileName}" },
             database: f.DatabaseName)
-            .WithDetail(("Database", f.DatabaseName));
+            .WithDetail(new AlertMuteEvent(f.DatabaseName), ("Database", f.DatabaseName));
 
     /// <summary>
     /// The unit phrase every surface that shows the file-growth rise threshold uses (#3539 A8c): both Settings windows, the
@@ -469,6 +479,7 @@ public static class AlertContextBuilders
             });
         }
 
+        context.MuteEventsOutsideIncidents = files.Skip(shown.Count).Select(f => new AlertMuteEvent(f.DatabaseName)).ToList();
         AlertIncidentRenderer.Apply(context, Decorate(FileGrowthIncidents(serverName, shown).ToList(), decorateIncidents));
         return context;
     }
@@ -597,7 +608,8 @@ public static class AlertContextBuilders
                 p.Row.HasDeadlockXml
                     ? new AlertIncidentAttachment(
                         p.Row.DeadlockGraphXml, AlertIncidentAttachment.DeadlockGraphFileName)
-                    : null)));
+                    : null,
+                DeadlockMuteEvent(p.Databases, p.Row))));
 
     private static List<DeadlockIncidentGrouper.DeadlockGroup> GroupDeadlocks(
         string serverName, IReadOnlyList<DeadlockAlertRow> filtered) =>
@@ -993,6 +1005,8 @@ public static class AlertContextBuilders
            owns. When the delivery filter drops some session blocks it asks for the headline over the blocks it kept. */
         context.CurrentValueForDelivery = LongRunningQueryDeliveredValue(queries.Count);
 
+        context.MuteEventsOutsideIncidents = queries.Where((q, i) => i >= shown.Count || QueryHashIdentity.IsUnknown(q.QueryHash))
+            .Select(LongRunningQueryMuteEvent).ToList();
         /* #1140: dedup key = query_hash (stable across literals/plans). Null hash -> no incident. */
         AlertIncidentRenderer.Apply(context, Decorate(LongRunningQueryIncidents(serverName, shown).ToList(), decorateIncidents));
         return context;
@@ -1374,6 +1388,7 @@ public static class AlertContextBuilders
             });
         }
 
+        context.MuteEventsOutsideIncidents = databases.Skip(shown.Count).Select(d => new AlertMuteEvent(d.DatabaseName)).ToList();
         AlertIncidentRenderer.Apply(context, Decorate(PvsPressureIncidents(serverName, shown).ToList(), decorateIncidents));
         return context;
     }
@@ -1741,6 +1756,7 @@ public static class AlertContextBuilders
         /* #1140: dedup key per job (job name, scoped to the instance via serverName) — mirrors
            BuildAnomalousJobContext so two distinct failed jobs are distinct incidents under the
            #1154 per-fingerprint cooldown instead of coalescing on the metric key. */
+        context.MuteEventsOutsideIncidents = jobs.Skip(shown.Count).Select(j => new AlertMuteEvent(JobName: j.JobName)).ToList();
         AlertIncidentRenderer.Apply(context, Decorate(FailedJobIncidents(serverName, shown).ToList(), decorateIncidents));
         return context;
     }

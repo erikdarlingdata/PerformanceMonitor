@@ -232,7 +232,7 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
                context that carries incidents), so a family that gains incidents pages per incident in both apps or in
                neither. Every other delivery is one send with the outcome's numerics. Judged before the toast (#14641). */
             var messages = PerEventNotification.Splits(deliveryMode, outcome.Context) ? JudgeMessages(outcome, outcome.Context) : null;
-            var nothingToSend = outcome.Muted || (messages is not null && messages.TrueForAll(m => m.Muted));
+            var nothingToSend = outcome.Muted || (messages is not null && messages.TrueForAll(m => m.Judgment.Muted));
 
             /* Toast BEFORE the send, matching the old loop's order in every branch. #9142: the toast is one channel, not the
                gate to the others. A tray that throws (no taskbar in a session no one is signed in to) used to land in the catch
@@ -291,55 +291,26 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
             ? BalloonIcon.Error
             : BalloonIcon.Warning;
 
-    /// <summary>One message of a Per-event split, with its own detail text and whether a mute rule silences it.</summary>
-    private sealed record JudgedMessage(PerEventNotification.Message Message, string? DetailText, bool Muted);
-
-    /* #14641: the engine judged the whole alert, where a scoped rule must match every incident. Each message of the split is
-       judged on its own text. A whole that is muted stays muted for every message. */
-    private List<JudgedMessage> JudgeMessages(AlertOutcome outcome, AlertContext context)
-    {
-        var judged = new List<JudgedMessage>();
-        foreach (var message in PerEventNotification.Split(context, App.AlertPerEventMaxPerCycle))
-        {
-            var text = PerEventNotification.DetailText(context, outcome.DetailText, message);
-            judged.Add(new JudgedMessage(message, text, outcome.Muted || IsMuted(outcome, text)));
-        }
-
-        return judged;
-    }
-
-    private bool IsMuted(AlertOutcome outcome, string? messageText)
-    {
-        if (_isAlertMuted is null)
-        {
-            return false;
-        }
-
-        try
-        {
-            /* Lite has no digest rules, so nothing is held here. */
-            return MuteJudgment.Judge(_isAlertMuted, digestWindowReason: null, MuteJudgment.ContextFor(
-                outcome.ServerName, outcome.ServerKey, outcome.MetricName, messageText, externalSource: null)).Muted;
-        }
-        catch (Exception ex)
-        {
-            /* A mute check that throws mutes nothing. */
-            AppLogger.Warn("Alerts", $"Mute check for one event of {outcome.MetricName} on {outcome.ServerName} failed: {ex.Message}");
-            return false;
-        }
-    }
+    /* #14641: the engine judged the whole alert, where a scoped rule must match every event. A whole that is muted stays muted for
+       every message. Lite has no digest rules, so nothing is held here. */
+    private List<MuteJudgment.JudgedMessage> JudgeMessages(AlertOutcome outcome, AlertContext context) =>
+        MuteJudgment.JudgeSplit(
+            context, outcome.DetailText, App.AlertPerEventMaxPerCycle, outcome.ServerName, outcome.ServerKey, outcome.MetricName,
+            message => outcome.Muted || _isAlertMuted?.Invoke(message) == true, digestWindowReason: null,
+            ex => AppLogger.Warn("Alerts", $"Mute check for one event of {outcome.MetricName} on {outcome.ServerName} failed: {ex.Message}"));
 
     /* #1141: in Per-event mode, deliver one notification per distinct incident (capped at
        AlertPerEventMaxPerCycle, with a trailing "+N more" that still carries the remaining
        fingerprints) instead of one batched summary card. The engine's edge-triggered gating already
        decided whether to fire; this only shapes delivery. A muted message is still sent on, flagged, so its row is written. */
     private async Task<AlertDelivery?> SendPerEventAsync(
-        AlertOutcome outcome, List<JudgedMessage> messages, int serverId,
+        AlertOutcome outcome, List<MuteJudgment.JudgedMessage> messages, int serverId,
         AlertNotificationMode deliveryMode, bool trayShown, CancellationToken cancellationToken)
     {
         var deliveries = new List<AlertDelivery?>();
-        foreach (var (msg, detailText, muted) in messages)
+        foreach (var (msg, detailText, judgment) in messages)
         {
+            var muted = judgment.Muted;
             /* Each per-event row keeps the alert's measurement (#8246): the engine reads the newest open row's value back
                as the level it last announced (Volume Free Space's free percent, PVS's percent), and the history shows the
                value the threshold was judged against. The incident's count is the card's current-value text, and the row's
@@ -356,9 +327,8 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
         /* N sends, N rows: the split reports the one delivery the engine acts on (#4822). */
         var report = FailedSendBackoff.ReportForSplit(deliveries);
 
-        /* Null: nothing was attempted or held by the cooldown. The engine reads null as delivered, which is right when every
-           message is muted. */
-        return report is null && messages.Exists(m => !m.Muted) && !trayShown && deliveries.TrueForAll(d => d is not null)
+        /* Null: nothing was attempted, held by the cooldown or silenced as a whole. The engine reads null as delivered. */
+        return report is null && !trayShown && deliveries.TrueForAll(d => d is not null)
             ? AlertDelivery.NoChannelApplies()
             : report;
     }

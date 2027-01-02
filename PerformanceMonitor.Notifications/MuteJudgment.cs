@@ -3,6 +3,8 @@
 // Licensed under the MIT License. See LICENSE file in the project root for full license information.
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace PerformanceMonitor.Notifications;
 
@@ -42,5 +44,73 @@ public readonly record struct MuteJudgment(bool Muted, AlertHold? Hold)
         if (isAlertMuted(context)) return new MuteJudgment(true, null);
         var reason = digestWindowReason?.Invoke(context);
         return reason is null ? default : new MuteJudgment(false, new AlertHold(reason));
+    }
+
+    /// <summary>One message of a Per-event split, its detail text, and what the rules say about it.</summary>
+    public sealed record JudgedMessage(PerEventNotification.Message Message, string? DetailText, MuteJudgment Judgment);
+
+    /// <summary>
+    /// Splits an alert for Per-event mode and judges each message on the events of its own incidents (#14641). When the rules
+    /// silence every message but not an event that no message shows, the last message is sent.
+    /// </summary>
+    /// <param name="onCheckFailed">Told of a check that threw. That check silences nothing.</param>
+    public static List<JudgedMessage> JudgeSplit(
+        AlertContext source, string? alertText, int maxPerCycle, string serverName, string serverKey, string metricName,
+        Func<AlertMuteContext, bool> isAlertMuted, Func<AlertMuteContext, string?>? digestWindowReason, Action<Exception> onCheckFailed)
+    {
+        var judged = PerEventNotification.Split(source, maxPerCycle).ConvertAll(message =>
+        {
+            var text = PerEventNotification.DetailText(source, alertText, message);
+            return new JudgedMessage(message, text, JudgeSafely(() => ContextForMessage(message.Context.Incidents, text)));
+        });
+
+        if (judged.Count > 0 && judged.TrueForAll(m => m.Judgment.Silenced)
+            && source.MuteEventsOutsideIncidents is { } unshown
+            && unshown.Any(e => !JudgeSafely(() => ContextForEvents(null, new[] { e })).Silenced))
+        {
+            judged[^1] = judged[^1] with { Judgment = default };
+        }
+
+        return judged;
+
+        MuteJudgment JudgeSafely(Func<AlertMuteContext> context)
+        {
+            try
+            {
+                return Judge(isAlertMuted, digestWindowReason, context());
+            }
+            catch (Exception ex)
+            {
+                onCheckFailed(ex);
+                return default;
+            }
+        }
+
+        AlertMuteContext ContextForText(string? text) => ContextFor(serverName, serverKey, metricName, text, source.External?.Source);
+
+        AlertMuteContext ContextForEvents(string? text, IReadOnlyList<AlertMuteEvent> events)
+        {
+            var context = ContextForText(text);
+            context.Events = events;
+            return context;
+        }
+
+        AlertMuteContext ContextForMessage(List<AlertIncident>? incidents, string? text) =>
+            incidents is null or [{ MuteEvents: not { Count: > 0 } }]
+                ? ContextForText(text)
+                : ContextForEvents(text, incidents.SelectMany(EventsOf).ToList());
+
+        /* An incident that no one can describe is one event without values, so a rule that names a dimension never covers it. */
+        IReadOnlyList<AlertMuteEvent> EventsOf(AlertIncident incident)
+        {
+            if (incident.MuteEvents is { Count: > 0 } own)
+            {
+                return own;
+            }
+
+            var item = AlertIncidentRenderer.BuildItem(incident, "Incident", includeDetailFields: true);
+            var text = AlertDetailText.Flatten(new AlertContext { Details = new List<AlertDetailItem> { item } });
+            return ContextForText(text).Events ?? new[] { new AlertMuteEvent() };
+        }
     }
 }
