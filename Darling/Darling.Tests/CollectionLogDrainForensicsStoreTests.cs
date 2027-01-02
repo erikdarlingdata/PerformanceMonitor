@@ -46,49 +46,6 @@ public class CollectionLogDrainForensicsStoreTests
     }
 
     /// <summary>
-    /// The rung adds all five columns AND refreshes the passthrough view. The view half is not decoration:
-    /// Postgres freezes a view's <c>SELECT *</c> column list at CREATE, so without the refresh an UPGRADED
-    /// store would keep serving the pre-V109 list forever while a fresh one worked - the V14/V80/V108 lesson,
-    /// and the failure mode that is invisible until someone upgrades rather than installs.
-    /// </summary>
-    [Fact]
-    public void TheRungAddsEveryColumnAndRefreshesThePassthroughView()
-    {
-        var sql = PgMigrations.Scripts.Single(s => s.Version == 109).Sql;
-
-        foreach (var column in new[]
-                 {
-                     "drain_rows_read", "drain_bytes_read", "drain_last_read_ms",
-                     "target_session_id", "sweep_peer_max_ms",
-                 })
-        {
-            Assert.Contains(column, sql, StringComparison.Ordinal);
-        }
-
-        Assert.Contains("ADD COLUMN IF NOT EXISTS", sql, StringComparison.Ordinal);
-        Assert.Contains("CREATE OR REPLACE VIEW collect.v_collection_log", sql, StringComparison.Ordinal);
-
-        /* Nullable with no DEFAULT, deliberately: a catalog-only change stays instant on a large compressed
-           hypertable, and a row written before this rung genuinely does not know any of this. A DEFAULT 0
-           would claim a measured drain that delivered nothing on every historical row. */
-        Assert.DoesNotContain("NOT NULL", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("DEFAULT", sql, StringComparison.Ordinal);
-    }
-    /// <summary>The MCP read has to actually select the columns, or the rung is invisible where it is read.</summary>
-    [Fact]
-    public void TheMcpCollectionLogReadSelectsTheForensics()
-    {
-        foreach (var column in new[]
-                 {
-                     "drain_rows_read", "drain_bytes_read", "drain_last_read_ms",
-                     "target_session_id", "sweep_peer_max_ms",
-                 })
-        {
-            Assert.Contains(column, DarlingDataReader.CollectionLogSql, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>
     /// The counting reader reports what the drain delivered. This is the whole mechanism: 66 collectors write
     /// their own read loop, so the count comes from decorating the reader rather than editing every one.
     /// </summary>

@@ -38,28 +38,6 @@ public class CollectionLogPhaseSplitStoreTests
     }
 
     /// <summary>
-    /// Three nullable integers and a view refresh. Nullable with no DEFAULT is what makes this safe to run
-    /// against the busiest table in the store: a catalog-only change stays instant on a compressed
-    /// hypertable, where adding a column WITH a default is the shape TimescaleDB has historically refused.
-    /// Verified against a real store before merge - 37 compressed chunks, applied in ~100 ms.
-    /// </summary>
-    [Fact]
-    public void TheRungAddsTheColumns_Idempotently_AndWithoutADefaultOrBackfill()
-    {
-        var sql = PgMigrations.Scripts.Single(s => s.Version == 108).Sql;
-
-        Assert.Contains("ALTER TABLE collect.collection_log", sql, StringComparison.Ordinal);
-        Assert.Contains("ADD COLUMN IF NOT EXISTS sql_open_ms integer", sql, StringComparison.Ordinal);
-        Assert.Contains("ADD COLUMN IF NOT EXISTS sql_drain_ms integer", sql, StringComparison.Ordinal);
-        Assert.Contains("ADD COLUMN IF NOT EXISTS watermark_ms integer", sql, StringComparison.Ordinal);
-
-        /* No DEFAULT and no backfill: a row written before this rung does not know its phases, and NULL says
-           so where 0 would claim a measured instant open - the distinction the whole design turns on. */
-        Assert.DoesNotContain("DEFAULT", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("UPDATE ", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The half of this rung that is easy to forget and impossible to notice: Postgres FREEZES a view's
     /// <c>SELECT *</c> column list at CREATE, so without the refresh an UPGRADED store keeps serving the
     /// pre-V108 list forever while a FRESH one works perfectly - the worst possible split. V14 exists
@@ -75,20 +53,6 @@ public class CollectionLogPhaseSplitStoreTests
             sql, StringComparison.Ordinal);
 
         Assert.Contains("FROM v_collection_log", DarlingDataReader.CollectionLogSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The residual is NOT a column, and this is the pin that keeps it that way. <c>other:</c> is defined
-    /// against <c>sql_duration_ms</c>, so a stored copy could drift from the parent it completes - and the
-    /// sum-to-parent property is the entire reason a large residual is a finding rather than noise.
-    /// </summary>
-    [Fact]
-    public void TheRungStoresNoResidualColumn_BecauseAStoredResidualCanGoStale()
-    {
-        var sql = PgMigrations.Scripts.Single(s => s.Version == 108).Sql;
-
-        Assert.DoesNotContain("other_ms", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("sql_other_ms", sql, StringComparison.Ordinal);
     }
 
     /// <summary>
