@@ -203,11 +203,12 @@ public sealed class SlackThreadPass
             var channel = route.SlackBotChannel.Trim();
             var isParent = string.Equals(row.PostKey, SlackThreadPosts.RequestKey, StringComparison.Ordinal);
             var threadRequest = row.RequestId;
-            /* A follow-up inherits its parent's thread; a chat request (#7659) the thread of the request it is linked to, the same way. */
+            /* A follow-up inherits its parent's thread while the route still posts to that channel. A chat request (#7659) always takes the thread of
+               the request it is linked to, because the person who asked reads the answer there. */
             if (isParent && (row.FollowUpOf ?? row.ChatThreadOf) is Guid parent)
             {
                 var parentThread = await _threads.FindAsync(parent, cancellationToken);
-                if (parentThread is not null && string.Equals(parentThread.ChannelId, channel, StringComparison.Ordinal))
+                if (parentThread is not null && (row.FollowUpOf is null || string.Equals(parentThread.ChannelId, channel, StringComparison.Ordinal)))
                 {
                     threadRequest = parent;
                 }

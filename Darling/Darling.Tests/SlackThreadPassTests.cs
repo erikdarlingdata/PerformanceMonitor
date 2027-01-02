@@ -388,6 +388,22 @@ public sealed class SlackThreadPassTests
         Assert.Equal("C0OLD", store.Threads[R2].ChannelId);
     }
 
+    [Fact]
+    public async Task AChatRequest_RepliesInItsParentsThread_InTheChannelTheRouteLeft()
+    {
+        var store = new MemoryStore();
+        var posts = new QueuePosts();
+        store.Threads[R2] = new SlackRequestThread(R2, "C0OLD", "1600000000.000009");
+        store.Rows.Add(Row(41, "opened", R3, actor: "service", reason: "CPU") with { Trigger = InvestigationTriggerKinds.Chat, ChatThreadOf = R2 });
+        store.Rows.Add(Row(42, "claimed", R3, claimNo: 1) with { Trigger = InvestigationTriggerKinds.Chat, ChatThreadOf = R2 });
+        var (pass, _) = Pass(store, posts, () => Now);
+
+        Assert.Equal(2, await pass.RunOnceAsync(CancellationToken.None));
+
+        Assert.All(posts.Posts, p => Assert.Equal(("C0OLD", "1600000000.000009"), (p.Channel, p.ThreadTs)));
+        Assert.Equal("C0OLD", store.Threads[R3].ChannelId);
+    }
+
     /// <summary>A request that opened before the route got its bot channel gets no thread: its parent is not posted, and its rows are
     /// marked so the pass does not read them again. The opened row's time is the request's opened time (Now less 30 minutes, plus its
     /// journal id in seconds); the route's stamp is later.</summary>

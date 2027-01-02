@@ -15,6 +15,7 @@ using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 using PerformanceMonitor.Notifications;
 
 namespace PerformanceMonitor.Darling.Service.Chat;
@@ -41,7 +42,15 @@ public sealed class SlackSocketModeListener
     /// <summary>The longest wait between two connect attempts.</summary>
     public static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(60);
 
-    private readonly record struct QueuedEnvelope(string Type, JsonObject Payload, int Connection);
+    /// <summary>The waits before a mention is handled again when the store could not be reached. After the last try the person is told.</summary>
+    public static readonly IReadOnlyList<TimeSpan> MentionRetryWaits = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(15)];
+
+    /// <summary>The shortest time between two reads of the store's channels while the routes' channels stay the same.</summary>
+    public static readonly TimeSpan StoreChannelsRefresh = TimeSpan.FromMinutes(1);
+
+    /// <param name="Mention">Set on a mention that is handled again: it passed the filters before.</param>
+    /// <param name="Retries">How many times <paramref name="Mention"/> was queued again.</param>
+    private readonly record struct QueuedEnvelope(string Type, JsonObject Payload, int Connection, SlackInboundEvent? Mention = null, int Retries = 0);
 
     private readonly ISlackSocketModeTransport _transport;
     private readonly Func<string> _appToken;
@@ -54,6 +63,9 @@ public sealed class SlackSocketModeListener
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly Channel<QueuedEnvelope> _queue;
     private readonly SlackEventDedupe _dedupe = new();
+
+    /* Slack sends one mention as an app_mention and as a message, and both can be lost: the key has no event type. */
+    private readonly SlackEventDedupe _lostMentions = new(256);
     private readonly object _idsLock = new();
     private Task<bool>? _idsInFlight;
     private readonly bool[] _open;
@@ -64,6 +76,12 @@ public sealed class SlackSocketModeListener
     private readonly Func<DateTime> _now;
     private long _unownedSinceWarning;
     private DateTime? _lastUnownedWarningUtc;
+    private readonly Func<CancellationToken, Task<IReadOnlyCollection<string>>>? _readStoreChannels;
+
+    /* Used by the consumer alone. */
+    private HashSet<string> _storeChannels = new(StringComparer.Ordinal);
+    private HashSet<string>? _routeChannelsAtRead;
+    private DateTime _storeChannelsReadUtc;
 
     /// <summary>How often the listener warns that events keep arriving for channels no route of this store owns. The likely cause is
     /// a second store listening on the same Slack app: Socket Mode hands each event to one connection, so both stores acknowledge and
@@ -73,7 +91,8 @@ public sealed class SlackSocketModeListener
     /// <param name="transport">The network: the product's <see cref="SlackSocketModeWebApi"/>, or a test's scripted one.</param>
     /// <param name="appToken">The opened app-level token, read at each connect.</param>
     /// <param name="botToken">The opened bot token, read for <c>auth.test</c>.</param>
-    /// <param name="routes">The live routes: a channel is owned when a route's <see cref="NotificationRoute.SlackBotChannel"/> names it.</param>
+    /// <param name="routes">The live routes: a channel is owned when a route's <see cref="NotificationRoute.SlackBotChannel"/> names it, or
+    /// <paramref name="storeChannels"/> does.</param>
     /// <param name="handlers">Where verified payloads go.</param>
     /// <param name="status">The counters the host logs and writes.</param>
     /// <param name="logger">The log.</param>
@@ -81,7 +100,8 @@ public sealed class SlackSocketModeListener
     /// <param name="queueCapacity">The queue's bound; <see cref="DefaultQueueCapacity"/> in the product.</param>
     /// <param name="backoff">The wait before connect attempt <c>n</c> (1-based) after a failure; doubling to <see cref="MaxBackoff"/> by default.</param>
     /// <param name="delay">How the wait is taken; <see cref="Task.Delay(TimeSpan, CancellationToken)"/> in the product, a fake clock in a test.</param>
-    /// <param name="nowUtc">The clock for the rate-limited warning; a fake clock in a test.</param>
+    /// <param name="nowUtc">The clock for the rate-limited warning and the channel reads; a fake clock in a test.</param>
+    /// <param name="storeChannels">Reads the channels that hold a thread or a card of this store. They stay owned after a route moved.</param>
     public SlackSocketModeListener(
         ISlackSocketModeTransport transport,
         Func<string> appToken,
@@ -94,7 +114,8 @@ public sealed class SlackSocketModeListener
         int queueCapacity = DefaultQueueCapacity,
         Func<int, TimeSpan>? backoff = null,
         Func<TimeSpan, CancellationToken, Task>? delay = null,
-        Func<DateTime>? nowUtc = null)
+        Func<DateTime>? nowUtc = null,
+        Func<CancellationToken, Task<IReadOnlyCollection<string>>>? storeChannels = null)
     {
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentNullException.ThrowIfNull(appToken);
@@ -117,6 +138,7 @@ public sealed class SlackSocketModeListener
         _backoff = backoff ?? DefaultBackoff;
         _delay = delay ?? (static (wait, ct) => Task.Delay(wait, ct));
         _now = nowUtc ?? (static () => DateTime.UtcNow);
+        _readStoreChannels = storeChannels;
         _queue = Channel.CreateBounded<QueuedEnvelope>(
             new BoundedChannelOptions(queueCapacity) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true, SingleWriter = false },
             _ => _status.QueueDropped());
@@ -440,7 +462,18 @@ public sealed class SlackSocketModeListener
         {
             await foreach (var item in _queue.Reader.ReadAllAsync(cancellationToken))
             {
+                if (item.Mention is not null)
+                {
+                    await HandleMentionAsync(item, item.Mention, cancellationToken);
+                    continue;
+                }
+
                 var verdict = SlackEnvelopeFilter.Judge(item.Type, item.Payload, TeamId, AppId, ChannelOwned, out var inboundEvent, out var interaction);
+                if (verdict == SlackEnvelopeVerdict.DropChannel && await RefreshStoreChannelsAsync(cancellationToken))
+                {
+                    verdict = SlackEnvelopeFilter.Judge(item.Type, item.Payload, TeamId, AppId, ChannelOwned, out inboundEvent, out interaction);
+                }
+
                 if (verdict == SlackEnvelopeVerdict.Accept && inboundEvent is not null && _dedupe.Seen(SlackEventDedupe.KeyOf(inboundEvent)))
                 {
                     verdict = SlackEnvelopeVerdict.DropDuplicate;
@@ -460,7 +493,15 @@ public sealed class SlackSocketModeListener
                     if (inboundEvent is not null)
                     {
                         /* The bot's own user id rides with the event (#7659), so the mention handler can tell this bot's token from any other. */
-                        await _handlers.HandleEventAsync(inboundEvent with { BotUserId = BotUserId }, cancellationToken);
+                        inboundEvent = inboundEvent with { BotUserId = BotUserId };
+                        if (SlackMentionHandler.IsMention(inboundEvent.EventType, Text(inboundEvent.Event, "text"), inboundEvent.BotUserId))
+                        {
+                            await HandleMentionAsync(item, inboundEvent, cancellationToken);
+                        }
+                        else
+                        {
+                            await _handlers.HandleEventAsync(inboundEvent, cancellationToken);
+                        }
                     }
                     else if (interaction is not null)
                     {
@@ -482,6 +523,69 @@ public sealed class SlackSocketModeListener
             /* Stopped. */
         }
     }
+
+    /* One try of a mention. The wait for the next one is not awaited here, and the mention comes back through the queue, so two mentions of one
+       thread never run at the same time and open two requests. */
+    private async Task HandleMentionAsync(QueuedEnvelope item, SlackInboundEvent mention, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _handlers.HandleEventAsync(mention, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (IsStoreAway(ex) && item.Retries < MentionRetryWaits.Count)
+        {
+            var wait = MentionRetryWaits[item.Retries];
+            _logger.LogWarning(ex, "Slack listener: the store could not be reached for a mention; it is handled again in {Wait}", wait);
+            _ = QueueAgainAsync(item with { Mention = mention, Retries = item.Retries + 1 }, wait, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Slack listener: a mention failed after {Retries} more tries; it is dropped", item.Retries);
+            if (IsStoreAway(ex))
+            {
+                await TellMentionLostAsync(mention, cancellationToken);
+            }
+        }
+    }
+
+    private async Task TellMentionLostAsync(SlackInboundEvent mention, CancellationToken cancellationToken)
+    {
+        if (_lostMentions.Seen(mention.Channel + "|" + mention.Ts))
+        {
+            return;
+        }
+
+        try
+        {
+            await _handlers.HandleLostMentionAsync(mention, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogError(ex, "Slack listener: the answer to a dropped mention could not be sent");
+        }
+    }
+
+    private async Task QueueAgainAsync(QueuedEnvelope item, TimeSpan wait, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _delay(wait, cancellationToken);
+            _queue.Writer.TryWrite(item);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            /* Stopped. */
+        }
+    }
+
+    /* 57P03 is a store that is starting or shutting down: it answers, but takes no connection. */
+    private static bool IsStoreAway(Exception exception) =>
+        PostgresTransportFault.IsTransportFault(exception) || PostgresTransportFault.IsConnectionGone(exception)
+        || exception is PostgresException { SqlState: PostgresErrorCodes.CannotConnectNow };
 
     private void LogDrop(SlackEnvelopeVerdict verdict, string name, int connection)
     {
@@ -534,16 +638,48 @@ public sealed class SlackSocketModeListener
             count, UnownedChannelWarningWindow);
     }
 
-    private bool ChannelOwned(string channel)
+    private bool ChannelOwned(string channel) => _storeChannels.Contains(channel) || RouteChannels().Contains(channel);
+
+    private HashSet<string> RouteChannels()
     {
         try
         {
-            var routes = _routes();
-            return routes is not null && routes.Any(r => string.Equals((r.SlackBotChannel ?? "").Trim(), channel, StringComparison.Ordinal));
+            return (_routes() ?? []).Select(r => (r.SlackBotChannel ?? "").Trim()).ToHashSet(StringComparer.Ordinal);
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Slack listener could not read the routes; the channel is treated as not owned");
+            _logger.LogDebug(ex, "Slack listener could not read the routes; no channel is treated as a route's");
+            return new HashSet<string>(StringComparer.Ordinal);
+        }
+    }
+
+    /// <summary>Reads the store's channels when the last read is <see cref="StoreChannelsRefresh"/> old, or when the routes' channels changed
+    /// since then: a thread posted after that read can be in the channel a route just left. True when a read succeeded. A failed read counts
+    /// as one and keeps the old set.</summary>
+    private async Task<bool> RefreshStoreChannelsAsync(CancellationToken cancellationToken)
+    {
+        var routeChannels = RouteChannels();
+        var now = _now();
+        if (_readStoreChannels is null
+            || (_routeChannelsAtRead is not null && _routeChannelsAtRead.SetEquals(routeChannels) && now - _storeChannelsReadUtc < StoreChannelsRefresh))
+        {
+            return false;
+        }
+
+        _routeChannelsAtRead = routeChannels;
+        _storeChannelsReadUtc = now;
+        try
+        {
+            _storeChannels = new HashSet<string>(await _readStoreChannels(cancellationToken), StringComparer.Ordinal);
+            return true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Slack listener could not read the channels of this store's threads and cards; the last known ones stay");
             return false;
         }
     }
