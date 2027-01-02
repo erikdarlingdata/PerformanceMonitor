@@ -9504,7 +9504,8 @@ public sealed class AlertEngineTests
 
     /// <summary>#14601: a history read that first works after this process sent its own page does not make that page an old one.</summary>
     [Theory]
-    [MemberData(nameof(TakenOverAlerts))]
+    [InlineData("Database File Growth")]
+    [InlineData(WaitPileupEvaluator.MetricName)]
     public async Task OldOpenPage_ReadOnlyAfterANewPage_TheNewPageStillGetsItsClear(string metric)
     {
         var failing = true;
