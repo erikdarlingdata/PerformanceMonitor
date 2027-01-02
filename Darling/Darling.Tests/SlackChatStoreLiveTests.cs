@@ -261,12 +261,40 @@ public sealed class SlackChatStoreLiveTests
             Assert.Equal(new[] { "ask" }, requests[1].Grants);
             Assert.Empty((await store.ListPersonRequestsAsync(s_parent, ct)).Items);
 
-            /* A parent whose routes are gone stamps 1, the column's floor (reads alone), and an asker below the routes lowers it. */
+            /* An asker below the routes lowers the stamp. */
             var low = await store.OpenChatRequestAsync(Thread(seed.RouteId), s_parent, [new SlackAsker(seed.Erik, "slack:T:U", 1)], [], 10, DateTime.UtcNow, RoutesAt(3), ct);
             Assert.Equal("1", await ScalarAsync(connection, $"SELECT autonomy_level::text FROM config.investigation_requests WHERE request_id = '{low.RequestId}'", ct));
-            var gone = await store.OpenChatRequestAsync(Thread(seed.RouteId), s_parent, [new SlackAsker(seed.Dana, "slack:T:U", 3)], [], 10, DateTime.UtcNow, RoutesAt(null), ct);
-            Assert.Equal("1", await ScalarAsync(connection, $"SELECT autonomy_level::text FROM config.investigation_requests WHERE request_id = '{gone.RequestId}'", ct));
+            /* No route gives the parent's metrics an agent level: nothing opens and the message handed over still waits. One metric with a route is
+               enough, and the metric without one lowers the stamp to the column's floor. */
+            var before = await ScalarAsync(connection, "SELECT count(*) FROM config.investigation_requests", ct);
+            var off = Message("1700000000.000209", seed.Dana, "U0DANA", "is it off");
+            Assert.Equal(SlackPersonMessageSaved.Saved, await store.SavePersonMessageAsync(off, ct));
+            Assert.Equal(SlackChatOpenOutcome.AgentOff,
+                (await store.OpenChatRequestAsync(Thread(seed.RouteId), s_parent, [new SlackAsker(seed.Dana, off.Identity, 3)], [off], 10, DateTime.UtcNow, RoutesAt(null), ct)).Outcome);
+            Assert.Equal(before, await ScalarAsync(connection, "SELECT count(*) FROM config.investigation_requests", ct));
+            Assert.Equal("waiting", await ScalarAsync(connection, "SELECT state FROM config.investigation_person_messages WHERE ts = '1700000000.000209'", ct));
+            await ExecAsync(connection, $"INSERT INTO config.investigation_request_alerts (request_id, alert_time, server_id, metric_name, severity) VALUES ('{s_parent}', now() AT TIME ZONE 'UTC' - interval '2 hours', {ServerId}, 'Memory', 'critical')", ct);
+            var one = await store.OpenChatRequestAsync(Thread(seed.RouteId), s_parent, [new SlackAsker(seed.Dana, "slack:T:U", 3)], [], 10, DateTime.UtcNow,
+                (_, _, _) => Task.FromResult<Func<string, int, AlertSeverityLevel?, NotificationRoute?>>((metric, _, _) =>
+                    metric == "CPU" ? new NotificationRoute(1, "x", "", "", "", "", "", Enabled: true) { AgentLevel = 2 } : null), ct);
+            Assert.Equal("1", await ScalarAsync(connection, $"SELECT autonomy_level::text FROM config.investigation_requests WHERE request_id = '{one.RequestId}'", ct));
             Assert.Equal(SlackChatOpenOutcome.ParentGone, (await store.OpenChatRequestAsync(Thread(seed.RouteId), Guid.NewGuid(), [], [], 10, DateTime.UtcNow, RoutesAt(2), ct)).Outcome);
+        });
+    }
+
+    [Fact]
+    public async Task TheStoresSlackChannels_AreThoseOfItsThreadsAndCards_WithinTheThreadAgeLimit()
+    {
+        await WithStoreAsync(async (connection, _, store, _, ct) =>
+        {
+            await ExecAsync(connection, $"INSERT INTO config.investigation_slack_posts (request_id, post_key, channel_id, message_ts, kind, server_id, posted_at) VALUES "
+                + $"('{s_parent}', 'a', 'C0CARD', '1.1', 'proposal', {ServerId}, now() AT TIME ZONE 'UTC' - interval '6 days'), "
+                + $"('{s_parent}', 'b', '{Channel}', '1.2', 'proposal', {ServerId}, now() AT TIME ZONE 'UTC'), "
+                + $"('{s_parent}', 'c', 'C0OLDCARD', '1.3', 'proposal', {ServerId}, now() AT TIME ZONE 'UTC' - interval '8 days')", ct);
+            Assert.Equal(new[] { "C0CARD", Channel }.Order(StringComparer.Ordinal), (await store.SlackChannelsAsync(ct)).Order(StringComparer.Ordinal));
+
+            await ExecAsync(connection, "UPDATE config.investigation_request_threads SET posted_at = posted_at - interval '8 days', channel_id = 'C0OLDTHREAD'", ct);
+            Assert.DoesNotContain("C0OLDTHREAD", await store.SlackChannelsAsync(ct));
         });
     }
 

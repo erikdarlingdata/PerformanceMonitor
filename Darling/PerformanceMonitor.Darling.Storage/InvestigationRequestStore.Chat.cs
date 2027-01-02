@@ -65,6 +65,17 @@ public static class SlackChatRules
 
         return value[..cut];
     }
+
+    /// <summary>The end of a stored message that was cut, so the agent knows it reads only the first part.</summary>
+    public const string CutNote = " [message cut here]";
+
+    /// <summary>PURE: a person's message held to <see cref="TextLimit"/>, ending with <see cref="CutNote"/> when it was cut.</summary>
+    public static string BoundMessage(string text, out bool cut)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        cut = text.Length > TextLimit;
+        return cut ? Bound(text, TextLimit - CutNote.Length) + CutNote : text;
+    }
 }
 
 /// <summary>#7659: the request thread a mention landed in, as this store knows it: the thread's first request (the one whose parent post opened
@@ -129,6 +140,9 @@ public enum SlackChatOpenOutcome
 
     /// <summary>None of the messages handed over was still waiting: another open or join took them first, so nothing opened.</summary>
     NothingWaiting,
+
+    /// <summary>No live route gives the parent's metrics an agent level, so nothing opens.</summary>
+    AgentOff,
 }
 
 /// <summary>#7659: the answer of a chat request open.</summary>
@@ -238,6 +252,16 @@ JOIN config.investigation_requests AS r ON r.request_id = t.request_id
 WHERE t.channel_id = $1 AND t.thread_ts = $2
 ORDER BY r.opened_at, t.posted_at, t.request_id
 LIMIT 1";
+
+    /* The channels this store posted a thread or a card in during the last $1 days. */
+    internal const string SlackChannelsSql = @"
+SELECT t.channel_id
+FROM config.investigation_request_threads AS t
+WHERE t.posted_at > (now() AT TIME ZONE 'UTC') - make_interval(days => $1)
+UNION
+SELECT p.channel_id
+FROM config.investigation_slack_posts AS p
+WHERE p.posted_at > (now() AT TIME ZONE 'UTC') - make_interval(days => $1)";
 
     /* The newest request of the thread: the first request itself, any request whose thread row is the same channel and ts (a follow-up chain
        that replied in it), and any chat request linked to the first request, which has no thread row until its own request post delivers. */
@@ -424,6 +448,22 @@ FOR UPDATE";
         return await reader.ReadAsync(cancellationToken)
             ? new SlackChatThread(reader.GetGuid(0), reader.GetInt32(1), reader.GetInt32(2), channelId.Trim(), threadTs.Trim(), Utc(reader.GetDateTime(3)))
             : null;
+    }
+
+    /// <summary>The channels that hold a thread or a card this store posted within <see cref="SlackChatRules.ThreadAgeLimit"/>.
+    /// A route that moved to another channel leaves its open threads in the old one.</summary>
+    public async Task<IReadOnlyCollection<string>> SlackChannelsAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+        await using var command = Command(connection, null, SlackChannelsSql, P((int)SlackChatRules.ThreadAgeLimit.TotalDays));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var channels = new List<string>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            channels.Add(reader.GetString(0));
+        }
+
+        return channels;
     }
 
     /// <inheritdoc cref="ISlackChatStore.NewestRequestAsync" />
@@ -614,9 +654,18 @@ FOR UPDATE";
             }
         }
 
+        var anyRoute = false;
         foreach (var (metric, severity) in metrics)
         {
-            routeLevel = Math.Min(routeLevel, resolve(metric, thread.ServerId, severity)?.AgentLevel ?? 0);
+            var route = resolve(metric, thread.ServerId, severity);
+            anyRoute |= route is not null;
+            routeLevel = Math.Min(routeLevel, route?.AgentLevel ?? 0);
+        }
+
+        if (metrics.Count > 0 && !anyRoute)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return new SlackChatOpenResult(SlackChatOpenOutcome.AgentOff, null);
         }
 
         var askerLevel = askers.Count == 0 ? 3 : askers.Min(a => a.RequestLevel);

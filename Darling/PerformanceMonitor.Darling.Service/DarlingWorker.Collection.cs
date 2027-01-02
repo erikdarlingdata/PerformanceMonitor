@@ -1255,7 +1255,8 @@ public sealed partial class DarlingWorker
                     investigationStore,
                     new PerformanceMonitor.Darling.Service.Chat.StoreSlackPressCommands(investigationPostgres, investigationStore, _logger),
                     slackBotPosts, _logger, dataDetail, () => alertSettings.TriageBaseUrl),
-                new PerformanceMonitor.Darling.Service.Chat.SlackMentionHandler(slackChat, slackBotPosts, () => alertSettings.NotificationRoutes, _logger, throttle: slackThrottle)));
+                new PerformanceMonitor.Darling.Service.Chat.SlackMentionHandler(slackChat, slackBotPosts, () => alertSettings.NotificationRoutes, _logger, throttle: slackThrottle)),
+            storeChannels: investigationStore.SlackChannelsAsync);
         var slackChatSweep = new PerformanceMonitor.Darling.Service.Chat.SlackChatSweep(slackChat, slackBotPosts, () => alertSettings.NotificationRoutes, _logger, throttle: slackThrottle);
         var slackThreads = new PerformanceMonitor.Darling.Service.Chat.SlackThreadPass(
             investigationStore, investigationStore,

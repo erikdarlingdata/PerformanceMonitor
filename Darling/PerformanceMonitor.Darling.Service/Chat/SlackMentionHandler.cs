@@ -46,10 +46,14 @@ public static class SlackChatAnswers
     public const string Offline = "No agent has picked this up in 5 minutes. It may be offline.";
     public const string RouteCap = "This route has reached its agent requests for this hour. I'll open yours when the hour ends.";
     public const string WaitingFull = "This thread already has as many messages waiting for the agent as it can hold, so I can't take this one until it has read them.";
+    public const string AgentOff = "Investigations are off for this alert, so I can't send this to the agent.";
+    public const string MessageCut = "Your message is longer than 4,000 characters, so the agent gets only the first part.";
+    public const string TryAgain = "I couldn't read your message just now because my database was not reachable. Please mention me again in a few minutes.";
 
     /// <summary>The answer kinds, as the once marks name them.</summary>
     public const string NoGrantKind = "no_grant", OutsideKind = "outside", OldKind = "old", WaitingKind = "waiting", OverCapKind = "over_cap",
-        OfflineKind = "offline", RouteCapKind = "route_cap", WaitingFullKind = "waiting_full";
+        OfflineKind = "offline", RouteCapKind = "route_cap", WaitingFullKind = "waiting_full",
+        AgentOffKind = "agent_off", MessageCutKind = "message_cut", TryAgainKind = "try_again";
 }
 
 /// <summary>
@@ -104,9 +108,6 @@ public sealed class SlackMentionHandler : ISlackEventHandlers
         return s_spaces.Replace(stripped, " ").Trim();
     }
 
-    /// <summary>PURE: <paramref name="text"/> held to <see cref="SlackChatRules.TextLimit"/> characters, never cut inside a surrogate pair.</summary>
-    public static string Bound(string text) => SlackChatRules.Bound(text);
-
     /// <summary>PURE: the one rule over the newest request of the thread.</summary>
     public static SlackChatRule Decide(SlackChatNewest? newest)
     {
@@ -144,27 +145,27 @@ public sealed class SlackMentionHandler : ISlackEventHandlers
             return;
         }
 
-        /* The listener's channel rule, checked again here: a thread this store does not own stays silent. */
-        var route = _routes().FirstOrDefault(r => r.Enabled && string.Equals((r.SlackBotChannel ?? "").Trim(), inbound.Channel, StringComparison.Ordinal));
-        if (route is null)
-        {
-            _logger.LogDebug("Slack mention in a channel no route of this store names; nothing is done");
-            return;
-        }
-
         var now = DateTime.SpecifyKind(_utcNow(), DateTimeKind.Utc);
         var identity = "slack:" + inbound.TeamId + ":" + inbound.UserId;
         var threadTs = inbound.ThreadTs ?? inbound.Ts;
         var thread = inbound.ThreadTs is null ? null : await _store.FindThreadAsync(inbound.Channel, inbound.ThreadTs, cancellationToken);
+        NotificationRoute? route;
         if (thread is null)
         {
+            route = _routes().FirstOrDefault(r => r.Enabled && string.Equals((r.SlackBotChannel ?? "").Trim(), inbound.Channel, StringComparison.Ordinal));
+            if (route is null)
+            {
+                _logger.LogDebug("Slack mention outside a request thread, in a channel no route of this store names; nothing is done");
+                return;
+            }
+
             /* Outside a request thread (a top-level mention threads under itself): one answer and one journal row per person, channel and hour. */
             await RefuseAsync(null, route.RouteId, null, inbound.Channel, threadTs, identity, identity, SlackChatAnswers.OutsideKind, SlackChatAnswers.OutsideThread, inbound, now, cancellationToken);
             return;
         }
 
-        /* Routes may share a channel, and the channel's route above is only the ownership check: the thread's own route gives the cap its open is
-           counted against. A thread whose own route is gone or disabled stays silent, as an unowned channel does. */
+        /* The thread's own route decides, wherever it posts now: routes may share a channel, and a route that moved leaves its threads in the
+           old one. A thread whose own route is gone or disabled stays silent, as an unowned channel does. */
         route = _routes().FirstOrDefault(r => r.RouteId == thread.RouteId);
         if (route is null || !route.Enabled)
         {
@@ -190,7 +191,7 @@ public sealed class SlackMentionHandler : ISlackEventHandlers
 
         var newest = await _store.NewestRequestAsync(thread, cancellationToken);
         var message = new SlackPersonMessage(inbound.Channel, inbound.Ts, inbound.ThreadTs!, thread.ThreadRequestId, person.PersonId, identity,
-            Bound(StripBotMentions(text, inbound.BotUserId)));
+            SlackChatRules.BoundMessage(StripBotMentions(text, inbound.BotUserId), out var cut));
         switch (await _store.SaveMessageAsync(message, cancellationToken))
         {
             case SlackPersonMessageSaved.Duplicate:
@@ -202,6 +203,12 @@ public sealed class SlackMentionHandler : ISlackEventHandlers
                 await RefuseAsync(thread.ThreadRequestId, thread.RouteId, thread.ServerId, thread.ChannelId, thread.ThreadTs, "person:" + person.PersonId.ToString(CultureInfo.InvariantCulture),
                     identity, SlackChatAnswers.WaitingFullKind, SlackChatAnswers.WaitingFull, inbound, now, cancellationToken);
                 return;
+        }
+
+        if (cut)
+        {
+            await AnswerOnceAsync(thread, SlackChatAnswers.MessageCutKind, SlackChatAnswers.MessageCut,
+                InvestigationRequestStore.ChatAnswerKey(SlackChatAnswers.MessageCutKind + ":" + inbound.Ts), cancellationToken);
         }
 
         var asker = new SlackAsker(person.PersonId, identity, level);
@@ -226,6 +233,15 @@ public sealed class SlackMentionHandler : ISlackEventHandlers
         }
     }
 
+    /// <inheritdoc />
+    /// <remarks>The answer has no once mark, because the mark is a write to the store that could not be reached.</remarks>
+    public Task HandleLostMentionAsync(SlackInboundEvent inbound, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(inbound);
+        return _answers.AnswerOnceAsync(new SlackChatAnswer(null, null, null, SlackChatAnswers.TryAgainKind, SlackChatAnswers.TryAgain, inbound.Channel,
+            inbound.ThreadTs ?? inbound.Ts, OnceKey: null, InvestigationRequestStore.ChatAnswerKey(SlackChatAnswers.TryAgainKind)), cancellationToken);
+    }
+
     /* A refusal (outside a thread, an old thread, no grant, the waiting caps): the shared one, with the mention's channel, ts and event as the journal detail. */
     private Task RefuseAsync(Guid? requestId, int? routeId, int? serverId, string channel, string threadTs, string actor, string identity, string kind, string text,
         SlackInboundEvent inbound, DateTime now, CancellationToken cancellationToken) =>
@@ -243,8 +259,9 @@ public sealed class SlackMentionHandler : ISlackEventHandlers
         node[name] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 }
 
-/// <summary>One answer of the bot in a thread: what it says and where, with the journal keys of its once mark.</summary>
-internal sealed record SlackChatAnswer(Guid? RequestId, int? RouteId, int? ServerId, string Kind, string Text, string Channel, string ThreadTs, string OnceKey, string AnswerKey);
+/// <summary>One answer of the bot in a thread: what it says and where, with the journal keys of its once mark. A null
+/// <see cref="OnceKey"/> means no mark: the caller sends the answer only once.</summary>
+internal sealed record SlackChatAnswer(Guid? RequestId, int? RouteId, int? ServerId, string Kind, string Text, string Channel, string ThreadTs, string? OnceKey, string AnswerKey);
 
 /// <summary>#7659: what the mention handler and the sweep share: a once-marked answer in a thread, a refusal, and the open of a chat request under the caps.</summary>
 internal sealed class SlackChatAnswering(ISlackChatStore store, ISlackBotPosts posts, ILogger logger, SlackPostThrottle throttle, Func<DateTime> utcNow)
@@ -330,7 +347,8 @@ internal sealed class SlackChatAnswering(ISlackChatStore store, ISlackBotPosts p
             return (false, until - now);
         }
 
-        if (!await store.MarkChatAnswerOnceAsync(answer.RequestId, answer.RouteId, answer.ServerId, answer.AnswerKey, answer.OnceKey, cancellationToken))
+        if (answer.OnceKey is not null
+            && !await store.MarkChatAnswerOnceAsync(answer.RequestId, answer.RouteId, answer.ServerId, answer.AnswerKey, answer.OnceKey, cancellationToken))
         {
             return (false, null);
         }
@@ -350,7 +368,11 @@ internal sealed class SlackChatAnswering(ISlackChatStore store, ISlackBotPosts p
                 throttle.Block(answer.Channel, DateTime.SpecifyKind(utcNow(), DateTimeKind.Utc) + wait);
             }
 
-            await store.ReleaseMarkAsync(answer.OnceKey, cancellationToken);
+            if (answer.OnceKey is not null)
+            {
+                await store.ReleaseMarkAsync(answer.OnceKey, cancellationToken);
+            }
+
             return (false, wait);
         }
 
@@ -396,6 +418,18 @@ internal sealed class SlackChatAnswering(ISlackChatStore store, ISlackBotPosts p
                     await store.RefuseMessageAsync(message, cancellationToken);
                 }
             }
+            else if (outcome == SlackChatOpenOutcome.AgentOff)
+            {
+                /* Refused rather than left waiting: a waiting message would hold a slot of every later sweep's batch. */
+                logger.LogInformation("Slack mention opened no chat request in the thread of request {ThreadRequestId}: no route gives its alert an agent level; {Messages} message(s) are refused",
+                    thread.ThreadRequestId, messages.Count);
+                foreach (var message in messages)
+                {
+                    await store.RefuseMessageAsync(message, cancellationToken);
+                }
+
+                await AnswerHourlyAsync(thread, SlackChatAnswers.AgentOffKind, SlackChatAnswers.AgentOff, now, cancellationToken);
+            }
             else if (outcome == SlackChatOpenOutcome.NothingWaiting)
             {
                 logger.LogDebug("Slack chat request open for the thread of request {ThreadRequestId} found its {Messages} message(s) already taken", thread.ThreadRequestId, messages.Count);
@@ -406,12 +440,18 @@ internal sealed class SlackChatAnswering(ISlackChatStore store, ISlackBotPosts p
         {
             var kind = outcome == SlackChatOpenOutcome.ThreadCap ? SlackChatAnswers.OverCapKind : SlackChatAnswers.RouteCapKind;
             var text = outcome == SlackChatOpenOutcome.ThreadCap ? SlackChatAnswers.OverCap : SlackChatAnswers.RouteCap;
-            var answerKey = InvestigationRequestStore.ChatAnswerKey(kind + ":" + now.ToString("yyyyMMddHH", CultureInfo.InvariantCulture));
-            await AnswerOnceAsync(new SlackChatAnswer(thread.ThreadRequestId, thread.RouteId, thread.ServerId, kind, text, thread.ChannelId, thread.ThreadTs,
-                SlackThreadPosts.OnceKey(thread.ThreadRequestId, answerKey), answerKey), cancellationToken);
+            await AnswerHourlyAsync(thread, kind, text, now, cancellationToken);
         }
 
         return outcome.Value;
+    }
+
+    /* One answer per thread, kind and hour. */
+    private Task<bool> AnswerHourlyAsync(SlackChatThread thread, string kind, string text, DateTime now, CancellationToken cancellationToken)
+    {
+        var answerKey = InvestigationRequestStore.ChatAnswerKey(kind + ":" + now.ToString("yyyyMMddHH", CultureInfo.InvariantCulture));
+        return AnswerOnceAsync(new SlackChatAnswer(thread.ThreadRequestId, thread.RouteId, thread.ServerId, kind, text, thread.ChannelId, thread.ThreadTs,
+            SlackThreadPosts.OnceKey(thread.ThreadRequestId, answerKey), answerKey), cancellationToken);
     }
 }
 
@@ -576,6 +616,9 @@ public sealed class CompositeSlackEventHandlers(ISlackEventHandlers presses, ISl
 {
     /// <inheritdoc />
     public Task HandleEventAsync(SlackInboundEvent inbound, CancellationToken cancellationToken) => mentions.HandleEventAsync(inbound, cancellationToken);
+
+    /// <inheritdoc />
+    public Task HandleLostMentionAsync(SlackInboundEvent inbound, CancellationToken cancellationToken) => mentions.HandleLostMentionAsync(inbound, cancellationToken);
 
     /// <inheritdoc />
     public Task HandleInteractiveAsync(SlackInboundInteraction inbound, CancellationToken cancellationToken) => presses.HandleInteractiveAsync(inbound, cancellationToken);

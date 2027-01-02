@@ -53,6 +53,9 @@ public interface ISlackEventHandlers
     /// <summary>An Events API event (<c>message</c>, <c>app_mention</c>) from a channel this store owns.</summary>
     Task HandleEventAsync(SlackInboundEvent inbound, CancellationToken cancellationToken);
 
+    /// <summary>A mention the listener gave up on: the store could not be reached on any try of <see cref="HandleEventAsync"/>.</summary>
+    Task HandleLostMentionAsync(SlackInboundEvent inbound, CancellationToken cancellationToken) => Task.CompletedTask;
+
     /// <summary>An interactive payload (<c>block_actions</c>) from a card in a channel this store owns.</summary>
     Task HandleInteractiveAsync(SlackInboundInteraction inbound, CancellationToken cancellationToken);
 }

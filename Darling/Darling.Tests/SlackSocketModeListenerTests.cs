@@ -524,6 +524,69 @@ public sealed class SlackSocketModeListenerTests
         Assert.Equal("1699999999.000001", inbound.ThreadTs);
     }
 
+    /// <summary>A route that moved to another channel leaves its threads and cards in the old one. The store's channels were read before the thread
+    /// was posted there, within the same minute, so the route change itself has to make the listener read them again.</summary>
+    [Fact]
+    public async Task Takes_a_press_and_a_mention_from_the_channel_a_route_left()
+    {
+        var transport = new FakeSocketModeTransport();
+        var handlers = new RecordingSlackHandlers();
+        var now = new DateTime(2026, 11, 6, 12, 0, 0, DateTimeKind.Utc);
+        var status = new SlackListenerStatus(() => now);
+        var routes = Routes(OwnedChannel);
+        IReadOnlyCollection<string> inStore = [];
+        var reads = new Counter();
+        var listener = new SlackSocketModeListener(transport, () => "app-token-a", () => "bot-token-a", () => routes, handlers, status, NullLogger.Instance,
+            delay: new FakeBackoffClock().DelayAsync, nowUtc: () => now,
+            storeChannels: _ => { var answer = inStore; reads.Increment(); return Task.FromResult(answer); });
+        var (run, stop) = await StartAsync(listener, transport);
+        var socket = transport.Sockets[0];
+        socket.Feed(MessageEnvelope("env-0", channel: OtherChannel));
+        await reads.WhenAtLeast(1).WaitAsync(Guard);
+
+        inStore = [OwnedChannel];
+        routes = Routes("C0MOVED");
+        socket.Feed(PressEnvelope("env-1"));
+        socket.Feed(MessageEnvelope("env-2", eventType: "app_mention"));
+
+        await handlers.WhenHandled(2).WaitAsync(Guard);
+        Assert.Single(handlers.Interactions);
+        Assert.Single(handlers.Events);
+        await StopAsync(run, stop);
+    }
+
+    [Fact]
+    public async Task Reads_the_stores_channels_once_a_minute_for_many_events_of_a_channel_that_is_not_its_own()
+    {
+        var transport = new FakeSocketModeTransport();
+        var handlers = new RecordingSlackHandlers();
+        var now = new DateTime(2026, 11, 6, 12, 0, 0, DateTimeKind.Utc);
+        var status = new SlackListenerStatus(() => now);
+        var routes = Routes(OwnedChannel);
+        var reads = 0;
+        var listener = new SlackSocketModeListener(transport, () => "app-token-a", () => "bot-token-a", () => routes, handlers, status, NullLogger.Instance,
+            delay: new FakeBackoffClock().DelayAsync, nowUtc: () => now,
+            storeChannels: _ => ++reads == 1 ? Task.FromResult<IReadOnlyCollection<string>>(["C0THREAD"]) : throw new InvalidOperationException("the store is away"));
+        var (run, stop) = await StartAsync(listener, transport);
+        var socket = transport.Sockets[0];
+        for (var i = 1; i <= 50; i++)
+        {
+            socket.Feed(MessageEnvelope("env-" + i, channel: OtherChannel, ts: "1700000000.0001" + i.ToString("D2", System.Globalization.CultureInfo.InvariantCulture)));
+        }
+
+        socket.Feed(MessageEnvelope("env-mark", ts: "1700000000.000300"));
+        await handlers.WhenHandled(1).WaitAsync(Guard);
+        Assert.Equal(1, reads);
+
+        /* A minute later the read fails: the channels of the last read stay. */
+        now = now.AddMinutes(1);
+        socket.Feed(MessageEnvelope("env-late", channel: OtherChannel, ts: "1700000000.000301"));
+        socket.Feed(MessageEnvelope("env-thread", channel: "C0THREAD", ts: "1700000000.000302"));
+        await handlers.WhenHandled(2).WaitAsync(Guard);
+        Assert.Equal(2, reads);
+        await StopAsync(run, stop);
+    }
+
     [Fact]
     public async Task Dispatches_a_retried_event_once_by_channel_and_ts()
     {
