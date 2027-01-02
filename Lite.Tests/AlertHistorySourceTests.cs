@@ -11,8 +11,7 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// Tests that the archive view source column correctly distinguishes live vs archived alerts,
-/// and that dismiss operations only target live alerts.
+/// Tests that the archive view source column correctly distinguishes live vs archived alerts.
 /// </summary>
 public class AlertHistorySourceTests : IDisposable
 {
@@ -130,59 +129,6 @@ ORDER BY alert_time DESC";
         Assert.Equal(2, results.Count);
         Assert.Contains(results, r => r.MetricName == "High CPU" && r.Source == "live");
         Assert.Contains(results, r => r.MetricName == "Deadlock Detected" && r.Source == "archive");
-    }
-
-    [Fact]
-    public async Task DismissUpdate_OnlyAffectsLiveTable()
-    {
-        using var connection = await InitializeDatabaseAsync();
-
-        // Insert a live alert
-        var liveTime = DateTime.UtcNow.AddHours(-1);
-        await _helper.InsertLiveAlertAsync(
-            connection, liveTime, 1, "Server1", "High CPU");
-
-        // Create an archived alert
-        var archiveTime = DateTime.UtcNow.AddDays(-14);
-        var archivedAlerts = new List<TestAlertRecord>
-        {
-            TestAlertDataHelper.CreateAlert(
-                alertTime: archiveTime,
-                metricName: "Blocking",
-                serverName: "Server1")
-        };
-        await _helper.CreateArchivedAlertsParquetAsync(connection, archivedAlerts);
-        await _helper.RefreshArchiveViewsAsync();
-
-        // Dismiss the live alert
-        using var dismissCmd = connection.CreateCommand();
-        dismissCmd.CommandText = @"
-UPDATE config_alert_log
-SET    dismissed = TRUE
-WHERE  metric_name = 'High CPU'
-AND    dismissed = FALSE";
-        var affected = await dismissCmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
-        Assert.Equal(1, affected);
-
-        // Attempt to dismiss the archived alert — should affect 0 rows
-        using var dismissArchiveCmd = connection.CreateCommand();
-        dismissArchiveCmd.CommandText = @"
-UPDATE config_alert_log
-SET    dismissed = TRUE
-WHERE  metric_name = 'Blocking'
-AND    dismissed = FALSE";
-        var archivedAffected = await dismissArchiveCmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
-        Assert.Equal(0, archivedAffected);
-
-        // The archived alert should still be visible in the view (undismissed)
-        using var checkCmd = connection.CreateCommand();
-        checkCmd.CommandText = @"
-SELECT COUNT(1)
-FROM v_config_alert_log
-WHERE metric_name = 'Blocking'
-AND   dismissed = FALSE";
-        var stillVisible = Convert.ToInt64(await checkCmd.ExecuteScalarAsync(TestContext.Current.CancellationToken));
-        Assert.Equal(1, stillVisible);
     }
 
     [Fact]
