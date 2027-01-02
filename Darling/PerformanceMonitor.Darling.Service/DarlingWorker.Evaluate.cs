@@ -1322,14 +1322,19 @@ public sealed partial class DarlingWorker
         }
     }
 
-    /// <summary>The counter's rises in the window of the reports an alert is about to send, or none when the read failed.</summary>
+    /// <summary>How long before the reports' window the counter is read. Two samples show a rise, so without an earlier one a deadlock
+    /// near the start of the window would be missing from the rises (#14638).</summary>
+    private static readonly TimeSpan PgDeadlockRiseLeadIn = TimeSpan.FromMinutes(15);
+
+    /// <summary>The counter's rises in the window of the reports an alert is about to send and shortly before it, or none when the read failed.</summary>
     private async Task<IReadOnlyList<DarlingPgDeadlockReader.CounterRise>> ReadPgDeadlockRisesAsync(
         ServerRuntime runtime, string key, DateTime windowStart, DateTime now, CancellationToken cancellationToken)
     {
         var risesClock = Stopwatch.StartNew();
         try
         {
-            return await DarlingPgDeadlockReader.GetCounterRisesAsync(_postgres!, runtime.ServerId, windowStart, now, cancellationToken);
+            return await DarlingPgDeadlockReader.GetCounterRisesAsync(
+                _postgres!, runtime.ServerId, windowStart - PgDeadlockRiseLeadIn, now, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
