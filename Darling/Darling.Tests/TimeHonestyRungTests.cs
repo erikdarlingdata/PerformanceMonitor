@@ -557,12 +557,13 @@ VALUES ($1, $2, $3, $4, $5, $6, 0)",
     }
 
     /// <summary>The relations the collection fixture's residue check compares: tables, views and materialized views in collect, config
-    /// and public, schema-qualified.</summary>
+    /// and public, schema-qualified. Partitions are left out: the climb adds plan_content's next day when midnight UTC passes during
+    /// the test (#14572).</summary>
     private static async Task<HashSet<string>> ReadRelationsAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct)
     {
         using var read = new NpgsqlCommand(
             "SELECT n.nspname || '.' || c.relname FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace " +
-            "WHERE n.nspname IN ('collect', 'config', 'public') AND c.relkind IN ('r', 'p', 'v', 'm', 'f')", connection);
+            "WHERE n.nspname IN ('collect', 'config', 'public') AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND NOT c.relispartition", connection);
         using var reader = await read.ExecuteReaderAsync(ct);
         var names = new HashSet<string>(StringComparer.Ordinal);
         while (await reader.ReadAsync(ct))
