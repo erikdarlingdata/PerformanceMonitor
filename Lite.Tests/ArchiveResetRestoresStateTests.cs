@@ -500,10 +500,10 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         return manager;
     }
 
-    private async Task<JsonElement> FindingsAnswerAsync(ServerManager manager, int hoursBack = 24)
+    private async Task<JsonElement> FindingsAnswerAsync(ServerManager manager, int hoursBack = 24, string? storyPathHash = null)
     {
         using var reply = JsonDocument.Parse(await McpAnalysisTools.GetAnalysisFindings(
-            new AnalysisService(_duckDb), manager, hours_back: hoursBack, include_drilldown: true));
+            new AnalysisService(_duckDb), manager, hours_back: hoursBack, include_drilldown: true, story_path_hash: storyPathHash));
         return reply.RootElement.Clone();
     }
 
@@ -546,6 +546,33 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
     }
 
     [Fact]
+    public async Task FindingsAboveTheLimit_KeepTheNewest_AndTheRestoredStoreIsUnderItsResetPoint()
+    {
+        const int seeded = 30_000;
+        var limit = new HotStoreResetLimit(16, HotStoreResetSetting.SourceSetting);
+
+        /* The text does not compress, so all the rows together are over the reset point, and an empty store takes several MB of it.
+           The newest row has the lowest id. */
+        await SeedAsync(
+            "INSERT INTO analysis_findings (finding_id, analysis_time, server_id, server_name, severity, confidence, category, story_path, story_path_hash, story_text, root_fact_key, fact_count, drill_down_json) "
+            + $"SELECT i, {Ts(DateTime.UtcNow)} - to_minutes(i), 7, 'srv-7', 0.9, 0.8, 'waits', 'path', md5(i::VARCHAR), "
+            + "array_to_string(list_transform(range(20), x -> to_base64(unhex(md5(i::VARCHAR || '-' || x::VARCHAR)))), ''), 'FACT', 1, "
+            + $"CASE WHEN i % 2 = 0 THEN '{{}}' END FROM range({seeded}) AS t(i) ORDER BY i DESC");
+        var log = new CapturingLogger<ArchiveService>();
+        await new ArchiveService(_duckDb, _archiveDir, log) { HotStoreReset = limit }.ArchiveAllAndResetAsync();
+        await ExecAsync("CHECKPOINT");
+
+        var used = _duckDb.GetUsedDataSizeMb();
+        Assert.NotNull(used);
+        Assert.False(limit.IsReached(used, fileMb: 0), $"The restored store holds {used} MB.");
+
+        var kept = await CountAsync("SELECT COUNT(*) FROM analysis_findings");
+        Assert.InRange(kept, 1, seeded - 1);
+        Assert.Equal(kept - 1, await CountAsync("SELECT MAX(finding_id) FROM analysis_findings"));
+        Assert.Contains(log.Entries, e => e.Level == LogLevel.Information && e.Message.Contains($"{seeded - kept} oldest analysis findings", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Finding_WrittenWhileTheRestoreIsPending_IsKept_AndTheNextStartAddsTheSavedOneOnce()
     {
         await _duckDb.InitializeFromTemplateAsync();
@@ -562,6 +589,15 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
 
         await store.InsertFindingsAsync([Finding(server, "pending", now.AddHours(-1))], new AnalysisContext());
         Assert.Equal(["pending"], Hashes(await FindingsAnswerAsync(manager)));
+
+        /* The collector ran through the whole window, so only the pending restore can make the filtered answer unavailable. */
+        var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+        await ExecAsync(
+            "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) "
+            + $"SELECT i, {serverId}, 'S1', 'wait_stats', {Ts(DateTime.UtcNow)} - to_minutes(i * 5), 5, 'SUCCESS', 1 FROM range(300) AS t(i)");
+        var filtered = await FindingsAnswerAsync(manager, storyPathHash: "before");
+        Assert.Equal("unavailable", filtered.GetProperty("status").GetString());
+        Assert.Contains("not an all-clear", filtered.GetProperty("message").GetString(), StringComparison.Ordinal);
 
         await _duckDb.InitializeAsync();
         Assert.Equal(["before", "pending"], Hashes(await FindingsAnswerAsync(manager)));
@@ -951,7 +987,7 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         return Convert.ToString(await cmd.ExecuteScalarAsync(TestContext.Current.CancellationToken)) ?? "";
     }
 
-    private sealed class CapturingLogger : ILogger<DuckDbInitializer>
+    private sealed class CapturingLogger<T> : ILogger<T>
     {
         public List<(LogLevel Level, string Message)> Entries { get; } = new();
 
@@ -1030,7 +1066,7 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         var dir = WriteStrandedPreserveDirectory("pm_preserve_x");
         var marker = Path.Combine(_archiveDir, PendingMarkerName);
         File.WriteAllText(marker, markerContent);
-        var log = new CapturingLogger();
+        var log = new CapturingLogger<DuckDbInitializer>();
 
         using (var initializer = new DuckDbInitializer(_dbPath, log))
         {

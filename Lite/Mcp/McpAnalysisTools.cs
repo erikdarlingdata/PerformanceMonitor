@@ -959,11 +959,12 @@ public sealed class McpAnalysisTools
                (their per-database findings are the primary's). Null when none; the same sentence on every surface. */
             var secondaryReplicaNote = await analysisService.GetSecondaryReplicaNoteAsync(resolved.ServerId, anchor);
 
-            if (findings.Count == 0 && analysisService.FindingsRestorePending)
+            if (matches.Count == 0 && analysisService.FindingsRestorePending)
             {
                 return McpHelpers.Status(
                     "unavailable",
-                    "No findings can be read for the requested time range, and this is not an all-clear: a reset of the local store could not put the earlier findings back. Restart Lite to restore them.");
+                    (findings.Count == 0 ? "No findings" : "No matching findings")
+                    + " can be read for the requested time range, and this is not an all-clear: a reset of the local store has not put every saved row back yet, so earlier findings can be missing. Restart Lite to finish the restore.");
             }
 
             if (findings.Count == 0)

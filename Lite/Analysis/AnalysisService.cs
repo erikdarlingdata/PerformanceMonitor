@@ -1431,7 +1431,7 @@ ORDER BY event_time";
         }
     }
 
-    /// <summary>True while a database reset's saved findings are not back in the table, so a read can miss them (#14684).</summary>
+    /// <summary>True while a database reset has not put every saved row back. The findings can be among them, so a read can miss them (#14684).</summary>
     internal bool FindingsRestorePending => PreservedTableRestore.IsRestorePendingFor(_duckDb.ArchivePath, "analysis_findings");
 
     /// <summary>#5558: the shared one-sentence note when this node holds a secondary copy of any database in an

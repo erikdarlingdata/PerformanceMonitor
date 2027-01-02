@@ -260,7 +260,8 @@ public class ArchiveService
                                           announced, and when each standing alert went out (#14085).
          mcp_slow_calls                 : the slow MCP calls get_slow_mcp_calls lists (#14677), no PK; each write trims the table.
          analysis_findings              : the findings get_analysis_findings lists (#14684), PK finding_id, trimmed by age daily. Ids come from
-                                          CollectionIdGenerator, never from the table. A kept row loses its drill-down (PreservedRowsSql).
+                                          CollectionIdGenerator, never from the table. A kept row loses its drill-down, and
+                                          the newest are kept up to a share of the reset point (PreservedRowsSql).
        The restore is BY NAME: ALTER-added columns (watermark_time, v31) sit last on old stores while the fresh
        schema may order them differently, and a positional restore would swap values or fail. */
     internal static readonly string[] PreservedConfigTables =
@@ -295,7 +296,7 @@ public class ArchiveService
         "analysis_findings"
     ];
 
-    /// <summary>The reset point whose share bounds the evidence a reset keeps (<see cref="HotStoreResetLimit.KeptEvidenceBytes"/>).</summary>
+    /// <summary>The reset point whose share bounds the evidence and the findings a reset keeps (<see cref="HotStoreResetLimit.KeptShareBytes"/>).</summary>
     internal HotStoreResetLimit HotStoreReset { get; set; } = HotStoreResetLimit.Current;
 
     /* #14624: the requests whose evidence the copy keeps: open and claimed first, then the newest, whole requests only, up to the
@@ -319,12 +320,29 @@ WHERE running_bytes <= {maxBytes}");
     private const string DroppedDrillDownJson =
         "{\"" + DrillDownSerializer.TruncationNoteKey + "\":\"All evidence rows were dropped when the local store reached its size limit and was reset.\"}";
 
+    /// <summary>The room counted for a kept finding beside its text: the numbers, the key and the two index entries (#14684).</summary>
+    private const int FindingRowOverheadBytes = 256;
+
+    /* #14684: the newest findings, whole rows, up to the limit. The drill-down is replaced in the inner query, so the window never
+       holds the evidence text. strlen counts bytes, length counts characters. */
+    private static string KeptFindingsSql(long maxBytes) => string.Create(CultureInfo.InvariantCulture, $@"
+SELECT *
+FROM (
+    SELECT * REPLACE (CASE WHEN drill_down_json IS NOT NULL THEN '{DroppedDrillDownJson}' END AS drill_down_json)
+    FROM analysis_findings
+) AS kept
+QUALIFY SUM({FindingRowOverheadBytes}
+    + strlen(server_name) + coalesce(strlen(database_name), 0) + strlen(category)
+    + strlen(story_path) + strlen(story_path_hash) + strlen(story_text)
+    + strlen(root_fact_key) + coalesce(strlen(leaf_fact_key), 0) + coalesce(strlen(incident_id), 0)
+    + coalesce(strlen(remediation_action_json), 0) + coalesce(strlen(drill_down_json), 0))
+    OVER (ORDER BY analysis_time DESC, finding_id DESC ROWS UNBOUNDED PRECEDING) <= {maxBytes}");
+
     /* What the copy of a preserved table reads. A request whose evidence is not kept takes a null evidence_state, as one that was
        never captured: a closed one is not captured again, an open one is. */
-    private static string PreservedRowsSql(string table) => table switch
+    private static string PreservedRowsSql(string table, long maxBytes) => table switch
     {
-        "analysis_findings" =>
-            $"SELECT * REPLACE (CASE WHEN drill_down_json IS NOT NULL THEN '{DroppedDrillDownJson}' END AS drill_down_json) FROM analysis_findings",
+        "analysis_findings" => KeptFindingsSql(maxBytes),
         "investigation_evidence" =>
             "SELECT * FROM investigation_evidence WHERE request_id IN (SELECT request_id FROM kept_evidence_requests)",
         "investigation_requests" =>
@@ -3399,16 +3417,28 @@ COPY (
 
                         using (var keptCmd = copyConnection.CreateCommand())
                         {
-                            keptCmd.CommandText = KeptEvidenceRequestsSql(HotStoreReset.KeptEvidenceBytes);
+                            keptCmd.CommandText = KeptEvidenceRequestsSql(HotStoreReset.KeptShareBytes);
                             await keptCmd.ExecuteNonQueryAsync(CancellationToken.None);
                         }
 
                         foreach (var table in PreservedConfigTables)
                         {
-                            var rowsSql = PreservedRowsSql(table);
+                            var rowsSql = PreservedRowsSql(table, HotStoreReset.KeptShareBytes);
                             using var countCmd = copyConnection.CreateCommand();
                             countCmd.CommandText = $"SELECT COUNT(*) FROM ({rowsSql})";
                             var rowCount = Convert.ToInt64(await countCmd.ExecuteScalarAsync(CancellationToken.None));
+
+                            if (table == "analysis_findings")
+                            {
+                                using var totalCmd = copyConnection.CreateCommand();
+                                totalCmd.CommandText = "SELECT COUNT(*) FROM analysis_findings";
+                                var leftOut = Convert.ToInt64(await totalCmd.ExecuteScalarAsync(CancellationToken.None)) - rowCount;
+                                if (leftOut > 0)
+                                {
+                                    _logger?.LogInformation("Left out the {Count} oldest analysis findings: the reset keeps the newest up to {Limit} bytes", leftOut, HotStoreReset.KeptShareBytes);
+                                }
+                            }
+
                             if (rowCount == 0) continue;
 
                             var preservePath = Path.Combine(preserveDir, $"{table}.parquet").Replace("\\", "/");
