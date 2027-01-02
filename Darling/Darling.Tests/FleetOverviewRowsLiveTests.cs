@@ -41,7 +41,7 @@ public sealed class FleetOverviewRowsLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
 
-        var now = LiveClock.Now();
+        var now = DateTime.UtcNow;
         var ruleId = 0;
         Task Rule(int? serverId, string? serverName, string column = "reason", object? value = null, bool enabled = true, DateTime? expires = null) =>
             DarlingMcpTestData.ExecAsync(connection, ct,
@@ -102,7 +102,7 @@ INSERT INTO server_tags (id, name, parent_id, sort_order, colour) OVERRIDING SYS
 VALUES (1, 'last', NULL, 2, NULL), (2, 'Zulu', NULL, 1, '#112233'), (3, 'alpha', NULL, 1, NULL), (4, 'child', 1, 0, '#445566')");
         await DarlingMcpTestData.ExecAsync(connection, ct, "INSERT INTO server_tag_map (server_id, tag_id) VALUES (1, 1), (1, 2), (1, 3), (2, 4)");
 
-        var now = LiveClock.Now();
+        var now = DateTime.UtcNow;
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         var result = await DarlingFleetReader.GetFleetOverviewAsync(postgres, now.AddHours(-1), now, now, cancellationToken: ct);
 
@@ -173,7 +173,7 @@ VALUES (1, 'last', NULL, 2, NULL), (2, 'Zulu', NULL, 1, '#112233'), (3, 'alpha',
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
 
-        var now = LiveClock.Now();
+        var now = DateTime.UtcNow;
         for (var server = 1; server <= 4; server++)
         {
             await AddServerAsync(connection, server, "s" + server, ct, engine: MonitoredEngineKind.AuroraPostgres);
