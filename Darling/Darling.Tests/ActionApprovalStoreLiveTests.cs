@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json.Nodes;
@@ -320,6 +321,114 @@ SELECT $1, $2, $3, $6, 'agent:agent-a', jsonb_build_object('called_id', journal_
 
             await ExecAsync(connection, $"UPDATE config.investigation_requests SET practice_of = request_id WHERE request_id = '{request}'", ct);
             Assert.Empty(await store.RepeatedActionsAsync(7, T0.AddDays(-30), ct));
+        });
+    }
+
+    /* RepeatedActionsSql at 9ae3ac5021, before #14562 read several starts at once. Delete with its test after the next release. */
+    private const string OneStartSql = @"
+WITH runs AS (
+    SELECT c.journal_id, d.event_time AS run_at, c.detail->>'kind' AS kind, c.detail->'before' AS b
+    FROM config.investigation_journal AS d
+    JOIN config.investigation_journal AS c
+      ON c.journal_id = CASE WHEN d.detail->>'called_id' ~ '^[0-9]{1,18}$' THEN (d.detail->>'called_id')::bigint END
+    LEFT JOIN config.investigation_requests AS r ON r.request_id = c.request_id
+    WHERE d.event = 'action_done'
+      AND d.event_time >= $2
+      AND d.server_id = $1
+      AND c.event = 'action_called'
+      AND r.practice_of IS NULL
+), kills AS (
+    SELECT kind, run_at,
+           nullif(coalesce(b->'session'->>'database_name', b->'session'->>'database'), '') AS db,
+           nullif(b->'session'->>'login_name', '') AS login,
+           nullif(coalesce(b->'session'->>'program_name', b->'session'->>'application_name'), '') AS program
+    FROM runs
+    WHERE kind = '" + AgentChangeKinds.SessionKill + @"'
+), targets AS (
+    SELECT kind, run_at, b->>'database' AS db, b->>'query_id' AS item, NULL::text AS guide, NULL::text AS login, NULL::text AS program
+    FROM runs
+    WHERE kind IN ('" + AgentChangeKinds.PlanForce + "', '" + AgentChangeKinds.PlanUnforce + @"')
+      AND b->>'database' IS NOT NULL AND b->>'query_id' IS NOT NULL
+    UNION ALL
+    SELECT kind, run_at, NULL, hash, NULL, NULL, NULL
+    FROM (
+        SELECT DISTINCT r.journal_id, r.kind, r.run_at, s.value->>'query_hash' AS hash
+        FROM runs AS r
+        CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(r.b->'statements') = 'array' THEN r.b->'statements' ELSE '[]'::jsonb END) AS s
+        WHERE r.kind = '" + AgentChangeKinds.PlanEvict + @"') AS e
+    WHERE hash IS NOT NULL
+    UNION ALL
+    SELECT kind, run_at, b->>'database', b->>'module', NULL, NULL, NULL
+    FROM runs
+    WHERE kind = '" + AgentChangeKinds.ModuleRecompile + @"'
+      AND b->>'database' IS NOT NULL AND b->>'module' IS NOT NULL
+    UNION ALL
+    SELECT kind, run_at, b->>'database',
+           encode(sha256(convert_to((b->'guide'->>'statement') || chr(31) || coalesce(b->'guide'->>'module_or_batch', ''), 'UTF8')), 'hex'),
+           b->'guide'->>'name', NULL, NULL
+    FROM runs
+    WHERE kind IN ('" + AgentChangeKinds.PlanGuideCreate + "', '" + AgentChangeKinds.PlanGuideDrop + @"')
+      AND b->>'database' IS NOT NULL AND b->'guide'->>'statement' IS NOT NULL
+    UNION ALL
+    SELECT kind, run_at, db, NULL, NULL, login, program
+    FROM kills
+    WHERE db IS NOT NULL AND login IS NOT NULL AND program IS NOT NULL
+    UNION ALL
+    SELECT kind, run_at, NULL, NULL, NULL, NULL, NULL
+    FROM kills
+)
+SELECT kind, (array_agg(db ORDER BY run_at DESC))[1], (array_agg(item ORDER BY run_at DESC))[1], (array_agg(guide ORDER BY run_at DESC))[1],
+       login, program, count(*)::int, max(run_at) AS last_at
+FROM targets
+GROUP BY kind, lower(db), lower(item), login, program
+ORDER BY last_at DESC, kind, lower(db), lower(item), login, program";
+
+    [Fact]
+    public async Task EarlierRuns_ReadForSeveralStarts_ReturnTheRowsOfOneReadPerStart()
+    {
+        await RunAsync(async (store, connection, source, ct) =>
+        {
+            var (request, _) = await OpenAndClaimAsync(store, connection, chat: false, ct);
+            var start = T0.AddDays(-5);
+            foreach (var at in new[] { start.AddDays(-9), start.AddMicroseconds(-1), start, start.AddMicroseconds(1), T0 })
+            {
+                await RanAsync(connection, request, AgentChangeKinds.PlanForce, Force("Shop", 42, 1), at, ct);
+                await RanAsync(connection, request, AgentChangeKinds.PlanUnforce, Force("SHOP", 42, 1), at, ct);
+                await RanAsync(connection, request, AgentChangeKinds.PlanForce, """{"database":null,"query_id":42}""", at, ct);
+                await RanAsync(connection, request, AgentChangeKinds.PlanEvict, """{"statements":[{"query_hash":"0xAA"},{"query_hash":"0xAA"},{"query_hash":"0xBB"},{"query_hash":null}]}""", at, ct);
+                await RanAsync(connection, request, AgentChangeKinds.PlanGuideDrop, """{"database":"Shop","guide":{"name":"g1","statement":"SELECT 1","module_or_batch":null}}""", at, ct);
+                await RanAsync(connection, request, AgentChangeKinds.SessionKill, """{"session":{"login_name":"app","program_name":"etl","database_name":"Shop"}}""", at, ct);
+                await RanAsync(connection, request, AgentChangeKinds.SessionKill, """{"session":null}""", at, ct);
+                await RanAsync(connection, request, AgentChangeKinds.ModuleRecompile, """{"database":"Shop","module":"[dbo].[Pay]"}""", at, ct, server: 8);
+            }
+
+            await RanAsync(connection, request, AgentChangeKinds.PlanForce, Force("shop", 42, 1), start.AddDays(1), ct);
+
+            /* Every run, the boundary run, one run only, and none. */
+            var starts = new[] { start.AddDays(-20), start, T0, T0.AddDays(1) };
+            const string columns = "SELECT kind, db, item, guide, login, program, runs, last_at FROM (";
+            var counts = new List<int>();
+            for (var i = 0; i < starts.Length; i++)
+            {
+                var n = i;
+                counts.Add(await StoreQueryDifferential.AssertSameRowsAsync(connection,
+                    columns + OneStartSql + ") AS q(kind, db, item, guide, login, program, runs, last_at)",
+                    c =>
+                    {
+                        c.Parameters.AddWithValue(7);
+                        c.Parameters.AddWithValue(starts[n]);
+                    },
+                    columns + InvestigationRequestStore.RepeatedActionsSql + ") AS q(kind, db, item, guide, login, program, runs, last_at, start_no) WHERE start_no = $4",
+                    c =>
+                    {
+                        c.Parameters.AddWithValue(7);
+                        c.Parameters.AddWithValue(starts.Min());
+                        c.Parameters.AddWithValue(starts);
+                        c.Parameters.AddWithValue(n + 1L);
+                    }, cancellationToken: ct));
+            }
+
+            Assert.Equal(new[] { 7, 7, 7, 0 }, counts);
         });
     }
 

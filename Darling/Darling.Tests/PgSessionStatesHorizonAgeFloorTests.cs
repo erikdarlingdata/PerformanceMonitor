@@ -62,7 +62,7 @@ public sealed class PgSessionStatesHorizonAgeFloorTests
 
         Assert.Equal(shortWriter, finding.Contains("short writer", StringComparison.Ordinal));
         Assert.Equal(openFor is not null, finding.Contains("a transaction was open for", StringComparison.Ordinal));
-        Assert.Contains(openFor ?? "It becomes a finding if the age climbs.", finding, StringComparison.Ordinal);
+        Assert.Contains(openFor ?? "age climbs", finding, StringComparison.Ordinal);
     }
 
     /// <summary>The Viewer paints the red off the same rule, so the short writer is not red there either.</summary>

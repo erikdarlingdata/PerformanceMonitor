@@ -259,6 +259,79 @@ public sealed class ProposalWebRouteLiveTests(ScramTlsCluster target) : IClassFi
         }
     }
 
+    /// <summary>Two servers with runs of the same target, and proposals with different starts. A server whose read fails says so and leaves the
+    /// other server's lines alone.</summary>
+    [Fact]
+    public async Task TheList_ReadsEarlierRunsOncePerServer_AndEachProposalCountsFromItsOwnStart()
+    {
+        await RunAsync(singlePerson: false, async ctx =>
+        {
+            var t0 = new DateTime(2026, 10, 18, 12, 0, 0, DateTimeKind.Utc);
+            async Task RanAsync(int server, string kind, string before, int daysAgo) => await ctx.ScalarAsync($$"""
+                WITH c AS (
+                    INSERT INTO config.investigation_journal (event_time, request_id, server_id, event, actor, detail)
+                    VALUES ('{{t0.AddDays(-daysAgo):O}}', '{{ctx.RequestId}}', {{server}}, 'action_called', 'agent:a', jsonb_build_object('kind', '{{kind}}', 'before', '{{before}}'::jsonb))
+                    RETURNING journal_id, event_time, request_id, server_id)
+                INSERT INTO config.investigation_journal (event_time, request_id, server_id, event, actor, detail)
+                SELECT event_time, request_id, server_id, 'action_done', 'agent:a', jsonb_build_object('called_id', journal_id) FROM c
+                """);
+            foreach (var daysAgo in new[] { 35, 30, 2 })
+                await RanAsync(7, AgentChangeKinds.PlanForce, """{"database":"Shop","query_id":42}""", daysAgo);
+            await RanAsync(8, AgentChangeKinds.PlanForce, """{"database":"Shop","query_id":42}""", 3);
+            await RanAsync(8, AgentChangeKinds.SessionKill, """{"session":null}""", 33);
+            await RanAsync(8, AgentChangeKinds.SessionKill, """{"session":null}""", 4);
+
+            async Task<Guid> ProposeAsync(int server, string tool, string proposalTarget, int daysAfter) =>
+                (await new InvestigationRequestStore(ctx.Source, 30, () => t0.AddDays(daysAfter)).CreateProposalAsync(
+                    new ActionProposalDraft(ctx.RequestId, 1, "agent-a", tool, server, JsonNode.Parse(proposalTarget)!.AsObject(), [], "why"), ctx.Ct)).ProposalId;
+            static string Force(int query, int plan) => $$"""{"database":"Shop","query_id":{{query}},"plan_id":{{plan}}}""";
+            static string Ran(string count, string last) => $"Ran {count} on this target in the last 30 days, last on {last} 12:00 UTC.";
+            const string forceTool = "force_query_store_plan";
+            var onSeven = new Dictionary<Guid, string?>
+            {
+                [await ProposeAsync(7, forceTool, Force(42, 1), 0)] = Ran("2 times", "2026-10-16"),
+                [await ProposeAsync(7, forceTool, Force(42, 2), -10)] = Ran("3 times", "2026-10-16"),
+                [await ProposeAsync(7, forceTool, Force(42, 3), 20)] = Ran("1 time", "2026-10-16"),
+                [await ProposeAsync(7, forceTool, Force(42, 4), 40)] = null,
+                [await ProposeAsync(7, forceTool, Force(43, 1), 0)] = null,
+            };
+            var onEight = new Dictionary<Guid, string?>
+            {
+                [await ProposeAsync(8, forceTool, Force(42, 5), 0)] = Ran("1 time", "2026-10-15"),
+                [await ProposeAsync(8, "kill_session", """{"session_id":77}""", 0)] = "1 session ended on this server in the last 30 days, last on 2026-10-14 12:00 UTC.",
+                [await ProposeAsync(8, "kill_session", """{"session_id":78}""", -5)] = "2 sessions ended on this server in the last 30 days, last on 2026-10-14 12:00 UTC.",
+            };
+
+            using var counter = new CommandCountingLoggerFactory();
+            await using var counted = new NpgsqlDataSourceBuilder(new NpgsqlConnectionStringBuilder(ctx.Scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString).UseLoggerFactory(counter).Build();
+            await using var web = await ctx.WebAsync(webLogin: counted);
+            async Task<Dictionary<Guid, string?>> LinesAsync()
+            {
+                var (status, body) = await web.SendAsync("GET", "/api/proposals");
+                Assert.Equal(200, status);
+                return body!["proposals"]!.AsArray().ToDictionary(p => Guid.Parse((string)p!["proposal_id"]!), p => (string?)p!["repeat_text"]);
+            }
+
+            var expected = onSeven.Concat(onEight).OrderBy(p => p.Key).ToArray();
+            counter.Provider.Reset();
+            Assert.Equal(expected, (await LinesAsync()).OrderBy(p => p.Key).ToArray());
+            var reads = counter.Provider.CountContaining("'action_done'");
+            foreach (var (id, line) in expected)
+                Assert.Equal(line, (string?)(await web.SendAsync("GET", $"/api/proposals/{id}")).Body!["proposal"]!["repeat_text"]);
+            Assert.Equal(2, reads);
+
+            /* Every read of a run on server 8 raises. The cost makes PostgreSQL test the query's own conditions first. */
+            await ctx.ScalarAsync("""
+                CREATE FUNCTION config.fail_on_eight(server integer, event text) RETURNS boolean LANGUAGE plpgsql COST 1000000 AS
+                $$ BEGIN IF server = 8 AND event = 'action_done' THEN RAISE EXCEPTION 'server 8 fails'; END IF; RETURN true; END $$;
+                ALTER TABLE config.investigation_journal RENAME TO investigation_journal_real;
+                CREATE VIEW config.investigation_journal AS SELECT * FROM config.investigation_journal_real WHERE config.fail_on_eight(server_id, event);
+                """);
+            var partly = onSeven.Concat(onEight.Select(p => KeyValuePair.Create(p.Key, (string?)"The earlier runs on this server could not be read.")));
+            Assert.Equal(partly.OrderBy(p => p.Key).ToArray(), (await LinesAsync()).OrderBy(p => p.Key).ToArray());
+        });
+    }
+
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(sql, connection);

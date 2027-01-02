@@ -187,9 +187,11 @@ public sealed class AnalysisPassTokenThreadingTests
            own snapshot) is one more; it lets the abandonment through and makes no raw retention claim on any other fault.
            36 since #14460: the forced-plan read of the plan-regression lead is one more; it lets the abandonment through and
            leaves the force out of the fact on any other fault.
+           37 since #14567: the cost read of the queries that want a missing index is one more; it lets the abandonment
+           through and leaves the cost out of the fact on any other fault.
            The family deadline (#9879) adds none: a family under it runs through StageDeadline.RunAsync, whose catch opens
            with the same filter in a file of its own, so an abandonment of the pass is never taken as a deadline cut. */
-        Assert.Equal(36, AnalysisSources()
+        Assert.Equal(37, AnalysisSources()
             .Where(s => Path.GetFileName(s.File).StartsWith("PgFactCollector.", StringComparison.Ordinal))
             .SelectMany(s => s.Code)
             .Count(line => classified.IsMatch(line)));
