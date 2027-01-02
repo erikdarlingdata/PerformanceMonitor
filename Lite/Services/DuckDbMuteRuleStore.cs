@@ -162,11 +162,14 @@ public sealed class DuckDbMuteRuleStore : IMuteRuleStore
         using var writeLock = _dbInitializer.AcquireWriteLock();
         using var connection = _dbInitializer.CreateConnection();
         await connection.OpenAsync();
+        var now = System.DateTime.UtcNow;
         foreach (var id in expiredIds)
         {
             using var cmd = connection.CreateCommand();
-            cmd.CommandText = "DELETE FROM config_mute_rules WHERE id = $1";
+            /* The id came from the cache: a rule that was extended since then stays (#14649). */
+            cmd.CommandText = "DELETE FROM config_mute_rules WHERE id = $1 AND expires_at_utc <= $2";
             cmd.Parameters.Add(new DuckDBParameter { Value = id });
+            cmd.Parameters.Add(new DuckDBParameter { Value = now });
             await cmd.ExecuteNonQueryAsync();
         }
     }

@@ -59,7 +59,12 @@ public class MuteRuleServiceTests
 
         public Task SetEnabledAsync(string ruleId, bool enabled) => ThrowOnWrite ? throw new InvalidOperationException("write boom") : Task.CompletedTask;
         public Task DeleteAsync(string ruleId) => ThrowOnWrite ? throw new InvalidOperationException("write boom") : Task.CompletedTask;
-        public Task DeleteExpiredAsync(IReadOnlyList<string> expiredIds) => ThrowOnWrite ? throw new InvalidOperationException("write boom") : Task.CompletedTask;
+
+        /// <summary>#14649: when set, runs while a purge's store delete is under way.</summary>
+        public Func<Task>? DuringPurge { get; set; }
+
+        public Task DeleteExpiredAsync(IReadOnlyList<string> expiredIds) =>
+            ThrowOnWrite ? throw new InvalidOperationException("write boom") : DuringPurge?.Invoke() ?? Task.CompletedTask;
     }
 
     private static MuteRule NewRule(string id) => new()
@@ -189,6 +194,50 @@ public class MuteRuleServiceTests
         store.ThrowOnWrite = false;
         Assert.Equal(1, await service.PurgeExpiredRulesAsync());
         Assert.Empty(service.GetRules());
+    }
+
+    /// <summary>#14649: a purge that runs while an edit gives an expired rule a later end leaves that rule to the edit.</summary>
+    [Fact]
+    public async Task PurgeExpiredRulesAsync_WhileAnEditExtendsTheRule_KeepsIt()
+    {
+        var write = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var service = new MuteRuleService(new FakeMuteRuleStore { FirstUpdate = write.Task }, new AppLoggerAdapter<MuteRuleService>());
+        var expired = NewRule("extended");
+        expired.ExpiresAtUtc = DateTime.UtcNow.AddHours(-1);
+        await service.AddRuleAsync(expired);
+        var extended = NewRule("extended");
+        extended.ExpiresAtUtc = DateTime.UtcNow.AddHours(1);
+
+        var edit = service.UpdateRuleAsync(extended, expired);
+        var purged = await service.PurgeExpiredRulesAsync();
+        write.SetResult();
+
+        Assert.Equal(MuteRuleEditResult.Saved, await edit);
+        Assert.Equal(0, purged);
+        Assert.Equal(extended.ExpiresAtUtc, Assert.Single(service.GetRules()).ExpiresAtUtc);
+    }
+
+    /// <summary>#14649: a reload during the store delete brings the rule back with a later end, and the purge keeps it.</summary>
+    [Fact]
+    public async Task PurgeExpiredRulesAsync_ReloadBringsALaterEnd_KeepsTheRule()
+    {
+        var store = new FakeMuteRuleStore();
+        var service = new MuteRuleService(store, new AppLoggerAdapter<MuteRuleService>());
+        var expired = NewRule("extended");
+        expired.ExpiresAtUtc = DateTime.UtcNow.AddHours(-1);
+        await service.AddRuleAsync(expired);
+        store.DuringPurge = () =>
+        {
+            store.DuringPurge = null;
+            var extended = NewRule("extended");
+            extended.ExpiresAtUtc = DateTime.UtcNow.AddHours(1);
+            store.Persisted.Clear();
+            store.Persisted.Add(extended);
+            return service.LoadAsync();
+        };
+
+        Assert.Equal(0, await service.PurgeExpiredRulesAsync());
+        Assert.False(Assert.Single(service.GetRules()).IsExpired);
     }
 
     /// <summary>
