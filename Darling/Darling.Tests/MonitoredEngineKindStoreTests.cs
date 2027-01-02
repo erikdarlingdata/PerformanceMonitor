@@ -296,7 +296,7 @@ public sealed class MonitoredEngineKindStoreTests
             /* The fleet cards take the kind from each server's own registry row. */
             await using var source = NpgsqlDataSource.Create(connectionString!);
             var now = LiveClock.NowNotAfterReal();
-            var cards = (await DarlingFleetReader.GetFleetOverviewAsync(source, now.AddHours(-1), now, cancellationToken: ct)).Servers;
+            var cards = (await DarlingFleetReader.GetFleetOverviewAsync(source, now.AddHours(-1), now, cancellationToken: ct)).Cards;
             Assert.Equal(MonitoredEngineKind.SqlServer, Assert.Single(cards, c => c.ServerId == SqlServerRowId).EngineKind);
             Assert.Equal(MonitoredEngineKind.AuroraPostgres, Assert.Single(cards, c => c.ServerId == AuroraRowId).EngineKind);
 
