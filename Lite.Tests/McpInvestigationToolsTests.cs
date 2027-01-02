@@ -264,17 +264,17 @@ public sealed class McpInvestigationToolsTests : IDisposable
         File.WriteAllLines(marker, ["pm_preserve_x", "investigation_requests"]);
         var id = Guid.NewGuid().ToString();
 
-        async Task<string?[]> StatusesAsync() =>
-        [
+        async Task<string> StatusesAsync() => string.Join(", ", new[]
+        {
             Root(await McpInvestigationTools.ListInvestigationRequests(_servers, _store, cancellationToken: Ct)).GetProperty("status").GetString(),
             Root(await McpInvestigationTools.GetInvestigationReports(_servers, _store, Composer(), null, id, 24, Ct)).GetProperty("status").GetString(),
             Root(await McpInvestigationTools.GetInvestigationReports(_servers, _store, Composer(), null, null, 24, Ct)).GetProperty("status").GetString(),
-        ];
+        });
 
-        Assert.Equal(["unavailable", "unavailable", "unavailable"], await StatusesAsync());
+        Assert.Equal("unavailable, unavailable, unavailable", await StatusesAsync());
 
         File.Delete(marker);
-        Assert.Equal(["empty", "not_found", "empty"], await StatusesAsync());
+        Assert.Equal("empty, not_found, empty", await StatusesAsync());
     }
 
     /// <summary>#8611: Lite journals its own refusals under invalid and unclaimed (and Darling its no-claim writes under legacy-token), so a claim as any of the three would make the claim's rows read
