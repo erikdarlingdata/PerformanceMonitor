@@ -163,7 +163,7 @@ public sealed class RollupWindowEndBoundLiveTests
             }
 
             /* The refreshed end of the rollup, when it is known, ends the read before the window does. */
-            var ceilingAtH1 = $" AND bucket < TIMESTAMP '{H1:yyyy-MM-dd HH:mm:ss}'";
+            var ceilingAtH1 = FormattableString.Invariant($" AND bucket < TIMESTAMP '{H1:yyyy-MM-dd HH:mm:ss}'");
             foreach (var (ceiling, expected) in new[] { (ceilingAtH1, 1L), ("", 11L) })
             {
                 Assert.Equal(expected, await ReadExecutionsAsync(connection, TopRankings.Apply(DarlingDataReader.TopQueriesHourlySql, TopRanking.Cpu, hourly: true)

@@ -54,6 +54,7 @@ public sealed class RollupDefinitionsRowsLiveTests
         var key = $"({ServerId},srv,db,h,s";
         await AssertRollupAsync(connection, TimescaleSupport.CreateQueryStatsHourlySql, TimescaleSupport.QueryStatsHourlyView,
             [.. others, Row(key, Ten, 40, 10, 30, 2), Row(key, Ten.AddHours(1), 100), Row(key, NextDay, 1_000)], ct);
+        await ExecAsync(connection, "DELETE FROM collect.query_stats", ct); /* the daily rollup reads the hourly one */
         await AssertRollupAsync(connection, TimescaleSupport.CreateQueryStatsDailySql, TimescaleSupport.QueryStatsDailyView,
             [.. others.Select(OnItsDay), Row(key, Ten.Date, 140, 10, 100, 3), Row(key, NextDay, 1_000)], ct);
     }
@@ -84,6 +85,7 @@ public sealed class RollupDefinitionsRowsLiveTests
         var key = $"({ServerId},srv,db,dbo,p";
         await AssertRollupAsync(connection, TimescaleSupport.CreateProcedureStatsHourlySql, TimescaleSupport.ProcedureStatsHourlyView,
             [.. others, Row(key, Ten, 40, 10, 30, 2), Row(key, Ten.AddHours(1), 100), Row(key, NextDay, 1_000)], ct);
+        await ExecAsync(connection, "DELETE FROM collect.procedure_stats", ct); /* the daily rollup reads the hourly one */
         await AssertRollupAsync(connection, TimescaleSupport.CreateProcedureStatsDailySql, TimescaleSupport.ProcedureStatsDailyView,
             [.. others.Select(OnItsDay), Row(key, Ten.Date, 140, 10, 100, 3), Row(key, NextDay, 1_000)], ct);
     }
@@ -113,6 +115,7 @@ public sealed class RollupDefinitionsRowsLiveTests
         var key = $"({ServerId},srv,db";
         await AssertRollupAsync(connection, TimescaleSupport.CreateQueryStatsDbHourlySql, TimescaleSupport.QueryStatsDbHourlyView,
             [.. others, DatabaseRow(key, Ten, 40, Ten.AddHours(1).AddSeconds(-1), 2), DatabaseRow(key, Ten.AddHours(1), 100, Ten.AddHours(1)), DatabaseRow(key, NextDay, 1_000, NextDay)], ct);
+        await ExecAsync(connection, "DELETE FROM collect.query_stats", ct); /* the daily rollup reads the hourly one */
         await AssertRollupAsync(connection, TimescaleSupport.CreateQueryStatsDbDailySql, TimescaleSupport.QueryStatsDbDailyView,
             [
                 DatabaseRow($"({ServerId - 1},srv,db", Ten.Date, 2, Ten), DatabaseRow($"({ServerId},srv2,db", Ten.Date, 3, Ten), DatabaseRow($"({ServerId},srv,db2", Ten.Date, 4, Ten),
@@ -129,7 +132,8 @@ public sealed class RollupDefinitionsRowsLiveTests
         await using var scratch = await CreateAsync(ct);
         await using var connection = await OpenAsync(scratch, ct);
 
-        await SeedStoreAsync(connection, Ten, 3, 100, ct);
+        /* The peak is far above the average, so a peak of averages fails. */
+        await SeedStoreAsync(connection, Ten, 3, 100, ct, peak: 900);
         await SeedStoreAsync(connection, Ten.AddHours(1).AddSeconds(-1), 1, 200, ct, query: 2, plan: 2);
         await SeedStoreAsync(connection, Ten.AddHours(1), 2, 50, ct);
         await SeedStoreAsync(connection, NextDay, 1, 7, ct);
@@ -146,9 +150,10 @@ public sealed class RollupDefinitionsRowsLiveTests
         ];
         var key = $"({ServerId},srv,db,m,h";
         await AssertRollupAsync(connection, TimescaleSupport.CreateQueryStoreStatsHourlySql, TimescaleSupport.QueryStoreStatsHourlyView,
-            [.. others, StoreRow(key, Ten, 4, 500, 200, 2), StoreRow(key, Ten.AddHours(1), 2, 100, 50), StoreRow(key, NextDay, 1, 7, 7)], ct);
+            [.. others, StoreRow(key, Ten, 4, 500, 900, 2), StoreRow(key, Ten.AddHours(1), 2, 100, 50), StoreRow(key, NextDay, 1, 7, 7)], ct);
+        await ExecAsync(connection, "DELETE FROM collect.query_store_stats", ct); /* the daily rollup reads the hourly one */
         await AssertRollupAsync(connection, TimescaleSupport.CreateQueryStoreStatsDailySql, TimescaleSupport.QueryStoreStatsDailyView,
-            [.. others.Select(OnItsDay), StoreRow(key, Ten.Date, 6, 600, 200, 3), StoreRow(key, NextDay, 1, 7, 7)], ct);
+            [.. others.Select(OnItsDay), StoreRow(key, Ten.Date, 6, 600, 900, 3), StoreRow(key, NextDay, 1, 7, 7)], ct);
 
         Assert.Empty(await ReadAsync(connection, """
             SELECT i.indexdef
@@ -189,7 +194,7 @@ public sealed class RollupDefinitionsRowsLiveTests
     private static string StoreRow(string key, DateTime bucket, long executions, long weighted, long peak, int samples = 1) =>
         $"{key},{Stamp(bucket)},{executions},{weighted},{weighted * 2},{peak},{peak * 2},{samples})";
 
-    private static string Stamp(DateTime at) => $"\"{at:yyyy-MM-dd HH:mm:ss}\"";
+    private static string Stamp(DateTime at) => FormattableString.Invariant($"\"{at:yyyy-MM-dd HH:mm:ss}\"");
 
     private static string OnItsDay(string row) => row.Replace(Stamp(Ten), Stamp(Ten.Date), StringComparison.Ordinal);
 
@@ -210,10 +215,10 @@ public sealed class RollupDefinitionsRowsLiveTests
 
     private static Task SeedStoreAsync(
         NpgsqlConnection connection, DateTime at, long executions, long duration, CancellationToken ct, int server = ServerId, string serverName = "srv",
-        string database = "db", string module = "m", string hash = "h", long query = 1, long plan = 1) =>
+        string database = "db", string module = "m", string hash = "h", long query = 1, long plan = 1, long? peak = null) =>
         StoreRowSeed.InsertAsync(connection, "query_store_stats", server, serverName, at, ct,
             ("server_name", serverName), ("database_name", database), ("module_name", module), ("query_hash", hash), ("query_id", query), ("plan_id", plan),
-            ("execution_count", executions), ("avg_duration_us", duration), ("avg_cpu_time_us", duration * 2), ("max_duration_us", duration), ("max_cpu_time_us", duration * 2));
+            ("execution_count", executions), ("avg_duration_us", duration), ("avg_cpu_time_us", duration * 2), ("max_duration_us", peak ?? duration), ("max_cpu_time_us", (peak ?? duration) * 2));
 
     private static async Task<ScratchPostgres> CreateAsync(CancellationToken ct)
     {

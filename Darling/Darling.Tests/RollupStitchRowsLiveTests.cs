@@ -40,11 +40,11 @@ public sealed class RollupStitchRowsLiveTests
             + "execution_count_sum numeric, execution_count_min bigint, execution_count_max bigint, sample_count bigint";
         foreach (var (view, extra) in new[] { (TimescaleSupport.QueryStatsHourlyView, ""), (TimescaleSupport.QueryStatsIntervalHourlyView, ", sample_interval_seconds_sum numeric") })
         {
-            await using var seed = new NpgsqlCommand($"""
+            await using var seed = new NpgsqlCommand(FormattableString.Invariant($"""
                 CREATE TABLE collect.{view} ({Columns}{extra});
                 INSERT INTO collect.{view} (server_name, bucket)
                 SELECT '{view}', TIMESTAMP '{Floor:yyyy-MM-dd HH:mm:ss}' + h * INTERVAL '1 hour' FROM generate_series(-1, 1) AS h
-                """, connection);
+                """), connection);
             await seed.ExecuteNonQueryAsync(ct);
         }
 
