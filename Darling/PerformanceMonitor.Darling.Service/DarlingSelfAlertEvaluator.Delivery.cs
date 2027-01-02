@@ -287,9 +287,43 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// </summary>
     private bool AfterSelfFire(
         string family, ConcurrentDictionary<string, DateTime> stamps, string key, DateTime now,
-        TimeSpan cooldown, AlertDelivery? delivery) =>
-        DarlingWorker.AfterPgFireCore(
+        TimeSpan cooldown, AlertDelivery? delivery)
+    {
+        if (delivery?.HeldFor is { } heldFor)
+        {
+            _heldAlerts[(_selfFailedSends, StateRetryKey(family, key))] = new HeldAlert(heldFor, ToldBefore: false, Owed: true);
+        }
+        else
+        {
+            _heldAlerts.TryRemove((_selfFailedSends, StateRetryKey(family, key)), out _);
+        }
+
+        return DarlingWorker.AfterPgFireCore(
             _selfFailedSends, _logger ?? NullLogger.Instance, family, stamps, key, now, cooldown, delivery);
+    }
+
+    /// <summary>
+    /// The gate of a fleet alert that repeats once a day: due on entry, once <paramref name="refire"/> passed, and on the first look
+    /// after a digest rule's window that held its last send (#14646). The next daily repeat falls inside the same nightly window.
+    /// </summary>
+    private bool DailyAlertDue(
+        string family, ConcurrentDictionary<string, DateTime> stamps, string key, DateTime now, TimeSpan refire)
+    {
+        var heldKey = StateRetryKey(family, key);
+        if (!LastFiredStamp.TryGet(stamps, key, now, out var last))
+        {
+            /* A recovery drops the stamp, so a hold without one belongs to an occurrence that is over. */
+            _heldAlerts.TryRemove((_selfFailedSends, heldKey), out _);
+            return true;
+        }
+
+        return LookAtHold(_selfFailedSends, heldKey) switch
+        {
+            HoldLook.Held => false,
+            HoldLook.Due => true,
+            _ => now - last >= refire,
+        };
+    }
 
     /// <summary>
     /// The retry rule of <see cref="AfterSelfFire"/> for connection and availability group sends (#4795), recorded in
@@ -313,6 +347,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         var failed = tracker.Record(retryKey, delivery, _utcNow(), SharedCooldown, out var delay, out var failures);
+        if (!failed && delivery?.HeldFor is null)
+        {
+            _toldAlerts[(tracker, retryKey)] = true;
+        }
+
         if (failed)
         {
             _logger?.LogInformation(
@@ -330,7 +369,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private sealed record HeldAlert(AlertMuteContext Context, bool ToldBefore, bool Owed);
 
     /// <summary>The held alerts, by the tracker and key their failed sends are counted under. In memory only.</summary>
-    private readonly ConcurrentDictionary<(FailedSendRetryTracker Tracker, string RetryKey), HeldAlert> _heldAlerts = new();
+    private readonly ConcurrentDictionary<(object Tracker, string RetryKey), HeldAlert> _heldAlerts = new();
+
+    /// <summary>The occurrences with a send that neither failed on every channel nor was held, keyed as <see cref="_heldAlerts"/>.</summary>
+    private readonly ConcurrentDictionary<(object Tracker, string RetryKey), bool> _toldAlerts = new();
 
     private enum HoldLook
     {
@@ -344,15 +386,20 @@ internal sealed partial class DarlingSelfAlertEvaluator
         Due,
     }
 
-    /// <summary>Asks, while the condition stands, whether the window that held its alert is still open. It writes no row.</summary>
-    private HoldLook LookAtHold(FailedSendRetryTracker tracker, string retryKey)
+    /// <summary>Asks, while the condition stands, whether the window that held its alert is still open. It writes no row.
+    /// <paramref name="server"/> is the server as this look sees it, because a rule can match by a name that changed since the send.
+    /// Null is a fleet alert, whose name never changes.</summary>
+    private HoldLook LookAtHold(object tracker, string retryKey, (int Id, string Name)? server = null)
     {
         if (!_heldAlerts.TryGetValue((tracker, retryKey), out var held))
         {
             return HoldLook.None;
         }
 
-        if (MuteJudgment.Judge(_isAlertMuted, _digestWindowReason, held.Context).Hold is not null)
+        var context = server is { } seen
+            ? new AlertMuteContext { ServerName = seen.Name, ServerId = seen.Id, MetricName = held.Context.MetricName }
+            : held.Context;
+        if (MuteJudgment.Judge(_isAlertMuted, _digestWindowReason, context).Hold is not null)
         {
             return HoldLook.Held;
         }
@@ -371,6 +418,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private bool EndRetries(FailedSendRetryTracker tracker, string retryKey)
     {
         tracker.Clear(retryKey);
+        _toldAlerts.TryRemove((tracker, retryKey), out _);
         return _heldAlerts.TryRemove((tracker, retryKey), out var held) && !held.ToldBefore;
     }
 
@@ -420,12 +468,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// </summary>
     private ConnectionAlertDecision DecideStateAlert(
         ConcurrentDictionary<string, DateTime> stamps, string key, string metric, string grainKey, DateTime now,
-        out int refireMinutes, int severityRank = 0, int? refireMinutesOverride = null)
+        out int refireMinutes, int severityRank = 0, int? refireMinutesOverride = null, (int Id, string Name)? server = null)
     {
         /* #12342: the distributed AG disconnect alert repeats on the AG disconnect re-fire setting, not the connection one. */
         refireMinutes = refireMinutesOverride ?? _connectionRefireMinutes();
         var rankKey = StateRetryKey(metric, grainKey);
-        var hold = LookAtHold(_stateRetries, rankKey);
+        var hold = LookAtHold(_stateRetries, rankKey, server);
         if (hold == HoldLook.Held)
         {
             return ConnectionAlertDecision.None;

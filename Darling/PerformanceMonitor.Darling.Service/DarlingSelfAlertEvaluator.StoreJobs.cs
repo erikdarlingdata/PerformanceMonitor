@@ -816,7 +816,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 _activeToastSlack[key] = true;
                 await SeedStandingStateAsync(
                     _lastToastSlackAlert, key, key, StoreKey(ToastSlackKeyPrefix + key), ToastSlackMetric, cancellationToken);
-                if (!LastFiredStamp.TryGet(_lastToastSlackAlert, key, now, out var last) || now - last >= ToastSlackRefire)
+                if (DailyAlertDue(ToastSlackMetric, _lastToastSlackAlert, key, now, ToastSlackRefire))
                 {
                     _lastToastSlackAlert[key] = now;
                     var live = facts.ToastLiveBytes ?? 0;
@@ -900,7 +900,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             _activePlanContent[PlanContentDefaultKey] = true;
             await SeedStandingStateAsync(
                 _lastPlanContentDefaultAlert, PlanContentDefaultKey, PlanContentDefaultKey, StoreKey(PlanContentDefaultKey), PlanContentDefaultRowsMetric, cancellationToken);
-            if (!LastFiredStamp.TryGet(_lastPlanContentDefaultAlert, PlanContentDefaultKey, now, out var last) || now - last >= PlanContentRefire)
+            if (DailyAlertDue(PlanContentDefaultRowsMetric, _lastPlanContentDefaultAlert, PlanContentDefaultKey, now, PlanContentRefire))
             {
                 _lastPlanContentDefaultAlert[PlanContentDefaultKey] = now;
                 var delivery = await FireAsync(
@@ -949,7 +949,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             _activePlanContent[PlanContentExpiryKey] = true;
             await SeedStandingStateAsync(
                 _lastPlanContentExpiryAlert, PlanContentExpiryKey, PlanContentExpiryKey, StoreKey(PlanContentExpiryKey), PlanContentExpiryHeldMetric, cancellationToken);
-            if (!LastFiredStamp.TryGet(_lastPlanContentExpiryAlert, PlanContentExpiryKey, now, out var last) || now - last >= PlanContentRefire)
+            if (DailyAlertDue(PlanContentExpiryHeldMetric, _lastPlanContentExpiryAlert, PlanContentExpiryKey, now, PlanContentRefire))
             {
                 _lastPlanContentExpiryAlert[PlanContentExpiryKey] = now;
                 var delivery = await FireAsync(
@@ -985,7 +985,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <summary>
     /// Info when the daily sweep deleted dangling stamps, resolved by a sweep that finds none. Null (no sweep) is ignored.
     /// </summary>
-    /// <returns>True when the count was announced: a channel took the alert, or none is configured (#12628).</returns>
+    /// <returns>True when the count was announced: a channel took the alert, or none is configured (#12628). A held one was not.</returns>
     internal async Task<bool> ApplyPlanContentDanglingStampsAsync(int? deletedStamps, CancellationToken cancellationToken)
     {
         if (!_settings.AlertsEnabled || deletedStamps is not int deleted)
@@ -998,7 +998,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         {
             _activePlanContent[PlanContentDanglingKey] = true;
             /* No time is taken over from the history: the count is in memory only, so after a start it is always a new sweep's. */
-            if (!LastFiredStamp.TryGet(_lastPlanContentDanglingAlert, PlanContentDanglingKey, now, out var last) || now - last >= PlanContentRefire)
+            if (DailyAlertDue(PlanContentDanglingStampsMetric, _lastPlanContentDanglingAlert, PlanContentDanglingKey, now, PlanContentRefire))
             {
                 _lastPlanContentDanglingAlert[PlanContentDanglingKey] = now;
                 var delivery = await FireAsync(
@@ -1014,7 +1014,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     numericCurrentValue: deleted,
                     numericThresholdValue: 0,
                     cancellationToken);
-                return !AfterSelfFire(PlanContentDanglingStampsMetric, _lastPlanContentDanglingAlert, PlanContentDanglingKey, now, PlanContentRefire, delivery);
+                var failed = AfterSelfFire(PlanContentDanglingStampsMetric, _lastPlanContentDanglingAlert, PlanContentDanglingKey, now, PlanContentRefire, delivery);
+                /* A held count is kept too, so that the look after the window still has it to report. */
+                return !failed && delivery?.HeldFor is null;
             }
         }
         else if (await EpisodeEndedAsync(_activePlanContent, PlanContentDanglingKey, PlanContentDanglingStampsMetric, StoreKey(PlanContentDanglingKey), cancellationToken))

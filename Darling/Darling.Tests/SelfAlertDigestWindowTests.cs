@@ -37,6 +37,11 @@ public sealed class SelfAlertDigestWindowTests
         CaptureDown,
         ReplicaDisconnected,
         DataMovementSuspended,
+        StoreSettings,
+        ListenerCertificate,
+        PlanContentDefaultRows,
+        PlanContentExpiryHeld,
+        PlanContentDanglingStamps,
     }
 
     /// <summary>Answers a held alert as the service's own deliverer does, and every other one as sent or failed.</summary>
@@ -67,25 +72,35 @@ public sealed class SelfAlertDigestWindowTests
     {
         private readonly Condition _condition;
         private readonly DarlingSelfAlertEvaluator _evaluator;
+        private int? _danglingCount;
+        private bool _troubled;
 
-        public Host(Condition condition, int refireMinutes = 0)
+        public Host(
+            Condition condition, int refireMinutes = 0, bool notifyDownAtStartup = false,
+            DarlingSelfAlertTests.FakeHistoryStore? history = null)
         {
             _condition = condition;
             _evaluator = new DarlingSelfAlertEvaluator(
                 new DarlingSelfAlertTests.FakeSettings { CooldownMinutes = 5 },
-                Deliverer, new DarlingSelfAlertTests.FakeHistoryStore(), _ => false,
+                Deliverer, history ?? new DarlingSelfAlertTests.FakeHistoryStore(), _ => false,
                 utcNow: () => Now,
                 notifyConnectionChanges: () => true,
-                notifyConnectionDownAtStartup: () => false,
+                notifyConnectionDownAtStartup: () => notifyDownAtStartup,
                 connectionRefireMinutes: () => refireMinutes,
                 notifyAgHealth: () => true,
                 agDisconnectRefireMinutes: () => refireMinutes,
-                digestWindowReason: _ => WindowOpen ? "nightly batch" : null);
+                digestWindowReason: context => WindowOpen && (RuleServer is null || RuleServer == context.ServerName) ? "nightly batch" : null);
         }
 
         public DigestAwareDeliverer Deliverer { get; } = new();
 
         public bool WindowOpen { get; set; }
+
+        /// <summary>The only server name the digest rule matches, or null for a rule that matches every alert.</summary>
+        public string? RuleServer { get; init; }
+
+        /// <summary>The name the server is registered under at the next look.</summary>
+        public string ServerName { get; set; } = Name;
 
         public DateTime Now { get; private set; } = new(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc);
 
@@ -99,17 +114,42 @@ public sealed class SelfAlertDigestWindowTests
             Now = Now.AddMinutes(minutes);
             return _condition switch
             {
-                Condition.Connection => _evaluator.ApplyConnectionOutcomeAsync(ServerId, Name, !trouble, trouble ? "no route" : null, Ct),
-                Condition.CollectionStopped => _evaluator.ApplyCollectionStoppedAsync(ServerId, Name, trouble, "no recent collection", Ct),
+                Condition.Connection => _evaluator.ApplyConnectionOutcomeAsync(ServerId, ServerName, !trouble, trouble ? "no route" : null, Ct),
+                Condition.CollectionStopped => _evaluator.ApplyCollectionStoppedAsync(ServerId, ServerName, trouble, "no recent collection", Ct),
                 Condition.CaptureDown => _evaluator.ApplyCaptureDownAsync(
-                    ServerId, Name, trouble ? new[] { "Blocking" } : Array.Empty<string>(), Array.Empty<string>(), Ct),
+                    ServerId, ServerName, trouble ? new[] { "Blocking" } : Array.Empty<string>(), Array.Empty<string>(), Ct),
                 Condition.ReplicaDisconnected => _evaluator.ApplyAgReplicaHealthAsync(
-                    ServerId, Name,
+                    ServerId, ServerName,
                     new[] { new AgReplicaReading("AG1", "NODE2", "SECONDARY", trouble ? "DISCONNECTED" : "CONNECTED", null) }, Ct),
+                Condition.StoreSettings => _evaluator.ApplyStoreSettingsAsync(new(true, false, trouble, Array.Empty<string>(), null), Ct),
+                Condition.ListenerCertificate => _evaluator.ApplyWebTlsCertificateAsync(
+                    new(true, new DateTimeOffset(Now.AddDays(-30)), new DateTimeOffset(Now.AddDays(trouble ? 5 : 300)), "CN=test", "AB12", false), Ct),
+                Condition.PlanContentDefaultRows => _evaluator.ApplyPlanContentDefaultRowsAsync(trouble, Ct),
+                Condition.PlanContentExpiryHeld => _evaluator.ApplyPlanContentExpiryHeldAsync(trouble ? 1 : 0, Ct),
+                Condition.PlanContentDanglingStamps => DanglingLookAsync(trouble),
                 _ => _evaluator.ApplyAgDatabaseHealthAsync(
-                    ServerId, Name,
+                    ServerId, ServerName,
                     new[] { new AgDatabaseReading("AG1", "Sales", "NODE2", 0, 0, trouble, trouble ? "SUSPEND_FROM_USER" : null) }, Ct),
             };
+        }
+
+        /// <summary>The sweep's count is reported until the evaluator says it was announced, as the hourly pass does.</summary>
+        private async Task DanglingLookAsync(bool trouble)
+        {
+            if (!trouble)
+            {
+                _danglingCount = 0;
+            }
+            else if (!_troubled)
+            {
+                _danglingCount = 3;
+            }
+
+            _troubled = trouble;
+            if (await _evaluator.ApplyPlanContentDanglingStampsAsync(_danglingCount, Ct))
+            {
+                _danglingCount = null;
+            }
         }
     }
 
@@ -119,6 +159,11 @@ public sealed class SelfAlertDigestWindowTests
     [InlineData(Condition.CaptureDown)]
     [InlineData(Condition.ReplicaDisconnected)]
     [InlineData(Condition.DataMovementSuspended)]
+    [InlineData(Condition.StoreSettings)]
+    [InlineData(Condition.ListenerCertificate)]
+    [InlineData(Condition.PlanContentDefaultRows)]
+    [InlineData(Condition.PlanContentExpiryHeld)]
+    [InlineData(Condition.PlanContentDanglingStamps)]
     public async Task AConditionThatOutlastsTheWindow_IsOneDigestRow_ThenOnePage(Condition condition)
     {
         var h = new Host(condition) { WindowOpen = true };
@@ -182,7 +227,8 @@ public sealed class SelfAlertDigestWindowTests
 
         h.WindowOpen = true;
         await h.LookAsync(trouble: true, minutes: 31);
-        await h.LookAsync(trouble: true, minutes: 31);
+        /* One minute, so that a clock counted from the held row is not due when the window ends. */
+        await h.LookAsync(trouble: true, minutes: 1);
         Assert.Equal(1, h.Rows);
 
         h.WindowOpen = false;
@@ -200,14 +246,20 @@ public sealed class SelfAlertDigestWindowTests
         Assert.Equal(recoveryIsAnAlert ? 3 : 2, h.Pages.Count);
     }
 
-    /// <summary>The alert failed on every channel before the window opened, so it is still owed when the window ends.</summary>
+    /// <summary>The alert failed on every channel before the window opened, so it is still owed when the window ends. When the condition
+    /// ends first, nobody heard of it and its end is no news.</summary>
     [Theory]
-    [InlineData(Condition.Connection)]
-    [InlineData(Condition.CollectionStopped)]
-    [InlineData(Condition.CaptureDown)]
-    [InlineData(Condition.ReplicaDisconnected)]
-    [InlineData(Condition.DataMovementSuspended)]
-    public async Task AFailedAlertWhoseRetryTheWindowHeld_PagesAfterTheWindow(Condition condition)
+    [InlineData(Condition.Connection, false)]
+    [InlineData(Condition.Connection, true)]
+    [InlineData(Condition.CollectionStopped, false)]
+    [InlineData(Condition.CollectionStopped, true)]
+    [InlineData(Condition.CaptureDown, false)]
+    [InlineData(Condition.CaptureDown, true)]
+    [InlineData(Condition.ReplicaDisconnected, false)]
+    [InlineData(Condition.ReplicaDisconnected, true)]
+    [InlineData(Condition.DataMovementSuspended, false)]
+    [InlineData(Condition.DataMovementSuspended, true)]
+    public async Task AFailedAlertWhoseRetryTheWindowHeld_PagesAfterTheWindow(Condition condition, bool endsFirst)
     {
         var h = new Host(condition);
         await h.LookAsync(trouble: false);
@@ -220,7 +272,57 @@ public sealed class SelfAlertDigestWindowTests
         Assert.Equal(1, h.Rows);
 
         h.WindowOpen = false;
+        await h.LookAsync(trouble: !endsFirst);
+        Assert.Equal(endsFirst ? 1 : 2, h.Pages.Count);
+    }
+
+    /// <summary>A rule by server name stops holding an alert once the server is registered under another name.</summary>
+    [Theory]
+    [InlineData(Condition.Connection)]
+    [InlineData(Condition.CollectionStopped)]
+    [InlineData(Condition.CaptureDown)]
+    [InlineData(Condition.ReplicaDisconnected)]
+    [InlineData(Condition.DataMovementSuspended)]
+    public async Task AHeldAlertOfARenamedServer_PagesWhenTheRuleNoLongerMatches(Condition condition)
+    {
+        var h = new Host(condition) { WindowOpen = true, RuleServer = Name };
+        await h.LookAsync(trouble: false);
         await h.LookAsync(trouble: true);
-        Assert.Equal(2, h.Pages.Count);
+        await h.LookAsync(trouble: true);
+        Assert.Equal(1, h.Rows);
+        Assert.Empty(h.Pages);
+
+        h.ServerName = "RENAMED-SRV";
+        await h.LookAsync(trouble: true);
+        Assert.Equal("RENAMED-SRV", Assert.Single(h.Pages).ServerName);
+    }
+
+    /// <summary>An outage that the process before the restart paged gets its recovery, although this process only ever held it. The
+    /// same history row says nothing about a later outage.</summary>
+    [Theory]
+    [InlineData(30, false, false)]
+    [InlineData(0, true, false)]
+    [InlineData(30, false, true)]
+    public async Task AnOutagePagedBeforeARestart_AndHeldAfterIt_SendsOneRecovery(
+        int refireMinutes, bool notifyDownAtStartup, bool historyFails)
+    {
+        var history = new DarlingSelfAlertTests.FakeHistoryStore
+        {
+            OpenFire = new AlertHistoryFire(new DateTime(2026, 7, 1, 11, 30, 0, DateTimeKind.Utc), 0, null),
+            OpenFireThrows = historyFails,
+        };
+        var h = new Host(Condition.Connection, refireMinutes, notifyDownAtStartup, history) { WindowOpen = true };
+        await h.LookAsync(trouble: true);
+        await h.LookAsync(trouble: true);
+        Assert.Equal(1, h.Rows);
+        await h.LookAsync(trouble: false);
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == "Server Restored");
+
+        history.OpenFireThrows = false;
+        await h.LookAsync(trouble: false);
+        await h.LookAsync(trouble: true);
+        await h.LookAsync(trouble: false);
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == "Server Restored");
+        Assert.Empty(h.Pages);
     }
 }

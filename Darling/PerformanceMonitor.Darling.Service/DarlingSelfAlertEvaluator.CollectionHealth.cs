@@ -229,7 +229,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                connection_refire_minutes, or to send again an alert that reached no channel (#4795). */
             var wasStopped = _activeCollectionStopped.TryGetValue(key, out var standing) && standing;
             _activeCollectionStopped[key] = true;
-            var hold = LookAtHold(_collectionStoppedRetries, key);
+            var hold = LookAtHold(_collectionStoppedRetries, key, (serverId, serverName));
             if (hold == HoldLook.Held)
             {
                 return;
@@ -358,7 +358,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
             /* #5493: a state alert, the same policy as "Collection Stopped" (#5489): one alert on entry, a repeat
                only per connection_refire_minutes, a send again only for an alert no channel took (#4795). */
-            var decision = DecideStateAlert(_lastCaptureDownAlert, key, CaptureDownMetric, key, now, out var refire);
+            var decision = DecideStateAlert(_lastCaptureDownAlert, key, CaptureDownMetric, key, now, out var refire, server: (serverId, serverName));
             if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
             {
                 _lastCaptureDownAlert[key] = now;
@@ -862,7 +862,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
 
             /* #5493: a state alert (see ApplyCaptureDownAsync). */
-            var decision = DecideStateAlert(_lastAgentDownAlert, key, AgentDownMetric, key, now, out var refire);
+            var decision = DecideStateAlert(_lastAgentDownAlert, key, AgentDownMetric, key, now, out var refire, server: (serverId, serverName));
             if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
             {
                 _lastAgentDownAlert[key] = now;
@@ -946,7 +946,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 return;
             }
 
-            var decision = DecideStateAlert(_lastAgentAlertGapAlert, key, AgentAlertSetupMetric, key, now, out var refire);
+            var decision = DecideStateAlert(_lastAgentAlertGapAlert, key, AgentAlertSetupMetric, key, now, out var refire, server: (serverId, serverName));
             if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
             {
                 _lastAgentAlertGapAlert[key] = now;
@@ -1080,7 +1080,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 waiting.UnionWith(NamedAndUnread(seededFrom, unread.Contains));
             }
 
-            var decision = DecideStateAlert(_lastDatabaseProtectionAlert, stateKey, metric, key, now, out var refire);
+            var decision = DecideStateAlert(_lastDatabaseProtectionAlert, stateKey, metric, key, now, out var refire, server: (serverId, serverName));
             if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
             {
                 _lastDatabaseProtectionAlert[stateKey] = now;
@@ -1279,7 +1279,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 waiting.UnionWith(NamedAndUnread(seededFrom, Unread));
             }
 
-            var decision = DecideStateAlert(_lastIdentityCapacityAlert, key, IdentityCapacityMetric, key, now, out var refire, severityRank: isCritical ? 2 : 1);
+            var decision = DecideStateAlert(_lastIdentityCapacityAlert, key, IdentityCapacityMetric, key, now, out var refire, severityRank: isCritical ? 2 : 1, server: (serverId, serverName));
             if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
             {
                 _lastIdentityCapacityAlert[key] = now;
@@ -1381,6 +1381,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
            of the collection-stopped check (tracked regardless of the alerts switch, so re-enabling has a
            correct baseline). The staleness arm needs no arming: see JudgeCollectionStopped. */
         var endedUntold = false;
+        var downSinceStart = !_hasBeenOnline.ContainsKey(key);
         if (online)
         {
             _hasBeenOnline[key] = true;
@@ -1438,7 +1439,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         try
         {
             /* #14646: a down alert that a digest rule's window held stays quiet while the window is open, then pages as a first one. */
-            var hold = online ? HoldLook.None : LookAtHold(_connectionRetries, key);
+            var hold = online ? HoldLook.None : LookAtHold(_connectionRetries, key, (serverId, serverName));
             if (hold == HoldLook.Held)
             {
                 return;
@@ -1447,6 +1448,22 @@ internal sealed partial class DarlingSelfAlertEvaluator
             if (hold == HoldLook.Due)
             {
                 decision = ConnectionAlertDecision.Lost;
+            }
+
+            if (endedUntold && downSinceStart && !IsStaleSweep(serverId, generation))
+            {
+                /* An earlier process may have paged this outage. Every offline look marks the history as read, so the mark is taken
+                   back. A failed read leaves it off, and then the recovery goes out: better than an incident left open. */
+                var checkedKey = StateRetryKey(ServerUnreachableMetric, key);
+                _endedEpisodeChecked.TryRemove(checkedKey, out _);
+                var paged = await ReadFireLeftOpenAsync(key, ServerUnreachableMetric, key, cancellationToken, (serverId, generation));
+                if (IsStaleSweep(serverId, generation))
+                {
+                    return;
+                }
+
+                endedUntold = paged is null && _endedEpisodeChecked.ContainsKey(checkedKey);
+                _endedEpisodeChecked[checkedKey] = true;
             }
 
             if (endedUntold)
@@ -1530,7 +1547,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
                 NoteRetrySend(
                     _connectionRetries, key, ServerUnreachableMetric, delivery,
-                    toldBefore: decision == ConnectionAlertDecision.StillDown && _lastConnectionDownAlertUtc.ContainsKey(key));
+                    toldBefore: _toldAlerts.ContainsKey((_connectionRetries, key)));
                 if (delivery?.HeldFor is null)
                 {
                     _lastConnectionDownAlertUtc[key] = _utcNow();
@@ -1683,6 +1700,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     && await OpenAgDisconnectIdentityAsync(serverId, replica) is { } openIdentity)
                 {
                     _agOpenDisconnectIdentity[key] = openIdentity;
+                    _toldAlerts[(_agRetries, AgRetryKey(AgReplicaDisconnectedMetric, key))] = true;
                     if (string.Equals(replica.ConnectedStateDesc, "CONNECTED", StringComparison.OrdinalIgnoreCase))
                     {
                         previousState = "DISCONNECTED";
@@ -1719,7 +1737,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     LastFiredStamp.TryGet(_lastAgDisconnectAlert, key, nowUtc, out var lastDown) ? lastDown : (DateTime?)null,
                     nowUtc,
                     _agRetries.DueUtc(disconnectRetryKey, nowUtc));
-                if (connection != AgConnectionDecision.Reconnected && LookAtHold(_agRetries, disconnectRetryKey) is var hold and not HoldLook.None
+                if (connection != AgConnectionDecision.Reconnected && LookAtHold(_agRetries, disconnectRetryKey, (serverId, serverName)) is var hold and not HoldLook.None
                     && string.Equals(replica.ConnectedStateDesc, "DISCONNECTED", StringComparison.OrdinalIgnoreCase))
                 {
                     connection = hold == HoldLook.Due ? AgConnectionDecision.Disconnected : AgConnectionDecision.None;
@@ -1780,7 +1798,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                        holds it back until then), and the window opens on the send that gets through. */
                     if (!NoteRetrySend(
                             _agRetries, disconnectRetryKey, AgReplicaDisconnectedMetric, disconnectDelivery,
-                            toldBefore: stillDisconnected && sentUnder is not null)
+                            toldBefore: _toldAlerts.ContainsKey((_agRetries, disconnectRetryKey)))
                         && disconnectDelivery?.HeldFor is null)
                     {
                         _lastAgDisconnectAlert[key] = _utcNow();
@@ -1936,7 +1954,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 {
                     EndRetries(_agRetries, suspendedRetryKey);
                 }
-                else if (LookAtHold(_agRetries, suspendedRetryKey) == HoldLook.Due)
+                else if (LookAtHold(_agRetries, suspendedRetryKey, (serverId, serverName)) == HoldLook.Due)
                 {
                     /* The window that held the alert is over, so this look is the edge, also for the marker a failed send puts back. */
                     wasSuspended = false;
@@ -2025,7 +2043,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 }
 
                 /* #5493: a state alert (see ApplyCaptureDownAsync); the grain's stamp is the AG database's key. */
-                var syncDecision = DecideStateAlert(_lastAgSyncBehindAlert, key, AgSyncFellBehindMetric, key, now, out var syncRefire);
+                var syncDecision = DecideStateAlert(_lastAgSyncBehindAlert, key, AgSyncFellBehindMetric, key, now, out var syncRefire, server: (serverId, serverName));
                 if (syncDecision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
                 {
                     _lastAgSyncBehindAlert[key] = now;
@@ -2156,7 +2174,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     _activeDagDisconnected[key] = true;
                     var decision = DecideStateAlert(
                         _lastDagDisconnectAlert, key, DagLinkDisconnectedMetric, key, now, out var refire,
-                        refireMinutesOverride: Math.Max(0, _agDisconnectRefireMinutes()));
+                        refireMinutesOverride: Math.Max(0, _agDisconnectRefireMinutes()), server: (serverId, serverName));
                     if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
                     {
                         _lastDagDisconnectAlert[key] = now;
@@ -2199,7 +2217,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             if (health == DagHealthJudgement.Unhealthy)
             {
                 _activeDagNotHealthy[key] = true;
-                var decision = DecideStateAlert(_lastDagNotHealthyAlert, key, DagLinkNotHealthyMetric, key, now, out var refire);
+                var decision = DecideStateAlert(_lastDagNotHealthyAlert, key, DagLinkNotHealthyMetric, key, now, out var refire, server: (serverId, serverName));
                 if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
                 {
                     _lastDagNotHealthyAlert[key] = now;
@@ -2283,7 +2301,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
                 _activeDagLag[key] = true;
                 NoteDagLagBehind(key, snapshotUtc ?? now);
-                var decision = DecideStateAlert(_lastDagLagAlert, key, DagLagMetric, key, now, out var refire);
+                var decision = DecideStateAlert(_lastDagLagAlert, key, DagLagMetric, key, now, out var refire, server: (serverId, serverName));
                 if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
                 {
                     _lastDagLagAlert[key] = now;

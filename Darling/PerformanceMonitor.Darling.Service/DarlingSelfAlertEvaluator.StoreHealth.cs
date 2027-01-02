@@ -1747,8 +1747,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         var named = _storeSettingsNamed;
         if ((named is null || conditions.TrueForAll(condition => named.Contains(condition)
                 || (condition.StartsWith(FailedVerification, StringComparison.Ordinal) && named.Contains(FailedVerification))))
-            && LastFiredStamp.TryGet(_lastStoreSettingsAlert, StoreSettingsKey, now, out var lastFired)
-            && now - lastFired < StoreSettingsRefire)
+            && !DailyAlertDue(StoreSettingsMetric, _lastStoreSettingsAlert, StoreSettingsKey, now, StoreSettingsRefire))
         {
             return;
         }
@@ -2550,8 +2549,7 @@ WHERE c.is_enabled";
         /* Standing condition: fire on entry, re-state only per WebTlsCertRefire while it holds — its OWN
            interval rather than the shared cooldown, for the StaleMuteRefire reason (a fixed date measured
            against the clock, identical every sweep). */
-        if (LastFiredStamp.TryGet(_lastListenerTlsCertAlert, stampKey, now, out var lastFired)
-            && now - lastFired < WebTlsCertRefire)
+        if (!DailyAlertDue(tls.ExpiryMetric, _lastListenerTlsCertAlert, stampKey, now, WebTlsCertRefire))
         {
             return;
         }
