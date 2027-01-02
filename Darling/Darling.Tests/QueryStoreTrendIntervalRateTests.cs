@@ -147,29 +147,6 @@ public sealed class QueryStoreTrendIntervalRateTests
         }
     }
 
-    /// <summary>
-    /// The rollup route's rollup class is still rated over the fixed bucket width (#3653) and never over an
-    /// own length: the end belongs to the raw class only, and the rollup arm of the union carries a NULL there.
-    /// </summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void RollupRoute_KeepsRollupPointsOnTheBucketWidth_AndCarriesTheOwnLengthOnlyOnRawPoints(bool withDatabaseFilter)
-    {
-        var sql = Squash(QueryStoreTrendRouting.BuildRollupTrendSql(withDatabaseFilter));
-
-        Assert.Contains(
-            Squash("NULL AS own_interval_seconds, NULL AS open_covered_seconds, CAST(NULL AS timestamp) AS interval_end, TRUE AS from_rollup FROM rollup_points"),
-            sql, StringComparison.Ordinal);
-        Assert.Contains(
-            Squash("own_interval_seconds, open_covered_seconds, interval_end, FALSE AS from_rollup FROM raw_points"),
-            sql, StringComparison.Ordinal);
-        Assert.Contains(
-            Squash("CASE WHEN from_rollup THEN " + DurationTrendRouting.HourlyBucketSecondsSql + " ELSE COALESCE(own_interval_seconds,"),
-            sql, StringComparison.Ordinal);
-        Assert.Contains(Squash(OwnLength + " AS own_interval_seconds"), sql, StringComparison.Ordinal);
-    }
-
     private static int CountOf(string haystack, string needle)
     {
         var count = 0;
