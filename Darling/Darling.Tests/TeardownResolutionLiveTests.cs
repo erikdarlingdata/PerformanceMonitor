@@ -139,12 +139,38 @@ public sealed class TeardownResolutionLiveTests
         return rule;
     }
 
+    private static CustomAlertEvaluator EvaluatorFor(NpgsqlDataSource store, Rig rig, IAlertDeliverer deliverer) => new(
+        new CustomAlertRuleStore(store, StorageCommandDeadlines.McpReadSeconds),
+        new CustomAlertStateStore(store, StorageCommandDeadlines.McpReadSeconds),
+        store, deliverer, isAlertMuted: null, alertsEnabled: static () => true, rig.History,
+        defaultIntervalSeconds: 60, cacheTtl: TimeSpan.Zero, NullLogger.Instance);
+
+    /// <summary>Sends through the real deliverer, then runs <paramref name="afterSend"/> before the evaluator gets the report.</summary>
+    private sealed class ActingDeliverer(DarlingAlertDeliverer inner, Func<Task> afterSend) : IAlertDeliverer, IAlertResolutionSender
+    {
+        public Task DeliverAsync(AlertOutcome outcome, CancellationToken cancellationToken = default) =>
+            DeliverAndReportAsync(outcome, cancellationToken);
+
+        public async Task<AlertDelivery?> DeliverAndReportAsync(AlertOutcome outcome, CancellationToken cancellationToken = default)
+        {
+            var delivery = await inner.DeliverAndReportAsync(outcome, cancellationToken);
+            await afterSend();
+            return delivery;
+        }
+
+        public Task DeliverResolutionAsync(
+            AlertResolution resolution, AlertResolutionSendOptions? options = null, CancellationToken cancellationToken = default) =>
+            inner.DeliverResolutionAsync(resolution, options, cancellationToken);
+    }
+
     [Theory]
     [InlineData("disabled", true, 1, 1)]
     [InlineData("disabled", false, 0, 1)]
     [InlineData("out of scope", true, 1, 1)]
     [InlineData("unreadable", true, 1, 1)]
     [InlineData("edited, no data", true, 1, 1)]
+    [InlineData("edited, no data, restarted", true, 0, 0)]
+    [InlineData("renamed, no data", true, 0, 0)]
     [InlineData("no data", true, 0, 0)]
     public async Task ARuleThatCannotClearItsAlert_EndsItOnce_AndAPlainGapKeepsItOpen(string change, bool delivered, int resolves, int closingRows)
     {
@@ -154,6 +180,11 @@ public sealed class TeardownResolutionLiveTests
             var rules = new CustomAlertRuleStore(store, StorageCommandDeadlines.McpReadSeconds);
             var states = new CustomAlertStateStore(store, StorageCommandDeadlines.McpReadSeconds);
             var monitored = new Dictionary<int, (string StorageName, string DisplayName)> { [ServerId] = ("syn_storage", ServerName) };
+            CustomAlertEvaluator StartEvaluator() => EvaluatorFor(store, rig, rig.StartDeliverer());
+            var evaluator = StartEvaluator();
+            await evaluator.EvaluateServerAsync(ServerId, "syn_storage", ServerName, ct);
+            Assert.Empty(rig.Keys("resolve"));
+            var name = rule.Name;
             switch (change)
             {
                 case "disabled":
@@ -167,23 +198,33 @@ public sealed class TeardownResolutionLiveTests
                     await ExecAsync(store, "UPDATE custom_alert_rules SET definition = '{\"metric\":{\"source\":\"no_such_source\"}}'", ct);
                     break;
                 case "edited, no data":
-                    Assert.IsType<CustomAlertRuleResult.Ok>(
-                        await rules.UpdateAsync(rule.Id, rule.Name, "edited", Definition, enabled: true, rule.Version, "test", null, ct));
+                case "edited, no data, restarted":
+                    Assert.IsType<CustomAlertRuleResult.Ok>(await rules.UpdateAsync(
+                        rule.Id, name, null, Definition.Replace("\"warnThreshold\":1", "\"warnThreshold\":5", StringComparison.Ordinal),
+                        enabled: true, rule.Version, "test", null, ct));
+                    break;
+                case "renamed, no data":
+                    name = "slower_waits";
+                    Assert.IsType<CustomAlertRuleResult.Ok>(await rules.UpdateAsync(
+                        rule.Id, name, "new text", Definition, enabled: true, rule.Version, "test", DateTime.UtcNow.AddDays(1), ct));
                     break;
             }
 
-            var evaluator = new CustomAlertEvaluator(
-                rules, states, store, rig.StartDeliverer(), isAlertMuted: null, alertsEnabled: static () => true, rig.History,
-                defaultIntervalSeconds: 60, cacheTtl: TimeSpan.Zero, NullLogger.Instance);
+            if (change.EndsWith("restarted", StringComparison.Ordinal))
+            {
+                evaluator = StartEvaluator();
+            }
+
             for (var pass = 0; pass < 2; pass++)
             {
+                await ExecAsync(store, "UPDATE custom_alert_state SET next_due_at = NULL", ct);
                 await evaluator.EvaluateServerAsync(ServerId, "syn_storage", ServerName, ct);
                 await evaluator.ReconcileStateAsync(monitored, ct);
             }
 
             Assert.Equal(resolves, rig.Keys("resolve").Length);
             Assert.All(rig.Keys("resolve"), key => Assert.Equal(rig.Keys("trigger")[0], key));
-            Assert.Equal(closingRows, (await ClosingRowsAsync(store, rule.Name + " Resolved", ct)).Count);
+            Assert.Equal(closingRows, (await ClosingRowsAsync(store, name + " Resolved", ct)).Count);
             Assert.Equal(closingRows == 0, (await states.ListForRuleAsync(rule.Id, ct)).Any(s => s.Firing));
         });
     }
@@ -202,6 +243,95 @@ public sealed class TeardownResolutionLiveTests
 
             Assert.Equal(rig.Keys("trigger"), rig.Keys("resolve"));
             Assert.Single(await ClosingRowsAsync(store, rule.Name + " Resolved", ct));
+        });
+    }
+
+    [Fact]
+    public async Task ARuleDeletedWhileItsFirstAlertIsSent_ClosesTheIncident()
+    {
+        await WithStoreAsync(async (store, rig, ct) =>
+        {
+            var rules = new CustomAlertRuleStore(store, StorageCommandDeadlines.McpReadSeconds);
+            var rule = Assert.IsType<CustomAlertRuleResult.Ok>(
+                await rules.CreateAsync("slow_waits", null, Definition, true, "test", ct)).Rule!;
+            await ExecAsync(store, @"
+INSERT INTO wait_stats (collection_id, collection_time, server_id, server_name, wait_type, wait_time_ms, delta_wait_time_ms)
+VALUES (1, (now() AT TIME ZONE 'UTC') - interval '1 minute', 990707, 'syn_storage', 'SYN_WAIT', 500, 500)", ct);
+            var deliverer = new ActingDeliverer(
+                rig.StartDeliverer(),
+                async () => Assert.IsType<CustomAlertRuleResult.Ok>(
+                    await CustomAlertEvaluator.ResolveAndDeleteRuleAsync(store, rule.Id, logger: null, ct)));
+
+            await EvaluatorFor(store, rig, deliverer).EvaluateServerAsync(ServerId, "syn_storage", ServerName, ct);
+            Assert.Single(rig.Keys("trigger"));
+            await rig.SendTeardownsAsync(ct);
+            await rig.SendTeardownsAsync(ct);
+
+            Assert.Equal(rig.Keys("trigger"), rig.Keys("resolve"));
+            Assert.Single(await ClosingRowsAsync(store, rule.Name + " Resolved", ct));
+        });
+    }
+
+    private static Task AddFiringSourceAsync(NpgsqlDataSource store, string source, string serverKey, string serverName, CancellationToken ct) =>
+        ExecAsync(store, $@"
+INSERT INTO config.external_alert_source (source_name, role_name) VALUES ('{source}', 'darling_src_{source}');
+INSERT INTO config.external_alert_state (source_id, alert_key, server_key, server_name, firing, fired_severity, fired_severities, last_fired_at)
+SELECT source_id, 'nightly', '{serverKey}', '{serverName}', true, 'critical', 'critical', now()
+FROM config.external_alert_source", ct);
+
+    [Fact]
+    public async Task ASourceThatIsBackAndFiresOnTheRenamedServer_KeepsItsNewIncidentOpen()
+    {
+        await WithStoreAsync(async (store, rig, ct) =>
+        {
+            await AddFiringSourceAsync(store, "builds", "7", "old_name", ct);
+            await using (var owner = await store.OpenConnectionAsync(ct))
+            {
+                Assert.Equal(1, (await ExternalAlertSourceAdmin.RemoveAsync(owner, "builds", ct)).ClosedAlerts);
+            }
+
+            await AddFiringSourceAsync(store, "builds", "7", "new_name", ct);
+            await rig.SendTeardownsAsync(ct);
+
+            Assert.Empty(rig.Keys("resolve"));
+        });
+    }
+
+    [Fact]
+    public async Task ManyClosingRowsThatKeepFailing_DoNotHoldBackANewOne()
+    {
+        await WithStoreAsync(async (store, _, ct) =>
+        {
+            await ExecAsync(store, @"
+INSERT INTO config_alert_log (alert_time, server_id, server_name, metric_name, current_value, threshold_value, alert_sent, notification_type, muted, detail_text, context_json)
+SELECT (now() AT TIME ZONE 'UTC') - n * interval '1 minute', 0, 'build01', CASE n WHEN 1 THEN 'newest' ELSE 'failing' END, 0, 0, false, 'none', false, 'closed', '{""Teardown"":{""ServerKey"":""external:build01""}}'
+FROM generate_series(1, 400) AS n", ct);
+
+            var rows = await new TeardownResolutionStore(store, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds)
+                .ListUnsentAsync(DateTime.UtcNow, AlertFamily.ExternalMetricPrefix, ct);
+
+            Assert.Contains(rows, row => row.Title == "newest");
+        });
+    }
+
+    [Fact]
+    public async Task AnAlertOfAnUnregisteredServer_IsFoundInTheHistoryUntilItCloses()
+    {
+        await WithStoreAsync(async (store, rig, ct) =>
+        {
+            const string serverKey = "external:build01";
+            var metric = ExternalAlertDrain.MetricNameFor("builds", "nightly");
+            var title = ExternalAlertDrain.ResolvedMetricNameFor("builds", "nightly");
+            await rig.StartDeliverer().DeliverAsync(
+                new AlertOutcome(
+                    serverKey, "build01", metric, "failed", "", Context: null, DetailText: null,
+                    NumericCurrentValue: null, NumericThresholdValue: null, Muted: false, Severity: AlertSeverityLevel.Critical), ct);
+
+            Assert.Single((await rig.History.GetOpenDeliveredFiresAsync(serverKey, metric, title, cancellationToken: ct))!.Rows);
+            Assert.Null(await rig.History.GetOpenDeliveredFiresAsync("external:build02", metric, title, cancellationToken: ct));
+
+            await rig.StartDeliverer().DeliverResolutionAsync(new AlertResolution(serverKey, "build01", metric, title, "cleared"), cancellationToken: ct);
+            Assert.Null(await rig.History.GetOpenDeliveredFiresAsync(serverKey, metric, title, cancellationToken: ct));
         });
     }
 
