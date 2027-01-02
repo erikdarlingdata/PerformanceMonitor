@@ -111,7 +111,7 @@ public sealed class ViewerReadScopeSetupStatementLiveTests
         return running.IsCanceled ? null : "the read ended without a cancellation: " + running.Exception?.GetBaseException().Message;
     }
 
-    /// <summary>A TCP proxy to the store that stops passing a connection's bytes on once the client sends <c>statement</c>.</summary>
+    /// <summary>A TCP proxy to the store that stops passing a connection's bytes on at the statement it is given.</summary>
     private sealed class HoldingProxy : IDisposable
     {
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
@@ -184,8 +184,12 @@ public sealed class ViewerReadScopeSetupStatementLiveTests
                 int read;
                 while ((read = await source.ReadAsync(buffer)) > 0)
                 {
-                    if (statement is not null && Encoding.Latin1.GetString(buffer, 0, read).Contains(statement, StringComparison.Ordinal))
+                    var at = statement is null ? -1 : Encoding.Latin1.GetString(buffer, 0, read).IndexOf(statement, StringComparison.Ordinal);
+                    if (at >= 0)
                     {
+                        /* Npgsql sends BEGIN in the same write and acts on a cancel only after its answer, so what comes before the
+                           statement's own Parse message (a type byte, four length bytes and an empty name) goes through. */
+                        await sink.WriteAsync(buffer.AsMemory(0, Math.Max(0, at - 6)));
                         _held.TrySetResult();
                         return;
                     }
