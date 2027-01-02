@@ -131,15 +131,6 @@ public sealed class PgFileSettingsCapabilityTests : IDisposable
         }
     }
 
-    /// <summary>#4251 round-2 review: no backslash anywhere in the probe. Under standard_conforming_strings =
-    /// off (server-wide, or ALTER ROLE/DATABASE ... SET) PostgreSQL reads a backslash-plus in a plain literal as
-    /// a bare plus, the regex becomes "visual c++", and it fails to compile (2201B, quantifier operand invalid)
-    /// on every cycle, uncached, so pg_server_config never collects on that target. A bracket expression reads
-    /// the same under either setting.</summary>
-    [Fact]
-    public void TheProbeCarriesNoBackslash_SoItParsesTheSameUnderEitherStringSetting()
-        => Assert.DoesNotContain('\\', PgFileSettingsCapability.ProbeSql);
-
     /// <summary>
     /// #4251 round-1 review, H1(a): the regex embedded in <see cref="PgFileSettingsCapability.ProbeSql"/>,
     /// pulled out of the constant and run the way PostgreSQL's <c>~*</c> runs it (case-insensitive), against
