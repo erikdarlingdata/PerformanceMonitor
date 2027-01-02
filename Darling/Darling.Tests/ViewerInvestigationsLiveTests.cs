@@ -145,6 +145,28 @@ UPDATE servers SET display_name = 'Sales OLTP' WHERE server_id = 7;", ct);
         });
     }
 
+    /// <summary>#14654: the Requests tab says which planned change window holds a waiting request, and stops when the hold is released.</summary>
+    [Fact]
+    public async Task ARequestHeldByAChangeWindow_SaysSo_UntilItIsReleased()
+    {
+        await RunAsRoleAsync("viewer", async (viewer, owner, requestId, ct) =>
+        {
+            async Task<string> HeldAsync() => Assert.Single(await viewer.GetInvestigationRequestsAsync("open", ct)).HeldDisplay;
+            Assert.Equal("", await HeldAsync());
+            await ExecAsync(owner, $@"
+WITH w AS (
+    INSERT INTO config.investigation_change_windows (starts_at, ends_at, reason, declared_by)
+    VALUES (now() - interval '1 hour', '2999-01-01 00:00+00', 'patch night', 'person:x')
+    RETURNING window_id
+)
+UPDATE config.investigation_requests SET held_window_id = (SELECT window_id FROM w) WHERE request_id = '{requestId}';", ct);
+            Assert.Contains("patch night", await HeldAsync(), StringComparison.Ordinal);
+
+            await ExecAsync(owner, $"UPDATE config.investigation_requests SET hold_released_at = now() WHERE request_id = '{requestId}'", ct);
+            Assert.Equal("", await HeldAsync());
+        });
+    }
+
     /// <summary>#14157: the Requests and Report feedback lists show the address of a server whose name another server has, and only then.</summary>
     [Fact]
     public async Task TheRequestAndFeedbackLists_ShowTheAddress_OfASharedServerNameOnly()
@@ -258,6 +280,11 @@ SELECT (SELECT state FROM config.investigation_requests) || '|' || (SELECT state
             Assert.Equal("partly", mine.Verdict);
             Assert.Equal("mostly the nightly job", mine.Comment);
             Assert.Equal(InvestigationFeedbackRules.AuthorFromIdentity("domain\\tester"), mine.Author);
+
+            /* #14654: the request's own pane shows the same feedback with the report. */
+            var pane = InvestigationsWindow.FormatReports((await viewer.GetInvestigationRequestDetailAsync(requestId, ct)).Reports);
+            Assert.Contains("dana", pane, StringComparison.Ordinal);
+            Assert.Contains("mostly the nightly job", pane, StringComparison.Ordinal);
 
             /* dana's later record has no corrected verdict, so the newest correction (the first login's) settles it. */
             var family = Assert.Single(await viewer.GetInvestigationFamilyCountsAsync(30, ct));
