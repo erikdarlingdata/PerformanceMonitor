@@ -30,7 +30,7 @@ public sealed class McpInvestigationTools
 
     [McpServerTool(Name = "list_investigation_requests"), Description(
         "Lists the investigation requests alerts opened for your agent, newest first, with state, lease and expiry. Writes " +
-        "nothing. status ok, empty or unavailable (an earlier database reset's restore is pending). Claim one with claim_investigation_request. <<GUIDE>> " +
+        "nothing. status ok or empty. Claim one with claim_investigation_request. <<GUIDE>> " +
         "Each row: id, server (server_name is the label the opening alert carried, kept for the request's life, so two requests for one server can carry two labels; instance_name is the server list's current name for server_id and display_name its display name, read when served, so group requests by server_id or instance_name), family, first metric, alert count, state, lease and expiry. The state is computed from the " +
         "lease and expiry at read time (a lapsed lease reads open), and the read writes nothing. " +
         "A request is opened when an alert matches a notification route whose agent_level is 1 (get_notification_routes), " +
@@ -497,7 +497,7 @@ public sealed class McpInvestigationTools
 
     [McpServerTool(Name = "get_investigation_reports"), Description(
         "Reads investigation requests with their reports and journal, by request_id or over the last hours_back hours. " +
-        "status ok, empty or unavailable (an earlier database reset's restore is pending). <<GUIDE>> " +
+        "status ok or empty. <<GUIDE>> " +
         "One request_id also returns its stored brief. Reports are stored as submitted and masked at answer time at " +
         "mcp_data_detail, as is a brief stored at a weaker level. " +
         "Each request carries its computed state (as list_investigation_requests computes it), each report its verdict, " +
