@@ -82,7 +82,9 @@ public sealed class DarlingScriptLibraryTests
         var folder = Directory.CreateTempSubdirectory("darling-14535-").FullName;
         try
         {
-            var function = DarlingInstallerConfigStepTests.ExtractFunction(ReadRepoFile("Darling", "tools", scriptName), "Get-DarlingScriptLibraryProblem");
+            var text = LoaderOf(scriptName);
+            var start = text.IndexOf("function Get-DarlingScriptLibraryProblem", StringComparison.Ordinal);
+            var function = text[start..text.IndexOf("$libraryPath = ", start, StringComparison.Ordinal)];
             var probe = Path.Combine(folder, "probe.ps1");
             File.WriteAllText(probe, function + "\r\n" + """
                 $library = Join-Path $PSScriptRoot 'library.ps1'
