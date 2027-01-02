@@ -27,7 +27,7 @@
                    Text="Checked databases are skipped by per-database collectors." ToolTip="The list is the databases the Darling service has collected for this server. System databases (master, model, msdb, tempdb) are always skipped. Add a database that is not collected yet by name below. * matches any run of characters, so archive_* skips every database whose name starts with archive_, including new ones."/>
 
         <Border Grid.Row="2" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="4">
-            <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="8">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False" Padding="8">
                 <ItemsControl x:Name="DatabasesItemsControl">
                     <!-- #11229: UI Automation names a row from its container, else from the item's ToString(), which is its type name.
                          The container takes the database name the checkbox shows. -->
@@ -49,6 +49,9 @@
                                       Foreground="{Binding ForegroundBrush}"
                                       Margin="2,3">
                                 <TextBlock Text="{Binding DisplayName}"
+                                           TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding DisplayName}"
+                                           ToolTipService.ShowOnDisabled="True"
                                            Foreground="{Binding ForegroundBrush}"/>
                             </CheckBox>
                         </DataTemplate>

@@ -24,7 +24,7 @@
                    Text="Checked databases are skipped by per-database collectors." ToolTip="For Query Store, file I/O and other per-database data on this server. System databases (master, tempdb, model, msdb) are always skipped."/>
 
         <Border Grid.Row="2" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="4">
-            <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="8">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False" Padding="8">
                 <ItemsControl x:Name="DatabasesItemsControl">
                     <!-- #11229: a row reads as the database's name, not the item type's name. -->
                     <ItemsControl.ItemContainerStyle>
@@ -45,6 +45,9 @@
                                       Foreground="{Binding ForegroundBrush}"
                                       Margin="2,3">
                                 <TextBlock Text="{Binding DisplayName}"
+                                           TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding DisplayName}"
+                                           ToolTipService.ShowOnDisabled="True"
                                            Foreground="{Binding ForegroundBrush}"/>
                             </CheckBox>
                         </DataTemplate>

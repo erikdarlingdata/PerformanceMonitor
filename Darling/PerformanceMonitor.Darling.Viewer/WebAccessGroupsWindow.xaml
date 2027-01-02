@@ -17,7 +17,7 @@
     <ListBox x:Name="GroupList" SelectionChanged="GroupList_SelectionChanged" DisplayMemberPath="Name"
      AutomationProperties.Name="Web access groups" Background="{DynamicResource BackgroundBrush}"/>
    </DockPanel>
-   <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto">
+   <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" Focusable="False">
     <StackPanel x:Name="DetailsPanel">
      <TextBlock Text="Group name" Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
      <TextBox x:Name="NameBox" AutomationProperties.Name="Group name" MaxLength="64" Margin="0,0,0,8"/>

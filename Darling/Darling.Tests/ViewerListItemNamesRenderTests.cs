@@ -221,6 +221,28 @@ public sealed class ViewerListItemNamesRenderTests
     }
 
     [Fact]
+    public void ExcludedDatabasesDialog_ANameWiderThanTheRow_IsTrimmed_AndItsTooltipHoldsTheWholeName()
+    {
+        var longName = "Reporting_" + new string('W', 110) + "_2026";
+        var (trimming, tip, shownWidth, fullWidth) = StaTestThread.Run(() => WithTheme(() =>
+        {
+            var dialog = new ExcludedDatabasesDialog(
+                new ViewerDataService("Host=127.0.0.1;Port=1;Database=darling;Username=darling"), new MonitoredServerRow(), "test");
+            var list = (ItemsControl)dialog.FindName("DatabasesItemsControl")!;
+            list.ItemsSource = ExcludedDatabasesDialog.BuildDatabaseItems(new[] { longName }, Array.Empty<string>());
+            LayOut((FrameworkElement)dialog.Content, 484, 480);
+            var text = Descendants<TextBlock>(list).Single(t => t.Text == longName);
+            var natural = new TextBlock { Text = longName, FontFamily = text.FontFamily, FontSize = text.FontSize };
+            natural.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            return (text.TextTrimming, text.ToolTip as string, text.ActualWidth, natural.DesiredSize.Width);
+        }));
+
+        Assert.True(shownWidth > 0 && shownWidth < 484 && fullWidth > 484, $"the row gives the name {shownWidth} of {fullWidth}");
+        Assert.Equal(TextTrimming.CharacterEllipsis, trimming);
+        Assert.Equal(longName, tip);
+    }
+
+    [Fact]
     public void FinOpsTab_DatabaseSizeBarsReadAsTheDatabaseAndItsSizeLabel()
     {
         var (names, expected) = StaTestThread.Run(() => WithTheme(() =>

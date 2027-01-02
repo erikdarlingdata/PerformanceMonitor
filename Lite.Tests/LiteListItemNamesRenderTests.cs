@@ -346,6 +346,40 @@ public sealed class LiteListItemNamesRenderTests
     }
 
     [Fact]
+    public void AnExcludedDatabaseNameWiderThanTheRow_IsTrimmed_AndItsTooltipShowsOnADisabledRow()
+    {
+        var dir = DialogWalkTestHost.ScratchDir("LongDatabaseName");
+        try
+        {
+            var longName = "Reporting_" + new string('W', 110) + "  (missing)";
+            var (trimming, tip, onDisabled, shownWidth, fullWidth) = StaTestThread.Run(() => DialogWalkTestHost.WithTheme(() =>
+            {
+                var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = "sql-reporting-02.corp.example", DisplayName = "Reporting replica", IsEnabled = true };
+                var dialog = new ExcludedDatabasesDialog(new ServerManager(dir), server);
+                var list = (ItemsControl)dialog.FindName("DatabasesItemsControl");
+                list.ItemsSource = new[] { new DatabaseExclusionItem { Name = longName, DisplayName = longName, IsExcluded = true, IsEnabled = false } };
+                var root = (FrameworkElement)dialog.Content;
+                root.Measure(new Size(484, 460));
+                root.Arrange(new Rect(0, 0, 484, 460));
+                root.UpdateLayout();
+                var text = Descendants(list).OfType<TextBlock>().Single(t => t.Text == longName);
+                var natural = new TextBlock { Text = longName, FontFamily = text.FontFamily, FontSize = text.FontSize };
+                natural.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                return (text.TextTrimming, text.ToolTip as string, !text.IsEnabled && ToolTipService.GetShowOnDisabled(text), text.ActualWidth, natural.DesiredSize.Width);
+            }));
+
+            Assert.True(shownWidth > 0 && shownWidth < 484 && fullWidth > 484, $"the row gives the name {shownWidth} of {fullWidth}");
+            Assert.Equal(TextTrimming.CharacterEllipsis, trimming);
+            Assert.Equal(longName, tip);
+            Assert.True(onDisabled, "a disabled row does not show the tooltip");
+        }
+        finally
+        {
+            DialogWalkTestHost.Delete(dir);
+        }
+    }
+
+    [Fact]
     public void TheInvestigationReports_ReadAsTheirHeadingLine_NotAsRecordText()
     {
         var names = StaTestThread.Run(() => DialogWalkTestHost.WithTheme(() =>
