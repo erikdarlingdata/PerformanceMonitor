@@ -45,9 +45,9 @@ public sealed class FinOpsServerFactsRowsLiveTests
         await Add(ServerId, Now, 2, 2);
         await Add(OtherServerId, Now.AddHours(1), 6, 2);
 
-        Assert.Equal(
-            DarlingFinOpsIndexAnalysisReader.DeriveIndexCleanupOptions(3, "12.0.1", Now.AddDays(-3), Now),
-            await DarlingFinOpsIndexAnalysisReader.GetIndexCleanupOptionsAsync(postgres, ServerId, 30, Now, ct));
+        /* Of the two seeded editions only 3 supports ONLINE, and its server started three days ago. */
+        var options = await DarlingFinOpsIndexAnalysisReader.GetIndexCleanupOptionsAsync(postgres, ServerId, 30, Now, ct);
+        Assert.Equal((true, true, 3d), (options.ServerSupportsOnline, options.ServerSupportsCompression, options.ServerUptimeDays));
     }
 
     /// <summary>#5492: the week's coverage opens one sample per day, however many the day holds.</summary>
