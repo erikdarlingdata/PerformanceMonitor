@@ -300,6 +300,10 @@ public sealed class MonitoredEngineKindStoreTests
             Assert.Equal(MonitoredEngineKind.SqlServer, Assert.Single(cards, c => c.ServerId == SqlServerRowId).EngineKind);
             Assert.Equal(MonitoredEngineKind.AuroraPostgres, Assert.Single(cards, c => c.ServerId == AuroraRowId).EngineKind);
 
+            /* A kind this build does not know, written by a newer service, is stored and read back as it is. */
+            await ExecuteAsync(connection, $"UPDATE collect.servers SET engine_kind = 'some-newer-engine' WHERE server_id = {AuroraRowId}", ct);
+            Assert.Equal("some-newer-engine", (await ReadServerEngineAsync(connection, ct, AuroraRowId)).Kind);
+
             bodySucceeded = true;
         }
         finally
