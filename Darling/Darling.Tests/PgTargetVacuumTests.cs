@@ -881,19 +881,19 @@ public sealed class PgTargetVacuumTests
         {
             Source = PgTargetSources.SessionsSource,
             Key = PgTargetFactKeys.IdleInTransaction,
-            Value = 60,
+            Value = PgTargetScorer.IdleInTransactionCriticalMs / 1_000.0,
             ServerId = 1,
             Metadata =
             {
-                [PgTargetScorer.IdleInTransactionDurationMsKey] = PgTargetScorer.IdleInTransactionWarningMs,
+                [PgTargetScorer.IdleInTransactionDurationMsKey] = PgTargetScorer.IdleInTransactionCriticalMs,
                 [PgTargetScorer.IdleInTransactionHolderHorizonAgeKey] = horizonAge,
             },
         };
-        /* The backlog lifts the hold over the session, so the hold leads in both cases. */
+        /* The backlog lifts the hold over the session, and the session grades over the backlog: the hold leads and looks at the session first. */
         var hold = Xmin(200_000_000, 24, 25, (PgTargetScorer.XminFreezeMaxAgeKey, 200_000_000));
         var facts = new List<Fact> { Backlog(1.0, 3), hold, parked };
         new FactScorer().ScoreAll(facts);
-        Assert.True(hold.Severity > parked.Severity && parked.Severity >= 0.5, $"{hold.Severity} / {parked.Severity}");
+        Assert.True(hold.Severity > parked.Severity && parked.Severity > facts[0].Severity, $"{hold.Severity} / {parked.Severity} / {facts[0].Severity}");
 
         var stories = new InferenceEngine(new PgTargetRelationshipGraph()).BuildStories(facts);
         var story = Assert.Single(stories, s => s.Path.Contains(PgTargetFactKeys.IdleInTransaction));
