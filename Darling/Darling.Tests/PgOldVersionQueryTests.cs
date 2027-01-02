@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
