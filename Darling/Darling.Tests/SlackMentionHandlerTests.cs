@@ -71,9 +71,11 @@ public sealed class SlackMentionHandlerTests
         public int Calls { get; private set; }
         public int SaveCalls { get; private set; }
 
-        /// <summary>How many of the next thread lookups, and of the next opens, find the store away.</summary>
+        /// <summary>How many of the next calls of each kind find the store away.</summary>
         public int AwayAtLookup { get; set; }
         public int AwayAtOpen { get; set; }
+        public int AwayAtMark { get; set; }
+        public int AwayAtRefuse { get; set; }
 
         private static NpgsqlException Away() => new("no connection", new SocketException((int)SocketError.ConnectionRefused));
 
@@ -147,6 +149,12 @@ public sealed class SlackMentionHandlerTests
         public Task<bool> MarkChatAnswerOnceAsync(Guid? requestId, int? routeId, int? serverId, string answerKey, string onceKey, CancellationToken ct)
         {
             Calls++;
+            if (AwayAtMark > 0)
+            {
+                AwayAtMark--;
+                throw Away();
+            }
+
             MarkCalls.Add((requestId, answerKey));
             return Task.FromResult(Marks.Add(onceKey));
         }
@@ -166,6 +174,12 @@ public sealed class SlackMentionHandlerTests
         public Task RefuseMessageAsync(SlackPersonMessage message, CancellationToken ct)
         {
             Calls++;
+            if (AwayAtRefuse > 0)
+            {
+                AwayAtRefuse--;
+                throw Away();
+            }
+
             Refused.Add(message);
             /* A refused message no longer waits: the next pass's reads leave it, and a thread with nothing left waiting, out. */
             if (WaitingMessages.TryGetValue(message.ThreadRequestId, out var list))
@@ -602,7 +616,12 @@ public sealed class SlackMentionHandlerTests
 
     private static readonly TimeSpan Guard = TimeSpan.FromSeconds(20);
 
-    private static async Task MentionThroughTheListenerAsync(SlackMentionHandler handler, int retries, Func<bool> done)
+    private static Task MentionThroughTheListenerAsync(SlackMentionHandler handler, int retries, Func<bool> done) =>
+        MentionsThroughTheListenerAsync(handler, [Event(SlackMentionHandler.AppMention, "<@U0BOT> why")], retries, done);
+
+    /* last is fed once done holds: the listener handles one mention at a time, so when its own condition holds, everything before it has ended. */
+    private static async Task MentionsThroughTheListenerAsync(SlackMentionHandler handler, IReadOnlyList<SlackInboundEvent> mentions, int retries, Func<bool> done,
+        (SlackInboundEvent Mention, Func<bool> Done)? last = null)
     {
         var transport = new FakeSocketModeTransport();
         var clock = new FakeBackoffClock();
@@ -614,22 +633,36 @@ public sealed class SlackMentionHandlerTests
         {
             await transport.WhenConnected(1).WaitAsync(Guard);
             transport.Sockets[0].Feed(new JsonObject { ["type"] = "hello", ["connection_info"] = new JsonObject { ["app_id"] = App } }.ToJsonString());
-            var payload = (JsonObject)Event(SlackMentionHandler.AppMention, "<@U0BOT> why").Payload.DeepClone();
-            payload["event"]!["team"] = Team;
-            transport.Sockets[0].Feed(new JsonObject { ["type"] = "events_api", ["envelope_id"] = "env-1", ["payload"] = payload }.ToJsonString());
-            for (var i = 1; i <= retries; i++)
+            foreach (var mention in mentions)
+            {
+                Feed(mention);
+            }
+
+            for (var i = 1; i <= retries * mentions.Count; i++)
             {
                 await clock.Calls.WhenAtLeast(i).WaitAsync(Guard);
                 clock.ReleaseOne();
             }
 
             TestWait.WaitUntil(done, Guard);
-            Assert.Equal(SlackSocketModeListener.MentionRetryWaits.Take(retries), clock.Waits);
+            Assert.Equal(SlackSocketModeListener.MentionRetryWaits.Take(retries).SelectMany(w => Enumerable.Repeat(w, mentions.Count)), clock.Waits.Order());
+            if (last is { } final)
+            {
+                Feed(final.Mention);
+                TestWait.WaitUntil(final.Done, Guard);
+            }
         }
         finally
         {
             stop.Cancel();
             await run.WaitAsync(Guard);
+        }
+
+        void Feed(SlackInboundEvent mention)
+        {
+            var payload = (JsonObject)mention.Payload.DeepClone();
+            payload["event"]!["team"] = Team;
+            transport.Sockets[0].Feed(new JsonObject { ["type"] = "events_api", ["envelope_id"] = "env-" + mention.EventType + mention.Ts, ["payload"] = payload }.ToJsonString());
         }
     }
 
@@ -671,6 +704,61 @@ public sealed class SlackMentionHandlerTests
 
         Assert.Equal((Channel, SlackChatAnswers.TryAgain, ThreadTs), Assert.Single(posts.Posts));
         Assert.Empty(store.MarkCalls);
+    }
+
+    /// <summary>Slack sends one mention as an app_mention and as a message, with one ts.</summary>
+    [Theory]
+    [InlineData("1700000000.000201", 1)]
+    [InlineData("1700000000.000202", 2)]
+    public async Task ALostMention_IsAnsweredOnceForBothOfItsEvents_AndEachMentionHasItsOwnAnswer(string secondTs, int answers)
+    {
+        var (handler, store, posts) = Handler();
+        store.Threads[Channel + "|" + ThreadTs] = Thread();
+        var retries = SlackSocketModeListener.MentionRetryWaits.Count;
+        store.AwayAtLookup = 2 * (retries + 1);
+
+        await MentionsThroughTheListenerAsync(handler,
+            [Event(SlackMentionHandler.AppMention, "<@U0BOT> why", ts: "1700000000.000201"), Event(SlackMentionHandler.Message, "<@U0BOT> why", ts: secondTs)],
+            retries, () => store.AwayAtLookup == 0,
+            last: (Event(SlackMentionHandler.AppMention, "<@U0BOT> again", ts: "1700000000.000300"), () => store.Opens.Count > 0));
+
+        Assert.Equal(Enumerable.Repeat((Channel, SlackChatAnswers.TryAgain, (string?)ThreadTs), answers), posts.Posts.Select(p => (p.Channel, p.Text, (string?)p.ThreadTs)));
+    }
+
+    [Fact]
+    public async Task AMentionWhoseRefusalLostTheStore_HasItsOneAnswer_AndTheSweepRefusesIt()
+    {
+        var (handler, store, posts) = Handler();
+        store.Threads[Channel + "|" + ThreadTs] = Thread();
+        store.OpenOutcome = SlackChatOpenOutcome.AgentOff;
+        store.AwayAtRefuse = 1;
+        var mention = Event(SlackMentionHandler.AppMention, "<@U0BOT> why");
+
+        await Assert.ThrowsAsync<NpgsqlException>(() => handler.HandleEventAsync(mention, CancellationToken.None));
+        await handler.HandleEventAsync(mention, CancellationToken.None);
+        Assert.Equal(SlackChatAnswers.AgentOff, Assert.Single(posts.Posts).Text);
+
+        store.Waiting.Add(new SlackWaitingThread(First, RouteId, ServerId, Channel, ThreadTs, 1, Now.AddHours(-2)));
+        store.WaitingMessages[First] = [Assert.Single(store.Messages)];
+        await new SlackChatSweep(store, posts, () => Routes(), NullLogger.Instance, () => Now).RunOnceAsync(CancellationToken.None);
+        Assert.Single(store.Refused);
+        Assert.Single(posts.Posts);
+    }
+
+    [Fact]
+    public async Task ACutMessageWhoseAnswerLostTheStore_IsAnsweredOnceByTheRetry()
+    {
+        var (handler, store, posts) = Handler();
+        store.Threads[Channel + "|" + ThreadTs] = Thread();
+        store.AwayAtMark = 1;
+        var tooLong = "<@U0BOT> " + new string('b', 4500);
+
+        await Assert.ThrowsAsync<NpgsqlException>(() => handler.HandleEventAsync(Event(SlackMentionHandler.AppMention, tooLong), CancellationToken.None));
+        await handler.HandleEventAsync(Event(SlackMentionHandler.AppMention, tooLong), CancellationToken.None);
+        await handler.HandleEventAsync(Event(SlackMentionHandler.Message, tooLong), CancellationToken.None);
+
+        Assert.Single(store.Messages);
+        Assert.Equal(SlackChatAnswers.MessageCut, Assert.Single(posts.Posts).Text);
     }
 
     [Fact]
