@@ -80,8 +80,8 @@ public sealed class ViewerCpuTempDbRowsLiveTests
                 ("user_object_reserved_mb", mb), ("total_sessions_using_tempdb", sessions), ("top_session_id", top));
         }
 
-        Task Io(DateTime at, string file, long reads, long stall, int interval = 60, string database = "tempdb") =>
-            StoreRowSeed.InsertAsync(connection, "file_io_stats", ServerId, Name, at, ct, ("database_name", database), ("file_name", file),
+        Task Io(DateTime at, string file, long reads, long stall, int interval = 60, string database = "tempdb", int server = ServerId) =>
+            StoreRowSeed.InsertAsync(connection, "file_io_stats", server, Name, at, ct, ("database_name", database), ("file_name", file),
                 ("delta_reads", reads), ("delta_writes", reads), ("delta_stall_read_ms", stall), ("delta_stall_write_ms", 2 * stall), ("sample_interval_seconds", interval));
         await Io(later, "b.ndf", 10, 70);
         await Io(start.AddMinutes(1), "b.ndf", 10, 100);
@@ -90,6 +90,8 @@ public sealed class ViewerCpuTempDbRowsLiveTests
         await Io(start.AddMinutes(1), "a.mdf", 0, 0);
         await Io(start.AddMinutes(1), "c.ndf", 5, 50, interval: 0);
         await Io(start.AddMinutes(1), "d.mdf", 5, 50, database: "appdb");
+        await Io(start.AddMinutes(1), "b.ndf", 1, 99_999, interval: 0, server: OtherServerId);
+        await Io(start.AddMinutes(2), "b.ndf", 10, 100, server: OtherServerId);
 
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
 
@@ -101,5 +103,9 @@ public sealed class ViewerCpuTempDbRowsLiveTests
         var io = await viewer.GetTempDbFileIoTrendAsync(ServerId, start, end, ct);
         Assert.Equal(new[] { ("a.mdf", start, (double?)null, (double?)null), ("b.ndf", start, 25, 50), ("b.ndf", later, 7, 14) },
             io.Select(s => (s.FileName, s.CollectionTime, s.AvgReadLatencyMs, s.AvgWriteLatencyMs)));
+
+        /* One rated reading and one restart are two collections, so the point takes its bucket's start. */
+        var restarted = Assert.Single(await viewer.GetTempDbFileIoTrendAsync(OtherServerId, start, end, ct));
+        Assert.Equal((start, (double?)10, (double?)20), (restarted.CollectionTime, restarted.AvgReadLatencyMs, restarted.AvgWriteLatencyMs));
     }
 }

@@ -76,7 +76,7 @@ public sealed class ViewerBlockingRowsLiveTests
         /* Two columns of one type side by side, so a swapped pair shows. */
         await StoreRowSeed.InsertAsync(connection, "blocked_process_reports", ColumnsServerId, "viewer14673-columns", Start.AddMinutes(10), ct,
             ("blocked_spid", 71), ("blocking_spid", 72), ("blocked_ecid", 73), ("blocking_ecid", 74), ("blocked_priority", 75), ("blocking_priority", 76),
-            ("blocked_log_used", 77L), ("blocked_transaction_name", "blocked tran"), ("blocking_transaction_name", "blocking tran"),
+            ("blocked_log_used", 77L), ("monitor_loop", 78), ("blocked_transaction_name", "blocked tran"), ("blocking_transaction_name", "blocking tran"),
             ("blocked_isolation_level", "blocked level"), ("blocking_isolation_level", "blocking level"));
 
         await AddBlockAsync(connection, "blocked_process_reports", XeServerId, 20, 55, ct, blocking: 0);           /* the blocker is unknown */
@@ -95,6 +95,9 @@ public sealed class ViewerBlockingRowsLiveTests
             (columns.BlockedSpid, columns.BlockingSpid, columns.BlockedEcid, columns.BlockingEcid, columns.BlockedPriority, columns.BlockingPriority, columns.BlockedLogUsed));
         Assert.Equal(("blocked tran", "blocking tran", "blocked level", "blocking level"),
             (columns.BlockedTransactionName, columns.BlockingTransactionName, columns.BlockedIsolationLevel, columns.BlockingIsolationLevel));
+
+        var chained = Assert.Single(await viewer.GetBlockingPairRowsAsync(ColumnsServerId, Start, End, ct));
+        Assert.Equal((71, 73, 72, 74, (int?)78), (chained.BlockedSpid, chained.BlockedEcid, chained.BlockingSpid, chained.BlockingEcid, chained.MonitorLoop));
 
         /* The chain read takes the window's first instant too, and no row without a blocker. */
         var pairs = await viewer.GetBlockingPairRowsAsync(XeServerId, Start, End, ct);
