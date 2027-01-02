@@ -1733,13 +1733,24 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
     public static string WithSelfKeys(string sql)
     {
         var open = sql.IndexOf(SelfTestOpen, StringComparison.Ordinal);
-        var close = open < 0 ? -1 : sql.IndexOf(SelfTestClose, open, StringComparison.Ordinal);
-        return close < 0 ? sql : string.Concat(sql.AsSpan(0, open + SelfTestOpen.Length), SelfKeysTest, sql.AsSpan(close));
+        while (open >= 0)
+        {
+            var start = open + SelfTestOpen.Length;
+            var close = sql.IndexOf(SelfTestClose, start, StringComparison.Ordinal);
+            sql = string.Concat(sql.AsSpan(0, start), SelfKeysTest, sql.AsSpan(close));
+            open = sql.IndexOf(SelfTestOpen, start, StringComparison.Ordinal);
+        }
+
+        return sql;
     }
+
+    /// <summary>The self-statement test of <see cref="UncomparedSuffixSql"/>, over a row aliased <c>f</c>.</summary>
+    private static readonly string UncomparedSelfTest =
+        SelfTestOpen + QueryStoreSelfStatement.NotSelfOfKeyedText("$1", "f.database_name", "f.query_id", "f.query_text_sample") + SelfTestClose;
 
     /// <summary>
     /// #14517: per database that ran in the window, whether it has a baseline and how many of its queries have no Regular run there. It reads
-    /// the main statement's own arms, in one hash aggregate over both sides. The monitor's own statements are not counted.
+    /// the main statement's own arms, in one hash aggregate over both sides. The monitor's own statements decide none of it (#14589).
     /// </summary>
     /// <remarks>It names none of the ranking's aggregates: a second reference to an arm materializes the arm with its cost sums.</remarks>
     internal static readonly string UncomparedSuffixSql = $$"""
@@ -1778,19 +1789,32 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
             SELECT f.database_name, COUNT(*) AS queries
             FROM sides AS f
             WHERE NOT f.has_cost_baseline
-            AND   {{SelfTestOpen}}{{QueryStoreSelfStatement.NotSelfOfKeyedText("$1", "f.database_name", "f.query_id", "f.query_text_sample")}}{{SelfTestClose}}
+            AND   {{UncomparedSelfTest}}
             GROUP BY f.database_name
         ),
-        ran_databases AS (
-            SELECT s.database_name,
-                   bool_or(s.has_baseline)
-                   OR EXISTS (SELECT 1 FROM query_sides AS q WHERE q.database_name = s.database_name AND NOT q.ran) AS has_baseline
-            FROM sides AS s
-            GROUP BY s.database_name
+        ran_databases AS MATERIALIZED (
+            /* LIMIT 1, not EXISTS: the planner can turn an EXISTS into a hash that tests every row, and the test can read text. */
+            SELECT s.database_name, COALESCE(m.queries, 0) AS queries,
+                   COALESCE((SELECT true FROM sides AS f WHERE f.database_name IS NOT DISTINCT FROM s.database_name AND f.has_baseline
+                             AND {{UncomparedSelfTest}} LIMIT 1), false) AS ran_with_baseline
+            FROM (SELECT DISTINCT database_name FROM sides) AS s
+            LEFT JOIN missing AS m ON m.database_name = s.database_name
+        ),
+        baseline_only AS (
+            SELECT database_name, array_agg(query_id) AS query_ids
+            FROM query_sides
+            WHERE NOT ran
+            GROUP BY database_name
         )
-        SELECT d.database_name, d.has_baseline, COALESCE(m.queries, 0) AS queries_without_baseline
+        SELECT d.database_name,
+               d.ran_with_baseline
+               OR COALESCE((SELECT true
+                            FROM (SELECT d.database_name, unnest(b.query_ids) AS query_id, CAST(NULL AS text) AS query_text_sample) AS f
+                            WHERE {{UncomparedSelfTest}} LIMIT 1), false) AS has_baseline,
+               d.queries AS queries_without_baseline
         FROM ran_databases AS d
-        LEFT JOIN missing AS m ON m.database_name = d.database_name
+        LEFT JOIN baseline_only AS b ON b.database_name IS NOT DISTINCT FROM d.database_name
+        WHERE d.ran_with_baseline OR d.queries > 0
         ORDER BY d.database_name
         """;
 

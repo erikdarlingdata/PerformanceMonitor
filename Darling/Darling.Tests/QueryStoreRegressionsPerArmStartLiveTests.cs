@@ -283,6 +283,73 @@ SELECT COALESCE(MAX(log_id), 0) + 1, @server_id, '{ServerName}', 'query_store_in
         Assert.Equal("unavailable", compared.GetProperty("status").GetString());
     }
 
+    /// <summary>#14589: the monitor's own statements decide neither that a database ran in the window nor that it has a baseline, with the
+    /// text test and with the key table.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheMonitorsOwnStatements_DecideNeitherThatADatabaseRan_NorThatItHasABaseline(bool keysReady)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct, recentCpuUs: 1_000, timeouts: false, newInWindow: true);
+        await using var connection = await rig.Postgres.OpenConnectionAsync(ct);
+        await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_store", DateTime.UtcNow.AddHours(-170), DateTime.UtcNow, ct);
+        if (keysReady)
+        {
+            Assert.NotNull(await QueryStoreSelfKeys.BackfillAsync(connection, ct));
+        }
+
+        Assert.Equal(keysReady, await QueryStoreSelfKeys.ReadyAsync(connection, null, 30, ct));
+
+        async Task SetTextAsync(long queryId, bool own) => await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, last_seen) VALUES ($1, $2, $3, $4, now())
+ON CONFLICT (server_id, database_name, query_id) DO UPDATE SET query_sql_text = EXCLUDED.query_sql_text",
+            ServerId, Db, queryId, own ? "/* " + QueryStoreSelfStatement.Marker + " */ SELECT 1" : "SELECT 1");
+
+        var answers = new List<string>();
+        async Task AskAsync(string what)
+        {
+            var answer = JsonDocument.Parse(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(rig.Postgres, ServerName, 168)).RootElement;
+            var hints = answer.GetProperty("hints");
+            var named = string.Join(",", hints.GetProperty("databases_not_compared").EnumerateArray().Select(d => d.GetString()));
+            answers.Add($"{what}: {answer.GetProperty("status").GetString()}, {hints.GetProperty("queries_without_baseline").GetInt64()}, {named}");
+        }
+
+        /* Every seeded query with a baseline is the monitor's, the one that only timed out before the window included. */
+        await SetTextAsync(TimeoutQuery, own: true);
+        await SetTextAsync(CostQuery, own: true);
+        await SetTextAsync(NewQuery, own: false);
+        await AskAsync("another query ran");
+
+        await SetTextAsync(NewQuery, own: true);
+        await AskAsync("only the monitor ran");
+
+        /* The query with a baseline did not run in the window. */
+        await SetTextAsync(NewQuery, own: false);
+        var windowStart = DateTime.SpecifyKind(DateTime.UtcNow.AddHours(-169), DateTimeKind.Unspecified);
+        foreach (var (table, column) in new[]
+        {
+            ("query_store_stats", "last_execution_time"), ("query_store_interval_latest", "last_execution_time"), ("query_store_interval_wide", "last_execution_time"),
+            ("plan_regression_daily", "last_exec"), ("plan_regression_block", "last_exec"),
+        })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"DELETE FROM collect.{table} WHERE server_id = $1 AND query_id = $2 AND {column} >= $3", ServerId, CostQuery, windowStart);
+        }
+
+        await AskAsync("its baseline is the monitor's and did not run");
+        await SetTextAsync(CostQuery, own: false);
+        await AskAsync("its baseline is another query's");
+
+        Assert.Equal(
+            [
+                $"another query ran: unavailable, 2, {Db},{NewDb}",
+                $"only the monitor ran: unavailable, 1, {NewDb}",
+                $"its baseline is the monitor's and did not run: unavailable, 2, {Db},{NewDb}",
+                $"its baseline is another query's: empty, 2, {NewDb}",
+            ],
+            answers);
+    }
+
     /// <summary>#14517: the second statement reads every text row and the main one only a flagged query's, so a fault in the text read fails
     /// the second alone. The all-clear stands and says what could not be read. A cancelled request still cancels.</summary>
     [Fact]

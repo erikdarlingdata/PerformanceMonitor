@@ -116,8 +116,8 @@ internal static class DarlingQueryStoreRegressionReader
         List<RegressionRow> Rows, string Source, RegressionSpans? Spans, int AsOfAfterEnd = 0,
         Func<CancellationToken, Task<List<RanDatabase>>>? UncomparedAsync = null);
 
-    /// <summary>A database that ran in the window (#14517): whether any run of it is in the baseline, and how many of its queries have no
-    /// Regular run there.</summary>
+    /// <summary>A database where more than the monitor's own statements ran in the window (#14517): whether any other run of it is in the
+    /// baseline, and how many of its queries have no Regular run there.</summary>
     public sealed record RanDatabase(string DatabaseName, bool HasBaseline, long QueriesWithoutBaseline);
 
     /// <summary>The statement over the arms <paramref name="plan"/> chose, with the main read's parameters (#14517).</summary>
