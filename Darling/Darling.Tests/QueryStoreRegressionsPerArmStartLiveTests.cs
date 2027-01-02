@@ -43,6 +43,8 @@ public sealed class QueryStoreRegressionsPerArmStartLiveTests
     internal const string ServerName = "qsarm";
     internal const long CostQuery = 61;
     private const long TimeoutQuery = 62;
+    private const long NewQuery = 63;
+    private const string NewDb = "qsArmNew";
 
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -71,9 +73,10 @@ public sealed class QueryStoreRegressionsPerArmStartLiveTests
     /// and 50 every 12 hours inside it. Each day is its own collection, so raw's chunks age with the rows. Then raw's chunks older than 5 days are
     /// dropped (raw's floor is after the window start), and the wide table is purged below 2 days before the window start.
     /// <paramref name="latestFloorAfterBaseline"/> also deletes latest's rows below 3 days after the baseline start, so latest's own
-    /// floor sets the cost start.
+    /// floor sets the cost start. <paramref name="newInWindow"/> adds <see cref="NewQuery"/>, which ran only in the window, to <see cref="Db"/>
+    /// and to <see cref="NewDb"/>, on a closed day and on the newest one.
     /// </summary>
-    internal static async Task<Rig> StartAsync(CancellationToken ct, long recentCpuUs = 5_000, bool latestFloorAfterBaseline = false, bool timeouts = true)
+    internal static async Task<Rig> StartAsync(CancellationToken ct, long recentCpuUs = 5_000, bool latestFloorAfterBaseline = false, bool timeouts = true, bool newInWindow = false)
     {
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #6750 live tests.");
@@ -113,12 +116,12 @@ SELECT COALESCE(MAX(log_id), 0) + 1, @server_id, '{ServerName}', 'query_store_in
         };
 
         long intervalId = 67_500;
-        QueryStoreCollector.Row Row(long queryId, DateTime lastRun, long count, long cpuUs, string outcome = "Regular")
+        QueryStoreCollector.Row Row(long queryId, DateTime lastRun, long count, long cpuUs, string outcome = "Regular", string database = Db)
         {
             intervalId++;
             return new QueryStoreCollector.Row
             {
-                DatabaseName = Db,
+                DatabaseName = database,
                 QueryId = queryId,
                 PlanId = queryId + 91,
                 ExecutionTypeDesc = outcome,
@@ -150,6 +153,12 @@ SELECT COALESCE(MAX(log_id), 0) + 1, @server_id, '{ServerName}', 'query_store_in
         for (var t = windowStart.AddHours(12); timeouts && t < now.AddHours(-1); t = t.AddHours(12))
         {
             rows.Add(Row(TimeoutQuery, t, 50, 30_000_000, "Aborted"));
+        }
+
+        foreach (var database in newInWindow ? new[] { Db, NewDb } : [])
+        {
+            rows.Add(Row(NewQuery, now.AddDays(-3), 10, 9_000_000, database: database));
+            rows.Add(Row(NewQuery, now.AddHours(-2), 10, 9_000_000, database: database));
         }
 
         /* One collection per day: each batch is collected ten minutes after its last interval. */
@@ -250,6 +259,28 @@ SELECT COALESCE(MAX(log_id), 0) + 1, @server_id, '{ServerName}', 'query_store_in
         Assert.DoesNotContain("no baseline", clear.GetProperty("message").GetString()!, StringComparison.OrdinalIgnoreCase);
         /* The hints carry the table read's notice: the instant from which every arm is complete. */
         Assert.Equal(Z(rig.WideFloor + QueryStoreIntervalWide.PurgeEdgeMargin), clear.GetProperty("hints").GetProperty("effective_start").GetString());
+    }
+
+    /// <summary>#14517: on the table path the queries new in the window are counted and the database with no baseline is named.</summary>
+    [Fact]
+    public async Task At168Hours_QueriesAndADatabaseNewInTheWindow_AreNamedBesideTheAllClear()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct, recentCpuUs: 1_000, timeouts: false, newInWindow: true);
+        await using (var connection = await rig.Postgres.OpenConnectionAsync(ct))
+        {
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_store", DateTime.UtcNow.AddHours(-170), DateTime.UtcNow, ct);
+        }
+
+        var answer = JsonDocument.Parse(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(rig.Postgres, ServerName, 168)).RootElement;
+        Assert.Equal("empty", answer.GetProperty("status").GetString());
+        Assert.Equal(2, answer.GetProperty("hints").GetProperty("queries_without_baseline").GetInt64());
+        Assert.Equal(NewDb, Assert.Single(answer.GetProperty("hints").GetProperty("databases_not_compared").EnumerateArray()).GetString());
+        Assert.Contains(NewDb, answer.GetProperty("message").GetString()!, StringComparison.Ordinal);
+        Assert.DoesNotContain("this is the all-clear", answer.GetProperty("message").GetString()!, StringComparison.Ordinal);
+
+        var compared = JsonDocument.Parse(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(rig.Postgres, ServerName, 168, NewDb)).RootElement;
+        Assert.Equal("unavailable", compared.GetProperty("status").GetString());
     }
 
     /// <summary>Latest's own floor sets the cost start when it is later than the baseline start: the floor clause

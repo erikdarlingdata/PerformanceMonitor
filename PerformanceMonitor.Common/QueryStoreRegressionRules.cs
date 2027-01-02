@@ -182,9 +182,8 @@ public static class QueryStoreRegressionRules
             return "";
         }
 
-        var more = databases.Count - MaxDatabasesNamedInText;
         return $"{CountText.Plural(databases.Count, "database")} ran queries in this window but {(databases.Count == 1 ? "has" : "have")} no baseline, so nothing in {(databases.Count == 1 ? "it" : "them")} was compared: "
-            + string.Join(", ", databases.Take(MaxDatabasesNamedInText)) + (more > 0 ? $" and {more} more." : ".");
+            + CountText.Names(databases, MaxDatabasesNamedInText) + ".";
     }
 
     /// <summary>#14517: the sentences after the all-clear, each with its leading space: the gaps first, then what is compared.</summary>

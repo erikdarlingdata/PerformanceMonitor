@@ -84,7 +84,7 @@ internal static class DarlingQueryStoreRegressionReader
     /// </summary>
     internal static string BuildSql(
         bool wide, bool useDailyTotals, bool regularFromLatest = false, bool recentFromDaily = false, bool splitAtEnd = false,
-        bool runBlocks = false, bool recentBlocks = false, bool firstDayCut = false)
+        bool runBlocks = false, bool recentBlocks = false, bool firstDayCut = false, bool uncompared = false)
     {
         var recentForm = wide && regularFromLatest && recentFromDaily;
         var (runLoose, runBlockStarts, recentLoose, recentBlockStarts) = QueryStoreRegressionBaseline.BlockParameterReferences(
@@ -94,7 +94,7 @@ internal static class DarlingQueryStoreRegressionReader
         var (firstDay, firstDayLowStart) = QueryStoreRegressionBaseline.FirstDayParameterReferences(
             recentForm ? 18 : 14, runBlocks && useDailyTotals, recentBlocks && recentForm, firstDayCut);
         return QueryStoreRegressionBaseline.Bind(
-            QueryStoreRegressionBaseline.Statement(wide, useDailyTotals, regularFromLatest, recentFromDaily, splitAtEnd, runBlocks, recentBlocks, firstDayCut),
+            QueryStoreRegressionBaseline.Statement(wide, useDailyTotals, regularFromLatest, recentFromDaily, splitAtEnd, runBlocks, recentBlocks, firstDayCut, uncompared),
             "$6", "$7", "$8", "$9", "$5", "$10", "$11", "$12", "$13", "$14", "$15", "$16", "$17",
             runLooseDays: runLoose, runBlocks: runBlockStarts, recentLooseDays: recentLoose, recentBlocks: recentBlockStarts,
             firstDay: firstDay, firstDayLowStart: firstDayLowStart);
@@ -111,7 +111,47 @@ internal static class DarlingQueryStoreRegressionReader
     /// <summary>A regressions read with the tier that answered and, on the table path, where each arm started (#6750).</summary>
     /// <param name="AsOfAfterEnd">#11340: on an as-of read that took the table through the end and raw after it, how many intervals stand on a table row
     /// collected after the end because raw no longer holds their as-of snapshot. Zero otherwise.</param>
-    public sealed record RegressionRead(List<RegressionRow> Rows, string Source, RegressionSpans? Spans, int AsOfAfterEnd = 0);
+    /// <param name="UncomparedAsync">#14517: runs the second statement over what this read compared. Only the empty answer calls it.</param>
+    public sealed record RegressionRead(
+        List<RegressionRow> Rows, string Source, RegressionSpans? Spans, int AsOfAfterEnd = 0,
+        Func<CancellationToken, Task<List<RanDatabase>>>? UncomparedAsync = null);
+
+    /// <summary>A database that ran in the window (#14517): whether any run of it is in the baseline, and how many of its queries have no
+    /// Regular run there.</summary>
+    public sealed record RanDatabase(string DatabaseName, bool HasBaseline, long QueriesWithoutBaseline);
+
+    /// <summary>The statement over the arms <paramref name="plan"/> chose, with the main read's parameters (#14517).</summary>
+    internal static string UncomparedSqlFor(QueryStoreRegressionBaseline.Plan plan, bool wide, bool splitAtEnd = false) => wide
+        ? BuildSql(wide: true, useDailyTotals: plan.BuiltDayCount > 0, regularFromLatest: plan.RegularFromLatest,
+            recentFromDaily: QueryStoreRegressionBaseline.ReadsRecentDays(plan), splitAtEnd: splitAtEnd,
+            runBlocks: QueryStoreRegressionBaseline.TakesRunBlocks(plan), recentBlocks: QueryStoreRegressionBaseline.TakesRecentBlocks(plan),
+            firstDayCut: splitAtEnd && QueryStoreRegressionBaseline.CutsFirstDay(plan), uncompared: true)
+        : BuildSql(wide: false, useDailyTotals: plan.BuiltDayCount > 0, uncompared: true);
+
+    private static async Task<List<RanDatabase>> ReadUncomparedAsync(
+        NpgsqlDataSource postgres, string sql, bool wide, Action<NpgsqlCommand> addParameters, CancellationToken cancellationToken)
+    {
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
+        await SetReadOnlyAsync(connection, transaction, cancellationToken);
+        sql = await WithSelfKeysWhenReadyAsync(connection, transaction, sql, cancellationToken);
+        if (wide)
+        {
+            await using var workMem = new NpgsqlCommand(TableReadWorkMemSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
+            await workMem.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await using var command = new NpgsqlCommand(sql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
+        addParameters(command);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var databases = new List<RanDatabase>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            databases.Add(new RanDatabase(reader.IsDBNull(0) ? "" : reader.GetString(0), reader.GetBoolean(1), reader.GetInt64(2)));
+        }
+
+        return databases;
+    }
 
     /// <summary>The table path's work_mem for the regressions statement (#6750, <see cref="QueryStoreRegressionBaseline.TableReadWorkMemSql"/>).</summary>
     internal const string TableReadWorkMemSql = QueryStoreRegressionBaseline.TableReadWorkMemSql;
@@ -240,7 +280,9 @@ internal static class DarlingQueryStoreRegressionReader
         var rows = await ReadRowsAsync(reader, cancellationToken);
         ReadScope.NoteSource(ReadScope.SourceRaw);
         var held = plan.HoursHeldStart ?? baselineStartUtc;
-        return new RegressionRead(rows, ReadScope.SourceRaw, new RegressionSpans(held, held, false, false, QueryStoreIntervalWide.PurgeEdgeMargin));
+        return new RegressionRead(rows, ReadScope.SourceRaw, new RegressionSpans(held, held, false, false, QueryStoreIntervalWide.PurgeEdgeMargin),
+            UncomparedAsync: ct => ReadUncomparedAsync(postgres, UncomparedSqlFor(plan, wide: false), false,
+                c => AddParameters(c, serverId, startUtc, endUtc, databases, limit, baselineStartUtc, plan), ct));
     }
 
     /// <summary>The raw read with no run day: the baseline is all live and the daily table is not named (#5506).</summary>
@@ -418,8 +460,12 @@ internal static class DarlingQueryStoreRegressionReader
             ReadScope.NoteSource(ReadScope.SourceIntervalTable);
             var clamp = DateTime.SpecifyKind(wide.ClampedStart, DateTimeKind.Unspecified);
             var belowRawFloor = spans.RegularStart < clamp || spans.FailureStart < clamp;
+            var uncomparedSql = QueryStoreRegressionBaseline.WithLiveFloor(
+                QueryStoreRegressionBaseline.WithMeasuredMargin(UncomparedSqlFor(plan, wide: true, wide.SplitAtEnd), edgeMargin), liveFloor);
             return new RegressionRead(rows, ReadScope.SourceIntervalTable, new RegressionSpans(
-                plan.HoursHeldStart ?? spans.RegularStart, plan.FailureHoursHeldStart ?? spans.FailureStart, belowRawFloor, plan.RegularFromLatest, edgeMargin), afterEnd);
+                plan.HoursHeldStart ?? spans.RegularStart, plan.FailureHoursHeldStart ?? spans.FailureStart, belowRawFloor, plan.RegularFromLatest, edgeMargin), afterEnd,
+                ct => ReadUncomparedAsync(postgres, uncomparedSql, true,
+                    c => AddParameters(c, serverId, startUtc, endUtc, databases, limit, spans.RegularStart, plan, spans.FailureStart), ct));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
