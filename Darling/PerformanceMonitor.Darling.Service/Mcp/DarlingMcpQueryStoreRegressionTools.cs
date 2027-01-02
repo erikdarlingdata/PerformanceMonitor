@@ -596,13 +596,11 @@ public sealed class DarlingMcpQueryStoreRegressionTools
             notice.QuietUnlessCut(
                 factual: $"No query on {serverName} regressed {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. Both a baseline and this window were collected and no query's Regular average CPU is more than 25% worse than its baseline with at least 1 s of added CPU, and none of their timeouts or errors rose",
                 coveredClaim: notCompared.Count > 0 ? QueryStoreRegressionRules.LimitedAllClearClaim : ": this is the all-clear for this read.",
-                tail: (uncompared is null ? " " + UncomparedReadFailedNote : "")
-                    + QueryStoreRegressionRules.AllClearTail(notCompared, withoutBaseline, DarlingQueryStoreRegressionReader.BaselineLookbackDays)),
+                tail: uncompared is null
+                    ? QueryStoreRegressionRules.UnreadAllClearTail(DarlingQueryStoreRegressionReader.BaselineLookbackDays)
+                    : QueryStoreRegressionRules.AllClearTail(notCompared, withoutBaseline, DarlingQueryStoreRegressionReader.BaselineLookbackDays)),
             uncompared is null ? UncomparedHints(notice, null, null) : UncomparedHints(notice, notCompared, withoutBaseline));
     }
-
-    /// <summary>#14517: the sentence and the <c>uncompared_note</c> hint of an all-clear whose second statement failed.</summary>
-    internal const string UncomparedReadFailedNote = "Which queries and databases had no baseline could not be read, so some may not have been compared. See the service log.";
 
     /// <summary>What the read left out, or null when that statement failed or timed out (the main read's answer stands).</summary>
     private static async Task<List<DarlingQueryStoreRegressionReader.RanDatabase>?> ReadUncomparedAsync(
@@ -623,13 +621,14 @@ public sealed class DarlingMcpQueryStoreRegressionTools
     private static JsonObject UncomparedHints(McpWindowNotice notice, List<string>? notCompared, long? withoutBaseline)
     {
         var hints = JsonSerializer.SerializeToNode(notice.AsHints(), McpHelpers.JsonOptions) as JsonObject ?? new JsonObject();
-        hints["queries_without_baseline"] = withoutBaseline;
-        hints["databases_not_compared"] = JsonSerializer.SerializeToNode(notCompared, McpHelpers.JsonOptions);
         if (notCompared is null)
         {
-            hints["uncompared_note"] = UncomparedReadFailedNote;
+            hints[QueryStoreRegressionRules.NotComparedUnreadHint] = true;
+            return hints;
         }
 
+        hints["queries_without_baseline"] = withoutBaseline;
+        hints["databases_not_compared"] = JsonSerializer.SerializeToNode(notCompared, McpHelpers.JsonOptions);
         return hints;
     }
 }

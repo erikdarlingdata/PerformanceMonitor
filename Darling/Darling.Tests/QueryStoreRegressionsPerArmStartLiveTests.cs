@@ -304,11 +304,11 @@ SELECT server_id, database_name, query_id, query_sql_text, query_hash, last_seen
         var answer = JsonDocument.Parse(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(rig.Postgres, ServerName, 168, cancellationToken: ct)).RootElement;
         Assert.Equal("empty", answer.GetProperty("status").GetString());
         Assert.StartsWith($"No query on {ServerName} regressed", answer.GetProperty("message").GetString()!, StringComparison.Ordinal);
-        Assert.Contains(DarlingMcpQueryStoreRegressionTools.UncomparedReadFailedNote, answer.GetProperty("message").GetString()!, StringComparison.Ordinal);
+        Assert.Contains(QueryStoreRegressionRules.NotComparedUnreadSentence, answer.GetProperty("message").GetString()!, StringComparison.Ordinal);
         var hints = answer.GetProperty("hints");
-        Assert.Equal(DarlingMcpQueryStoreRegressionTools.UncomparedReadFailedNote, hints.GetProperty("uncompared_note").GetString());
-        Assert.Equal(JsonValueKind.Null, hints.GetProperty("queries_without_baseline").ValueKind);
-        Assert.Equal(JsonValueKind.Null, hints.GetProperty("databases_not_compared").ValueKind);
+        Assert.True(hints.GetProperty(QueryStoreRegressionRules.NotComparedUnreadHint).GetBoolean());
+        Assert.False(hints.TryGetProperty("queries_without_baseline", out _));
+        Assert.False(hints.TryGetProperty("databases_not_compared", out _));
 
         await DarlingMcpTestData.ExecAsync(connection, ct, @"
 CREATE OR REPLACE FUNCTION collect.text_fault() RETURNS timestamp LANGUAGE plpgsql VOLATILE AS $f$ BEGIN PERFORM pg_sleep(60); RETURN NULL; END $f$;");
