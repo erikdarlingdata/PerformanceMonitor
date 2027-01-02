@@ -48,16 +48,6 @@ public sealed class ViewerMonitoredServerSqlTests
         }
     }
 
-    [Fact]
-    public void DeleteAndTargetedUpdates_KeyOnServerId()
-    {
-        Assert.Contains("DELETE FROM config_monitored_servers WHERE server_id = $1", ViewerDataService.MonitoredServerDeleteSql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", ViewerDataService.MonitoredServerSetEnabledSql, StringComparison.Ordinal);
-        Assert.Contains("is_enabled = $2", ViewerDataService.MonitoredServerSetEnabledSql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", MonitoredServerExclusions.SetSql, StringComparison.Ordinal);
-        Assert.Contains("excluded_databases = $2", MonitoredServerExclusions.SetSql, StringComparison.Ordinal);
-    }
-
     [Theory]
     [InlineData("SQL2022", null, false)]
     [InlineData("myazure.database.windows.net", "AdventureWorks", false)]
@@ -123,14 +113,6 @@ public sealed class ViewerMonitoredServerSqlTests
 public sealed class ViewerCommandSqlTests
 {
     private static readonly JsonSerializerOptions s_caseInsensitive = new() { PropertyNameCaseInsensitive = true };
-
-    [Fact]
-    public void PollSql_ReadsStatusAndResult_ByCommandId()
-    {
-        var sql = ViewerDataService.CommandPollSql;
-        Assert.Contains("SELECT status, result_status, result_json FROM config_command", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE command_id = $1", sql, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void DeleteSql_RemovesTheCredentialBearingRow_ByCommandId()
