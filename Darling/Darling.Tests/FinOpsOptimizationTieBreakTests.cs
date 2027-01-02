@@ -30,16 +30,6 @@ public sealed class FinOpsOptimizationTieBreakTests
     private static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(ServerName);
 
     [Fact]
-    public void DarlingStatement_EndsItsOrderWithEveryGroupingKey()
-    {
-        var sql = DarlingFinOpsOptimizationReader.ExpensiveQueriesSql;
-        /* #6803: the cut sits in the statement's top CTE, over the resolved text, and the final order repeats the keys. */
-        Assert.Contains("GROUP BY\n        database_name,\n        sql_handle,\n        query_text\n    HAVING SUM(cpu) > 0\n    ORDER BY SUM(cpu) DESC, database_name, sql_handle, query_text\n    LIMIT $3",
-            sql.ReplaceLineEndings("\n"), StringComparison.Ordinal);
-        Assert.EndsWith("ORDER BY t.cpu DESC, t.database_name, t.sql_handle, t.query_text", sql.ReplaceLineEndings("\n"), StringComparison.Ordinal);
-    }
-
-    [Fact]
     public async Task TiedStatements_AtTheCut_SurviveInKeyOrder()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -73,6 +63,31 @@ public sealed class FinOpsOptimizationTieBreakTests
                 new[] { ("dbA", "SELECT 0xH1"), ("dbA", "SELECT 0xH9") },
                 rows.Select(r => (r.DatabaseName, r.FullQueryText)).ToArray());
         }
+    }
+
+    [Fact]
+    public async Task TiedStatements_OfOneHandle_SurviveInTextOrder()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live tie-break test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var at = new DateTime(2026, 1, 15, 12, 0, 0, DateTimeKind.Unspecified);
+        await using (var c = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await c.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(c, ct);
+            await DarlingMcpTestData.RegisterServerAsync(c, ServerId, ServerName, ct);
+            foreach (var n in new[] { 7, 3, 9, 1, 5, 8, 2, 6, 4 })
+            {
+                await Query(c, ct, at, "dbA", "0xH1", "SELECT " + n);
+            }
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var rows = await DarlingFinOpsOptimizationReader.GetExpensiveQueriesAsync(dataSource, ServerId, at.AddHours(-12), 4, 60, ct);
+
+        Assert.Equal(new[] { "SELECT 1", "SELECT 2", "SELECT 3", "SELECT 4" }, rows.Select(r => r.FullQueryText));
     }
 
     [Fact]

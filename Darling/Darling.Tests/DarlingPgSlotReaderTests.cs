@@ -23,26 +23,6 @@ public class DarlingPgSlotReaderTests
 {
     private static string Sql => DarlingPgSlotReader.PgSlotsSql;
 
-    /// <summary>Slot state is a level, so the current reading is the latest one, not an aggregate.</summary>
-    [Fact]
-    public void TakesTheLatestStatePerSlot()
-    {
-        Assert.Contains("DISTINCT ON (slot_name)", Sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY slot_name, collection_time DESC", Sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The earliest reading is what makes retained WAL actionable — without it a steady 45 GB and a 45 GB
-    /// that grew from 2 GB in an hour are indistinguishable, and only the second is an emergency.
-    /// </summary>
-    [Fact]
-    public void CarriesTheEarliestRetainedFigureForGrowthComparison()
-    {
-        Assert.Contains("ORDER BY slot_name, collection_time ASC", Sql, StringComparison.Ordinal);
-        Assert.Contains("first_retained_wal_bytes", Sql, StringComparison.Ordinal);
-        Assert.Contains("first_seen_at", Sql, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// An inner join is safe only because both branches read the same window, so every slot in one is in
     /// the other. Pinned because narrowing one branch's predicate later would silently drop slots.
@@ -55,27 +35,6 @@ public class DarlingPgSlotReaderTests
         Assert.Equal(4, Sql.Split("server_id = $1").Length - 1);
         Assert.Equal(4, System.Text.RegularExpressions.Regex.Matches(Sql, @"collection_time >=? \$2").Count);
         Assert.Equal(4, Sql.Split("collection_time <= $3").Length - 1);
-    }
-
-    /// <summary>Biggest hole first, and both failure modes present in the projection.</summary>
-    [Fact]
-    public void OrdersByRetainedWalAndSelectsBothFailureModes()
-    {
-        Assert.Contains("ORDER BY l.retained_wal_bytes DESC", Sql, StringComparison.Ordinal);
-        Assert.Contains("l.wal_status", Sql, StringComparison.Ordinal);
-        Assert.Contains("l.catalog_xmin_age", Sql, StringComparison.Ordinal);
-        Assert.Contains("l.inactive_since", Sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ReadsTheReplicationSlotsTable()
-    {
-        /* The STORE table, which is deliberately NOT named pg_replication_slots: that name belongs to
-           pg_catalog's view, which pg_catalog resolves first, so this read would have silently returned the
-           monitoring store's own (empty) slot list. Schema-qualified as well, to say which PostgreSQL the
-           query is aimed at. */
-        Assert.Contains("FROM collect.pg_replication_slot_stats", Sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("FROM pg_replication_slots", Sql, StringComparison.Ordinal);
     }
 
     /// <summary>

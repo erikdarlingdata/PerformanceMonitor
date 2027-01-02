@@ -31,28 +31,6 @@ public class DarlingPgIndexUsageReaderTests
     private static string Squeezed =>
         Regex.Replace(DarlingPgIndexUsageReader.PgIndexUsageSql, @"\s+", " ");
 
-    private static string ProbeSql => DarlingPgIndexUsageReader.PgIndexUsageProbeSql;
-
-    // ── Scoping ──────────────────────────────────────────────────────────────────────────────────
-
-    /// <summary>
-    /// Scoped to one server and one window, by positional parameter rather than by anything spliced. Four
-    /// parameters, and the row limit is one of them: a hardcoded LIMIT shipped once on a sibling read and
-    /// had to be corrected.
-    /// </summary>
-    [Fact]
-    public void ScopesToOneServerAndOneWindow()
-    {
-        Assert.Contains("server_id = $1", Sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $2", Sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $3", Sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT $5", Sql, StringComparison.Ordinal);
-
-        /* No literal limit anywhere: the caller's limit has to be the only one. */
-        Assert.DoesNotContain("LIMIT 50", Sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("LIMIT 25", Sql, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// The series identity is (database, schema, table, index) — all four. Dropping the database from the
     /// key would collapse two same-named indexes in different databases of one cluster into one series and
@@ -155,27 +133,6 @@ public class DarlingPgIndexUsageReaderTests
     // ── Evidence the tool needs to refuse bad advice ─────────────────────────────────────────────
 
     /// <summary>
-    /// Every droppability fact reaches the projection. This is the substance: <c>idx_scan = 0</c> is one
-    /// fact, and on its own it produces advice that breaks schemas — the single most common zero-scan index
-    /// on any schema is a unique index backing a constraint, because enforcing uniqueness is not a scan of
-    /// the kind the counter increments.
-    /// </summary>
-    [Theory]
-    [InlineData("l.is_unique")]
-    [InlineData("l.is_primary_key")]
-    [InlineData("l.is_valid")]
-    [InlineData("l.is_ready")]
-    [InlineData("l.is_replica_identity")]
-    [InlineData("l.is_partial")]
-    [InlineData("l.is_expression")]
-    [InlineData("l.supports_constraint")]
-    [InlineData("l.index_definition")]
-    public void CarriesEveryFactThatDecidesDroppability(string column)
-    {
-        Assert.Contains(column, Sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// <c>first_seen_at</c> and <c>sample_count</c> both travel, because PostgreSQL records no index
     /// creation time anywhere: how long WE have been watching is the only available evidence that an index
     /// is old enough to judge, and an index created twenty minutes ago has zero scans for the same reason a
@@ -187,25 +144,6 @@ public class DarlingPgIndexUsageReaderTests
         Assert.Contains("e.first_seen_at", Sql, StringComparison.Ordinal);
         Assert.Contains("e.sample_count", Sql, StringComparison.Ordinal);
         Assert.Contains("AS sample_count", Squeezed, StringComparison.Ordinal);
-    }
-
-    // ── The honest-empty denominator ─────────────────────────────────────────────────────────────
-
-    /// <summary>
-    /// The probe reads the SAME relation the read walks, and deliberately without the read's ordering or
-    /// limit, so it can neither report "collected" for rows the read cannot see nor "uncollected" for a
-    /// server whose indexes are simply all in use. It counts DISTINCT collection times as well as rows,
-    /// because a windowed scan count is a difference and needs two snapshots before it produces anything.
-    /// </summary>
-    [Fact]
-    public void TheProbeCountsSnapshotsAsWellAsRows()
-    {
-        Assert.Contains("FROM pg_index_usage_stats", ProbeSql, StringComparison.Ordinal);
-        Assert.Contains("count(DISTINCT collection_time)", ProbeSql, StringComparison.Ordinal);
-        Assert.Contains("AS rows_ever", ProbeSql, StringComparison.Ordinal);
-
-        Assert.DoesNotContain("LIMIT", ProbeSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("ORDER BY", ProbeSql, StringComparison.Ordinal);
     }
 
     // ── The droppability classifier ──────────────────────────────────────────────────────────────

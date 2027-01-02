@@ -10,10 +10,12 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -108,15 +110,25 @@ public sealed class AvailabilityGroupsTabRefreshTests
     }
 
     [Fact]
-    public void AgCards_UsesAVirtualizingPanel()
+    public void AFleetOfCards_BuildsOnlyTheOnesNearTheView_AndScrollsByPixel()
     {
-        var xaml = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "AvailabilityGroupsTab.xaml");
+        StaTestThread.Run(() =>
+        {
+            const int Cards = 42;
+            var tab = new AvailabilityGroupsTab();
+            tab.Render(BuildTopology(agCount: Cards, replicasPerAg: 2, dbRowsPerAg: 9));
+            tab.Measure(new Size(900, 600));
+            tab.Arrange(new Rect(0, 0, 900, 600));
+            tab.UpdateLayout();
 
-        Assert.Contains("VirtualizingStackPanel", xaml, StringComparison.Ordinal);
-        Assert.Contains("VirtualizingPanel.IsVirtualizing=\"True\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("VirtualizationMode=\"Recycling\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("ScrollUnit=\"Pixel\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("CanContentScroll=\"True\"", xaml, StringComparison.Ordinal);
+            var built = Enumerable.Range(0, Cards).Where(i => tab.AgCards.ItemContainerGenerator.ContainerFromIndex(i) is not null).ToList();
+            Assert.Contains(0, built);
+            Assert.DoesNotContain(Cards - 1, built);
+
+            /* Scrolling by item reports the extent in cards, and a tall card then jumps past in one step. */
+            var scroller = Assert.IsType<ScrollViewer>(VisualTreeHelper.GetChild(tab.AgCards, 0));
+            Assert.True(scroller.ExtentHeight > 600, $"extent {scroller.ExtentHeight}");
+        });
     }
 
     [Fact]
