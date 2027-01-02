@@ -92,11 +92,10 @@ public static class AlertContextBuilders
             });
         }
 
-        /* The alert-level attachment, for the ONE card an unfiltered Summary send produces: it lists every
-           incident, so the first report in the window belongs to something it describes. Each incident also
-           carries its own (#3330, in GroupBlocking) for the two paths that render a SUBSET — the per-event
-           splitter and #3313's delivery filter — where "the first in the window" is another incident's. */
-        var firstXml = filtered.FirstOrDefault(e => e.HasReportXml)?.BlockedProcessReportXml;
+        /* For the one card of an unfiltered Summary send: the report of the first incident shown that has one, so it matches
+           a sample on the card. A card for a subset of the incidents attaches the incident's own (#3330). */
+        var firstXml = AlertIncidentAttachment.ForIncidents(shown.Select(g => g.Incident).ToList())?.Xml
+            ?? filtered.FirstOrDefault(e => e.HasReportXml)?.BlockedProcessReportXml;
         if (!string.IsNullOrEmpty(firstXml))
         {
             context.AttachmentXml = firstXml;
