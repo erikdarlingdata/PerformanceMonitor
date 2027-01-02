@@ -274,6 +274,27 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
         Assert.Equal(otherRise == 0 && newestReportMinutesAgo > 6 ? "appdb" : null, form.DatabaseName);
     });
 
+    /// <summary>The first sample in the hour already counts the deadlock of the other database, so only an earlier sample shows its rise.</summary>
+    [Fact]
+    public Task ADatabaseRule_DoesNotMuteAReportOfAnotherDatabaseFromTheStartOfTheHour() => RunAsync(async life =>
+    {
+        life.MuteWith(new MuteRule
+        {
+            ServerName = ServerName, MetricName = OpenEngineAlerts.DeadlocksDetectedMetric, DatabasePattern = "appdb",
+        });
+        await life.SampleAsync(64, ("appdb", 7), ("otherdb", 3));
+        await life.SampleAsync(50, ("appdb", 7), ("otherdb", 4));
+        await life.SampleAsync(6, ("appdb", 8), ("otherdb", 4));
+        await life.ReportAsync(55, "FIRSTREPORT", "update a set x = 1");
+        await life.ReportAsync(10, "SECONDREPORT", "delete from b where y = 2");
+        await life.LogRunAsync("pg_deadlocks", 1, "SUCCESS", null);
+        await life.PassAsync();
+
+        var (isMuted, _) = await life.OnlyFireAsync();
+        Assert.False(isMuted);
+        Assert.Single(life.Posts);
+    });
+
     private static async Task RunAsync(Func<Life, Task> body)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
