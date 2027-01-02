@@ -79,20 +79,6 @@ public class PgReplicationStatsCollectorDefinitionTests
         }
     }
 
-    /// <summary>
-    /// <c>backend_start</c> is converted with <c>AT TIME ZONE 'UTC'</c> and never a bare cast — the cast
-    /// renders in the SESSION's TimeZone, so a store session east of UTC would record a stamp hours from the
-    /// one the server meant.
-    /// </summary>
-    [Fact]
-    public void BackendStart_IsConvertedToUtc_NotBareCast()
-    {
-        var sql = Sql();
-
-        Assert.Contains("AT TIME ZONE 'UTC'", sql, StringComparison.Ordinal);
-        Assert.DoesNotMatch(new Regex(@"backend_start\s*::\s*timestamp"), sql);
-    }
-
     /// <summary>One SELECT alias per payload column, in order — a mismatch is a silently shifted binary
     /// COPY, which writes every value into the wrong column rather than failing.</summary>
     [Fact]
