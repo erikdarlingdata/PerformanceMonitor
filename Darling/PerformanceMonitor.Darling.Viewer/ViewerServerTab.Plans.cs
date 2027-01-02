@@ -72,7 +72,8 @@ public partial class ViewerServerTab
         }
 
         var header = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
-        /* #4678: an empty implicit TextBlock style shadows the theme's app-level one for this header only, so the label inherits the TabItem's Foreground (AccentForegroundBrush on the selected tab) instead of the style's ForegroundBrush. Set here, not on the TabItem style: the tab BODY is also logically parented to the TabItem. */
+        /* #4678: the empty TextBlock style shadows the app-level one in this header, so the label takes the tab's Foreground:
+           ForegroundBrush when selected, else ForegroundDimBrush. It is not on the TabItem style, because the tab body would get it too. */
         header.Resources.Add(typeof(TextBlock), new Style(typeof(TextBlock)));
         header.Children.Add(new TextBlock
         {

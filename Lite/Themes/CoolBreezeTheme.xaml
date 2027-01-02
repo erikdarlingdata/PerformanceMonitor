@@ -17,7 +17,7 @@
          toward the accent so white clears 4.56:1; still a lighter hover than the #1E6FA8 rest state. -->
     <Color x:Key="AccentHoverColor">#267BB8</Color>
     <Color x:Key="AccentPressedColor">#155A8A</Color>
-    <!-- Ink for text and glyphs that sit ON an accent fill: the selected tab, a highlighted combo item, an
+    <!-- Ink for text and glyphs that sit ON an accent fill: a highlighted combo item, an
          accent button, a selected grid row. #3577: the accent is a mid blue, and the dark ForegroundColor
          those surfaces used to carry measures 2.71:1 against it (WCAG AA text wants 4.5:1). White — already
          the grid-selection ink — is 5.39:1 on AccentColor, 4.56:1 on AccentHoverColor, 7.34:1 on

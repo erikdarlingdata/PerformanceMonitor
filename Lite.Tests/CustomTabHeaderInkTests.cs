@@ -21,12 +21,8 @@ using Xunit;
 namespace Lite.Tests;
 
 /// <summary>
-/// #4678: a selected tab whose header is custom content (a panel holding a TextBlock) drew ForegroundBrush on the
-/// accent fill (Dark 1.99:1, Cool Breeze 2.71:1) instead of AccentForegroundBrush. #3577 shadowed the theme's app-level
-/// implicit TextBlock style inside the TabItem TEMPLATE, which only reaches the TextBlock WPF generates for a STRING
-/// header; a custom header's TextBlock is logically parented to the TabItem and never sees the template. The fix is
-/// an empty implicit TextBlock style in each custom header's own Resources (not on the TabItem style, because the tab
-/// BODY is also logically parented to the TabItem).
+/// #4678: a tab header that is a panel takes the tab's ink: ForegroundBrush when selected, else ForegroundDimBrush. The tab
+/// template's TextBlock style reaches only a string header, so each custom header holds an empty one in its own Resources.
 ///
 /// <para>#4679: the status bar's collector-health text copied a brush once, so it kept the old theme's colour after a
 /// live theme switch. It is now a <c>SetResourceReference</c>.</para>

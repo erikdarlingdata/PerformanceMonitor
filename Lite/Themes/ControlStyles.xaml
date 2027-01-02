@@ -11,50 +11,6 @@
         <Setter Property="AutomationProperties.Name" Value="{Binding PickerName, Mode=OneTime}"/>
     </Style>
 
-    <!-- #8169: the main tabs are flat: no fill until hovered or selected, and never the accent. -->
-    <Style TargetType="TabItem">
-        <Setter Property="Background" Value="Transparent"/>
-        <Setter Property="Foreground" Value="{DynamicResource ForegroundDimBrush}"/>
-        <Setter Property="BorderThickness" Value="0"/>
-        <Setter Property="Padding" Value="14,6"/>
-        <Setter Property="Margin" Value="0,0,2,0"/>
-        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisualStyle}"/>
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="TabItem">
-                    <Border x:Name="border"
-                            Background="{TemplateBinding Background}"
-                            BorderBrush="{DynamicResource AccentBrush}"
-                            BorderThickness="0"
-                            CornerRadius="3,3,0,0"
-                            Padding="{TemplateBinding Padding}"
-                            Margin="{TemplateBinding Margin}">
-                        <ContentPresenter x:Name="contentPresenter"
-                                          ContentSource="Header"
-                                          RecognizesAccessKey="True"
-                                          HorizontalAlignment="Center"
-                                          VerticalAlignment="Center">
-                            <ContentPresenter.Resources>
-                                <Style TargetType="TextBlock"/>
-                            </ContentPresenter.Resources>
-                        </ContentPresenter>
-                    </Border>
-                    <ControlTemplate.Triggers>
-                        <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="border" Property="Background" Value="{DynamicResource BackgroundLightBrush}"/>
-                            <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}"/>
-                        </Trigger>
-                        <Trigger Property="IsSelected" Value="True">
-                            <Setter TargetName="border" Property="Background" Value="Transparent"/>
-                            <Setter TargetName="border" Property="BorderThickness" Value="0,0,0,2"/>
-                            <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}"/>
-                        </Trigger>
-                    </ControlTemplate.Triggers>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
-    </Style>
-
     <!-- #8169: sub-sub tabs, the strip inside a sub-tab. A smaller face and a thinner underline than SubTabItemStyle, so the
          three levels (main, sub, sub-sub) read as three sizes. -->
     <Style x:Key="SubSubTabItemStyle" TargetType="TabItem">

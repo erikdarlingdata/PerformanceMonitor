@@ -14,7 +14,7 @@
     <Color x:Key="AccentColor">#2eaef1</Color>
     <Color x:Key="AccentHoverColor">#5bc4f5</Color>
     <Color x:Key="AccentPressedColor">#1a9ae0</Color>
-    <!-- Ink for text and glyphs that sit ON an accent fill: the selected tab, a highlighted combo item, an
+    <!-- Ink for text and glyphs that sit ON an accent fill: a highlighted combo item, an
          accent button, a selected grid row (#3577). Light already read its page text on the accent, so
          this is the same ForegroundColor under a name the styles can share with the other two themes:
          6.79:1 on AccentColor, 8.57:1 on AccentHoverColor, 5.42:1 on AccentPressedColor. -->
