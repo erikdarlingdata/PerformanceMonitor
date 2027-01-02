@@ -183,7 +183,9 @@ public sealed class PgDeadlockRemaskTests
         Assert.Null(summary.Value.DetailText);
 
         var legacyPerEvent = Assert.Single(PerEventNotification.Split(legacy, 10)).Context;
-        var livePerEvent = Assert.Single(PerEventNotification.Split(live, 10)).Context;
+        /* A row from before #14637 has no Victim SQL line, and the rewrite adds none. */
+        var liveWithoutLine = new AlertContext { Incidents = [rewritten with { DetailFields = null }], SeverityOverride = AlertSeverityLevel.Warning };
+        var livePerEvent = Assert.Single(PerEventNotification.Split(liveWithoutLine, 10)).Context;
         var perEvent = PgDeadlockRemask.RemaskAlert(
             AlertContextSerializer.Serialize(legacyPerEvent), AlertContextBuilders.ContextToDetailText(legacyPerEvent), Resolve, s_key);
         Assert.NotNull(perEvent);
@@ -571,7 +573,13 @@ public sealed class PgDeadlockRemaskTests
         var expectedA = PgDeadlockRemask.RemaskedIncident(atA, 3101, 2, LegacyGraph);
         var expectedB = PgDeadlockRemask.RemaskedIncident(atB, 4101, 2, graphB);
         var liveContext = new AlertContext { Incidents = [expectedA, expectedB], SeverityOverride = AlertSeverityLevel.Warning };
-        var livePerEvent = PerEventNotification.Split(liveContext, 10)[0].Context;
+        /* A row from before #14637 has no Victim SQL line, and the rewrite adds none. */
+        var withoutLine = new AlertContext
+        {
+            Incidents = [expectedA with { DetailFields = null }, expectedB with { DetailFields = null }],
+            SeverityOverride = AlertSeverityLevel.Warning,
+        };
+        var livePerEvent = PerEventNotification.Split(withoutLine, 10)[0].Context;
         Assert.Contains((Marked(AlertContextSerializer.Serialize(liveContext), 0, 1), (string?)null), alertsAfter);
         Assert.Contains((Marked(AlertContextSerializer.Serialize(livePerEvent), 0), AlertContextBuilders.ContextToDetailText(livePerEvent)), alertsAfter);
         Assert.Contains((AlertContextSerializer.Serialize(sinceC), (string?)null), alertsAfter);
