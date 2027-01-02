@@ -41,6 +41,10 @@ public sealed class AlertToastCoordinator
     /// waiting out the tray cooldown. Kept in step with <see cref="_lastToast"/>.</summary>
     private readonly HashSet<string> _lastToastWasCritical = new(StringComparer.Ordinal);
 
+    /// <summary>Each open condition: false while every row of it was held for the digest. Nobody was told that such a condition
+    /// started, so its clear shows no toast (#14648). The subject is null for a row that names none.</summary>
+    private readonly Dictionary<(int ServerId, string Metric, string? Subject), bool> _openConditionPaged = new();
+
     /// <param name="seenRetention">
     /// How long to remember a row so the overlapping poll window doesn't re-toast it. Pass at least the
     /// poll fetch window (the MainWindow passes fetch-window + a margin).
@@ -72,10 +76,48 @@ public sealed class AlertToastCoordinator
     {
         ArgumentNullException.ThrowIfNull(existingRows);
 
-        foreach (var row in existingRows)
+        foreach (var row in existingRows.OrderBy(r => r.AlertTime))
         {
             _seen[RowKey(row)] = row.AlertTime;
+            NoteCondition(row);
         }
+    }
+
+    /// <summary>Follows whether an open condition ever paged. Returns false for the clear of one that was only ever held.</summary>
+    private bool NoteCondition(ViewerAlertRow row)
+    {
+        if (row.IsResolved)
+        {
+            if (AlertResolutionRecords.ReadResolvesSubject(row.ContextJson) is { } subject)
+            {
+                /* A row stored without a subject by an older service stands for every subject, so it stays. */
+                return _openConditionPaged.Remove((row.ServerId, row.MuteMetricName, subject), out var paged)
+                    || _openConditionPaged.TryGetValue((row.ServerId, row.MuteMetricName, null), out paged)
+                        ? paged
+                        : true;
+            }
+
+            var open = _openConditionPaged
+                .Where(c => c.Key.ServerId == row.ServerId && c.Key.Metric == row.MuteMetricName).ToList();
+            foreach (var condition in open)
+            {
+                _openConditionPaged.Remove(condition.Key);
+            }
+
+            return open.Count == 0 || open.Any(c => c.Value);
+        }
+
+        var key = (row.ServerId, row.MuteMetricName, AlertResolutionRecords.ReadFiredSubject(row.ContextJson));
+        if (row.IsHeldForDigest)
+        {
+            _openConditionPaged.TryAdd(key, false);
+        }
+        else if (!row.Muted)
+        {
+            _openConditionPaged[key] = true;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -109,9 +151,19 @@ public sealed class AlertToastCoordinator
 
             _seen[rowKey] = row.AlertTime; /* processed exactly once, whatever we decide below */
 
+            if (!NoteCondition(row))
+            {
+                continue;
+            }
+
             if (row.Muted)
             {
                 continue; /* Lite parity: a muted row is logged but never toasted */
+            }
+
+            if (row.IsHeldForDigest)
+            {
+                continue; /* nobody is paged for it, so it must not take the cooldown of a row that pages (#14648) */
             }
 
             if (IsMutedByViewerRules(row, muteRules, nowUtc))

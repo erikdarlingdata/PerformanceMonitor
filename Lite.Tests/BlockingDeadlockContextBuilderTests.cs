@@ -258,11 +258,9 @@ public class BlockingDeadlockContextBuilderTests
     }
 
     /// <summary>
-    /// #3330: a chain's attachment comes from the first sample IN ITS OWN GROUP that has a report, not from
-    /// its representative. The XE and DMV feeds merge into one list
-    /// (<see cref="BlockedProcessReportMerge"/>), so the newest sample of a chain — the one the group
-    /// represents — can be the DMV row with no report while an older XE sample of the same chain has one.
-    /// Taking the representative's would discard a report the incident actually has.
+    /// #3330: a chain's attachment is the shown sample's report, or the first one in its own group when the shown
+    /// sample has none. <see cref="BlockedProcessReportMerge"/> puts XE and DMV samples in one list, so the shown
+    /// sample can be a DMV row with no report while another sample of the same chain has one.
     /// </summary>
     [Fact]
     public void BuildBlockingContext_AChainsReportCanComeFromALaterSampleOfTheSameChain()

@@ -35,7 +35,8 @@ public class MuteRuleService
     private readonly IMuteRuleStore _store;
     private readonly ILogger<MuteRuleService> _logger;
     private readonly object _lock = new object();
-    /* The rules an edit is writing now: the cache shows that edit only after its store write, so a second one is refused. */
+    /* The rules an edit or a purge is writing now: the cache shows that only after the store write, so another edit is refused
+       and a purge leaves the rule alone. */
     private readonly HashSet<string> _editsInProgress = new();
     private Task _lastServerMove = Task.CompletedTask;
     private List<MuteRule> _rules = new();
@@ -291,30 +292,38 @@ public class MuteRuleService
         return true;
     }
 
+    /// <summary>Deletes the expired rules and returns how many left the cache. A rule that an edit is writing now is left for
+    /// the next purge, because its new end is not in the cache yet (#14649).</summary>
     public async Task<int> PurgeExpiredRulesAsync()
     {
         List<string> expiredIds;
         lock (_lock)
         {
-            expiredIds = _rules.Where(r => r.IsExpired).Select(r => r.Id).ToList();
+            expiredIds = _rules.Where(r => r.IsExpired && _editsInProgress.Add(r.Id)).Select(r => r.Id).ToList();
             if (expiredIds.Count == 0) return 0;
         }
 
         try
         {
             await _store.DeleteExpiredAsync(expiredIds);
+
+            lock (_lock)
+            {
+                /* A reload during the delete can have brought a rule back with a later end. */
+                return _rules.RemoveAll(r => r.IsExpired && expiredIds.Contains(r.Id));
+            }
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Failed to purge expired mute rules");
             return 0;
         }
-
-        lock (_lock)
+        finally
         {
-            _rules.RemoveAll(r => expiredIds.Contains(r.Id));
+            lock (_lock)
+            {
+                _editsInProgress.ExceptWith(expiredIds);
+            }
         }
-
-        return expiredIds.Count;
     }
 }

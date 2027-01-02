@@ -1594,8 +1594,11 @@ public sealed partial class DarlingWorker
             : string.Join(" / ", k.Statements.Select(statement => AlertContextBuilders.TruncateText(statement)));
 
     /// <summary>
-    /// The deadlock alert's detail text (#7082): the statement pairs in the last hour, most reports first, three at most,
-    /// each with its report count. Held rows carry it too, for the daily digest. Null when there are no rows.
+    /// The deadlock alert's detail text (#7082): one item per statement pair in the last hour, most reports first, three at most,
+    /// with its report count and the victim statement of its newest report that has one, which a mute form reads (#14637). Held rows
+    /// carry it too, for the daily digest. Null when there are no rows.
+    /// <para>The clear and the Viewer's toast are judged against this text, so a victim it leaves out is counted in an item that
+    /// starts with "+", which no rule for one statement covers.</para>
     /// </summary>
     internal static string? BuildPgDeadlockDetailText(
         IReadOnlyList<DarlingPgDeadlockReader.PgDeadlockRow> rows, PgDeadlockPatterns patterns)
@@ -1606,19 +1609,33 @@ public sealed partial class DarlingWorker
         }
 
         var groups = rows
-            .Select(r => patterns.KeyOf(r))
-            .Where(k => k is not null)
-            .GroupBy(k => k!.Value.Value, StringComparer.Ordinal)
-            .Select(g => (Key: g.First()!.Value, Count: g.Count()))
+            .Select(r => (Key: patterns.KeyOf(r), Row: r))
+            .Where(r => r.Key is not null)
+            .GroupBy(r => r.Key!.Value.Value, StringComparer.Ordinal)
+            .Select(g => (Key: g.First().Key!.Value, Count: g.Count(),
+                Victim: g.OrderByDescending(r => r.Row.OccurredAtUtc).Select(r => r.Row.VictimStatement)
+                    .FirstOrDefault(victim => !string.IsNullOrWhiteSpace(victim)),
+                Victims: g.Select(r => r.Row.VictimStatement).ToList()))
             .OrderByDescending(g => g.Count)
             .ToList();
-        var lines = groups.Take(3).Select(g =>
+        var shown = groups.Take(3).ToList();
+        var items = shown.Select(g =>
             string.Create(CultureInfo.InvariantCulture,
-                $"  Statement pair ({g.Count} {(g.Count == 1 ? "report" : "reports")}): {PgDeadlockPairText(g.Key)}")
-            + (patterns.NewKeys.Contains(g.Key.Value) ? " (new in 30 days)" : string.Empty));
-        var text = string.Join("\n", lines);
+                $"Statement pair ({g.Count} {(g.Count == 1 ? "report" : "reports")}): {PgDeadlockPairText(g.Key)}")
+            + (patterns.NewKeys.Contains(g.Key.Value) ? " (new in 30 days)" : string.Empty)
+            + (g.Victim is null ? string.Empty : "\n  Victim SQL: " + AlertContextBuilders.TruncateStatement(g.Victim)));
+        var text = string.Join("\n\n", items);
+        var otherVictims = shown.Exists(g => g.Victim is not null)
+            ? shown.Sum(g => g.Victims.Count(victim => g.Victim is null || !string.Equals(victim, g.Victim, StringComparison.Ordinal)))
+            : 0;
+        if (otherVictims > 0)
+        {
+            text += string.Create(CultureInfo.InvariantCulture,
+                $"\n\n+{otherVictims} {(otherVictims == 1 ? "report" : "reports")} with another victim statement, or none");
+        }
+
         return groups.Count > 3
-            ? text + string.Create(CultureInfo.InvariantCulture, $"\n  and {groups.Count - 3} more statement pairs")
+            ? text + string.Create(CultureInfo.InvariantCulture, $"\n\n+{groups.Count - 3} more statement pairs")
             : text;
     }
 
@@ -2351,24 +2368,24 @@ public sealed partial class DarlingWorker
 
                 /* #7082: the top wait events and the statements waiting on this one, so a reader can judge the
                    page. Read only for a page that is about to go out (after the cooldown and fresh-row gates),
-                   and a failed read costs the text, never the page. */
-                string? poisonDetailText = null;
+                   and a failed read costs the lists, never the page. */
+                PostgresPoisonWaitDetail? poisonDetail = null;
                 var poisonRow = rows.FirstOrDefault(r =>
                     string.Equals(PostgresAlertEvaluator.PoisonWaitSubject(r), finding.Subject, StringComparison.Ordinal));
                 if (poisonRow is not null)
                 {
                     try
                     {
-                        var poisonDetail = await adapter.GetPoisonWaitDetailAsync(
+                        poisonDetail = await adapter.GetPoisonWaitDetailAsync(
                             runtime.ServerId, poisonRow.WaitType, poisonRow.WaitEvent,
                             McpDataDetailModes.Resolve(config.Mcp?.DataDetail), cancellationToken);
-                        poisonDetailText = PostgresAlertEvaluator.BuildPoisonWaitDetailText(poisonDetail, finding.Subject);
                     }
                     catch (Exception detailEx) when (detailEx is not OperationCanceledException)
                     {
                         _logger.LogDebug(
                             "[{Server}] PostgreSQL poison wait detail read failed, sending the alert without it: {Message}",
-                            runtime.Config.DisplayName, detailEx.Message);                    }
+                            runtime.Config.DisplayName, detailEx.Message);
+                    }
 
                     readClock.Restart();
                 }
@@ -2397,7 +2414,7 @@ public sealed partial class DarlingWorker
                             "wait stats",
                             newestCollectionBySubject.TryGetValue(finding.Subject, out var newestWaitCollection) ? newestWaitCollection : null,
                             now),
-                        DetailText: poisonDetailText,
+                        DetailText: PostgresAlertEvaluator.BuildPoisonWaitDetailText(poisonDetail, finding.Subject, finding.ShortMessage),
                         finding.NumericCurrentValue,
                         finding.NumericThresholdValue,
                         Muted: mute.Muted,
@@ -2457,7 +2474,7 @@ public sealed partial class DarlingWorker
                                     WaitType = held.Subject,
                                 },
                                 "wait stats", newestCollection, now),
-                            DetailText: held.ShortMessage,
+                            DetailText: PostgresAlertEvaluator.BuildPoisonWaitDetailText(null, held.Subject, held.ShortMessage),
                             held.NumericCurrentValue,
                             held.NumericThresholdValue,
                             Muted: heldMuted,
@@ -3079,7 +3096,11 @@ public sealed partial class DarlingWorker
                 string.IsNullOrWhiteSpace(row.VictimStatement)
                     ? $"victim pid {row.VictimPid}, {row.ParticipantCount} {(row.ParticipantCount == 1 ? "participant" : "participants")}"
                     : AlertContextBuilders.TruncateText(row.VictimStatement!),
-            });
+            },
+            /* A per-event row is built from the incident alone, and its mute form reads this line (#14637). */
+            DetailFields: string.IsNullOrWhiteSpace(row.VictimStatement)
+                ? null
+                : new[] { new AlertIncidentField("Victim SQL", AlertContextBuilders.TruncateStatement(row.VictimStatement)) });
 
     /// <summary>
     /// Worst sample first per root blocker for <see cref="EvaluatePgBlockingAsync"/> (#2714). The reader usually returns

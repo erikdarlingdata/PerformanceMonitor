@@ -583,7 +583,7 @@ export function alertMs(value) {
 /**
  * Per-server attention from a get_alert_badge_summary answer (#8551): one entry per server with at least one actionable
  * alert in the last 24 hours, { server_id, count, critical, latest_alert_time }. The store has already left out muted
- * rows (a mute rule suppressed them), dismissed rows and resolution rows (good news), the desktop badge's own rule, so
+ * rows (a mute rule suppressed them), dismissed rows, rows held for the digest and resolution rows (good news), the desktop badge's own rule, so
  * nothing is filtered or counted here and no row cap can cut a count short.
  */
 export function summarizeBadges(servers) {

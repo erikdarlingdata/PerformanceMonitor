@@ -157,12 +157,18 @@ WHERE id = $1";
     public static UnsilencePlan PlanUnsilence(IReadOnlyList<MuteRule> rules, int serverId, string displayName,
         IReadOnlyList<(int ServerId, string DisplayName)> servers, DateTime? nowUtc = null)
     {
-        /* Only an id-keyed silence in effect stands in for a replacement: a disabled, expired or planned one mutes
-           nothing now, so skipping the replacement for it would unsilence that server when the legacy rule goes. */
         var now = nowUtc ?? DateTime.UtcNow;
         var delete = new List<string>();
         var create = new List<MuteRule>();
         var incomplete = false;
+
+        /* Only an id-keyed silence in effect that lasts at least as long stands in for a replacement (#14648). A disabled
+           rule silences nothing, so its replacement has no end to keep. */
+        bool StandsIn(MuteRule own, MuteRule removed, int otherId, string otherName) =>
+            own.ServerId == otherId && IsWholeServerSilence(own, otherId, otherName)
+            && own.Enabled && !own.IsExpiredAt(now) && !own.IsUpcomingAt(now)
+            && (!removed.Enabled || own.ExpiresAtUtc is null || own.ExpiresAtUtc >= removed.ExpiresAtUtc);
+
         foreach (var rule in rules)
         {
             if (!IsWholeServerSilence(rule, serverId, displayName) || rule.IsUpcomingAt(now))
@@ -191,13 +197,18 @@ WHERE id = $1";
             foreach (var other in servers)
             {
                 /* A retry after a partial failure finds the replacements already written (the legacy rule is
-                   deleted last): skip a server that already has its own id-keyed silence, here or planned. */
+                   deleted last): skip a server that an own silence, stored or created here, already covers. */
                 if (other.ServerId != serverId
-                    && !rules.Any(r => r.ServerId == other.ServerId && IsWholeServerSilence(r, other.ServerId, other.DisplayName)
-                                       && r.Enabled && !r.IsExpiredAt(now) && !r.IsUpcomingAt(now))
-                    && !create.Any(c => c.ServerId == other.ServerId)
+                    && !rules.Concat(create).Any(r => StandsIn(r, rule, other.ServerId, other.DisplayName))
                     && string.Equals(other.DisplayName, rule.ServerName, StringComparison.OrdinalIgnoreCase))
                 {
+                    /* One replacement per server: an enabled rule outranks a disabled one, a longer silence a shorter one. */
+                    if (!rule.Enabled && create.Any(c => c.ServerId == other.ServerId))
+                    {
+                        continue;
+                    }
+
+                    create.RemoveAll(c => c.ServerId == other.ServerId);
                     create.Add(new MuteRule
                     {
                         ServerId = other.ServerId,
@@ -469,33 +480,30 @@ WHERE id = $1";
     /// <summary>Deletes a mute rule by id (the Delete action).</summary>
     public async Task DeleteMuteRuleAsync(string ruleId, CancellationToken cancellationToken = default)
     {
-        await DeleteMuteRuleRawAsync(ruleId, cancellationToken);
-        await SignalMuteRulesSavedAsync(cancellationToken);
-    }
-
-    /// <summary>The bare delete without the reload signal — shared by the single delete and the purge so the
-    /// purge signals the beacon ONCE for the whole batch rather than per row.</summary>
-    private async Task DeleteMuteRuleRawAsync(string ruleId, CancellationToken cancellationToken)
-    {
         await using var command = _dataSource.CreateCommand(MuteRuleDeleteSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = ruleId });
         await ExecuteWriteAsync(command, cancellationToken);
+        await SignalMuteRulesSavedAsync(cancellationToken);
     }
 
     /// <summary>
     /// Deletes every expired rule (the "Purge Expired" action) and returns the count. Expiry is evaluated in memory from the
-    /// read. Signals the reload beacon once if anything was removed so the service drops the rules live (F16).
+    /// read and again by the delete, which keeps a rule that was extended in between. Signals the reload beacon once if anything was removed so the service drops the rules live (F16).
     /// </summary>
     public async Task<int> PurgeExpiredMuteRulesAsync(CancellationToken cancellationToken = default)
     {
         var rules = await GetMuteRulesAsync(cancellationToken);
         var removed = 0;
         /* #6399: the expiry test is the one the MCP purge_expired_mute_rules tool runs (MuteRulePurge.SelectExpired). */
-        foreach (var rule in MuteRulePurge.SelectExpired(rules, DateTime.UtcNow))
+        var now = DateTime.UtcNow;
+        foreach (var rule in MuteRulePurge.SelectExpired(rules, now))
         {
-            await DeleteMuteRuleRawAsync(rule.Id, cancellationToken);
-            removed++;
+            await using var command = _dataSource.CreateCommand(MuteRulePurge.DeleteExpiredByIdSql);
+            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = rule.Id });
+            AddNullableTimestamp(command, now);
+            removed += await ExecuteWriteAsync(command, cancellationToken);
         }
 
         if (removed > 0)
