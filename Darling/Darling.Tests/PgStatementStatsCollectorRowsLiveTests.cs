@@ -20,7 +20,7 @@ namespace Darling.Tests;
    [Collection("live-postgres")] deliberately. */
 public sealed class PgStatementStatsCollectorRowsLiveTests
 {
-    private const string OldTimes = "11 12 13 14, wal  ";
+    private const string OldTimes = "11 12 13 14, wal   ";
     private const string NewTimes = "21 22 23 24, wal 31 32 33";
 
     /* The stand-in holds both sets of time columns with different values, so a read of the wrong one shows. */

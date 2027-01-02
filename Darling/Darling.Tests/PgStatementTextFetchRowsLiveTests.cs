@@ -57,7 +57,7 @@ public sealed class PgStatementTextFetchRowsLiveTests
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, plainPostgres: true);
         await using var connection = await OpenAsync(scratch, ct);
-        await SeedAsync(connection, "(1, 'ALTER ROLE app_user PASSWORD ''hunter2'', true, 2, 2), (2, 'SELECT count(*) FROM orders', true, 1, 1)", ct);
+        await SeedAsync(connection, "(1, 'ALTER ROLE app_user PASSWORD ''hunter2''', true, 2, 2), (2, 'SELECT count(*) FROM orders', true, 1, 1)", ct);
 
         var rows = await FetchAsync(connection, isAurora, 17, extensionVersion: null, limit: 10, ct);
 

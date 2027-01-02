@@ -89,6 +89,7 @@ public sealed class PgLogTailStatementsRowsLiveTests
             Deltas = new CollectorDeltaCalculator(),
             Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = 17, PostgresVersionNum = 170000 },
             PgReadBinaryFileGranted = binary,
+            LogHashKey = TestLogHashKeys.Fixed,
             PgCurrentLogFileGranted = true,
         };
         var query = collector.BuildQuery(context);
