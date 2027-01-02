@@ -50,6 +50,14 @@ public sealed class FinOpsRecommendationEdgesRowsLiveTests
         var facts = (await DarlingFinOpsRecommendationsReader.GetEditionFactsAsync(store, ServerId, Timeout, ct))!.Value;
         Assert.Equal(("Enterprise Edition", 16, 12, "PRIMARY", true), (facts.Edition, facts.MajorVersion, facts.CpuCount, facts.AgReplicaRole, facts.IsHadrEnabled));
         Assert.Equal(3, await DarlingFinOpsRecommendationsReader.GetEngineEditionAsync(store, ServerId, Timeout, ct));
+        /* The reader looks at the first row only, so the statement's own row count shows a lost limit. */
+        await using (var edition = new NpgsqlCommand(DarlingFinOpsRecommendationsReader.EngineEditionSql, connection))
+        {
+            edition.Parameters.AddWithValue(ServerId);
+            await using var editionRows = await edition.ExecuteReaderAsync(ct);
+            Assert.True(await editionRows.ReadAsync(ct));
+            Assert.False(await editionRows.ReadAsync(ct));
+        }
 
         /* Memory: 100 to 2000 in 20 samples from the cutoff on, so the 95th percentile lies 0.05 of the way from 1900 to 2000. */
         for (var i = 0; i < 20; i++)

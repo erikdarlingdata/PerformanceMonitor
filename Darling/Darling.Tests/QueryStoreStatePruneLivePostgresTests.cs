@@ -220,6 +220,9 @@ public sealed class QueryStoreStatePruneLivePostgresTests
             /* Created after the snapshot froze — absent from it, and entirely alive. */
             await StateAsync(connection, ct, LiveServerId, QueryStoreOpenIntervalState.StateCollectorName,
                 Qsowm("BornAfterTheSnapshot"), "10:1786449600", updatedAt: Newest.AddMinutes(30));
+            /* Written at the snapshot's own moment: the snapshot does not postdate it. */
+            await StateAsync(connection, ct, LiveServerId, QueryStoreOpenIntervalState.StateCollectorName,
+                Qsowm("WrittenAtTheSnapshot"), "11:1786449600", updatedAt: Newest);
 
             /* Dropped before the snapshot froze: absent from it, and its last state write PRECEDES it, which
                is what still makes it prunable. Without this the test would pass for a prune that had simply
@@ -232,6 +235,9 @@ public sealed class QueryStoreStatePruneLivePostgresTests
             Assert.Equal("10:1786449600",
                 await ValueAsync(connection, ct, LiveServerId, QueryStoreOpenIntervalState.StateCollectorName,
                     Qsowm("BornAfterTheSnapshot")));
+            Assert.Equal("11:1786449600",
+                await ValueAsync(connection, ct, LiveServerId, QueryStoreOpenIntervalState.StateCollectorName,
+                    Qsowm("WrittenAtTheSnapshot")));
             Assert.Null(await ValueAsync(connection, ct, LiveServerId, QueryStoreOpenIntervalState.StateCollectorName,
                 Qsowm("DroppedLongAgo")));
 
