@@ -187,6 +187,23 @@ try {
         repeatingMarks: all(main, (n) => n.attrs["data-repeating-mute"] === "true").length,
       };
     },
+    /* #14632: a plain silence beside planned windows, one keyed on the id and one on the name only */
+    unsilencePlanned: async () => {
+      extraCards = [card(10, "srv-a", true)];
+      const own = { id: "own-1", server_id: 10, action: "mute", state: "active" };
+      const starts_at_utc = new Date(Date.now() + 86400000).toISOString();
+      rules = [
+        own,
+        { ...own, id: "planned", state: "upcoming", starts_at_utc },
+        { ...own, id: "planned-name", server_id: null, server_name: "srv-a", state: "upcoming", starts_at_utc },
+      ];
+      await draw();
+      await click(silenceButtons(main)[0]);
+      return {
+        writes: writes().map((c) => c.method + " " + c.url),
+        notice: all(main, (n) => n.attrs.role === "status").map((n) => n.textContent),
+      };
+    },
     /* the invariant: every server the page shows as silenced (the bell's test, no reason condition) loses its rule */
     unsilenceAgrees: async () => {
       const none = { metric_name: null, database_pattern: null, query_text_pattern: null, wait_type_pattern: null, job_name_pattern: null };
