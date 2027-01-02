@@ -152,6 +152,11 @@ Check Lite's latest dev build thoroughly:
 
 Quick click-through of any new features or significant changes listed in the changelog — Lite, the Darling web dashboard, and the Darling Viewer.
 
+Also open these windows before the cut, because the automated UI smoke run does not open them. In each one, check that no text is cut off and that the borders and the main button are visible in a light theme:
+- The Viewer's PostgreSQL plan tree and plan compare windows. Open a statement's detail window, then select **Open plan** or **Compare plans**. The statement needs captured plans, and the comparison needs two different plans.
+- The T-SQL box in Alert Details, in Lite and the Viewer. Open an alert whose advice has a T-SQL command.
+- Lite's Entra device code window. It opens only during a device code sign-in, so a person with an Entra account must do this check.
+
 ### 8. Desktop App Upgrade — Velopack Setup.exe + single-instance handoff
 
 Covers the **desktop apps' own** upgrade via Velopack (`*-Setup.exe`) for **Lite** and the **Darling Viewer**.
@@ -244,7 +249,23 @@ Before cutting the release, verify the nightly build has been clean:
 - The nightly's two Linux legs, `Darling suite on Linux (shard 0 to 3)` and `Darling under systemd (linux-x64 tarball)` (`darling-linux-tests.yml`, #9686), are report-only and never turn the nightly red, so open both BY NAME and read a red one as a finding before the cut
 - Confirm no community bug reports against the nightly in the last 24-48 hours
 - If any issues were reported and fixed, wait for a new clean nightly before proceeding
+- Run the checks in "A long-running install" below on that nightly
 - Note the `dev` commit that nightly built. Step 10 cuts `release/<version>` from that commit, so the nightly's result is the release branch's result
+
+#### A long-running install
+
+Run these checks on the project's own machines. A user's or a customer's install is never part of a release. The test install needs weeks of collected rows, at least one SQL Server target and at least one PostgreSQL target. Your local notes name it.
+
+| Check | How |
+|---|---|
+| Upgrade with real history | Before the upgrade, record the `get_read_latency` figures of the last day. Run `upgrade-darling.ps1` from the nightly on the install. Record how long the store migration takes. Then do the five store checks of step 8a (b). |
+| Read speed | After one more day, compare `get_read_latency` and `get_slow_reads` with the recorded figures. Find the cause of each read that got slower. |
+| Hourly and daily rollups | Pick one finished day. Compare the totals on a rollup page with the sum of the raw rows for the same server and hours. |
+| Every page | Open each page of the web dashboard, each tab of the Viewer and each tab of Lite. Call the MCP tools that the release added or changed. |
+| Patroni and PgBouncer pages | Use a throwaway Patroni cluster and a throwaway PgBouncer in containers. |
+| PostgreSQL on a managed platform | If the release changed a PostgreSQL collector, create a temporary RDS or Aurora instance. Let Darling collect for two cycles and read `collection_log`. Then delete the instance. |
+
+A test install is smaller than some users' stores. If the release changes a read that grows with the store, also time that read on made rows. Use the largest row count that the issue names.
 
 ### 10. Commit and PR
 
@@ -257,7 +278,7 @@ The release gets its own branch, `release/<version>` (for example `release/3.16.
 - Open the release PR **from `release/<version>` to `main`**. `check-pr-branch.yml` allows a PR to `main` only from `dev` or from a head that matches `release/*`.
 - Merge the release PR with **Create a merge commit**, never squash. A squash leaves the release branch's commits out of `main`'s history, so the next release PR conflicts on every file the release changed. 3.10.0 was squashed, and the 3.11.0 release PR could merge only after `main` was merged into `dev` with a merge commit (#6485). An admin merge does not get past a conflict.
 - The release PR's CI is the full test gate, slow tests included. A pull request whose base is `main` plans every area, so both suites run every class (the `Cost=Slow` classes too), on the tree the release build compiles. The statement filter release gate (step 4) is one of its steps: it runs in that PR's CI, before the tag, and fails the PR's `CI result` while a statement column is pending. Every check that can block the release is green on that PR before you tag. Do not merge a red release PR and plan to look at it later.
-- `release/<version>`'s head must equal the commit the gates ran on (the field validation and the checks above), or the delta must be explicitly accepted. `dev` moving is expected and is not a delta. A fix merged to `release/<version>` after a gate ran makes that gate run again.
+- `release/<version>`'s head must equal the commit the gates ran on, or the delta must be explicitly accepted. `dev` moving is expected and is not a delta. A fix merged to `release/<version>` after a gate ran makes that gate run again.
 
 ### 11. Tag and Release
 
@@ -302,6 +323,8 @@ The site pages describe the latest release, never dev. Run this once the tag exi
 3. Add the Darling documentation link to the Feature Docs strip on the landing page (page 13037, slug `free-sql-server-performance-monitoring`; never change that slug). Read the page with `context=edit` first and change only the strip.
 4. Submit the new URLs to IndexNow: `POST /wp-json/rankmath/v1/in/submitUrls` with `{"urls": "<the page URLs, one per line>"}`.
 5. Compare the platform table in `README.md` with the repository description, the repository topics and the product pages on erikdarling.com. Update each one that is behind.
+
+Between two releases, a docs fix goes live as described in `tools/docs-site/README.md`, under "Publish a docs fix between two releases".
 
 ## Notes
 
