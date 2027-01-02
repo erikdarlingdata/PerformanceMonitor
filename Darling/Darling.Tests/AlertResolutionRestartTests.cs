@@ -276,6 +276,50 @@ public sealed class AlertResolutionRestartTests
             firstCloseStatus == 200 ? "sent" : $"failed: {NotificationRouter.GenericChannel}", store.Records[^1].ResolutionOutcome);
     }
 
+    /// <summary>One query running in two databases has one dedup key. Both databases were paged, so a rule for the second one
+    /// leaves the clear, also when the service restarted in between.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARuleForTheSecondDatabaseOfOneQuery_LeavesTheClearOfTheFirst(bool restart)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string metric = "Long-Running Query";
+        var pagerDuty = new List<string>();
+        var config = new DarlingConfig();
+        config.Webhooks.PagerDutyRoutingKey = "rk-test";
+        config.Webhooks.PagerDutyAutoResolve = true;
+        config.Alerts.DeliveryMode = AlertNotificationMode.PerEvent;
+        MuteRule? rule = null;
+        int Sent(string action) => pagerDuty.Count(p => JsonDocument.Parse(p).RootElement.GetProperty("event_action").GetString() == action);
+        bool Muted(AlertMuteContext context) => rule?.MatchesAt(context, FiredAt) == true;
+        var store = new HistoryBackedStore();
+        var deliverer = Build(config, store, Muted, pagerDuty);
+        foreach (var database in new[] { "Sales", "Payroll" })
+        {
+            var context = new AlertContext
+            {
+                Incidents = AlertContextBuilders.LongRunningQueryIncidents(Server, new[]
+                {
+                    new LongRunningQueryInfo { DatabaseName = database, QueryHash = "0x00000000000000AB", QueryText = "SELECT 1" },
+                }).ToList(),
+            };
+            await deliverer.DeliverAsync(new AlertOutcome(
+                ServerKey, Server, metric, "60m", "30m", context, DetailText: null,
+                NumericCurrentValue: 60, NumericThresholdValue: 30, Muted: false, Severity: null), ct);
+            store.Now = store.Now.AddHours(1);
+        }
+
+        Assert.Equal(2, Sent("trigger"));
+        rule = new MuteRule { ServerName = Server, MetricName = metric, DatabasePattern = "Payroll" };
+        var clearing = restart ? Build(config, store, Muted, pagerDuty) : deliverer;
+        await clearing.DeliverResolutionAsync(
+            new AlertResolution(ServerKey, Server, metric, "Long-Running Queries Cleared", "below the threshold"), cancellationToken: ct);
+
+        Assert.Equal(1, Sent("resolve"));
+        Assert.Equal("sent", store.Records[^1].ResolutionOutcome);
+    }
+
     /// <summary>Per-event mode pages each database on its own and one clear closes them all. A rule switched on after the fire stops
     /// that clear only when it covers every database that was paged, also when the service restarted in between.</summary>
     [Theory]

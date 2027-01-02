@@ -329,10 +329,15 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
 
         public string? TriageUrl { get; set; }
 
-        /// <summary>The newest delivered detail text of each message, by its PagerDuty dedup key: the Database, Wait Type, Job and
+        /// <summary>The newest delivered detail text of each message, by <see cref="DetailTextKey"/>: the Database, Wait Type, Job and
         /// Query a mute rule is judged against, read the way the viewer reads a row (<see cref="AlertMuteContext.PopulateFromDetailText"/>).
         /// Per-event mode sends one message for each incident, so one fire can hold several texts.</summary>
         public Dictionary<string, string?> DetailTexts { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>A message's PagerDuty dedup key and the databases of its incidents. One query running in two databases has one
+        /// dedup key, and a rule for one of them must not stop the clear of the other.</summary>
+        public static string DetailTextKey(string dedupKey, AlertContext? context) =>
+            string.Join('\n', (context?.Incidents ?? []).Select(i => i.Database).Distinct().Order(StringComparer.Ordinal).Prepend(dedupKey));
 
         /// <summary>Every destination each channel was fired to during the episode, each once (#6928). A severity filter can send a
         /// Warning fire and the Critical fire after it to different routes, and the clear owes each of them its close.</summary>
@@ -375,9 +380,9 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
             };
             foreach (var fire in fires.OrderBy(f => f.LastFiredAtUtc))
             {
-                foreach (var (dedupKey, text) in fire.DetailTexts)
+                foreach (var (message, text) in fire.DetailTexts)
                 {
-                    merged.DetailTexts[dedupKey] = text;
+                    merged.DetailTexts[message] = text;
                 }
 
                 foreach (var (channel, reached) in fire.Channels)
@@ -495,7 +500,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
 
             fire.LastFiredAtUtc = now;
             fire.LastValue = currentValue;
-            fire.DetailTexts[dedupKey] = detailText;
+            fire.DetailTexts[DeliveredFire.DetailTextKey(dedupKey, context)] = detailText;
             fire.FiredTiers[context?.AgReplicaIdentity ?? ""] = context?.SeverityOverride;
             foreach (var (channel, where, routeId) in delivered)
             {
@@ -924,7 +929,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
             var dedupKey = route.Destinations.FirstOrDefault(d => d.Channel == NotificationRouter.PagerDutyChannel)?.SentKey
                 ?? WebhookAlertService.DerivePagerDutyDedupKeyForSend(serverId, resolution.MetricName, context, _settings);
             firstDedupKey = dedupKey;
-            fire.DetailTexts.TryAdd(dedupKey, row.DetailText);
+            fire.DetailTexts.TryAdd(DeliveredFire.DetailTextKey(dedupKey, context), row.DetailText);
             foreach (var destination in route.Destinations)
             {
                 /* #6718: the key the generic post rendered, stored on its destination as sent. A row written before that was
