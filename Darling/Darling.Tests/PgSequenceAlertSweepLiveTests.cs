@@ -114,6 +114,14 @@ VALUES ($1, $2, 912055, 'seqcap-sweep', $3, 'public', 'orders_id_seq', 'public',
             return (string)(await command.ExecuteScalarAsync(Ct))!;
         }
 
+        public async Task<bool> NewestMutedAsync()
+        {
+            await using var command = Source.CreateCommand("SELECT muted FROM config_alert_log WHERE server_id = $1 AND metric_name = $2 ORDER BY alert_time DESC LIMIT 1");
+            command.Parameters.AddWithValue(ServerId);
+            command.Parameters.AddWithValue(Metric);
+            return (bool)(await command.ExecuteScalarAsync(Ct))!;
+        }
+
         /// <summary>Ends every cooldown the sweep holds, as the passing of the cooldown does, without waiting for it.</summary>
         public static void CooldownsHavePassed(DarlingWorker worker)
         {
@@ -165,6 +173,25 @@ VALUES ($1, $2, 912055, 'seqcap-sweep', $3, 'public', 'orders_id_seq', 'public',
             Harness.CooldownsHavePassed(sweeper.Worker);
             await sweeper.Sweep();
             Assert.Equal(2, await h.SequencePagesAsync());
+        });
+    }
+
+    [Theory]
+    [InlineData("orders", false)]
+    [InlineData("warehouse", true)]
+    public async Task AMuteForOneDatabase_LeavesASequenceOfAnotherDatabaseOn_WhenTheSequenceIsNamedLikeIt(string mutedDatabase, bool muted)
+    {
+        await RunAsync(async h =>
+        {
+            await h.InsertAsync("warehouse", 2_100_000_000, DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-5));
+            var sweeper = h.Start();
+            var rule = new MuteRule { MetricName = Metric, DatabasePattern = mutedDatabase };
+            typeof(DarlingWorker).GetField("_isAlertMuted", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .SetValue(sweeper.Worker, (Func<AlertMuteContext, bool>)rule.Matches);
+
+            await sweeper.Sweep();
+
+            Assert.Equal(muted, await h.NewestMutedAsync());
         });
     }
 
