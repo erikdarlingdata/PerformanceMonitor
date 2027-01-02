@@ -136,6 +136,58 @@ public sealed class InvestigationResolvedMatchLiveTests
         });
     }
 
+    [Fact]
+    public async Task AnAlertThatJoinsWhileTheSweepWorks_KeepsItsRequestLive()
+    {
+        await RunAsync(async (store, source, connection, ct) =>
+        {
+            _now = T0;
+            var joined = (await store.OpenOrJoinAsync(Alert(T0, 7, "srv-7"), ct)).RequestId!.Value;
+            var other = (await store.OpenOrJoinAsync(Alert(T0, 8, "srv-8"), ct)).RequestId!.Value;
+            await ClearAsync(connection, T0.AddMinutes(1), 7, "srv-7", ct);
+            await ClearAsync(connection, T0.AddMinutes(1), 8, "srv-8", ct);
+            _now = T0.AddMinutes(3);
+
+            /* The join's transaction: the group lock, then the alert row and the newer last alert. */
+            await using var join = await connection.BeginTransactionAsync(ct);
+            await using (var groupLock = new NpgsqlCommand(InvestigationRequestStore.GroupLockSql, connection, join))
+            {
+                groupLock.Parameters.AddWithValue(7);
+                groupLock.Parameters.AddWithValue("resources");
+                groupLock.Parameters.AddWithValue("srv-7");
+                groupLock.Parameters.AddWithValue("");
+                await groupLock.ExecuteNonQueryAsync(ct);
+            }
+
+            var sweep = Task.Run(() => store.SweepAsync(ct), ct);
+            await using var watcher = await source.OpenConnectionAsync(ct);
+            await using var waiting = new NpgsqlCommand(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+                + "AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))", watcher);
+            TestWait.WaitUntil(() => sweep.IsCompleted || waiting.ExecuteScalar() is true, TimeSpan.FromSeconds(20));
+
+            await using (var add = new NpgsqlCommand(
+                "WITH a AS (INSERT INTO config.investigation_request_alerts (request_id, alert_time, server_id, metric_name) "
+                + "VALUES ($1, $2, 7, $3)) "
+                + "UPDATE config.investigation_requests SET last_alert_at = $2, alert_count = alert_count + 1 WHERE request_id = $1",
+                connection, join))
+            {
+                add.Parameters.AddWithValue(joined);
+                add.Parameters.AddWithValue(T0.AddMinutes(2));
+                add.Parameters.AddWithValue(Metric);
+                await add.ExecuteNonQueryAsync(ct);
+            }
+
+            await join.CommitAsync(ct);
+            var result = await sweep.WaitAsync(TimeSpan.FromSeconds(30), ct);
+
+            Assert.Empty(result.Failures);
+            Assert.Equal(other.ToString(), await ScalarAsync(connection,
+                "SELECT string_agg(request_id::text, ',') FROM config.investigation_journal WHERE event = 'resolved'", ct));
+            Assert.Equal(1, result.Resolved);
+        });
+    }
+
     private static InvestigationAlert Alert(DateTime at, int serverId, string serverName) =>
         new(1, serverId, serverName, "resources", Metric, at, Array.Empty<string>(), null, 50, 500, LeaseMinutes: 15, ExpiryMinutes: 240);
 
