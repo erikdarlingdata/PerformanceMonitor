@@ -75,7 +75,7 @@ public sealed class DigestSpanLivePostgresTests
         var sent = Assert.Single(await store.DigestAsync(Morning.AddHours(6)));
         Assert.Contains("Early Alert", sent.DetailText, StringComparison.Ordinal);
         Assert.DoesNotContain("Seed Alert", sent.DetailText, StringComparison.Ordinal);
-        Assert.Contains($"{Morning.AddDays(-1).AddMinutes(-10):o}", sent.DetailText, StringComparison.Ordinal);
+        Assert.Contains($"{Morning.AddDays(-1).AddMinutes(-10):yyyy-MM-ddTHH:mm}", sent.DetailText, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -258,6 +258,7 @@ CHECK (state_key <> '{PgSelfAlertDeliveryStampStore.AnalysisSinglesDigestSpanEnd
     private sealed class Store : IAsyncDisposable
     {
         private readonly ScratchPostgres _scratch;
+        private int _looks;
 
         private Store(ScratchPostgres scratch)
         {
@@ -293,10 +294,9 @@ CHECK (state_key <> '{PgSelfAlertDeliveryStampStore.AnalysisSinglesDigestSpanEnd
         {
             var deliverer = new Deliverer(fails);
             /* Every look at the clock is later than the one before, as it is in the service. */
-            var looks = 0;
             await evaluate(new DarlingSelfAlertEvaluator(
                 new DarlingAlertSettings(new DarlingConfig()), deliverer, new PgAlertHistoryStore(Postgres, 30), _ => false,
-                logger: null, utcNow: () => now.AddMilliseconds(looks++), deliveryStamps: new PgSelfAlertDeliveryStampStore(Postgres)));
+                logger: null, utcNow: () => now.AddMilliseconds(_looks++), deliveryStamps: new PgSelfAlertDeliveryStampStore(Postgres)));
             return deliverer.Outcomes;
         }
 
