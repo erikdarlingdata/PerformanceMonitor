@@ -230,7 +230,8 @@ public partial class LocalDataService
                         new TextKey(row.DatabaseName, row.QueryId, reader.IsDBNull(42) ? null : reader.GetString(42), reader.GetInt64(14), reader.GetDateTime(16)),
                         reader.GetBoolean(43)
                             ? new TextKey(row.DatabaseName, row.QueryId, reader.GetString(46), reader.GetInt64(44), reader.GetDateTime(45))
-                            : null));
+                            : null,
+                        ReadOwnFailures(reader, 47), ReadOwnFailures(reader, 51)));
                 }
 
                 return 0;
@@ -241,15 +242,15 @@ public partial class LocalDataService
 
         var toJudge = pageRows.Where(p => p.OtherHashBaseline is not null).ToList();
         var texts = await ReadTextsAsync(connection, serverId, relation, toJudge.SelectMany(p => new[] { p.Recent, p.OtherHashBaseline! }), baselineStartTime, endTime);
-        var reused = toJudge.Where(p => IsAnotherStatement(texts, p.Recent, p.OtherHashBaseline!)).ToHashSet();
-        var listed = CutToLimit(pageRows.Where(p => !reused.Contains(p)).ToList(), maxRows);
+        var staying = pageRows.Select(p => Judge(p, texts)).OfType<RegressionPageRow>().ToList();
+        var listed = CutToLimit(staying, maxRows);
 
         /* #5381: the text sample, read by key for the listed rows only, from the latest kept row of each query. */
         var samples = await ReadTextsAsync(connection, serverId, relation, listed.Select(p => p.Recent), startTime, endTime);
         foreach (var page in listed)
         {
             page.Row.QueryTextSample = samples.GetValueOrDefault(page.Recent, "");
-            page.Row.TotalCount -= reused.Count;
+            page.Row.TotalCount -= pageRows.Count - staying.Count;
         }
 
         return (listed.ConvertAll(p => p.Row), hasBaseline, hasRecent);
@@ -304,11 +305,44 @@ public partial class LocalDataService
     /// <summary>The <c>query_store_stats</c> row a text is read from, and the query and hash it belongs to.</summary>
     private sealed record TextKey(string DatabaseName, long QueryId, string? QueryHash, long CollectionId, DateTime CollectionTime);
 
-    /// <summary>One row of the statement's page. <c>OtherHashBaseline</c> is the oldest baseline row when its hash is not the recent one's.</summary>
-    private sealed record RegressionPageRow(QueryStoreRegressionRow Row, bool IsCost, TextKey Recent, TextKey? OtherHashBaseline);
+    /// <summary>One row of the statement's page. <c>OtherHashBaseline</c> is the oldest baseline row when its hash is not the recent one's.
+    /// <c>OwnAborted</c> and <c>OwnException</c> are then the recent failures under the recent hash, with no baseline.</summary>
+    private sealed record RegressionPageRow(
+        QueryStoreRegressionRow Row, bool IsCost, TextKey Recent, TextKey? OtherHashBaseline, QueryStoreRunGroup OwnAborted, QueryStoreRunGroup OwnException);
 
     /// <summary>
-    /// The list of at most <paramref name="maxRows"/> rows, in the page's order: rows listed only for timeouts or errors take their share of the
+    /// #14603: the page row as it is listed, or null when it leaves. Another statement's baseline is no baseline: the cost is not compared, and
+    /// the recent statement's own failures are judged as a new query's. Under one statement, a row with no reason of its own leaves.
+    /// </summary>
+    private static RegressionPageRow? Judge(RegressionPageRow page, Dictionary<TextKey, string> texts)
+    {
+        var row = page.Row;
+        if (page.OtherHashBaseline is null || !IsAnotherStatement(texts, page.Recent, page.OtherHashBaseline))
+            return row.RegressionReason.Length > 0 ? page : null;
+
+        var reasons = new List<string>(2);
+        if (page.OwnAborted.RecentCount >= QueryStoreRegressionRules.FailureMinRecentRuns) reasons.Add("timeouts");
+        if (page.OwnException.RecentCount >= QueryStoreRegressionRules.FailureMinRecentRuns) reasons.Add("errors");
+        if (reasons.Count == 0)
+            return null;
+
+        row.RegressionReason = string.Join(",", reasons);
+        row.Severity = "HIGH";
+        row.BaselineDurationMs = 0;
+        row.BaselineCpuMs = 0;
+        row.DurationRegressionPercent = null;
+        row.CpuRegressionPercent = null;
+        row.AdditionalDurationMs = 0;
+        row.BaselineExecCount = 0;
+        row.BaselinePlanCount = 0;
+        row.BaselineRegularPerHour = null;
+        row.Aborted = page.OwnAborted;
+        row.Exception = page.OwnException;
+        return page with { IsCost = false };
+    }
+
+    /// <summary>
+    /// The list of at most <paramref name="maxRows"/> rows, in the final order (a judged row can have changed its class and its count): rows listed only for timeouts or errors take their share of the
     /// limit, or more when the cost rows leave places free, and the cost rows take the rest.
     /// </summary>
     private static List<RegressionPageRow> CutToLimit(List<RegressionPageRow> page, int maxRows)
@@ -316,16 +350,22 @@ public partial class LocalDataService
         var costs = page.Count(p => p.IsCost);
         var failures = page.Count - costs;
         var failureSlots = Math.Max(Math.Min(failures, maxRows / QueryStoreRegressionRules.FailureShareDivisor), Math.Min(failures, maxRows - costs));
-        return page.Where(p => p.IsCost).Take(maxRows - failureSlots)
-            .Concat(page.Where(p => !p.IsCost).Take(failureSlots))
+        var ordered = page
+            .OrderByDescending(p => p.IsCost ? p.Row.AdditionalDurationMs : 0)
+            .ThenByDescending(p => p.Row.RecentAbortedCount + p.Row.RecentExceptionCount)
+            .ThenBy(p => p.Row.DatabaseName, StringComparer.Ordinal)
+            .ThenBy(p => p.Row.QueryId)
+            .ToList();
+        return ordered.Where(p => p.IsCost).Take(maxRows - failureSlots)
+            .Concat(ordered.Where(p => !p.IsCost).Take(failureSlots))
             .ToList();
     }
 
     /// <summary>
     /// #9362: the regressions statement. The page is a CTE so the one statement also answers the coverage facts (<c>has_baseline</c>,
     /// <c>has_recent</c>), and each page row carries <c>page_ord</c> to tell it from the all-NULL row an empty page leaves.
-    /// The page is the list of at most the limit's rows, plus the rows that must be judged by their text first (<c>hash_differs</c>, #14177) and
-    /// the rows that follow when those leave: <see cref="CutToLimit"/> makes the list. <c>internal</c> for tests.
+    /// The page is every row that must be judged by its text first (<c>hash_differs</c>, #14177), plus the other rows that can have a place once
+    /// those are judged: <see cref="Judge"/> and <see cref="CutToLimit"/> make the list. <c>internal</c> for tests.
     /// </summary>
     internal static string RegressionsSql(
         string dbClause, int baselineParamIndex, string excludeClause, string baseHours, string recentHours, string baseEmpty, string limit)
@@ -483,9 +523,35 @@ joined AS (
     JOIN recent_performance AS r ON r.database_name = k.database_name AND r.query_id = k.query_id
     LEFT JOIN baseline_performance AS b ON b.database_name = k.database_name AND b.query_id = k.query_id
 ),
+/* #14603: the recent failures under the recent hash, for the rows whose baseline has another one. */
+own_failures AS (
+    SELECT
+        d.database_name,
+        d.query_id,
+        CAST(COALESCE(SUM(d.execution_count) FILTER (WHERE d.execution_type_desc = 'Aborted'), 0) AS BIGINT) AS aborted_execs,
+        SUM(CAST(d.avg_cpu_time_us AS DOUBLE PRECISION) * d.execution_count) FILTER (WHERE d.execution_type_desc = 'Aborted') AS aborted_cpu_us,
+        SUM(CAST(d.avg_duration_us AS DOUBLE PRECISION) * d.execution_count) FILTER (WHERE d.execution_type_desc = 'Aborted') AS aborted_dur_us,
+        CAST(COALESCE(SUM(d.execution_count) FILTER (WHERE d.execution_type_desc = 'Exception'), 0) AS BIGINT) AS exception_execs,
+        SUM(CAST(d.avg_cpu_time_us AS DOUBLE PRECISION) * d.execution_count) FILTER (WHERE d.execution_type_desc = 'Exception') AS exception_cpu_us,
+        SUM(CAST(d.avg_duration_us AS DOUBLE PRECISION) * d.execution_count) FILTER (WHERE d.execution_type_desc = 'Exception') AS exception_dur_us
+    FROM deduped_recent AS d
+    JOIN joined AS j ON j.database_name = d.database_name AND j.query_id = d.query_id AND j.recent_newest.query_hash = d.query_hash
+    WHERE j.hash_differs
+    AND   d.execution_type_desc IN ('Aborted', 'Exception')
+    GROUP BY d.database_name, d.query_id
+),
 flagged AS (
     SELECT
         j.*,
+        COALESCE(o.aborted_execs, 0) AS own_aborted_execs,
+        o.aborted_cpu_us AS own_aborted_cpu_us,
+        o.aborted_dur_us AS own_aborted_dur_us,
+        COALESCE(o.exception_execs, 0) AS own_exception_execs,
+        o.exception_cpu_us AS own_exception_cpu_us,
+        o.exception_dur_us AS own_exception_dur_us,
+        /* The row is a failure row if its texts turn out to be two statements'. */
+        COALESCE(o.aborted_execs >= " + QueryStoreRegressionRules.FailureMinRecentRuns + @"
+            OR o.exception_execs >= " + QueryStoreRegressionRules.FailureMinRecentRuns + @", FALSE) AS fails_if_reused,
         (j.recent_dur_ms - j.base_dur_ms) * 100.0 / NULLIF(j.base_dur_ms, 0) AS duration_regression_percent,
         (j.recent_cpu_ms - j.base_cpu_ms) * 100.0 / NULLIF(j.base_cpu_ms, 0) AS cpu_regression_percent,
         " + QueryStoreRegressionRules.CostTestSql("j") + @" AS is_cost,
@@ -496,6 +562,7 @@ flagged AS (
             AND (j.base_exception_execs = 0 OR " + baseEmpty + @"
                  OR (j.recent_exception_execs / " + recentHours + @") >= " + QueryStoreRegressionRules.FailureRateMultiple + @" * (j.base_exception_execs / " + baseHours + @")), false) AS is_errors
     FROM joined AS j
+    LEFT JOIN own_failures AS o ON o.database_name = j.database_name AND o.query_id = j.query_id
 ),
 qualified AS (
     SELECT
@@ -524,7 +591,7 @@ qualified AS (
                  ELSE 2 END) AS failure_rank,
         (f.recent_dur_ms - f.base_dur_ms) * f.recent_execs AS additional_duration_ms
     FROM flagged AS f
-    WHERE (f.is_cost OR f.is_timeouts OR f.is_errors)" + excludeClause + @"
+    WHERE (f.is_cost OR f.is_timeouts OR f.is_errors OR f.fails_if_reused)" + excludeClause + @"
 ),
 ranked AS (
     SELECT
@@ -541,8 +608,8 @@ ranked AS (
     FROM qualified AS q
 ),
 slots AS (
-    /* Failure-only rows: their share of the cap, or more when the cost rows leave slots free. Cost rows take the rest. The rows
-       whose hash differs may still leave the list, so each class gets the most places it can have once they are judged. */
+    /* Failure-only rows: their share of the cap, or more when the cost rows leave slots free. Cost rows take the rest. A row
+       whose hash differs can end as a cost row, as a failure row, or leave, so each class gets the most places it can have in any outcome. */
     SELECT
         " + limit + @" - GREATEST(LEAST(certain_failures, " + limit + @" // " + QueryStoreRegressionRules.FailureShareDivisor + @"),
                  LEAST(certain_failures, " + limit + @" - cost_total)) AS cost_slots,
@@ -552,7 +619,7 @@ slots AS (
     (
         SELECT
             COUNT(*) FILTER (WHERE is_cost) AS cost_total,
-            COUNT(*) FILTER (WHERE NOT is_cost) AS failure_total,
+            COUNT(*) FILTER (WHERE NOT is_cost OR fails_if_reused) AS failure_total,
             COUNT(*) FILTER (WHERE is_cost AND NOT hash_differs) AS certain_costs,
             COUNT(*) FILTER (WHERE NOT is_cost AND NOT hash_differs) AS certain_failures
         FROM ranked
@@ -616,11 +683,20 @@ SELECT
     ) AS page_ord,
     r.recent_newest.query_hash AS text_query_hash,
     r.hash_differs,
-    r.base_oldest
+    r.base_oldest,
+    r.own_aborted_execs AS own_aborted_count,
+    r.own_aborted_cpu_us / NULLIF(r.own_aborted_execs, 0) / 1000.0 AS own_aborted_cpu_ms,
+    r.own_aborted_dur_us / NULLIF(r.own_aborted_execs, 0) / 1000.0 AS own_aborted_dur_ms,
+    r.own_aborted_execs / " + recentHours + @" AS own_aborted_per_hour,
+    r.own_exception_execs AS own_exception_count,
+    r.own_exception_cpu_us / NULLIF(r.own_exception_execs, 0) / 1000.0 AS own_exception_cpu_ms,
+    r.own_exception_dur_us / NULLIF(r.own_exception_execs, 0) / 1000.0 AS own_exception_dur_ms,
+    r.own_exception_execs / " + recentHours + @" AS own_exception_per_hour
 FROM ranked AS r
 CROSS JOIN slots AS s
-/* A row whose hash differs is returned only ahead of a certain row that has a place, so it can be judged and replaced. */
-WHERE r.certain_rn + CASE WHEN r.hash_differs THEN 1 ELSE 0 END <= CASE WHEN r.is_cost THEN s.cost_slots ELSE s.failure_slots END
+/* Every row whose hash differs is returned: the total is the number of rows that stay once all of them are judged. */
+WHERE r.hash_differs
+OR    r.certain_rn <= CASE WHEN r.is_cost THEN s.cost_slots ELSE s.failure_slots END
 ORDER BY r.is_cost DESC,
          CASE WHEN r.is_cost THEN COALESCE(r.additional_duration_ms, 0) END DESC,
          r.recent_aborted_execs + r.recent_exception_execs DESC,
@@ -638,14 +714,23 @@ coverage AS (
     WHERE rn = 1
 )
 SELECT
-    p.* EXCLUDE (text_query_hash, hash_differs, base_oldest),
+    p.* EXCLUDE (text_query_hash, hash_differs, base_oldest, own_aborted_count, own_aborted_cpu_ms, own_aborted_dur_ms, own_aborted_per_hour,
+                 own_exception_count, own_exception_cpu_ms, own_exception_dur_ms, own_exception_per_hour),
     c.has_baseline,
     c.has_recent,
     p.text_query_hash,
     p.hash_differs,
     p.base_oldest.collection_id AS base_text_collection_id,
     p.base_oldest.collection_time AS base_text_collection_time,
-    p.base_oldest.query_hash AS base_text_query_hash
+    p.base_oldest.query_hash AS base_text_query_hash,
+    p.own_aborted_count,
+    p.own_aborted_cpu_ms,
+    p.own_aborted_dur_ms,
+    p.own_aborted_per_hour,
+    p.own_exception_count,
+    p.own_exception_cpu_ms,
+    p.own_exception_dur_ms,
+    p.own_exception_per_hour
 FROM coverage AS c
 LEFT JOIN page AS p ON TRUE
 ORDER BY p.page_ord";
@@ -684,6 +769,14 @@ ORDER BY p.page_ord";
             TotalCount = reader.IsDBNull(38) ? 0 : Convert.ToInt64(reader.GetValue(38)),
         };
     }
+
+    private static QueryStoreRunGroup ReadOwnFailures(System.Data.Common.DbDataReader reader, int first) => new()
+    {
+        RecentCount = reader.GetInt64(first),
+        RecentCpuMs = reader.IsDBNull(first + 1) ? null : ToDouble(reader.GetValue(first + 1)),
+        RecentDurationMs = reader.IsDBNull(first + 2) ? null : ToDouble(reader.GetValue(first + 2)),
+        RecentPerHour = reader.IsDBNull(first + 3) ? null : ToDouble(reader.GetValue(first + 3)),
+    };
 
     private static QueryStoreRunGroup ReadRunGroup(System.Data.Common.DbDataReader reader, int first, int baselinePerHour, int recentPerHour) => new()
     {
