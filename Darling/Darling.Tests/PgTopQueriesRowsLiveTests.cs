@@ -37,9 +37,9 @@ public sealed class PgTopQueriesRowsLiveTests
         await connection.OpenAsync(ct);
 
         /* A sample holds "scale" times each cumulative counter, and the deltas of the interval that ended at it. */
-        Task Add(int server, long queryId, int minute, long scale, long calls, long timeMs, double maxMs, long peakMemory) =>
+        Task Add(int server, long queryId, int minute, long scale, long calls, long timeMs, double maxMs, long peakMemory, long database = 5) =>
             StoreRowSeed.InsertAsync(connection, "pg_statement_stats", server, "pm14673-" + server, Start.AddMinutes(minute), ct,
-                ("queryid", queryId), ("database_id", 5L), ("user_id", 10L), ("toplevel", true), ("calls", 1_000 * scale),
+                ("queryid", queryId), ("database_id", database), ("user_id", 10L), ("toplevel", true), ("calls", 1_000 * scale),
                 ("delta_calls", calls), ("delta_total_exec_time_ms", timeMs), ("delta_rows", calls * 3),
                 ("max_exec_time_ms", maxMs), ("max_exec_peakmem_bytes", peakMemory),
                 ("shared_blks_hit", 10 * scale), ("shared_blks_read", 20 * scale), ("storage_blks_read", 30 * scale), ("orcache_blks_hit", 40 * scale),
@@ -50,6 +50,7 @@ public sealed class PgTopQueriesRowsLiveTests
         await Add(ServerId, 1, 20, 4, 6, 600, 40, 500);
         await Add(ServerId, 1, 61, 9, 900, 9_000, 999, 9_999);   /* after the window */
         await Add(ServerId, 2, 30, 7, 5, 2_000, 50, 100);        /* one sample and no baseline */
+        await Add(ServerId, 2, 30, 7, 1, 500, 50, 100, database: 6); /* the same query in another database is its own row */
         await Add(ServerId, 3, 30, 7, 0, 0, 999, 9_999);         /* stored, and did not run */
         await Add(OtherServerId, 1, -5, 2, 900, 9_000, 999, 9_999);
         await Add(OtherServerId, 1, 15, 3, 900, 9_000, 999, 9_999);
@@ -57,10 +58,12 @@ public sealed class PgTopQueriesRowsLiveTests
 
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         var page = await DarlingPgStatementReader.GetPgTopQueriesPageAsync(postgres, ServerId, Start, End, 50, ct);
-        Assert.Equal(3_000L, page.WindowTotalExecTimeMs);
+        Assert.Equal(3_500L, page.WindowTotalExecTimeMs);
         var rows = page.Rows;
 
-        Assert.Equal(new long[] { 2, 1 }, rows.Select(r => r.QueryId));
+        Assert.Equal(new[] { (2L, 2_000L), (1L, 1_000L), (2L, 500L) }, rows.Select(r => (r.QueryId, r.TotalExecTimeMs)));
+        var top = await DarlingPgStatementReader.GetPgTopQueriesPageAsync(postgres, ServerId, Start, End, 1, ct);
+        Assert.Equal(new[] { (2L, 2_000L) }, top.Rows.Select(r => (r.QueryId, r.TotalExecTimeMs)));
         var measured = rows[1];
         Assert.Equal((10L, 1_000L, 30L), (measured.Calls, measured.TotalExecTimeMs, measured.RowsReturned));
         Assert.Equal(90.0, Convert.ToDouble(measured.MaxExecTimeMs));
