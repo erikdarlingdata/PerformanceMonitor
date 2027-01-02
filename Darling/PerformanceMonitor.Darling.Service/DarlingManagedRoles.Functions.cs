@@ -369,13 +369,17 @@ FROM (
     internal const string InsertKnownPatternSignature = "integer, text, time, text, integer, text, text, timestamp";
 
     /// <summary>The argument types of <c>config.update_known_pattern</c> (#6334), in order.</summary>
-    internal const string UpdateKnownPatternSignature = "bigint, integer, text, time, text, integer, text, timestamp, text, timestamp";
+    internal const string UpdateKnownPatternSignature = "bigint, integer, text, time, text, integer, text, timestamp, text";
+
+    /// <summary>The argument types of <c>config.update_known_pattern_if_unchanged</c> (#14605), in order.</summary>
+    internal const string UpdateKnownPatternIfUnchangedSignature = UpdateKnownPatternSignature + ", timestamp";
 
     /// <summary>
     /// The <c>SECURITY DEFINER</c> functions (#6334) that write <c>config.config_known_patterns</c>, which no reader role may write directly.
     /// The caller adds the <c>GRANT EXECUTE</c> (#6398). The body runs as the owner, so the <c>config_version</c> trigger needs no caller grant
-    /// on <c>config_service</c>. A server_id naming no registered server is refused (DL404). An update given <c>p_expected_updated_at</c>
-    /// writes nothing once the entry's last edit (its add, when never edited) is another time. NULL checks nothing.
+    /// on <c>config_service</c>. A server_id naming no registered server is refused (DL404). The <c>_if_unchanged</c> update writes nothing
+    /// once the entry's last edit (its add, when never edited) is another time. Two releases can share one store, and an added argument with a
+    /// default makes the older call ambiguous (42725), so a new argument needs a function with a new name (#14605).
     /// </summary>
     internal static string BuildKnownPatternFunctionsSql(string config) => $@"
 CREATE OR REPLACE FUNCTION {config}.insert_known_pattern(
@@ -413,7 +417,7 @@ END;
 $fn$;
 REVOKE ALL ON FUNCTION {config}.insert_known_pattern({InsertKnownPatternSignature}) FROM PUBLIC;
 DROP FUNCTION IF EXISTS {config}.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp);
-DROP FUNCTION IF EXISTS {config}.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp, text);
+DROP FUNCTION IF EXISTS {config}.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp, text, timestamp);
 CREATE OR REPLACE FUNCTION {config}.update_known_pattern(
    p_id bigint,
    p_server_id integer,
@@ -423,8 +427,7 @@ CREATE OR REPLACE FUNCTION {config}.update_known_pattern(
    p_window_minutes integer,
    p_note text,
    p_expires_at_utc timestamp,
-   p_updated_by text,
-   p_expected_updated_at timestamp DEFAULT NULL)
+   p_updated_by text)
 RETURNS boolean
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -440,13 +443,40 @@ BEGIN
       SET server_id = p_server_id, metric_name = p_metric_name, time_of_day = p_time_of_day, time_zone = p_time_zone,
           window_minutes = p_window_minutes, note = p_note, expires_at_utc = p_expires_at_utc,
           updated_by = p_updated_by, updated_at_utc = pg_catalog.now() AT TIME ZONE 'UTC'
-    WHERE id = p_id
-      AND (p_expected_updated_at IS NULL OR coalesce(updated_at_utc, created_at_utc) IS NOT DISTINCT FROM p_expected_updated_at);
+    WHERE id = p_id;
    GET DIAGNOSTICS v_rows = ROW_COUNT;
    RETURN v_rows > 0;
 END;
 $fn$;
 REVOKE ALL ON FUNCTION {config}.update_known_pattern({UpdateKnownPatternSignature}) FROM PUBLIC;
+CREATE OR REPLACE FUNCTION {config}.update_known_pattern_if_unchanged(
+   p_id bigint,
+   p_server_id integer,
+   p_metric_name text,
+   p_time_of_day time,
+   p_time_zone text,
+   p_window_minutes integer,
+   p_note text,
+   p_expires_at_utc timestamp,
+   p_updated_by text,
+   p_expected_updated_at timestamp)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+   PERFORM 1 FROM {config}.config_known_patterns
+    WHERE id = p_id AND coalesce(updated_at_utc, created_at_utc) = p_expected_updated_at
+      FOR UPDATE;
+   IF NOT FOUND THEN
+      RETURN false;
+   END IF;
+   RETURN {config}.update_known_pattern(
+      p_id, p_server_id, p_metric_name, p_time_of_day, p_time_zone, p_window_minutes, p_note, p_expires_at_utc, p_updated_by);
+END;
+$fn$;
+REVOKE ALL ON FUNCTION {config}.update_known_pattern_if_unchanged({UpdateKnownPatternIfUnchangedSignature}) FROM PUBLIC;
 CREATE OR REPLACE FUNCTION {config}.delete_known_pattern(p_id bigint)
 RETURNS boolean
 LANGUAGE plpgsql
