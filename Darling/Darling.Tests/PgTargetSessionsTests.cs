@@ -1152,7 +1152,7 @@ public sealed class PgTargetSessionsTests
     }
 
     [Fact]
-    public void TheXminHoldEdge_IntoTheIdleLeaf_NeedsASessionHolder_AndAPositiveHorizonAge()
+    public void TheXminHoldEdge_IntoTheIdleLeaf_NeedsASessionHolder_AndAHorizonAgeAtTheBar()
     {
         var graph = new PgTargetRelationshipGraph();
         static Fact Hold(string source) => new()
@@ -1160,14 +1160,18 @@ public sealed class PgTargetSessionsTests
             Source = PgTargetSources.VacuumSource, Key = PgTargetFactKeys.XminHold, Value = 5_000_000, BaseSeverity = 1.0, Severity = 1.0,
             Metadata = { [PgTargetScorer.XminHolderSourceKey] = PgTargetAdvice.HolderSourceCode(source) },
         };
-        var pinning = Parked(900_000, horizonAge: 5_000_000);
+        const long bar = PostgresOutagePredictorThresholds.XminAgeWarningThreshold;
+        var pinning = Parked(900_000, horizonAge: bar);
         pinning.BaseSeverity = 1.0;
-        var notPinning = Parked(900_000, horizonAge: -1);
-        notPinning.BaseSeverity = 1.0;
 
         Assert.Single(graph.GetActiveEdges(PgTargetFactKeys.XminHold, Lookup(Hold("session"), pinning)), e => e.Destination == PgTargetFactKeys.IdleInTransaction);
-        /* The -1 sentinel: the session pins nothing, so it is not the holder PG_XMIN_HOLD names. */
-        Assert.DoesNotContain(graph.GetActiveEdges(PgTargetFactKeys.XminHold, Lookup(Hold("session"), notPinning)), e => e.Destination == PgTargetFactKeys.IdleInTransaction);
+        /* Below the bar, or with the -1 sentinel, the session is not the holder PG_XMIN_HOLD names. */
+        foreach (var age in new double[] { bar - 1, 200, -1 })
+        {
+            var notTheHolder = Parked(900_000, horizonAge: age);
+            notTheHolder.BaseSeverity = 1.0;
+            Assert.DoesNotContain(graph.GetActiveEdges(PgTargetFactKeys.XminHold, Lookup(Hold("session"), notTheHolder)), e => e.Destination == PgTargetFactKeys.IdleInTransaction);
+        }
         /* A slot holding the horizon is a different story, whatever the parked session is doing. */
         Assert.DoesNotContain(graph.GetActiveEdges(PgTargetFactKeys.XminHold, Lookup(Hold("replication_slot"), pinning)), e => e.Destination == PgTargetFactKeys.IdleInTransaction);
         Assert.DoesNotContain(graph.GetActiveEdges(PgTargetFactKeys.XminHold, Lookup(Hold("session"))), e => e.Destination == PgTargetFactKeys.IdleInTransaction);
@@ -1203,7 +1207,8 @@ public sealed class PgTargetSessionsTests
         Assert.DoesNotContain("900000", block.Investigation + block.Headline, StringComparison.Ordinal);
 
         /* A one-off that pins nothing, three parked at once, with every sibling fired: the -1 is stated as NOTHING,
-           no escalation clause, no recurrence clause, and all three chains are named with the saturation share. */
+           no escalation clause, no recurrence clause, and the lock and saturation chains are named. It is not the holder
+           that PG_XMIN_HOLD names. */
         var oneOff = Parked(252_000, horizonAge: -1, holderCaptures: 1, recurring: 1, identities: 3, peakConcurrent: 3, application: "reporting", user: "analyst");
         var saturation = Saturation(90, idleInTransaction: 30);
         var hold = new Fact
@@ -1223,17 +1228,27 @@ public sealed class PgTargetSessionsTests
         Assert.DoesNotContain("graded one band higher", busy.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("recurred in", busy.Investigation, StringComparison.Ordinal);
         Assert.Contains("3 sessions were parked past the floor at once", busy.Investigation, StringComparison.Ordinal);
-        Assert.Contains("PG_XMIN_HOLD fired on this server with a SESSION as the winning holder (xmin age 4,000,000)", busy.Investigation, StringComparison.Ordinal);
+        Assert.DoesNotContain("PG_XMIN_HOLD", busy.Investigation, StringComparison.Ordinal);
         Assert.Contains("Lock waits fired in the same window", busy.Investigation, StringComparison.Ordinal);
         Assert.Contains("PG_CONNECTION_SATURATION fired: the pool peaked at 93% of its usable ceiling with 33% of the peak capture idle in transaction: parked transactions are the population filling the slots", busy.Investigation, StringComparison.Ordinal);
         Assert.Contains("get_pg_xmin_horizon", busy.Remediation, StringComparison.Ordinal);
         Assert.Contains("get_pg_blocking", busy.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain("it recurred in", busy.Remediation, StringComparison.Ordinal);
 
+        /* A session with a horizon age at the bar is the hold by name. One just below it is not. */
+        const long bar = PostgresOutagePredictorThresholds.XminAgeWarningThreshold;
+        var atBar = Parked(252_000, horizonAge: bar);
+        var belowBar = Parked(252_000, horizonAge: bar - 1);
+        new FactScorer().ScoreAll([atBar, belowBar]);
+        var named = PgTargetAdvice.Compose(PgTargetFactKeys.IdleInTransaction, Lookup(atBar, hold))!.Investigation;
+        Assert.Contains("PG_XMIN_HOLD", named, StringComparison.Ordinal);
+        Assert.Contains("4,000,000", named, StringComparison.Ordinal);
+        Assert.DoesNotContain("PG_XMIN_HOLD", PgTargetAdvice.Compose(PgTargetFactKeys.IdleInTransaction, Lookup(belowBar, hold))!.Investigation, StringComparison.Ordinal);
+
         /* The xmin chain is named only for a SESSION holder: a slot holding the horizon says nothing here. */
         hold.Metadata[PgTargetScorer.XminHolderSourceKey] = PgTargetAdvice.HolderSourceCode("replication_slot");
-        var slot = PgTargetAdvice.Compose(PgTargetFactKeys.IdleInTransaction, Lookup(oneOff, hold))!;
-        Assert.DoesNotContain("PG_XMIN_HOLD fired", slot.Investigation, StringComparison.Ordinal);
+        var slot = PgTargetAdvice.Compose(PgTargetFactKeys.IdleInTransaction, Lookup(atBar, hold))!;
+        Assert.DoesNotContain("PG_XMIN_HOLD", slot.Investigation, StringComparison.Ordinal);
 
         /* The permissions block says WHY the family is silent on parked transactions when the stamp is there. */
         var blind = Permissions(64, 96);

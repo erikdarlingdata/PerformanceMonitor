@@ -871,6 +871,37 @@ public sealed class PgTargetVacuumTests
         Assert.Contains("Counter-objective", b.Remediation, StringComparison.Ordinal);
     }
 
+    /// <summary>#14608: a parked session below the horizon bar is a finding of its own beside PG_XMIN_HOLD. At the bar it joins that story.</summary>
+    [Theory]
+    [InlineData(200, false)]
+    [InlineData(60_000_000, true)]
+    public void AParkedSession_JoinsTheXminHoldStory_OnlyAtTheHorizonBar(double horizonAge, bool joins)
+    {
+        var parked = new Fact
+        {
+            Source = PgTargetSources.SessionsSource,
+            Key = PgTargetFactKeys.IdleInTransaction,
+            Value = PgTargetScorer.IdleInTransactionCriticalMs / 1_000.0,
+            ServerId = 1,
+            Metadata =
+            {
+                [PgTargetScorer.IdleInTransactionDurationMsKey] = PgTargetScorer.IdleInTransactionCriticalMs,
+                [PgTargetScorer.IdleInTransactionHolderHorizonAgeKey] = horizonAge,
+            },
+        };
+        /* The backlog lifts the hold over the session, and the session grades over the backlog: the hold leads and looks at the session first. */
+        var hold = Xmin(200_000_000, 24, 25, (PgTargetScorer.XminFreezeMaxAgeKey, 200_000_000));
+        var facts = new List<Fact> { Backlog(1.0, 3), hold, parked };
+        new FactScorer().ScoreAll(facts);
+        Assert.True(hold.Severity > parked.Severity && parked.Severity > facts[0].Severity, $"{hold.Severity} / {parked.Severity} / {facts[0].Severity}");
+
+        var stories = new InferenceEngine(new PgTargetRelationshipGraph()).BuildStories(facts);
+        var story = Assert.Single(stories, s => s.Path.Contains(PgTargetFactKeys.IdleInTransaction));
+        Assert.Equal(joins ? PgTargetFactKeys.XminHold : PgTargetFactKeys.IdleInTransaction, story.RootFactKey);
+        Assert.Equal(joins, story.Path.Contains(PgTargetFactKeys.XminHold));
+        Assert.Contains(stories, s => s.RootFactKey == PgTargetFactKeys.XminHold);
+    }
+
     /// <summary>
     /// The edge that must close under kind alternation: the idle-in-transaction leaf (lane 15's, keyed on
     /// <c>holder_source</c> = session) opens when backends dominate the run and closes when no kind does —

@@ -1038,13 +1038,13 @@ public static class FactAdvice
                 {
                     var worse = fact.Metadata.GetValueOrDefault(ConfigChangeAttribution.StatusKey(key)) > 0;
                     var sigma = fact.Metadata.TryGetValue(ConfigChangeAttribution.DeltaSigmaKey(key), out var ds) ? ds : (double?)null;
-                    var rel = fact.Metadata.TryGetValue(ConfigChangeAttribution.RelativeMoveKey(key), out var rm) ? rm : (double?)null;
                     /* Only a key with a value on both sides has a delta. It gives the sign: free disk space that falls is worse. */
                     var delta = fact.Metadata.TryGetValue(ConfigChangeAttribution.ValueDeltaKey(key), out var vd) ? vd : (double?)null;
+                    var before = fact.Metadata.TryGetValue(ConfigChangeAttribution.ValueBeforeKey(key), out var vb) ? vb : (double?)null;
                     var magnitude = sigma is not null
                         ? DeviationFromNormalText(sigma.Value)
-                        : rel is not null && delta is not null
-                            ? $"{(delta.Value < 0 ? "−" : "+")}{rel.Value * 100:0}%"
+                        : delta is not null
+                            ? ChangeFromText(before, delta.Value)
                             : worse ? "appeared" : "resolved";
                     parts.Add($"{key} {magnitude} ({(worse ? "worse" : "better")})");
                 }
@@ -2217,7 +2217,7 @@ public static class FactAdvice
             : "The engine attaches a ready-to-run force statement for the historically faster plan: forcing it stops the bleeding immediately. Then address WHY the worse plan got chosen (usually stale statistics or a parameter-sensitivity swing), so you are not relying on a forced plan indefinitely.";
         /* The failing force is still the first thing to clear when parameter sensitivity fired too (#5630). */
         if (paramSensitive && forceFailing)
-            rem += " A forced plan is also failing to apply, so clear the broken force (or fix why it fails): it is not taking effect, and the plan was likely evicted or invalidated.";
+            rem += " " + FailingForceRemedy(forceReason);
         if (unverified is > 0)
             rem += $" {Plural(unverified.Value, "reported query")} could not be compared (a stored plan or the statement text was unavailable), so check each one's compiled parameter values and statistics dates before forcing.";
 
@@ -2457,6 +2457,21 @@ public static class FactAdvice
         ratio >= 100
             ? ratio.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)
             : ratio.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>A change measured against the value before it: a percent, or a multiple from ten times that value on.
+    /// A stored fact can lack the value before, and then only the direction is known.</summary>
+    private static string ChangeFromText(double? before, double delta)
+    {
+        var direction = delta < 0 ? "fell" : "rose";
+        if (before is not { } from)
+            return direction;
+        if (from == 0)
+            return $"{direction} from 0";
+        var change = delta / Math.Abs(from);
+        return from > 0 && change >= 9
+            ? $"rose to {RatioText(1 + change)} times its level before"
+            : $"{(delta < 0 ? "−" : "+")}{Math.Abs(change) * 100:0}%";
+    }
 
     /// <summary>A stored deviation as words (#5633 item 8). <c>AnomalyGate</c> clamps the stored sigma at
     /// <see cref="AnomalyThresholds.SigmaDisplayCap"/>, so a value AT the cap is a floor ("at least 25 sigma"), not a

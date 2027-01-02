@@ -129,17 +129,13 @@ public sealed partial class PgTargetRelationshipGraph
             facts => facts.TryGetValue(PgTargetFactKeys.BlockingChain, out var chain) && chain.BaseSeverity > 0
                 && chain.Metadata.GetValueOrDefault(PgTargetScorer.BlockingHeadIsIdleInTransactionKey) > 0);
 
-        /* The xmin chain, symptom → cause: PG_XMIN_HOLD (lane 4, the vacuum family) names the CLASS of holder —
-           when it is a session and the idle fact's longest holder pins the horizon (horizon_age > 0, never the -1
-           sentinel), the parked transaction is the holder by name. Declared from this partial rather than
-           PgTargetRelationshipGraph.Vacuum.cs because AddEdge is the class's and the vacuum file is lane 4's (the
-           STEP brief's file boundary); the category is the vacuum chain's so the story reads as one. XminHold's
-           holder_source is the collector's code for the winning source (PgTargetAdvice.HolderSourceCode), and
-           only "session" qualifies — a slot or a standby holding the horizon is not this leaf's story. */
+        /* The parked transaction is the holder that PG_XMIN_HOLD names only when that holder is a session and the
+           parked session's own horizon age is at the bar PG_XMIN_HOLD is graded on. Almost every open transaction
+           that wrote has an age above 0, and -1 means that it holds no horizon. */
         AddEdge(PgTargetFactKeys.XminHold, PgTargetFactKeys.IdleInTransaction, VacuumCategory,
             "PG_IDLE_IN_TRANSACTION fired with a horizon claim: the session holding the xmin horizon back is a parked transaction the application never closed",
             facts => facts.TryGetValue(PgTargetFactKeys.IdleInTransaction, out var parked) && parked.BaseSeverity > 0
-                && parked.Metadata.GetValueOrDefault(PgTargetScorer.IdleInTransactionHolderHorizonAgeKey, -1) > 0
+                && parked.Metadata.GetValueOrDefault(PgTargetScorer.IdleInTransactionHolderHorizonAgeKey, -1) >= PostgresOutagePredictorThresholds.XminAgeWarningThreshold
                 && facts.TryGetValue(PgTargetFactKeys.XminHold, out var hold)
                 && (int)hold.Metadata.GetValueOrDefault(PgTargetScorer.XminHolderSourceKey) == PgTargetAdvice.HolderSourceCode("session"));
     }
