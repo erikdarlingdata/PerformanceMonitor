@@ -118,7 +118,7 @@ public sealed partial class AlertEngine
                 AlertHistoryFire? standingFire = null;
                 if (!EndedBeforeThisSweep(key, "Long-Running Query"))
                 {
-                    (historyRead, standingFire) = await ReadStandingFireAsync(key, "Long-Running Query", EscalationSeed.LongRunningQueriesClearedTitle, ct);
+                    (historyRead, standingFire) = await ReadStandingFireAsync(key, "Long-Running Query", EscalationSeed.LongRunningQueriesClearedTitle, now, ct);
                     readClock.Restart();
                 }
 
@@ -168,6 +168,7 @@ public sealed partial class AlertEngine
             var readPast = repeatDue && standing is { StaysOpen: false, Reason: null };
             if (longRunning.Count > 0 && !readPast)
             {
+                ConfirmStanding(key, "Long-Running Query");
                 /* A silenced server sends nothing, so after a failed history read the next check still has to read what was sent. */
                 if (historyRead || !suppressed)
                 {
@@ -329,7 +330,7 @@ public sealed partial class AlertEngine
 
                 await ClearOccurrencesAsync(key, LongRunningQueryWatermarkMetric);                          /* :397 */
                 readClock.Restart();
-                await ClearAsync(new AlertResolution(
+                await ClearTakenOverAsync(new AlertResolution(
                     key, serverName, "Long-Running Query",
                     EscalationSeed.LongRunningQueriesClearedTitle,              /* :401 */
                     standing.Reason is null
@@ -811,7 +812,7 @@ public sealed partial class AlertEngine
             var historyRead = true;
             if (!_activeLowDiskAlert.TryGetValue(key, out var wasLowDisk) && !EndedBeforeThisSweep(key, VolumeFreeSpaceWatermarkMetric))
             {
-                (historyRead, standing) = await ReadStandingFireAsync(key, VolumeFreeSpaceWatermarkMetric, EscalationSeed.VolumeFreeSpaceResolvedTitle, ct);
+                (historyRead, standing) = await ReadStandingFireAsync(key, VolumeFreeSpaceWatermarkMetric, EscalationSeed.VolumeFreeSpaceResolvedTitle, now, ct);
                 wasLowDisk = standing is not null;
                 readClock.Restart();
             }
@@ -843,6 +844,7 @@ public sealed partial class AlertEngine
                 }
 
                 _activeLowDiskAlert[key] = true;                                    /* :490 */
+                ConfirmStanding(key, VolumeFreeSpaceWatermarkMetric);
                 /* The level each volume was last alerted at. A volume that is no longer breached loses its level, so it can
                    page again. One that was not read keeps it, because nothing says that it recovered (#13309). */
                 var lastLevels = _lastAlertedLowDisk.TryGetValue(key, out var heldVolumes)
@@ -916,7 +918,7 @@ public sealed partial class AlertEngine
                     /* #4752: the worsening gate's last-alerted level was written before delivery. A fire
                        nobody received puts back the level the operator was last told about, so the retry
                        is still a fresh or worsening breach against it. */
-                    if (EveryChannelFailed(delivery))
+                    if (EveryChannelFailed(delivery) || FailedSendBackoff.HeldByCooldown(delivery))
                     {
                         _lastAlertedLowDisk[key] = lastLevels;
                         _lowDiskEscalation.Restore(key, priorTier);
@@ -946,7 +948,7 @@ public sealed partial class AlertEngine
                         ?? AlertContextBuilders.ReadHeadingVolumes(AlertContextSerializer.ReadDetailHeadings(standing.ContextJson));
                 var unread = toldMounts
                     .Where(Unread).Order(StringComparer.OrdinalIgnoreCase).ToList();
-                await ClearAsync(new AlertResolution(
+                await ClearTakenOverAsync(new AlertResolution(
                     key, serverName, "Volume Free Space",
                     EscalationSeed.VolumeFreeSpaceResolvedTitle,                               /* :545 */
                     unread.Count == 0
@@ -1166,7 +1168,7 @@ public sealed partial class AlertEngine
             var historyRead = true;
             if (!_activePvsAlert.TryGetValue(key, out var wasPvs) && !EndedBeforeThisSweep(key, "Version Store (PVS)"))
             {
-                (historyRead, standing) = await ReadStandingFireAsync(key, "Version Store (PVS)", EscalationSeed.PvsResolvedTitle, ct);
+                (historyRead, standing) = await ReadStandingFireAsync(key, "Version Store (PVS)", EscalationSeed.PvsResolvedTitle, now, ct);
                 readClock.Restart();
                 if (standing is not null)
                 {
@@ -1251,7 +1253,7 @@ public sealed partial class AlertEngine
 
                     /* #4752: same as the low-disk twin — the last-alerted level goes back to what the
                        operator was last told, so the retry is still a fresh or worsening breach. */
-                    if (EveryChannelFailed(delivery))
+                    if (EveryChannelFailed(delivery) || FailedSendBackoff.HeldByCooldown(delivery))
                     {
                         _lastAlertedPvsPercent[key] = lastLevels;
                     }
@@ -1273,7 +1275,7 @@ public sealed partial class AlertEngine
                 await ClearOccurrencesAsync(key, PvsWatermarkMetric);
                 readClock.Restart();
                 _lastAlertedPvsPercent.TryRemove(key, out _);
-                await ClearAsync(new AlertResolution(
+                await ClearTakenOverAsync(new AlertResolution(
                     key, serverName, "Version Store (PVS)",
                     "Version Store (PVS) Resolved",
                     clear.Reason is null ? $"{serverName}: All version stores back below threshold" : $"{serverName}: {clear.Reason}",
@@ -1346,6 +1348,7 @@ public sealed partial class AlertEngine
             readClock.Restart();
             if (standing?.NewestOpen() is { } openFire)
             {
+                NoteIfOld(key, FileGrowthWatermarkMetric, openFire, now);
                 _activeFileGrowthAlert[key] = true;
                 /* After a failed history read this process can hold the alert open already, with its own databases. */
                 _breachedFileGrowthDatabases[key] = _breachedFileGrowthDatabases.GetValueOrDefault(key, [])
@@ -1358,6 +1361,7 @@ public sealed partial class AlertEngine
             {
                 var worst = breached[0];
                 _activeFileGrowthAlert[key] = true;
+                ConfirmStanding(key, FileGrowthWatermarkMetric);
                 /* A database of the open alert that this read has no sizes for stays in it, so its clear does not call that one fine. */
                 var measured = files.Select(f => f.DatabaseName).ToHashSet(StringComparer.Ordinal);
                 _breachedFileGrowthDatabases[key] = breached.Select(f => f.DatabaseName)
@@ -1509,7 +1513,7 @@ public sealed partial class AlertEngine
                 readClock.Restart();
 
                 var unread = FileGrowthWindow.UnreadReason(breachedDatabases, files, fileGrowthLookback);
-                await ClearAsync(new AlertResolution(
+                await ClearTakenOverAsync(new AlertResolution(
                     key, serverName, "Database File Growth",
                     FileGrowthResolvedTitle,
                     $"{serverName}: {unread ?? "no file is growing past the threshold or filling its volume"}",

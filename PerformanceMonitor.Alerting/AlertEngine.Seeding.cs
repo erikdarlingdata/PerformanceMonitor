@@ -37,10 +37,45 @@ public sealed partial class AlertEngine
     /// <c>Read</c> is false when the read failed. The caller applies it only when it names the volume or database being judged.
     /// </summary>
     private async Task<(bool Read, AlertHistoryFire? Fire)> ReadStandingFireAsync(
-        string key, string metric, string resolutionTitle, CancellationToken ct)
+        string key, string metric, string resolutionTitle, DateTime now, CancellationToken ct)
     {
         var standing = await ReadStandingAsync(key, metric, resolutionTitle, ct);
-        return (standing is not null || _openFireReader is null, standing?.NewestOpen());
+        var fire = standing?.NewestOpen();
+        NoteIfOld(key, metric, fire, now);
+        return (standing is not null || _openFireReader is null, fire);
+    }
+
+    /// <summary>An open fire older than this, whose condition is gone at the first look, ended long ago: its clear is not sent.</summary>
+    private static readonly TimeSpan OldOpenFireAge = TimeSpan.FromDays(7);
+
+    /* Alerts taken over from an old fire whose condition no check of this process has seen yet. */
+    private readonly ConcurrentDictionary<(string Key, string Metric, string? Subject), bool> _oldUnconfirmed = new();
+
+    /// <summary>Call for every fire taken over from the history. The checks call <see cref="ConfirmStanding"/> when the condition
+    /// stands, and end the alert through <see cref="ClearTakenOverAsync"/>.</summary>
+    private void NoteIfOld(string key, string metric, AlertHistoryFire? fire, DateTime now, string? subject = null)
+    {
+        if (fire is not null && now - fire.FireAtUtc > OldOpenFireAge)
+        {
+            _oldUnconfirmed[(key, metric, subject)] = true;
+        }
+    }
+
+    private void ConfirmStanding(string key, string metric, string? subject = null) =>
+        _oldUnconfirmed.TryRemove((key, metric, subject), out _);
+
+    /// <summary><see cref="ClearAsync"/>, but silent for an old alert whose condition never stood in this process.</summary>
+    private async Task ClearTakenOverAsync(AlertResolution resolution, bool suppressed, DateTime now, CancellationToken ct)
+    {
+        var id = (resolution.ServerKey, resolution.MetricName, resolution.Subject);
+        if (_oldUnconfirmed.TryRemove(id, out _))
+        {
+            /* The old fire must not answer for a later alert that reached nobody. */
+            _clearedSinceStart[id] = true;
+            return;
+        }
+
+        await ClearAsync(resolution, suppressed, now, ct);
     }
 
     /// <summary>#7068: the same read as <see cref="ReadStandingFireAsync"/> with every fire and clear row, for the alerts that judge
