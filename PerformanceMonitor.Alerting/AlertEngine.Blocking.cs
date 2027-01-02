@@ -1083,6 +1083,7 @@ public sealed partial class AlertEngine
                             Heading = finding.WaitType,
                             Fields = new()
                             {
+                                ("Wait Type", finding.WaitType),
                                 ("Accumulated wait", string.Create(CultureInfo.InvariantCulture,
                                     $"{finding.AccumulatedSeconds:N0} s over the last {PoisonWaitEvaluator.WindowMinutes} min")),
                                 ("Avg tasks stuck", string.Create(CultureInfo.InvariantCulture, $"{finding.AvgWaiters:N2}")),
