@@ -11,8 +11,8 @@ namespace PerformanceMonitor.Common;
 /// <summary>
 /// The horizon analysis findings are kept for, named once so no edition carries a literal. It bounds <c>analysis_findings</c>
 /// in the hot store, independent of Lite's parquet archive window (<c>RetentionService</c>).
-/// <para><c>analysis_findings</c> is not in <c>ArchiveService.ArchivableTables</c>: without a scheduled cleanup, a size-triggered
-/// <c>ArchiveAllAndResetAsync</c> wipes every finding, not just aged ones.</para>
+/// <para>In Lite, <c>analysis_findings</c> is not archived and a size-triggered <c>ArchiveAllAndResetAsync</c> puts back the newest up
+/// to a limit, so the scheduled cleanup is the only thing that removes a finding by age.</para>
 /// <para>In Common because both SKUs and both test projects reference it, so cross-edition identity is a compile-time check.</para>
 /// </summary>
 internal static class AnalysisRetentionDefaults

@@ -16,9 +16,8 @@ using Xunit;
 namespace Lite.Tests;
 
 /// <summary>
-/// Pins the autovacuum collector: the per-table threshold computation that makes a dead-tuple count
-/// mean something, the reloptions overrides it honours, the version gating that keeps the row shape
-/// constant, and the activity filter — including the append-only case the filter must NOT drop.
+/// The autovacuum collector's schedule, columns and version gating, which keeps the row shape constant.
+/// The rows the statement returns are checked in Darling.Tests' PgAutovacuumStatsRowsLiveTests.
 /// </summary>
 [Trait("Stage", "Guard")]
 public class PgAutovacuumStatsCollectorDefinitionTests
@@ -100,40 +99,6 @@ public class PgAutovacuumStatsCollectorDefinitionTests
             new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, IsAurora = true }));
     }
 
-    /// <summary>
-    /// The threshold is the whole point: a dead-tuple count is not actionable without the line it has to
-    /// cross. Both terms of autovacuum's formula must be present, and reltuples must be floored — it is
-    /// -1 on a never-analyzed table (PG14+), which unfloored yields a NEGATIVE threshold and makes such a
-    /// table read as permanently overdue.
-    /// </summary>
-    [Fact]
-    public void ComputesTheAutovacuumThresholdFromBothTerms()
-    {
-        var sql = PgAutovacuumStatsCollector.Instance.BuildQuery(MakeContext()).Text;
-
-        Assert.Contains("autovacuum_vacuum_threshold", sql, StringComparison.Ordinal);
-        Assert.Contains("autovacuum_vacuum_scale_factor", sql, StringComparison.Ordinal);
-        Assert.Contains("GREATEST(c.reltuples, 0)", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Per-table reloptions must win over the GUCs, because ALTER TABLE ... SET (autovacuum_*) is common
-    /// on exactly the big hot tables where the global default is wrong. Reading only the GUC would report
-    /// a threshold the server is not using, which is worse than reporting none — it looks authoritative.
-    /// </summary>
-    [Fact]
-    public void PrefersPerTableReloptionsOverTheServerSettings()
-    {
-        var sql = PgAutovacuumStatsCollector.Instance.BuildQuery(MakeContext()).Text;
-
-        Assert.Contains("pg_options_to_table(c.reloptions)", sql, StringComparison.Ordinal);
-        /* coalesce(reloption, current_setting(...)) — the override first, the GUC as fallback. */
-        Assert.Contains("current_setting('autovacuum_vacuum_threshold')", sql, StringComparison.Ordinal);
-        Assert.Matches(
-            @"coalesce\(\s*\(SELECT option_value FROM pg_options_to_table\(c\.reloptions\)\s*WHERE option_name = 'autovacuum_vacuum_threshold'\)::bigint,\s*current_setting",
-            sql.Replace("\n", " ").Replace("\r", " "));
-    }
-
     /// <summary>A table with autovacuum switched off is its own finding, so the flag must be read — and read
     /// through the boolean input function, not a string compare (#3691 lane 36's bug). <c>pg_options_to_table</c>
     /// returns the reloption literal as typed, so <c>WITH (autovacuum_enabled = off)</c> — the docs' own spelling —
@@ -174,55 +139,6 @@ public class PgAutovacuumStatsCollectorDefinitionTests
         Assert.Equal(pg13.Split(" AS ").Length, pg12.Split(" AS ").Length);
         Assert.Contains("pg_partition_tree", pg17, StringComparison.Ordinal);
         Assert.DoesNotContain("pg_partition_tree", pg13, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The filter's most important clause. An append-only table has NO dead tuples and NO modifications,
-    /// so the dead-tuple and analyze predicates both miss it — and an append-only table that is never
-    /// vacuumed is never frozen either, which is a route into a wraparound emergency. Filtering on dead
-    /// tuples alone would drop exactly the tables this collector exists to surface.
-    /// </summary>
-    [Fact]
-    public void ActivityFilterKeepsAppendOnlyTables()
-    {
-        var sql = PgAutovacuumStatsCollector.Instance.BuildQuery(MakeContext(17)).Text;
-
-        Assert.Contains("t.n_dead_tup > 0", sql, StringComparison.Ordinal);
-        Assert.Contains("t.n_mod_since_analyze > 0", sql, StringComparison.Ordinal);
-        Assert.Contains("OR t.n_ins_since_vacuum > 0", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// On a major with no insert counter the filter must still be VALID SQL — the clause is dropped, not
-    /// left as a dangling OR.
-    /// </summary>
-    [Fact]
-    public void ActivityFilterStaysWellFormedWithoutTheInsertCounter()
-    {
-        var sql = PgAutovacuumStatsCollector.Instance.BuildQuery(MakeContext(12)).Text;
-
-        Assert.DoesNotContain("OR t.n_ins_since_vacuum", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("OR  OR", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("( OR", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The maintenance timestamps are `timestamp with time zone` and must be converted with
-    /// AT TIME ZONE 'UTC', never `::timestamp`. The cast form renders the instant in the SESSION's
-    /// TimeZone before dropping the offset, so it agrees with UTC only while every server's timezone GUC
-    /// says UTC — true across the fleet today, which is precisely what would keep the bug hidden. The
-    /// store contract is naive UTC product-wide.
-    /// </summary>
-    [Fact]
-    public void ConvertsTimestamptzColumnsWithAnExplicitUtcZoneNotACast()
-    {
-        var sql = PgAutovacuumStatsCollector.Instance.BuildQuery(MakeContext()).Text;
-
-        foreach (var column in new[] { "last_vacuum", "last_autovacuum", "last_analyze", "last_autoanalyze" })
-        {
-            Assert.Contains($"(t.{column} AT TIME ZONE 'UTC')", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain($"t.{column}::timestamp", sql, StringComparison.Ordinal);
-        }
     }
 
     [Fact]

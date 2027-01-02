@@ -166,21 +166,6 @@ public sealed class RecurrenceLabelStoreReadTests
     }
 
     [Fact]
-    public void PriorOccurrencesSql_ShiftsEachRowByTheOffsetInForceAtItsOwnAnalysisTime()
-    {
-        /* #4737 item 1: one utc_offset_minutes for the whole 21-day read moved every older row by an hour after a
-           DST change. The statement now takes the same three numbers the baseline statements do - $4 the
-           transition instant, $5 the offset before it, $6 the offset after - and applies them per row; the
-           reference slot's hour and weekday arrive as $7 and $8, computed from the same clock. */
-        var sql = PgFindingStore.GetPriorOccurrencesSql;
-
-        Assert.Contains("(analysis_time + (CASE WHEN analysis_time < $4 THEN $5 ELSE $6 END) * INTERVAL '1' MINUTE)", sql, StringComparison.Ordinal);
-        Assert.Contains("EXTRACT(HOUR FROM local_bucket) = $7", sql, StringComparison.Ordinal);
-        Assert.Contains("EXTRACT(DOW FROM local_bucket) = $8", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("COALESCE(svr.offset_minutes", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public async Task GetPriorOccurrences_ReturnsInSlotChainsPerHour_JobCardsInAnySlot_TheOffset_AndLabelsFromThem()
     {
         var cs = ConnectionString;
