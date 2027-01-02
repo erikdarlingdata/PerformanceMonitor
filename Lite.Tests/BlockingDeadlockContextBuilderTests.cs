@@ -103,6 +103,25 @@ public class BlockingDeadlockContextBuilderTests
         Assert.Equal(expected!.DedupKey, incident.DedupKey);
     }
 
+    /// <summary>50 blocks 101, and 101 blocks 102. The newest row is the middle session's, and the alert attaches the head's report.</summary>
+    [Fact]
+    public void BuildBlockingContext_AttachesTheReportOfTheSampleShown()
+    {
+        var at = new DateTime(2026, 6, 19, 12, 0, 0);
+        var head = Blocked(obj: "db.dbo.T", blockingSql: "ALTER INDEX ALL ON dbo.T REBUILD", xml: "<head/>", eventTime: at, spid: 101);
+        head.BlockingStatus = "running";
+        var middle = Blocked(obj: "db.dbo.T", blockingSql: "SELECT 1 FROM dbo.T", xml: "<middle/>", eventTime: at.AddMilliseconds(10), spid: 102);
+        middle.BlockingSpid = 101;
+        middle.BlockingStatus = "suspended";
+
+        var context = AlertContextBuilders.BuildBlockingContext(
+            Server, new List<BlockedProcessAlertRow> { middle, head }, NoExclusions)!;
+
+        Assert.Contains(("Blocking Query", "ALTER INDEX ALL ON dbo.T REBUILD"), context.Details[0].Fields);
+        Assert.Equal("<head/>", context.AttachmentXml);
+        Assert.Equal(AlertIncidentAttachment.BlockedProcessReportFileName, context.AttachmentFileName);
+    }
+
     /// <summary>#14445: one object, so one incident. Its count is the waits in it, not the blockers.</summary>
     [Fact]
     public void BuildBlockingContext_OneSessionBehindThreeBlockersOfOneObject_IsOneOccurrence()

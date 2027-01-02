@@ -1768,6 +1768,13 @@ export function fmtSemaphore(v) {
   if (n === 1) return "Small query";
   return String(v);
 }
+/** A planned change window's hold on an investigation request (held_by, #9485), "—" when none stands. A hold outlasts its window's end
+    until an alert or a cleared window releases it, so a past end is worded as past. */
+export function fmtHeld(held) {
+  if (!held || typeof held !== "object" || held.released_at) return "—";
+  const ends = parseUtc(held.ends_at);
+  return (ends && ends.getTime() <= Date.now() ? "Held by a change window that ended " : "Held until ") + localTime(held.ends_at) + ": " + fmtText(held.reason);
+}
 /** #7416: one casing for one status word. The services write some status words in lowercase for an MCP client ("ok", "gaps", "unavailable")
     and others in capitals ("OK"), so two tiles side by side spelled the same word two ways. "ok" is "OK", any other lowercase word
     starts with a capital, and a word the service already capitalised is left as it is. */
@@ -1820,6 +1827,7 @@ export const FORMATTERS = {
   reltime: relTime,
   bool: fmtBool,
   semaphore: fmtSemaphore,
+  held: fmtHeld,
   text: fmtText,
   status: fmtStatusWord,
 };
