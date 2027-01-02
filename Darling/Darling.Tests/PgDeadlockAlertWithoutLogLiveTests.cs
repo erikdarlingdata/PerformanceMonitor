@@ -243,6 +243,89 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
         Assert.Equal(rise < 3, text.Contains("below the threshold", StringComparison.Ordinal));
     });
 
+    /// <summary>A report names no database. The counter does, when it rose in one database only and after the newest report.</summary>
+    [Theory]
+    [InlineData("appdb", 0, 8, true)]
+    [InlineData("otherdb", 0, 8, false)]
+    [InlineData("appdb", 1, 8, false)]
+    [InlineData("otherdb", 1, 8, false)]
+    [InlineData("appdb", 0, 3, false)]
+    public Task ADatabaseRule_MutesReportsOfTheOnlyDatabaseThatHadDeadlocks(
+        string ruleDatabase, int otherRise, int newestReportMinutesAgo, bool muted) => RunAsync(async life =>
+    {
+        life.MuteWith(new MuteRule
+        {
+            ServerName = ServerName, MetricName = OpenEngineAlerts.DeadlocksDetectedMetric, DatabasePattern = ruleDatabase,
+        });
+        await life.SampleAsync(20, ("appdb", 7), ("otherdb", 3));
+        await life.SampleAsync(6, ("appdb", 9), ("otherdb", 3 + otherRise));
+        await life.ReportAsync(10, "FIRSTREPORT", "update a set x = 1");
+        /* The collector can store one report at each read of the log. */
+        await life.ReportAsync(10, "FIRSTREPORT", "update a set x = 1");
+        await life.ReportAsync(newestReportMinutesAgo, "SECONDREPORT", "delete from b where y = 2");
+        await life.LogRunAsync("pg_deadlocks", 1, "SUCCESS", null);
+        await life.PassAsync();
+
+        var (isMuted, text) = await life.OnlyFireAsync();
+        Assert.Equal(muted, isMuted);
+        Assert.Equal(muted ? 0 : 1, life.Posts.Count);
+
+        /* The mute form offers the database only when a rule on it is checked against it. */
+        var form = new AlertMuteContext();
+        form.PopulateFromDetailText(text, OpenEngineAlerts.DeadlocksDetectedMetric);
+        Assert.Equal(otherRise == 0 && newestReportMinutesAgo > 6 ? "appdb" : null, form.DatabaseName);
+    });
+
+    /// <summary>The first sample in the hour already counts the deadlock of the other database, so only an earlier sample shows its rise.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task ADatabaseRule_DoesNotMuteAReportOfAnotherDatabaseFromTheStartOfTheHour(bool sampledBefore) => RunAsync(async life =>
+    {
+        life.MuteWith(new MuteRule
+        {
+            ServerName = ServerName, MetricName = OpenEngineAlerts.DeadlocksDetectedMetric, DatabasePattern = "appdb",
+        });
+        if (sampledBefore)
+        {
+            await life.SampleAsync(64, ("appdb", 7), ("otherdb", 3));
+        }
+
+        await life.SampleAsync(50, ("appdb", 7), ("otherdb", 4));
+        await life.SampleAsync(6, ("appdb", 9), ("otherdb", 4));
+        await life.ReportAsync(55, "FIRSTREPORT", "update a set x = 1");
+        await life.ReportAsync(10, "SECONDREPORT", "delete from b where y = 2");
+        await life.LogRunAsync("pg_deadlocks", 1, "SUCCESS", null);
+        await life.PassAsync();
+
+        var (isMuted, _) = await life.OnlyFireAsync();
+        Assert.False(isMuted);
+        Assert.Single(life.Posts);
+    });
+
+    /// <summary>Only one database rose, but its counter explains one of the two reports, or it was reset between the samples.</summary>
+    [Theory]
+    [InlineData(7, 8)]
+    [InlineData(0, 2)]
+    public Task ADatabaseRule_DoesNotMuteReportsThatTheCounterDoesNotExplain(int middle, int last) => RunAsync(async life =>
+    {
+        life.MuteWith(new MuteRule
+        {
+            ServerName = ServerName, MetricName = OpenEngineAlerts.DeadlocksDetectedMetric, DatabasePattern = "appdb",
+        });
+        await life.SampleAsync(20, ("appdb", 7), ("otherdb", 3));
+        await life.SampleAsync(15, ("appdb", middle), ("otherdb", 3));
+        await life.SampleAsync(6, ("appdb", last), ("otherdb", 3));
+        await life.ReportAsync(10, "FIRSTREPORT", "update a set x = 1");
+        await life.ReportAsync(8, "SECONDREPORT", "delete from b where y = 2");
+        await life.LogRunAsync("pg_deadlocks", 1, "SUCCESS", null);
+        await life.PassAsync();
+
+        var (isMuted, _) = await life.OnlyFireAsync();
+        Assert.False(isMuted);
+        Assert.Single(life.Posts);
+    });
+
     private static async Task RunAsync(Func<Life, Task> body)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -293,6 +376,9 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
         public IReadOnlyList<string> Posts => _endpoint.Bodies;
 
         public Task PassAsync() => _pass();
+
+        public void MuteWith(MuteRule rule) =>
+            typeof(DarlingWorker).GetField("_isAlertMuted", Flags)!.SetValue(_worker, (Func<AlertMuteContext, bool>)rule.Matches);
 
         /// <summary>Starts a new service over the same store.</summary>
         public void Restart(int? threshold = null)
@@ -355,6 +441,7 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
         /// <summary>One sample of the counters and the run that stored it.</summary>
         public async Task SampleAsync(int minutesAgo, params (string Database, long Deadlocks)[] counters)
         {
+            var sampledAt = Ago(minutesAgo);
             foreach (var (database, deadlocks) in counters)
             {
                 await ExecAsync(
@@ -362,7 +449,7 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
                     INSERT INTO collect.pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, deadlocks)
                     VALUES ($1, $2, $3, $4, $5, $6)
                     """,
-                    CollectionIdGenerator.Next(), Ago(minutesAgo), ServerId, ServerName, database, deadlocks);
+                    CollectionIdGenerator.Next(), sampledAt, ServerId, ServerName, database, deadlocks);
             }
 
             await LogRunAsync("pg_database_stats", minutesAgo, "SUCCESS", null);
@@ -388,6 +475,19 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
         public Task<long> FiresAsync() => CountAsync(OpenEngineAlerts.DeadlocksDetectedMetric);
 
         public Task<long> ClearsAsync() => CountAsync(OpenEngineAlerts.DeadlocksClearedTitle);
+
+        public async Task<(bool Muted, string Text)> OnlyFireAsync()
+        {
+            await using var command = new NpgsqlCommand(
+                "SELECT muted, COALESCE(detail_text, '') FROM config.config_alert_log WHERE server_id = $1 AND metric_name = $2", _connection);
+            command.Parameters.AddWithValue(ServerId);
+            command.Parameters.AddWithValue(OpenEngineAlerts.DeadlocksDetectedMetric);
+            await using var reader = await command.ExecuteReaderAsync(_ct);
+            Assert.True(await reader.ReadAsync(_ct));
+            var fire = (reader.GetBoolean(0), reader.GetString(1));
+            Assert.False(await reader.ReadAsync(_ct));
+            return fire;
+        }
 
         public async Task<IReadOnlyList<string>> ClearTextsAsync()
         {
