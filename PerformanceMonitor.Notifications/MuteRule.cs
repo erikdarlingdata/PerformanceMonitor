@@ -413,9 +413,16 @@ public class MuteRule
         if (MetricName != null && !NamesMetric(context.MetricName))
             return false;
 
-        if (ClientAppPattern != null &&
-            (context.ClientAppName == null ||
-             !context.ClientAppName.Contains(ClientAppPattern, StringComparison.OrdinalIgnoreCase)))
+        /* An alert that names several applications is muted only when the rule covers every one of them. */
+        if (context.ClientApps is { Count: > 0 } apps)
+        {
+            foreach (var app in apps)
+            {
+                if (!Covers(ClientAppPattern, app))
+                    return false;
+            }
+        }
+        else if (!Covers(ClientAppPattern, context.ClientAppName))
             return false;
 
         /* #12626: an alert that covers several events is muted only when the rule covers every one of them. */
@@ -525,6 +532,13 @@ public class AlertMuteContext
     /// when the alert has none. A rule with a <see cref="MuteRule.ClientAppPattern"/> never matches a null here (#5640).</summary>
     public string? ClientAppName { get; set; }
 
+    /// <summary>Every client application the alert's text names, null for a top pair without one. When set, a
+    /// <see cref="MuteRule.ClientAppPattern"/> must match all of them, and <see cref="ClientAppName"/> is only what a mute dialog pre-fills.</summary>
+    public IReadOnlyList<string?>? ClientApps { get; set; }
+
+    /// <summary>The heading of the Client Timeouts item that holds the top database and client application pair.</summary>
+    public const string TopPairHeading = "Top database and client application pair (sampled events)";
+
     /// <summary>The longest query-text pattern a mute dialog pre-fills from an alert.</summary>
     public const int SeedQueryTextMax = 200;
 
@@ -542,7 +556,7 @@ public class AlertMuteContext
         }
 
         var judged = judgeStatement(QueryText);
-        if (string.IsNullOrEmpty(judged) || WithheldStatementMarker.IsMarker(judged))
+        if (string.IsNullOrWhiteSpace(judged) || WithheldStatementMarker.IsMarker(judged))
         {
             return null;
         }
@@ -556,6 +570,14 @@ public class AlertMuteContext
         var cut = char.IsHighSurrogate(judged[SeedQueryTextMax - 1]) ? SeedQueryTextMax - 1 : SeedQueryTextMax;
         return judged.Substring(0, cut);
     }
+
+    /// <summary>The wait type pattern a mute dialog pre-fills, or null. A running query's wait type is what it waited on at that
+    /// moment, so it is left out when the query text names the query.</summary>
+    /// <param name="seededQueryText">What <see cref="SeedQueryTextPattern"/> returned for this alert.</param>
+    public string? SeedWaitTypePattern(string? seededQueryText) =>
+        string.IsNullOrEmpty(WaitType) || (MetricName == "Long-Running Query" && !string.IsNullOrWhiteSpace(seededQueryText))
+            ? null
+            : WaitType;
 
     /// <summary>Extracts Database, Query, Wait Type and Job Name from the two-space-indented label/value pairs of
     /// detail_text. Query values may span lines and use variant labels (Blocked Query, Blocking Query, Victim SQL).
@@ -577,6 +599,7 @@ public class AlertMuteContext
         if (metricName is not null && metricName.StartsWith(AlertFamily.ExternalMetricPrefix, StringComparison.Ordinal)) return;
 
         var events = new List<AlertMuteEvent>();
+        var clientApps = new List<string?>();
         var block = new List<string>();
         var blankBefore = false;
         var seeded = false;
@@ -585,7 +608,7 @@ public class AlertMuteContext
         void EndBlock()
         {
             var isIncident = block.Count > 0 && s_incidentHeading.IsMatch(block[0].Trim());
-            var named = ParseItem(block, metricName, events, ref seeded);
+            var named = ParseItem(block, metricName, events, clientApps, ref seeded);
             if (isIncident && named) namedIncidents++;
             else if (isIncident) bareIncidents++;
         }
@@ -616,13 +639,17 @@ public class AlertMuteContext
         }
 
         Events = events.Count > 0 ? events : null;
+        ClientApps = clientApps.Count > 0 ? clientApps : null;
     }
 
     /* The headings of AlertIncidentRenderer, whole: a database or a job can have a name that begins with "Incident". */
     private static readonly Regex s_incidentHeading = new(@"^Incident( \d+ of \d+)?$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
+    /* A client application line of the top pair or of the top list, which numbers its lines from the second on. */
+    private static readonly Regex s_clientAppLine = new(@"^  Client Application(?: \d+)?: (.*)$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+
     /* #12626: one item of the flattened detail, a heading line and its "  Label: Value" lines. True when it names a value. */
-    private bool ParseItem(List<string> lines, string? metricName, List<AlertMuteEvent> events, ref bool seeded)
+    private bool ParseItem(List<string> lines, string? metricName, List<AlertMuteEvent> events, List<string?> clientApps, ref bool seeded)
     {
         if (lines.Count == 0) return false;
 
@@ -635,6 +662,8 @@ public class AlertMuteContext
         foreach (var line in lines)
         {
             var trimmed = line.TrimStart();
+            if (s_clientAppLine.Match(line) is { Success: true } appLine)
+                clientApps.Add(appLine.Groups[1].Value.Trim());
 
             if (database == null && trimmed.StartsWith("Database: ", StringComparison.Ordinal))
             {
@@ -697,19 +726,17 @@ public class AlertMuteContext
         }
 
         FlushQuery(ref queryBuilder, queries);
+        if (clientApp == null && heading == TopPairHeading)
+            clientApps.Add(null);
 
         if (!seeded && (database != null || waitType != null || jobName != null || clientApp != null || queries.Count > 0))
         {
             seeded = true;
-            var query = queries.Count > 0 ? queries[0] : null;
-
-            /* A running query's wait type is what it waited on at that moment, so its text alone names it. */
-            var momentaryWait = metricName == "Long-Running Query" && query != null && !WithheldStatementMarker.IsMarker(query);
             DatabaseName ??= database;
-            WaitType ??= momentaryWait ? null : waitType;
+            WaitType ??= waitType;
             JobName ??= jobName;
             ClientAppName ??= clientApp;
-            QueryText ??= query;
+            QueryText ??= queries.Count > 0 ? queries[0] : null;
         }
 
         /* "+N more ..." and a chain or session with no named values are events the text cannot describe. */

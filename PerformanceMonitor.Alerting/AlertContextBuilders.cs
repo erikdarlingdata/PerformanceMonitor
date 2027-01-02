@@ -835,7 +835,7 @@ public static class AlertContextBuilders
            pair comes before the lists. A lookback list wears "Recent ..." labels, which the pre-fill ignores, and has no pair. */
         if (!lookback && AttentionEvaluator.TopJudgedPair(window, finding.NewestRunTime) is { } pair)
         {
-            var item = new AlertDetailItem { Heading = "Top database and client application pair (sampled events)", Fields = new() };
+            var item = new AlertDetailItem { Heading = AlertMuteContext.TopPairHeading, Fields = new() };
             if (!string.IsNullOrEmpty(pair.DatabaseName))
             {
                 item.Fields.Add(("Database", pair.DatabaseName));

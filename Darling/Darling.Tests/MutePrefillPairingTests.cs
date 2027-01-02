@@ -35,7 +35,7 @@ public sealed class MutePrefillPairingTests
             MetricName = form.MetricName,
             DatabasePattern = form.DatabaseName,
             QueryTextPattern = query,
-            WaitTypePattern = form.WaitType,
+            WaitTypePattern = form.SeedWaitTypePattern(query),
             ClientAppPattern = form.ClientAppName,
         };
     }

@@ -67,10 +67,7 @@ export function parseDetailContext(detailText, metricName) {
     items[items.length - 1].push(line);
   }
 
-  const ctx = items.map((lines) => parseItem(lines, metricName)).find((item) => Object.values(item).some((v) => v !== null)) ?? none;
-  /* A running query's wait type is what it waited on at that moment, so its text alone names it. */
-  if (metricName === "Long-Running Query" && ctx.queryText !== null && !isWithheldMarker(ctx.queryText)) ctx.waitType = null;
-  return ctx;
+  return items.map((lines) => parseItem(lines, metricName)).find((item) => Object.values(item).some((v) => v !== null)) ?? none;
 }
 
 /* One item of the detail text: a heading line and its "  Label: value" lines. */
@@ -190,5 +187,7 @@ export function mutePrefillParams(a) {
   for (const field of [DB, QUERY, WAIT, JOB, APP]) {
     if (!carries(metric, field)) params[field] = null;
   }
+  /* A running query's wait type is what it waited on at that moment, so its text alone names it. */
+  if (metric === "Long-Running Query" && params[QUERY]?.trim()) params[WAIT] = null;
   return params;
 }

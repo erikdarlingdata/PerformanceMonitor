@@ -341,7 +341,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
         {
             var read = new AlertMuteContext();
             read.PopulateFromDetailText(detailText, metricName);
-            return JsonSerializer.Serialize(new { read.Events, read.DatabaseName, read.QueryText, read.WaitType, read.JobName, read.ClientAppName });
+            return JsonSerializer.Serialize(new { read.Events, read.DatabaseName, read.QueryText, read.WaitType, read.JobName, read.ClientAppName, read.ClientApps });
         }
 
         /// <summary>Every destination each channel was fired to during the episode, each once (#6928). A severity filter can send a
