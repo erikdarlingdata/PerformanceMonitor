@@ -14,6 +14,7 @@ using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
 
 namespace Darling.Tests;
@@ -405,6 +406,78 @@ WHERE l.server_name = $1 AND l.collector_name = a.name", ct, server,
         Assert.StartsWith(newest.AddSeconds(-OwnAge(0)).ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture),
             (string?)answer["newest_collection_at"], StringComparison.Ordinal);
     }
+
+    /// <summary>A window past raw retention is read from the hourly rollup of <c>query_stats</c>, whose name has a word between the table's and <c>_hourly</c>.</summary>
+    [Fact]
+    public async Task AnEmptyAnswerReadFromAnHourlyRollup_IsDatedByTheRollupsCollector_AndOfflineOnAnOfflineServer()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        static DateTime Naive(DateTime at) => DateTime.SpecifyKind(at, DateTimeKind.Unspecified);
+        var store = new McpEveryReadStore { WithRollups = true };
+        try
+        {
+            await store.InitializeAsync();
+            /* Another server's rows put the rollups' first hour before the window. */
+            await store.ExecuteAsync(@"
+INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_plan_hash, sql_handle, plan_handle,
+                                 query_text, delta_execution_count, delta_worker_time, delta_elapsed_time, sample_interval_seconds)
+SELECT server_id::bigint * 1000000 + 900000, $2, server_id, server_name, 'AppDb', '0xA1', '0xPLAN', '0xH1', '0xP1', 'SELECT 1', 5, 1000, 2000, 300
+FROM collect.servers WHERE server_name = $1", ct, McpEveryReadStore.ServerName(McpEveryReadStore.SqlServer, McpEveryReadStore.Full), Naive(now.AddDays(-10)));
+            foreach (var view in new[] { "query_stats_hourly", "query_stats_io_hourly" })
+            {
+                await store.ExecuteAsync($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", ct, Naive(now.AddDays(-11)), Naive(now.AddHours(-1)));
+            }
+
+            async Task<(string Server, JsonObject Answer)> ReadAsync(string label, DateTime lastRun)
+            {
+                var server = await store.AddServerLastCollectedAsync(McpEveryReadStore.SqlServer, label, lastRun, ct);
+                await store.ExecuteAsync("UPDATE collect.servers SET created_date = $2 WHERE server_name = $1", ct, server, Naive(now.AddDays(-20)));
+                await store.ExecuteAsync(@"
+INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT s.server_id::bigint * 1000000 - 500000 - row_number() OVER (), s.server_id, s.server_name, c.name, t.at, 100, 'SUCCESS', 0
+FROM collect.servers s CROSS JOIN unnest(ARRAY['query_stats', 'procedure_stats']) c(name)
+CROSS JOIN generate_series($2::timestamp - interval '10 days', $2::timestamp - interval '25 hours', interval '1 hour') t(at)
+WHERE s.server_name = $1", ct, server, Naive(lastRun));
+                await store.ExecuteAsync(
+                    "UPDATE collect.collection_log SET collection_time = collection_time - interval '29 minutes' WHERE server_name = $1 AND collector_name = 'query_stats'", ct, server);
+                var arguments = new Dictionary<string, object?> { ["server_name"] = server, ["hours_back"] = 168 };
+                return (server, JsonNode.Parse((await store.CallAsync("get_cpu_by_database", arguments)).Text)!.AsObject());
+            }
+
+            var (_, online) = await ReadAsync("rollup-online", now.AddMinutes(-1));
+            Assert.True((string?)online["status"] == "empty", online.ToJsonString());
+            Assert.Equal("hourly", (string?)online["hints"]?["statements_window"]?["tier"]);
+            Assert.True(((string?)online["newest_collection_at"])?.StartsWith(
+                now.AddMinutes(-30).ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture), StringComparison.Ordinal) == true, online.ToJsonString());
+
+            var (gone, offline) = await ReadAsync("rollup-gone", now.AddDays(-2));
+            Assert.True(SaysOffline(offline, gone), offline.ToJsonString());
+        }
+        finally
+        {
+            await store.DisposeAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData("query_stats", "query_stats")]
+    [InlineData("query_stats_host_hourly_built", "query_stats")]
+    [InlineData("query_stats_io_daily_cnt", "query_stats")]
+    [InlineData("procedure_stats_interval_hourly", "procedure_stats")]
+    [InlineData("query_store_stats_corrected_daily", "query_store")]
+    [InlineData("query_store_top_daily_built", "query_store")]
+    [InlineData("query_store_clutter_plan_hourly", "query_store")]
+    [InlineData("cpu_utilization_hourly", "cpu_utilization")]
+    [InlineData("pg_cpu_utilization_hourly", "pg_cpu_utilization")]
+    [InlineData("plan_regression_daily", "query_store")]
+    [InlineData("query_heatmap_hourly", "query_stats")]
+    [InlineData("pg_statement_fingerprint_hourly", "pg_statement_stats")]
+    [InlineData("collection_log_hourly", null)]
+    [InlineData("query_stats_extra", null)]
+    public void ARollup_BelongsToTheCollectorOfTheDataItIsBuiltFrom(string relation, string? collector) =>
+        Assert.Equal(collector is null ? [] : new[] { collector }, DarlingOfflineAnswerFilter.CollectorsOf(relation));
 
     [Fact]
     public async Task ConfigChanges_OnAnOfflineServerWithOneCapture_KeepsTheCountAndItsSentence()
