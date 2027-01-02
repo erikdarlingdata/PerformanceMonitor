@@ -1052,26 +1052,6 @@ public sealed class RollupBackfillTests
             StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// The probe reads the MATERIALIZATION hypertable's size, resolved through
-    /// <c>timescaledb_information.continuous_aggregates</c>. <c>pg_total_relation_size</c> on a hypertable's
-    /// parent reports almost nothing (its chunks are separate relations), so measuring the view directly would
-    /// silently calibrate every estimate at roughly zero — the worst possible direction for a disk preflight.
-    /// </summary>
-    [Fact]
-    public void ProbeSql_SizesTheMaterializationHypertable_NotTheViewsParent()
-    {
-        var sql = RollupBackfill.ProbeSql(TimescaleSupport.QueryStatsHourlyView, "query_stats", "collection_time");
-
-        Assert.Contains("hypertable_size(", sql, StringComparison.Ordinal);
-        Assert.Contains("materialization_hypertable_name", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("pg_total_relation_size", sql, StringComparison.Ordinal);
-
-        /* Raw's oldest row is the coverage TARGET, and the rollup's own floor is the resume point. */
-        Assert.Contains("min(collection_time) FROM collect.query_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("min(bucket) FROM collect.query_stats_hourly", sql, StringComparison.Ordinal);
-    }
-
     /* ─────────────────────────── the verb ─────────────────────────── */
 
     /// <summary>

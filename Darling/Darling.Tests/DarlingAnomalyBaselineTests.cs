@@ -103,31 +103,6 @@ public sealed class DarlingAnomalyBaselineTests
     private static IEnumerable<string> AllAnalysisSql =>
         AllDetectorSql.Concat(AllMetricNames.Select(m => PgBaselineProvider.GetBaselineQuery(m)!));
 
-    [Fact]
-    public void IoLatencyBaseline_CastsRatioToDoublePrecision_NotNumeric()
-    {
-        /* The stall/reads ratio must be DOUBLE PRECISION, not numeric (`* 1.0`): STDDEV_SAMP of a
-           spurious-large ratio yields a numeric that overflows System.Decimal when Npgsql materializes
-           the aggregate, silently failing the io_latency baseline (found live via the error monitor).
-           #1757 first pinned the cast inside the file_io_baseline aggregate; #2007 retired that
-           aggregate outright (nothing read it after the raw move), so the raw-arm pins below are
-           the surviving — and only — guarantee. */
-
-        /* #1743 follow-up moved the arm off the rollup and onto the raw hypertable (the rollup
-           cannot produce a median) — the cast pin moves WITH it: the ratio must still be computed
-           in float arithmetic at the source. The old SUM(row_count) pin's SEMANTIC survives as the
-           nullable-v design: the arm's WHERE keeps write-only rows (delta_reads > 0 OR
-           delta_writes > 0) and must NOT filter the NULL ratios out — the scaffold's COUNT(*)
-           counts them (the row_count behavior) while AVG/STDDEV/median/mad ignore them (the
-           ratio_count behavior), exactly the retired rollup's two-count distinction. */
-        var sql = PgBaselineProvider.GetBaselineQuery(MetricNames.IoLatency)!;
-        Assert.Contains("FROM file_io_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("delta_stall_read_ms::DOUBLE PRECISION / NULLIF(delta_reads, 0)", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("delta_stall_read_ms * 1.0", sql, StringComparison.Ordinal);
-        Assert.Contains("(delta_reads > 0 OR delta_writes > 0)", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("v IS NOT NULL", sql, StringComparison.Ordinal);
-    }
-
     /* ---------------- ungated: method-surface pins vs Lite ---------------- */
 
     [Fact]

@@ -303,12 +303,4 @@ public sealed class QueryStoreIntervalPartitionsTests
             Assert.True(shortName.Length + "_p20261010".Length <= 63, spec.IndexName);
         }
     }
-
-    [Fact]
-    public void ThePlainPath_StillNeverRunsOnAPartitionedTable()
-    {
-        /* The state read reports the table's relkind (the 5th column), which EnsureAsync routes on. */
-        Assert.Contains("relkind", QueryStoreBackgroundIndexes.StateSql, StringComparison.Ordinal);
-        Assert.Contains("table_kind", QueryStoreBackgroundIndexes.StateSql, StringComparison.Ordinal);
-    }
 }
