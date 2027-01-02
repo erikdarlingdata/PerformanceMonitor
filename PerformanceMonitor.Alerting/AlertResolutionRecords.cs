@@ -71,7 +71,7 @@ public static class AlertResolutionRecords
         CurrentValueText: "resolved", ThresholdValueText: "",
         NumericCurrentValue: null, NumericThresholdValue: null,
         Delivery: AlertDelivery.NoChannelApplies(),
-        Muted: false, DetailText: SensitiveStatements.Text(resolution.Message),
+        Muted: resolution.EndedLongAgo, DetailText: SensitiveStatements.Text(resolution.Message),
         ContextJson: ResolutionContextJson(contextJson, resolution.MetricName, resolution.Subject));
 
     /// <summary>

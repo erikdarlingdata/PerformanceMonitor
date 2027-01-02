@@ -261,7 +261,8 @@ public partial class MainWindow : Window
     /// <see cref="PerformanceMonitor.Common.AlertMetricClassifier"/> understand.</para>
     /// <para><see cref="ConnectionAlertEvaluator"/> decides when. Returns the send's task so the caller can record the outcome
     /// without waiting.</para>
-    /// <para>A mute rule flags the row muted and skips the channels, and a silenced server sends none. Never throws.</para>
+    /// <para>A mute rule flags the row muted and skips the channels, and a silenced server sends none. A notice that is
+    /// <see cref="ConnectionNotice.HistoryOnly"/> always gets its row, as a muted one. Never throws.</para>
     /// </summary>
     private Task<PerformanceMonitor.Notifications.AlertDelivery?> SendConnectionAlert(
         ServerConnection server, ConnectionNotice notice)
@@ -277,12 +278,12 @@ public partial class MainWindow : Window
 
             /* A silenced server suppresses the channels, as it suppresses the sweep's. The tray balloon in the caller is
                left alone: it never consults the silence. */
-            if (_alertStateService.IsDeliverySilenced(server))
+            if (!notice.HistoryOnly && _alertStateService.IsDeliverySilenced(server))
             {
                 return Task.FromResult<PerformanceMonitor.Notifications.AlertDelivery?>(null);
             }
 
-            bool isMuted = _muteRuleService.IsAlertMuted(new AlertMuteContext
+            bool isMuted = notice.HistoryOnly || _muteRuleService.IsAlertMuted(new AlertMuteContext
             {
                 ServerName = serverName,
                 ServerId = serverId,
@@ -480,7 +481,14 @@ public partial class MainWindow : Window
             var generation = _agAlertEvaluator.GenerationOf(serverId);
             var dagGeneration = _dagAlertEvaluator.GenerationOf(serverId);
 
+            /* Every read comes before the first evaluation: an evaluator remembers what it has decided, so a read that fails after one
+               would lose the recoveries it returned. */
             var (replicaTimeUtc, replicas) = await data.GetLatestAgReplicaStatesAsync(serverId);
+            var (databaseTimeUtc, databases) = await data.GetLatestAgDatabaseReplicaStatesAsync(serverId);
+            /* #12342: the distributed availability group link grains, each gated on its own snapshot time. A server with no
+               distributed group has no rows, so these are two empty reads. */
+            var (linkTimeUtc, links) = await data.GetLatestDagLinkStatesAsync(serverId);
+            var (dagDatabaseTimeUtc, dagDatabases) = await data.GetLatestDagDatabaseStatesAsync(serverId);
             if (IsFresh(replicaTimeUtc))
             {
                 /* #12592: a replica that reconnected while Lite was closed is found in the history first. */
@@ -494,7 +502,6 @@ public partial class MainWindow : Window
                     sweepGeneration: generation));
             }
 
-            var (databaseTimeUtc, databases) = await data.GetLatestAgDatabaseReplicaStatesAsync(serverId);
             if (IsFresh(databaseTimeUtc))
             {
                 /* #7068: a lag that was already announced before this start is seeded from the history first. */
@@ -510,10 +517,8 @@ public partial class MainWindow : Window
                     sweepGeneration: generation));
             }
 
-            /* #12342: the distributed availability group link grains, each gated on its own snapshot time. A server with no
-               distributed group has no rows, so these are two empty reads. They share the AG sweep, its notify_ag_health gate and its send. */
+            /* These share the AG sweep, its notify_ag_health gate and its send. */
             var dagAlerts = new List<AgAlert>();
-            var (linkTimeUtc, links) = await data.GetLatestDagLinkStatesAsync(serverId);
             if (IsFresh(linkTimeUtc))
             {
                 /* An alert that was open when Lite closed is found in the history first. */
@@ -528,7 +533,6 @@ public partial class MainWindow : Window
                     dagGeneration));
             }
 
-            var (dagDatabaseTimeUtc, dagDatabases) = await data.GetLatestDagDatabaseStatesAsync(serverId);
             if (IsFresh(dagDatabaseTimeUtc))
             {
                 await _dagAlertEvaluator.SeedAsync(serverId, dagGeneration);
@@ -624,7 +628,7 @@ public partial class MainWindow : Window
     {
         try
         {
-            bool isMuted = silenced || _muteRuleService.IsAlertMuted(new AlertMuteContext
+            bool isMuted = silenced || alert.HistoryOnly || _muteRuleService.IsAlertMuted(new AlertMuteContext
             {
                 ServerName = serverName,
                 ServerId = serverId,

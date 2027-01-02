@@ -159,6 +159,10 @@ public sealed class AlertHistoryStanding
     public static readonly AlertHistoryStanding Empty = new(
         System.Array.Empty<AlertHistoryFire>(), System.Array.Empty<AlertHistoryClear>());
 
+    /// <summary>An open fire older than this, whose condition is gone at the first look after a start, ended long ago: its recovery is
+    /// only written to the history, and nobody gets a message.</summary>
+    public static readonly TimeSpan OldOpenFireAge = TimeSpan.FromDays(7);
+
     public AlertHistoryStanding(
         System.Collections.Generic.IReadOnlyList<AlertHistoryFire> fires, System.Collections.Generic.IReadOnlyList<AlertHistoryClear> clears)
     {

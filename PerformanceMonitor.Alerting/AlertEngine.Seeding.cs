@@ -45,9 +45,6 @@ public sealed partial class AlertEngine
         return (standing is not null || _openFireReader is null, fire);
     }
 
-    /// <summary>An open fire older than this, whose condition is gone at the first look, ended long ago: its clear is not sent.</summary>
-    private static readonly TimeSpan OldOpenFireAge = TimeSpan.FromDays(7);
-
     /* True: taken over from an old fire, and no check of this process has seen the condition. False: one has, also before a late history read. */
     private readonly ConcurrentDictionary<(string Key, string Metric, string? Subject), bool> _oldUnconfirmed = new();
 
@@ -55,7 +52,7 @@ public sealed partial class AlertEngine
     /// stands, and end the alert through <see cref="ClearTakenOverAsync"/>.</summary>
     private void NoteIfOld(string key, string metric, AlertHistoryFire? fire, DateTime now, string? subject = null)
     {
-        if (fire is not null && now - fire.FireAtUtc > OldOpenFireAge)
+        if (fire is not null && now - fire.FireAtUtc > AlertHistoryStanding.OldOpenFireAge)
         {
             _oldUnconfirmed.TryAdd((key, metric, subject), true);
         }
@@ -73,7 +70,7 @@ public sealed partial class AlertEngine
         {
             /* The old fire must not answer for a later alert that reached nobody. */
             _clearedSinceStart[id] = true;
-            await NotifyResolutionAsync(resolution with { ReachedNobody = true }, ct);
+            await NotifyResolutionAsync(resolution with { ReachedNobody = true, EndedLongAgo = true }, ct);
             return;
         }
 

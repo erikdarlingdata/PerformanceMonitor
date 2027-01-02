@@ -9478,6 +9478,7 @@ public sealed class AlertEngineTests
             Assert.Empty(h.Deliverer.Outcomes);
             var clear = Assert.Single(h.Resolutions);
             Assert.True((clears == 0) == clear.ReachedNobody, $"{metric}, page {age.TotalHours} hours old: shown {!clear.ReachedNobody}");
+            Assert.Equal(clear.ReachedNobody, AlertResolutionRecords.BuildResolutionRecord(clear).Muted);
         }
     }
 
@@ -9500,7 +9501,9 @@ public sealed class AlertEngineTests
             await SweepAsync(h, engine, metric, stands: false);
         }
 
-        Assert.Equal(metric, Assert.Single(h.Resolutions).MetricName);
+        var clear = Assert.Single(h.Resolutions);
+        Assert.Equal(metric, clear.MetricName);
+        Assert.False(clear.ReachedNobody);
     }
 
     /// <summary>#14601: a history read that first works after this process sent its own page does not make that page an old one.</summary>
@@ -9520,7 +9523,9 @@ public sealed class AlertEngineTests
             await SweepAsync(h, engine, metric, stands: false);
         }
 
-        Assert.Equal(metric, Assert.Single(h.Resolutions).MetricName);
+        var clear = Assert.Single(h.Resolutions);
+        Assert.Equal(metric, clear.MetricName);
+        Assert.False(clear.ReachedNobody);
     }
 
     [Fact]

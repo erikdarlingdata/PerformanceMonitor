@@ -34,6 +34,15 @@ public sealed class OpenAlertServers
         }
     }
 
+    /// <summary>True when this process knows of an open alert under this server.</summary>
+    public bool IsOpen(string metric, string key, int serverId)
+    {
+        lock (_servers)
+        {
+            return _servers.TryGetValue((metric, key), out var servers) && servers.ContainsKey(serverId);
+        }
+    }
+
     /// <summary>The servers the recovery goes to, and forgets them. With none noted, as for an alert sent before this process started,
     /// it is the server that saw the recovery.</summary>
     public IReadOnlyList<(int ServerId, string ServerName)> Take(string metric, string key, int serverId, string serverName)

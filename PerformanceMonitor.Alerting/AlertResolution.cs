@@ -36,6 +36,10 @@ public sealed record AlertResolution(
     /// <summary>The clear is recorded and shown to nobody: no alert of this incident reached anyone, or it ended long ago, before this start.</summary>
     public bool ReachedNobody { get; init; }
 
+    /// <summary>The alert ended long ago, before this start. Its row is stored as muted, because an open Viewer shows a toast for
+    /// every new row that is not.</summary>
+    public bool EndedLongAgo { get; init; }
+
     /// <summary>When the alert ended, for a clear that was held while the server was silenced.</summary>
     public DateTime? EndedUtc { get; init; }
 

@@ -55,6 +55,10 @@ public readonly record struct AgAlert(
     /// <summary>#12638: true when the decision that raised this distributed AG alert is what marked its condition active.
     /// <see cref="DagAlertEvaluator.NoteSuppressed"/> takes that mark back.</summary>
     public bool MarkedActive { get; init; }
+
+    /// <summary>True on the recovery of an alert that ended long before this start (<see cref="AlertHistoryStanding.OldOpenFireAge"/>):
+    /// its row is written, and nobody gets a message.</summary>
+    public bool HistoryOnly { get; init; }
 }
 
 /// <summary>
@@ -75,6 +79,9 @@ public sealed class AgAlertEvaluator
     private readonly Dictionary<string, DateTime> _lastSyncBehindAlert = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTime> _lastDisconnectAlert = new(StringComparer.Ordinal);
     private readonly HashSet<string> _activeSyncBehind = new(StringComparer.Ordinal);
+
+    /// <summary>The databases, per alert, whose open alert from before the start ended long ago. Their recovery is not sent.</summary>
+    private readonly HashSet<(string Metric, string Key)> _endedLongAgo = new();
 
     /// <summary>When an alert that no channel delivered is due again (#4795), by <see cref="AgAlert.RetryKey"/>.</summary>
     private readonly FailedSendRetryTracker _retries = new();
@@ -190,9 +197,21 @@ public sealed class AgAlertEvaluator
             {
                 _lastSyncBehindAlert.TryAdd(key, open.FireAtUtc);
             }
+            else
+            {
+                NoteIfEndedLongAgo(AgAlertPolicy.SyncFellBehindMetric, key, open);
+            }
 
             /* #12638: the history holds an open row, so a recovery is owed whenever the database catches up. */
             _activeSyncBehind.Add(key);
+        }
+    }
+
+    private void NoteIfEndedLongAgo(string metric, string key, AlertHistoryFire open)
+    {
+        if (_utcNow() - open.FireAtUtc > AlertHistoryStanding.OldOpenFireAge)
+        {
+            _endedLongAgo.Add((metric, key));
         }
     }
 
@@ -216,9 +235,13 @@ public sealed class AgAlertEvaluator
             if (standing.OpenFor(
                     fire => AgAlertContexts.OwnsDatabaseFire(fire.ContextJson, database.AgName, database.DatabaseName, database.ReplicaServerName),
                     clear => AgAlertContexts.OwnsResumedClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName))
-                is not null)
+                is { } open)
             {
                 _databaseSuspended[key] = true;
+                if (database.IsSuspended == false)
+                {
+                    NoteIfEndedLongAgo(AgAlertPolicy.DatabaseSuspendedMetric, key, open);
+                }
             }
         }
     }
@@ -619,7 +642,8 @@ public sealed class AgAlertEvaluator
                         $"Availability Group '{database.AgName}': data movement for {database.DatabaseName} on " +
                         $"replica {database.ReplicaServerName} has resumed.",
                         IsResolution: true,
-                        Context: Keyed(new AlertContext(), serverId, DataMovementResumedMetric, subject)));
+                        Context: Keyed(new AlertContext(), serverId, DataMovementResumedMetric, subject))
+                    { HistoryOnly = _endedLongAgo.Remove((AgAlertPolicy.DatabaseSuspendedMetric, key)) });
                 }
             }
 
@@ -708,7 +732,8 @@ public sealed class AgAlertEvaluator
                     $"Database {database.DatabaseName} in AG {database.AgName} on replica {database.ReplicaServerName} " +
                     "has caught up with the primary.",
                     IsResolution: true,
-                    Context: Keyed(new AlertContext(), serverId, SyncRecoveredMetric, subject)));
+                    Context: Keyed(new AlertContext(), serverId, SyncRecoveredMetric, subject))
+                { HistoryOnly = _endedLongAgo.Remove((AgAlertPolicy.SyncFellBehindMetric, key)) });
             }
         }
 
@@ -797,6 +822,7 @@ public sealed class AgAlertEvaluator
         ForgetByPrefix(_lastDisconnectAlert, prefix);
         ForgetByPrefix(_openDisconnectIdentity, prefix);
         _activeSyncBehind.RemoveWhere(k => k.StartsWith(prefix, StringComparison.Ordinal));
+        _endedLongAgo.RemoveWhere(e => e.Key.StartsWith(prefix, StringComparison.Ordinal));
         _retries.ClearPrefix(prefix);
         ForgetByPrefix(_putBack, prefix);
         ForgetByPrefix(_unannounce, prefix);

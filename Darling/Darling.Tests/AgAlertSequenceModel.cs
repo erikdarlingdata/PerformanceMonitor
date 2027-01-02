@@ -72,6 +72,8 @@ internal static class AgAlertSequenceModel
     {
         private readonly List<(string Server, string Metric, DateTime At, string? Context, string? Detail)> _rows = [];
 
+        public bool ReadsFail { get; set; }
+
         public void Add(string metric, DateTime at, AlertContext? context, string? detail, string server = "") =>
             _rows.Add((server, metric, at, context is null ? null : AlertContextSerializer.Serialize(context), detail));
 
@@ -85,6 +87,11 @@ internal static class AgAlertSequenceModel
             string serverId, string metricName, IReadOnlyList<string> resolutionMetricNames, DateTime? sinceUtc, DateTime? untilUtc,
             bool countMuted = true)
         {
+            if (ReadsFail)
+            {
+                throw new InvalidOperationException("history is down");
+            }
+
             var rows = _rows.Where(r => r.Server == serverId || r.Server.Length == 0 || serverId.Length == 0)
                 .Where(r => (sinceUtc is null || r.At >= sinceUtc) && (untilUtc is null || r.At < untilUtc)).Reverse().ToList();
             return Task.FromResult(new AlertHistoryStanding(

@@ -62,6 +62,9 @@ public sealed class DagAlertEvaluator
     /// <summary>The alerts this process has judged, by <see cref="RetryKey"/>.</summary>
     private readonly HashSet<string> _judged = new(StringComparer.Ordinal);
 
+    /// <summary>The servers' old open alerts whose trouble this process never saw. Their recovery is not sent.</summary>
+    private readonly HashSet<(string Metric, string Key, int ServerId)> _endedLongAgo = new();
+
     /// <param name="history">Where <see cref="SeedAsync"/> finds the alerts an earlier run left open. Null means none is looked for.</param>
     public DagAlertEvaluator(Func<DateTime>? utcNow = null, IAlertHistoryStore? history = null)
     {
@@ -115,8 +118,14 @@ public sealed class DagAlertEvaluator
 
     /// <summary>At a server's first judgement of a link, takes over the alert an earlier run left open under that server: it is active,
     /// and its last send counts unless this process judged the link before.</summary>
-    private void TakeOver(string metric, string key, int serverId, string serverName, string dagName, string memberAgName)
+    /// <param name="stands">True when this look found the trouble.</param>
+    private void TakeOver(string metric, string key, int serverId, string serverName, string dagName, string memberAgName, bool stands)
     {
+        if (stands)
+        {
+            _endedLongAgo.Remove((metric, key, serverId));
+        }
+
         var firstJudgement = _judged.Add(RetryKey(metric, key));
         if (!_standing.TryGetValue((serverId, metric), out var rows)
             || !_historyRead.Add((metric, serverId, AgAlertContexts.LinkSubject(dagName, memberAgName)))
@@ -125,6 +134,12 @@ public sealed class DagAlertEvaluator
                 clear => AgAlertContexts.OwnsLinkClear(clear.DetailText, dagName, memberAgName)) is not { } open)
         {
             return;
+        }
+
+        /* After a late history read, an alert this process sent itself must not be taken for the old one. */
+        if (!stands && _utcNow() - open.FireAtUtc > AlertHistoryStanding.OldOpenFireAge && !_openAlertServers.IsOpen(metric, key, serverId))
+        {
+            _endedLongAgo.Add((metric, key, serverId));
         }
 
         ActiveFor(metric)?.Add(key);
@@ -171,7 +186,9 @@ public sealed class DagAlertEvaluator
 
             if (!string.IsNullOrEmpty(link.ConnectedStateDesc))
             {
-                TakeOver(DagAlertPolicy.LinkDisconnectedMetric, key, serverId, serverName, link.DagName, link.MemberAgName);
+                TakeOver(
+                    DagAlertPolicy.LinkDisconnectedMetric, key, serverId, serverName, link.DagName, link.MemberAgName,
+                    DagAlertPolicy.IsDisconnected(link.ConnectedStateDesc));
                 if (DagAlertPolicy.IsDisconnected(link.ConnectedStateDesc))
                 {
                     var markedActive = _activeDisconnected.Add(key);
@@ -210,7 +227,9 @@ public sealed class DagAlertEvaluator
             var health = DagAlertPolicy.JudgeHealth(link.SynchronizationHealthDesc);
             if (health is DagHealthJudgement.Unhealthy or DagHealthJudgement.Healthy)
             {
-                TakeOver(DagAlertPolicy.LinkNotHealthyMetric, key, serverId, serverName, link.DagName, link.MemberAgName);
+                TakeOver(
+                    DagAlertPolicy.LinkNotHealthyMetric, key, serverId, serverName, link.DagName, link.MemberAgName,
+                    health == DagHealthJudgement.Unhealthy);
             }
 
             if (health == DagHealthJudgement.Unhealthy)
@@ -284,7 +303,7 @@ public sealed class DagAlertEvaluator
             var judgement = DagAlertPolicy.JudgeLag(group, lagThresholdSeconds, out var worst);
             if (judgement == AgSyncJudgement.Behind)
             {
-                TakeOver(DagAlertPolicy.LagMetric, key, serverId, serverName, first.DagName, first.MemberAgName);
+                TakeOver(DagAlertPolicy.LagMetric, key, serverId, serverName, first.DagName, first.MemberAgName, stands: true);
                 var markedActive = _activeLag.Add(key);
                 NoteLagBehind(key, snapshotUtc ?? now);
                 var retryKey = RetryKey(DagAlertPolicy.LagMetric, key);
@@ -325,10 +344,10 @@ public sealed class DagAlertEvaluator
     /// <summary>Ends a link's lag alert, with its recoveries when one is open.</summary>
     /// <param name="roleUtc">When the server's role as global primary was read, which must not be before the newest lag. Null when the
     /// lag itself was measured under the threshold.</param>
-    private IEnumerable<AgAlert> EndLag(
+    private List<AgAlert> EndLag(
         string key, int serverId, string serverName, string dagName, string memberAgName, DateTime? roleUtc)
     {
-        TakeOver(DagAlertPolicy.LagMetric, key, serverId, serverName, dagName, memberAgName);
+        TakeOver(DagAlertPolicy.LagMetric, key, serverId, serverName, dagName, memberAgName, stands: false);
 
         /* The link and the lag collector run apart, so the role can be from before the failover that made this side lag. */
         if (_lagBehindUtc.TryGetValue(key, out var behindUtc) && roleUtc < behindUtc)
@@ -531,7 +550,7 @@ public sealed class DagAlertEvaluator
             AgAlertContexts.ForLink(dagName, memberAgName, extras), serverId, metric, AgAlertContexts.LinkSubject(dagName, memberAgName));
 
     /// <summary>One recovery for every server the link's alert went out under (#14114).</summary>
-    private IEnumerable<AgAlert> Recoveries(
+    private List<AgAlert> Recoveries(
         string firedMetric, string key, int serverId, string serverName, string dagName, string memberAgName,
         string metric, string currentValue, string thresholdValue, string detail)
     {
@@ -542,7 +561,11 @@ public sealed class DagAlertEvaluator
         return fired.Select(f => new AgAlert(
             metric, currentValue, thresholdValue, detail, IsResolution: true,
             Context: Context(f.ServerId, metric, dagName, memberAgName))
-        { ServerId = f.ServerId, ServerName = f.ServerName });
+        {
+            ServerId = f.ServerId,
+            ServerName = f.ServerName,
+            HistoryOnly = _endedLongAgo.Remove((firedMetric, key, f.ServerId)),
+        }).ToList();
     }
 
     /// <summary>Names the judging server on its alerts. A recovery already names the server its alert went out under.</summary>
