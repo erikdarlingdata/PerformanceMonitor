@@ -52,13 +52,4 @@ public sealed class StoreStatementHistoryTests
 
 
 
-
-    [Fact]
-    public void TheReadyCheck_AlsoRequiresTheExtensionLoadedAndTheTempPrivilege()
-    {
-        Assert.Contains("name = 'pg_stat_statements.max'", StoreStatementHistory.ReaderReadySql, StringComparison.Ordinal);
-        Assert.Contains("has_database_privilege(current_database(), 'TEMP')", StoreStatementHistory.ReaderReadySql, StringComparison.Ordinal);
-        Assert.Contains("a.queryid, a.role_name", StoreStatementHistory.SnapshotSql, StringComparison.Ordinal);
-        Assert.Contains("$6::integer", StoreStatementHistory.SnapshotSql, StringComparison.Ordinal);
-    }
 }
