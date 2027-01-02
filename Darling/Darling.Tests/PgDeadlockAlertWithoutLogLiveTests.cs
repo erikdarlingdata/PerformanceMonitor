@@ -303,6 +303,29 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
         Assert.Single(life.Posts);
     });
 
+    /// <summary>Only one database rose, but its counter explains one of the two reports, or it was reset between the samples.</summary>
+    [Theory]
+    [InlineData(7, 8)]
+    [InlineData(0, 2)]
+    public Task ADatabaseRule_DoesNotMuteReportsThatTheCounterDoesNotExplain(int middle, int last) => RunAsync(async life =>
+    {
+        life.MuteWith(new MuteRule
+        {
+            ServerName = ServerName, MetricName = OpenEngineAlerts.DeadlocksDetectedMetric, DatabasePattern = "appdb",
+        });
+        await life.SampleAsync(20, ("appdb", 7), ("otherdb", 3));
+        await life.SampleAsync(15, ("appdb", middle), ("otherdb", 3));
+        await life.SampleAsync(6, ("appdb", last), ("otherdb", 3));
+        await life.ReportAsync(10, "FIRSTREPORT", "update a set x = 1");
+        await life.ReportAsync(8, "SECONDREPORT", "delete from b where y = 2");
+        await life.LogRunAsync("pg_deadlocks", 1, "SUCCESS", null);
+        await life.PassAsync();
+
+        var (isMuted, _) = await life.OnlyFireAsync();
+        Assert.False(isMuted);
+        Assert.Single(life.Posts);
+    });
+
     private static async Task RunAsync(Func<Life, Task> body)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
