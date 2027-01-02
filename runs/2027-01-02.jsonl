@@ -96,3 +96,4 @@
 {"kind":"classes","run_id":53244451068,"attempt":1,"created_at":"2027-01-02T03:51:07Z","classes_ran":null,"skipped_artifacts":0}
 {"run_id":53244764062,"attempt":1,"workflow":"PR CI","event":"pull_request","branch":"fix/release-checklist-own-installs","head_sha":"1a278fd537f52215cc72c3240bec8739a1d6a496","pr":14594,"fork":false,"conclusion":"cancelled","created_at":"2027-01-02T03:54:19Z","finished_at":"2027-01-02T03:54:57Z","failed_jobs":[],"failed":[],"logs":"none"}
 {"run_id":53244808123,"attempt":1,"workflow":"PR CI","event":"pull_request","branch":"fix/release-checklist-own-installs","head_sha":"d573b930e61deec58f9b473244ca70fa4788ea66","pr":14594,"fork":false,"conclusion":"success","created_at":"2027-01-02T03:54:47Z","finished_at":"2027-01-02T03:56:11Z","failed_jobs":[],"failed":[],"logs":"none"}
+{"kind":"classes","run_id":53244808123,"attempt":1,"created_at":"2027-01-02T03:54:47Z","classes_ran":null,"skipped_artifacts":0}
