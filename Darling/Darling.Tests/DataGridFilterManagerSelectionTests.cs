@@ -227,21 +227,23 @@ public sealed class DataGridFilterManagerSelectionTests
         }
     }
 
-    /// <summary>#14264: 3.16.0 stored the Blocked Process Reports grid's Source filter under the raw property and its raw words.</summary>
+    /// <summary>The Blocked Process Reports grid's Source filter: 3.16.0 stored it as Source with raw tags (#14264), 3.17.0 as SourceText with the words (#14609).</summary>
     [Theory]
-    [InlineData(true, "")]
-    [InlineData(false, "blocked-process-report")]
-    [InlineData(false, "blocked-process")]
-    public void AStoredSourceFilter_IsActiveOnSourceLabel_AndFindsTheSameRow(bool picked, string text)
+    [InlineData("Source", true, "")]
+    [InlineData("Source", false, "blocked-process-report")]
+    [InlineData("Source", false, "blocked-process")]
+    [InlineData("SourceText", true, "")]
+    [InlineData("SourceText", false, "blocked process report")]
+    public void AStoredSourceFilter_IsActiveOnSourceLabel_AndFindsTheSameRow(string storedAs, bool picked, string text)
     {
         var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "darling-source-" + System.Guid.NewGuid().ToString("N") + ".json");
         var before = ColumnFilterStore.Current;
         using var store = new ColumnFilterStore(path, debounce: System.TimeSpan.FromHours(1));
-        var filter = new ColumnFilterState { ColumnName = "Source", Operator = FilterOperator.Contains, Value = text };
+        var filter = new ColumnFilterState { ColumnName = storedAs, Operator = FilterOperator.Contains, Value = text };
         if (picked)
         {
             filter.ValueMode = ColumnValueMode.ShowOnly;
-            filter.Values.Add(BlockingSourceLabel.BlockedProcessReport);
+            filter.Values.Add(storedAs == "Source" ? BlockingSourceLabel.BlockedProcessReport : BlockingSourceLabel.Words(BlockingSourceLabel.BlockedProcessReport)!);
         }
 
         store.Save("srv-14264", "BlockedProcessReportGrid", new[] { filter });
