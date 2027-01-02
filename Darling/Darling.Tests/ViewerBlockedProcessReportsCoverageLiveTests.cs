@@ -58,6 +58,7 @@ public sealed class ViewerBlockedProcessReportsCoverageLiveTests : IDisposable
     private const int ThresholdTurnedOffServerId = -499817;
     private const int OpenTranCountServerId = -499818;
     private const int SnapshotRunsServerId = -499819;
+    private const int FailedSnapshotRunsServerId = -499820;
     private const string XeCollector = "blocked_process_report";
     private const string DmvCollector = "dmv_blocking_snapshot";
 
