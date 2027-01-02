@@ -427,6 +427,27 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
         _lockBudget = lockBudget ?? LocalDataService.DefaultWriteLockBudget;
     }
 
+    /* The preserved tables this store adds rows to. */
+    private static readonly string[] RestoredTables =
+    [
+        "investigation_requests",
+        "investigation_request_alerts",
+        "investigation_reports",
+        "investigation_report_corrections",
+        "investigation_journal",
+        "investigation_notes"
+    ];
+
+    /// <summary>Refuses a write that adds a row while a restore is pending (#14604): a max + 1 id taken from an emptied table makes the
+    /// next start drop the saved row with that id. Called under the write lock. An update or delete of a live row needs no check.</summary>
+    private void ThrowIfRestorePending()
+    {
+        foreach (var table in RestoredTables)
+        {
+            PreservedTableRestore.ThrowIfRestorePending(_db.ArchivePath, table);
+        }
+    }
+
     private DateTime Now() => Micro(_utcNow());
 
     /// <summary>A time as DuckDB keeps it: UTC, truncated to the microsecond.</summary>
@@ -445,6 +466,7 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
         var keys = alert.DedupKeys.Where(k => !string.IsNullOrEmpty(k)).Distinct(StringComparer.Ordinal).ToArray();
 
         using var writeLock = _db.AcquireWriteLock(_lockBudget);
+        ThrowIfRestorePending();
         using var connection = await OpenAsync(cancellationToken);
         using var transaction = connection.BeginTransaction();
 
@@ -532,6 +554,7 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
         var actor = "agent:" + agentId;
 
         using var writeLock = _db.AcquireWriteLock(_lockBudget);
+        ThrowIfRestorePending();
         using var connection = await OpenAsync(cancellationToken);
         using var transaction = connection.BeginTransaction();
 
@@ -645,6 +668,7 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
         var actor = "agent:" + report.AgentId;
 
         using var writeLock = _db.AcquireWriteLock(_lockBudget);
+        ThrowIfRestorePending();
         using var connection = await OpenAsync(cancellationToken);
         using var transaction = connection.BeginTransaction();
 
@@ -717,12 +741,6 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
                 transaction.Commit();
                 return InvestigationSubmitOutcome.FollowUpLimit;
             }
-        }
-
-        /* Refused before the report is written: a note id taken from an emptied table would displace the saved note with that id. */
-        if (!string.IsNullOrWhiteSpace(report.ProposedNote))
-        {
-            PreservedTableRestore.ThrowIfRestorePending(_db.ArchivePath, "investigation_notes");
         }
 
         await ExecAsync(connection, ReportInsertSql, cancellationToken,
@@ -805,6 +823,7 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
         ArgumentNullException.ThrowIfNull(alert);
         var alertTime = Micro(alert.AlertTimeUtc);
         using var writeLock = _db.AcquireWriteLock(_lockBudget);
+        ThrowIfRestorePending();
         using var connection = await OpenAsync(cancellationToken);
         using var transaction = connection.BeginTransaction();
         await JournalAsync(connection, Now(), null, alert.RouteId, alert.ServerId, InvestigationEvents.RecurringSkipped,
@@ -826,6 +845,7 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
 
         var now = Now();
         using var writeLock = _db.AcquireWriteLock(_lockBudget);
+        ThrowIfRestorePending();
         using var connection = await OpenAsync(cancellationToken);
         using var transaction = connection.BeginTransaction();
         int? serverId = null;
@@ -1023,6 +1043,7 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
     {
         var now = Now();
         using var writeLock = _db.AcquireWriteLock(_lockBudget);
+        ThrowIfRestorePending();
         using var connection = await OpenAsync(cancellationToken);
         using var transaction = connection.BeginTransaction();
         var lapsed = await ExecAsync(connection, SweepLapsedSql, cancellationToken, now);
@@ -1263,7 +1284,7 @@ ON CONFLICT (once_key) DO NOTHING";
         decidedBy = decidedBy.Trim();
         var now = Now();
         using var writeLock = _db.AcquireWriteLock(_lockBudget);
-        PreservedTableRestore.ThrowIfRestorePending(_db.ArchivePath, "investigation_notes");
+        ThrowIfRestorePending();
         using var connection = await OpenAsync(cancellationToken);
         using var transaction = connection.BeginTransaction();
         Guid? sourceRequest;

@@ -125,6 +125,8 @@ public sealed class McpPayloadContractCensusTests
         /* #14527: a write during a pending restore answers "unavailable" with the steps to finish the restore. */
         ("McpAnalysisTools.cs", "mute_analysis_finding"),
         ("McpAnalysisTools.cs", "unmute_analysis_finding"),
+        ("McpInvestigationTools.cs", "claim_investigation_request"),
+        ("McpInvestigationTools.cs", "correct_investigation_report"),
     ];
 
     /// <summary>

@@ -247,6 +247,7 @@ WHERE request_id = $1 AND section = $2 AND state = 'pending'";
         ArgumentNullException.ThrowIfNull(sections);
         var now = Now();
         using var writeLock = _db.AcquireWriteLock(_lockBudget);
+        ThrowIfRestorePending();
         using var connection = await OpenAsync(cancellationToken);
         using var transaction = connection.BeginTransaction();
         foreach (var section in sections)

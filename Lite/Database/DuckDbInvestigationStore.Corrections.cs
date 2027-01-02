@@ -46,9 +46,6 @@ public sealed record InvestigationReportOwner(bool RequestExists, bool HasReport
 /// </summary>
 public interface IInvestigationReportCorrectionStore
 {
-    /// <summary>Whether the request exists, whether it has a report, and the report's claim and agent. Writes nothing.</summary>
-    Task<InvestigationReportOwner> ReadReportOwnerAsync(Guid requestId, CancellationToken cancellationToken = default);
-
     /// <summary>Appends one dated correction to the request's report, in one transaction that checks the report is there, its claim is
     /// <paramref name="claimId"/> and it holds fewer than <see cref="InvestigationRules.MaxReportCorrections"/> corrections. The report row never changes.</summary>
     Task<InvestigationCorrectionOutcome> CorrectReportAsync(Guid requestId, Guid claimId, string text, CancellationToken cancellationToken = default);
@@ -83,14 +80,6 @@ VALUES ((SELECT coalesce(max(correction_id), 0) + 1 FROM investigation_report_co
         "DELETE FROM investigation_report_corrections WHERE report_id IN (SELECT report_id FROM investigation_reports WHERE request_id IN ("
         + RetentionDoomedRequests + "))";
 
-    /// <inheritdoc />
-    public async Task<InvestigationReportOwner> ReadReportOwnerAsync(Guid requestId, CancellationToken cancellationToken = default)
-    {
-        using var readLock = _db.AcquireReadLock(cancellationToken);
-        using var connection = await OpenAsync(cancellationToken);
-        return (await ReadOwnerAsync(connection, requestId, cancellationToken)).Owner;
-    }
-
     private static async Task<(InvestigationReportOwner Owner, long ReportId)> ReadOwnerAsync(
         DuckDBConnection connection, Guid requestId, CancellationToken cancellationToken)
     {
@@ -110,6 +99,7 @@ VALUES ((SELECT coalesce(max(correction_id), 0) + 1 FROM investigation_report_co
         var now = Now();
         /* The write lock held for the whole transaction is what makes two corrections on one report count in turn (Darling locks the request row). */
         using var writeLock = _db.AcquireWriteLock(_lockBudget);
+        ThrowIfRestorePending();
         using var connection = await OpenAsync(cancellationToken);
         using var transaction = connection.BeginTransaction();
 
