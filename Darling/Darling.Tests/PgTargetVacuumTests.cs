@@ -871,6 +871,36 @@ public sealed class PgTargetVacuumTests
         Assert.Contains("Counter-objective", b.Remediation, StringComparison.Ordinal);
     }
 
+    /// <summary>#14608: a parked session below the horizon bar is a finding of its own beside PG_XMIN_HOLD. At the bar it joins that story.</summary>
+    [Theory]
+    [InlineData(200, false)]
+    [InlineData(60_000_000, true)]
+    public void AParkedSession_JoinsTheXminHoldStory_OnlyAtTheHorizonBar(double horizonAge, bool joins)
+    {
+        var parked = new Fact
+        {
+            Source = PgTargetSources.SessionsSource,
+            Key = PgTargetFactKeys.IdleInTransaction,
+            Value = 60,
+            ServerId = 1,
+            Metadata =
+            {
+                [PgTargetScorer.IdleInTransactionDurationMsKey] = PgTargetScorer.IdleInTransactionWarningMs,
+                [PgTargetScorer.IdleInTransactionHolderHorizonAgeKey] = horizonAge,
+            },
+        };
+        var facts = new List<Fact> { Xmin(900_000_000, held: 24, total: 25), parked };
+        new FactScorer().ScoreAll(facts);
+        Assert.True(facts[0].Severity > parked.Severity, $"{facts[0].Severity} / {parked.Severity}");
+
+        var paths = new InferenceEngine(new PgTargetRelationshipGraph()).BuildStories(facts).Select(s => string.Join(" > ", s.Path)).ToArray();
+
+        string[] expected = joins
+            ? [$"{PgTargetFactKeys.XminHold} > {PgTargetFactKeys.IdleInTransaction}"]
+            : [PgTargetFactKeys.XminHold, PgTargetFactKeys.IdleInTransaction];
+        Assert.Equal(expected, paths);
+    }
+
     /// <summary>
     /// The edge that must close under kind alternation: the idle-in-transaction leaf (lane 15's, keyed on
     /// <c>holder_source</c> = session) opens when backends dominate the run and closes when no kind does —

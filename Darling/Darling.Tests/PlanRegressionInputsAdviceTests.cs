@@ -270,8 +270,21 @@ public sealed class PlanRegressionInputsAdviceTests
 
         Assert.Contains("be cautious about forcing a query that also shows that signature", advice.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain("do not force", advice.Remediation, StringComparison.Ordinal);
-        Assert.Contains("clear the broken force", advice.Remediation, StringComparison.Ordinal);
+        Assert.Contains("failing force", advice.Remediation, StringComparison.Ordinal);
         Assert.Contains("the force fails", advice.Investigation, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AForceThatFailsForAMissingIndex_IsNamed_WhenParameterSensitivityFiredToo()
+    {
+        var fact = PlanRegressionWithBasis(1, new Dictionary<string, double> { ["lead_force_failing"] = 1, ["force_failure_count"] = 3 });
+        fact.ForceFailureReason = "NO_INDEX";
+
+        var advice = Compose("PLAN_REGRESSION", fact, ParameterSensitivity());
+
+        Assert.Contains("NO_INDEX", advice.Remediation, StringComparison.Ordinal);
+        Assert.Contains("remove the force", advice.Remediation, StringComparison.Ordinal);
+        Assert.DoesNotContain("evicted", advice.Remediation, StringComparison.Ordinal);
     }
 
     [Fact]
