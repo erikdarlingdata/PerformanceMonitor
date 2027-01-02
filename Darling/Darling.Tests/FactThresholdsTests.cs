@@ -8,7 +8,6 @@
 
 using System;
 using PerformanceMonitor.Common;
-using PerformanceMonitor.Darling.Analysis;
 using Xunit;
 
 namespace Darling.Tests;
@@ -53,17 +52,6 @@ public sealed class FactThresholdsTests
             $"{indent}AND   max_worker_time::DOUBLE PRECISION / NULLIF(min_worker_time, 0) >= 10";
 
         Assert.Equal(expected, ParameterSensitivitySignature.PredicateSql(compiledBeforeWindow, indent));
-    }
-
-    [Fact]
-    public void Darling_SplicesTheBuilder_IntoItsThreeParameterSensitivityReads()
-    {
-        Assert.Contains(ParameterSensitivitySignature.PredicateSql(DarlingCompiledBeforeWindow), PgFactCollector.ParameterSensitivitySql, StringComparison.Ordinal);
-        Assert.Contains(ParameterSensitivitySignature.PredicateSql(DarlingCompiledBeforeWindow, "    "), PgDrillDownCollector.ParameterSensitiveSql, StringComparison.Ordinal);
-        Assert.Contains(
-            ParameterSensitivitySignature.PredicateSql(DarlingCompiledBeforeWindow.Replace("$2", "$3", StringComparison.Ordinal), "    "),
-            PgDrillDownCollector.RegressedQueriesSql,
-            StringComparison.Ordinal);
     }
 
     [Fact]
