@@ -45,9 +45,11 @@ public sealed class DatabaseSizeMissingSizeRowsLiveTests
         await SeedAsync(connection, end.AddMinutes(-50), "old", 7m, ct);
         await SeedAsync(connection, end.AddMinutes(-40), "data", 100m, ct);
         await SeedAsync(connection, end.AddMinutes(-40), "logs", 60m, ct);
+        await SeedAsync(connection, end.AddMinutes(-40), "zero", 30m, ct);
         await SeedAsync(connection, end.AddMinutes(-30), "data", null, ct);
         await SeedAsync(connection, end.AddMinutes(-20), "data", 200m, ct);
         await SeedAsync(connection, end.AddMinutes(-20), "logs", null, ct);
+        await SeedAsync(connection, end.AddMinutes(-20), "zero", 0m, ct);
         await SeedAsync(connection, end.AddMinutes(-10), "data", null, ct);
 
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
@@ -60,7 +62,7 @@ public sealed class DatabaseSizeMissingSizeRowsLiveTests
             ServerUtcOffset = TimeSpan.Zero,
         });
 
-        Assert.Equal(267.0, Assert.Single(facts, f => f.Key == "DATABASE_TOTAL_SIZE_MB").Value, precision: 6);
+        Assert.Equal(297.0, Assert.Single(facts, f => f.Key == "DATABASE_TOTAL_SIZE_MB").Value, precision: 6);
     }
 
     private static Task SeedAsync(NpgsqlConnection connection, DateTime at, string file, decimal? sizeMb, CancellationToken ct) =>

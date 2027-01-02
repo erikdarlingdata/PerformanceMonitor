@@ -26,7 +26,10 @@ public sealed class ParameterSensitivityLimitsRowsLiveTests
     private const int ServerId = PlanRegressionRenumberedQueryIdLiveTests.ServerId;
     private static readonly DateTime WindowStart = PlanRegressionRenumberedQueryIdLiveTests.TimeRangeStart;
 
-    /* The statement's own filter keeps a plan compiled up to an hour into the window. */
+    /* The statements keep a plan compiled up to an hour into the window, the hour included: the server's offset can change by that
+       much. The regression flag then tests the exact compile time. */
+    private const string LastRoughPlan = "0xLASTROUGH";
+
     private static readonly (long Query, string Hash, long Executions, long MinUs, long MaxUs, TimeSpan Compiled, bool IsSensitive)[] Plans =
     [
         (501, "0xEDGE", 20, 25_000, 250_000, TimeSpan.FromHours(-72), true),
@@ -35,7 +38,8 @@ public sealed class ParameterSensitivityLimitsRowsLiveTests
         (504, "0xMAX", 20, 10_000, 249_999, TimeSpan.FromHours(-72), false),
         (505, "0xFEWRUNS", 19, 25_000, 250_000, TimeSpan.FromHours(-72), false),
         (506, "0xRATIO", 20, 25_001, 250_000, TimeSpan.FromHours(-72), false),
-        (507, "0xNEWPLAN", 20, 25_000, 250_000, TimeSpan.FromSeconds(3601), false),
+        (507, LastRoughPlan, 20, 25_000, 250_000, TimeSpan.FromSeconds(3600), false),
+        (508, "0xNEWPLAN", 20, 25_000, 250_000, TimeSpan.FromSeconds(3601), false),
     ];
 
     [Fact]
@@ -66,7 +70,7 @@ public sealed class ParameterSensitivityLimitsRowsLiveTests
                 ("min_worker_time", plan.MinUs), ("max_worker_time", plan.MaxUs));
         }
 
-        var sensitive = Plans.Where(p => p.IsSensitive).Select(p => p.Hash).Order(StringComparer.Ordinal).ToArray();
+        var sensitive = Plans.Where(p => p.IsSensitive).Select(p => p.Hash).Append(LastRoughPlan).Order(StringComparer.Ordinal).ToArray();
         Assert.Equal(sensitive, await HashesAsync(connection, PgFactCollector.ParameterSensitivitySql, ct));
         Assert.Equal(sensitive, await HashesAsync(connection, PgDrillDownCollector.ParameterSensitiveSql, ct));
 

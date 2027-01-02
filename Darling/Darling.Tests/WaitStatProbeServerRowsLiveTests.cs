@@ -33,9 +33,17 @@ public sealed class WaitStatProbeServerRowsLiveTests
         await PgMigrations.MigrateAsync(connection, ct);
 
         await StoreRowSeed.InsertAsync(connection, "wait_stats", 1, "server-1", LiveClock.Now().AddHours(-1), ct, ("wait_type", "CXPACKET"));
+        await StoreRowSeed.InsertAsync(connection, "wait_stats", 1, "server-1", LiveClock.Now().AddHours(-1), ct, ("wait_type", "LCK_M_X"));
 
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         Assert.True(await DarlingDataReader.HasAnyWaitStatAsync(postgres, 1, ct));
         Assert.False(await DarlingDataReader.HasAnyWaitStatAsync(postgres, 2, ct));
+
+        /* The probe asks for one row, not for the server's whole wait history. */
+        await using var probe = new NpgsqlCommand(DarlingDataReader.HasAnyWaitStatSql, connection);
+        probe.Parameters.AddWithValue(1);
+        await using var reader = await probe.ExecuteReaderAsync(ct);
+        Assert.True(await reader.ReadAsync(ct));
+        Assert.False(await reader.ReadAsync(ct));
     }
 }
