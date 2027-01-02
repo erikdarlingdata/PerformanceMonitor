@@ -460,7 +460,6 @@ public class SelfAlertDeliveryStampTests
         Assert.Equal("daily-document delivery-stamp self-alert", h.ReadFailures.ReadInstance().LastFailureRead);
 
         /* The write still happened, so a store that only failed to READ has the stamp for the next process. */
-        Assert.Equal(1, store.Writes);
         Assert.Equal(h.Now, store.Stamps[doc.StampKey]);
 
         /* Same process, next tick: memory gates it; the store is not asked again (memory answered). */

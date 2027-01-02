@@ -70,6 +70,12 @@ public sealed class PgSelfAlertDeliveryStampStore : ISelfAlertDeliveryStampStore
     /// <summary>The analysis singles digest's stamp key (#3712) — the third daily document, same shape.</summary>
     public const string AnalysisSinglesDigestStateKey = "singles_digest_delivered_at";
 
+    /// <summary>Where the last delivered analysis singles digest's span ended (#14647). The next span starts there.</summary>
+    public const string AnalysisSinglesDigestSpanEndStateKey = "singles_digest_span_end";
+
+    /// <summary>Where the last delivered fleet-sweep rollup's span ended (#14647). The next span starts there.</summary>
+    public const string FleetSweepRollupSpanEndStateKey = "sweep_rollup_span_end";
+
     /// <summary>The daily retained-history audit's stamp key (#5450). The value is the UTC slot of the audit pass
     /// that ran, 01:00Z of the day it ran on, so a restart on the same day finds the day already audited.</summary>
     public const string HistoryAuditStateKey = "history_audit_slot";

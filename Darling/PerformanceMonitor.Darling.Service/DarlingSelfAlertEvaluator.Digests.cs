@@ -905,7 +905,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <summary>
     /// FLEET-level (#3466): the daily fleet-sweep rollup, at most once per <see cref="FleetSweepRollupInterval"/>. Gated on the
     /// master switch before the first store read (#3464): this is the sweep feature's only channel touch. The gate does not
-    /// consume the interval, so the first tick after re-enable reports its trailing day only. Delivered-today gate: #3580.
+    /// consume the interval. The span starts where the last delivered rollup ended (<see cref="DocumentSpanStartAsync"/>). Delivered-today gate: #3580.
     /// </summary>
     public async Task EvaluateFleetSweepRollupAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
     {
@@ -925,7 +925,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
-        var spanStartUtc = now - FleetSweepRollupInterval;
+        if (await DocumentSpanStartAsync(
+                PgSelfAlertDeliveryStampStore.FleetSweepRollupSpanEndStateKey, FleetSweepRollupInterval, now,
+                "fleet-sweep rollup", cancellationToken) is not DateTime spanStartUtc)
+        {
+            return;
+        }
 
         List<FleetSweepRun> runs;
         List<FleetSweepLedgerSpanEntry> ledger;
@@ -1011,7 +1016,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
         await RecordDocumentDeliveredAsync(
             _lastSweepRollup, FleetSweepRollupKey, PgSelfAlertDeliveryStampStore.FleetSweepRollupStateKey,
-            delivery, FleetSweepRollupInterval, now, "fleet-sweep rollup", cancellationToken);
+            delivery, FleetSweepRollupInterval, now, "fleet-sweep rollup", cancellationToken,
+            (PgSelfAlertDeliveryStampStore.FleetSweepRollupSpanEndStateKey, spanEndUtc));
     }
 
     /* ------------------------- #3712: the analysis singles digest ------------------------- */
@@ -1036,7 +1042,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
-        var spanStartUtc = now - AnalysisSinglesDigestInterval;
+        if (await DocumentSpanStartAsync(
+                PgSelfAlertDeliveryStampStore.AnalysisSinglesDigestSpanEndStateKey, AnalysisSinglesDigestInterval, now,
+                "analysis singles digest", cancellationToken) is not DateTime spanStartUtc)
+        {
+            return;
+        }
 
         List<AnalysisSinglesDigestReader.DigestRoutedRow> rows;
         var readClock = Stopwatch.StartNew();
@@ -1055,7 +1066,21 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
-        await ApplyAnalysisSinglesDigestAsync(rows, spanStartUtc, now, cancellationToken);
+        IReadOnlyDictionary<string, string>? ruleNames = null;
+        readClock.Restart();
+        try
+        {
+            ruleNames = await CustomAlertRuleNames.ReadAsync(
+                postgres, rows.Select(r => r.MetricName), AnalysisSinglesDigestReader.CommandTimeoutSeconds, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            /* The digest still goes out, with the rule ids in place of the names. */
+            _logger?.LogWarning(ex, "analysis singles digest could not read the custom rule names after {ElapsedMs} ms", readClock.ElapsedMilliseconds);
+            _readFailures?.RecordReadFailure(null, "analysis singles digest rule-name self-alert", readClock.ElapsedMilliseconds);
+        }
+
+        await ApplyAnalysisSinglesDigestAsync(rows, spanStartUtc, now, cancellationToken, ruleNames);
     }
 
     /// <summary>
@@ -1066,7 +1091,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         IReadOnlyList<AnalysisSinglesDigestReader.DigestRoutedRow> rows,
         DateTime spanStartUtc,
         DateTime spanEndUtc,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyDictionary<string, string>? ruleNames = null)
     {
         if (!_settings.AlertsEnabled)
         {
@@ -1081,7 +1107,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
-        var facts = ExtractSinglesDigestFacts(rows);
+        var facts = ExtractSinglesDigestFacts(rows, ruleNames);
         if (facts.Singles == 0 && facts.Held == 0)
         {
             return;
@@ -1114,7 +1140,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
         await RecordDocumentDeliveredAsync(
             _lastSinglesDigest, AnalysisSinglesDigestKey, PgSelfAlertDeliveryStampStore.AnalysisSinglesDigestStateKey,
-            delivery, AnalysisSinglesDigestInterval, now, "analysis singles digest", cancellationToken);
+            delivery, AnalysisSinglesDigestInterval, now, "analysis singles digest", cancellationToken,
+            (PgSelfAlertDeliveryStampStore.AnalysisSinglesDigestSpanEndStateKey, spanEndUtc));
     }
 
     /// <summary>One uncorroborated finding the digest names: server, family (the category parsed from the metric name), the KEY
@@ -1154,9 +1181,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <summary>
     /// Extracts the facts, pure. Rows dedupe per (server, key), newest winning. The family is the text between
     /// <c>Analysis: </c> and <c> [</c> (<c>FindingMessageFormatter.MetricName</c>). Nothing unparseable is dropped.
+    /// A held row of a custom rule shows its name from <paramref name="ruleNames"/> (<see cref="CustomAlertRuleNames"/>).
     /// </summary>
     internal static AnalysisSinglesDigestFacts ExtractSinglesDigestFacts(
-        IReadOnlyList<AnalysisSinglesDigestReader.DigestRoutedRow> rows)
+        IReadOnlyList<AnalysisSinglesDigestReader.DigestRoutedRow> rows,
+        IReadOnlyDictionary<string, string>? ruleNames = null)
     {
         if (rows is null)
         {
@@ -1194,7 +1223,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                         LastUtc = row.AlertTime > prior.LastUtc ? row.AlertTime : prior.LastUtc,
                         Reason = row.AlertTime >= prior.LastUtc ? reason : prior.Reason
                     }
-                    : new HeldAlertGroup(heldServer, row.MetricName, 1, row.AlertTime, row.AlertTime, reason);
+                    : new HeldAlertGroup(heldServer, CustomAlertRuleNames.NameOf(row.MetricName, ruleNames), 1, row.AlertTime, row.AlertTime, reason);
                 continue;
             }
 
@@ -1299,7 +1328,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         sb.Append(shortMessage).Append('.');
         sb.Append(string.Create(CultureInfo.InvariantCulture,
             $" This is a REPORT, not an incident: the once-a-day copy of what the monitor recorded"
-            + $" but did not page between {spanStartUtc:o} and {spanEndUtc:o}, the trailing day only."
+            + $" but did not page between {spanStartUtc:o} and {spanEndUtc:o}.{SpanLimitNote(spanStartUtc, spanEndUtc)}"
             + $" Every item is already readable in get_alert_history (notification_type 'digest', with routing_reason)."
             + $" Nothing here waits on this digest: a condition that later meets its paging bar pages then, as its own alert."));
 
@@ -1492,6 +1521,54 @@ internal sealed partial class DarlingSelfAlertEvaluator
         return now - deliveredAt < interval;
     }
 
+    /// <summary>The longest span one daily document covers, however long ago the last one was delivered (#14647).</summary>
+    internal static readonly TimeSpan DocumentSpanLimit = TimeSpan.FromDays(7);
+
+    /// <summary>The end of each document's last delivered span, by state key: a cache of the stamp store.</summary>
+    private readonly ConcurrentDictionary<string, DateTime> _deliveredSpanEnds = new();
+
+    /// <summary>
+    /// Where a document's next span starts (#14647): the end of its last delivered span, at most <see cref="DocumentSpanLimit"/>
+    /// back. One interval back when no end is known or the end is ahead of the clock. Null when the store could not be read: the
+    /// caller skips the tick, because a guessed start repeats or loses alerts.
+    /// </summary>
+    private async Task<DateTime?> DocumentSpanStartAsync(
+        string spanEndKey, TimeSpan interval, DateTime now, string documentName, CancellationToken cancellationToken)
+    {
+        DateTime? lastEnd = _deliveredSpanEnds.TryGetValue(spanEndKey, out var known) ? known : null;
+        if (lastEnd is null && _deliveryStamps is not null)
+        {
+            var spanClock = Stopwatch.StartNew();
+            try
+            {
+                lastEnd = await _deliveryStamps.GetDeliveredAtUtcAsync(spanEndKey, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger?.LogWarning(ex,
+                    "{Document} could not read where its last span ended after {ElapsedMs} ms; the next tick asks again",
+                    documentName, spanClock.ElapsedMilliseconds);
+                _readFailures?.RecordReadFailure(null, "daily-document span-end self-alert", spanClock.ElapsedMilliseconds);
+                return null;
+            }
+        }
+
+        if (lastEnd is not DateTime end || end > now)
+        {
+            return now - interval;
+        }
+
+        var earliest = now - DocumentSpanLimit;
+        return end < earliest ? earliest : end;
+    }
+
+    /// <summary>The sentence a document adds when its span is the longest one allowed, otherwise empty.</summary>
+    private static string SpanLimitNote(DateTime spanStartUtc, DateTime spanEndUtc) =>
+        spanEndUtc - spanStartUtc >= DocumentSpanLimit
+            ? string.Create(CultureInfo.InvariantCulture,
+                $" That is the limit of {DocumentSpanLimit.TotalDays:N0} days for one report: anything older since the last one is not in it.")
+            : string.Empty;
+
     /// <summary>
     /// Cached when the store had no answer (no row or a failed read), so it is asked once (#3580). Compared by identity and reads
     /// as "deliver". Not nullable because the sibling gates key on presence.
@@ -1580,10 +1657,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// Records a delivery as the slot it served (<see cref="ServedSlot"/>). Only <see cref="AlertDelivery.ChannelFailed"/> writes
     /// nothing, so the next tick retries (#3580). Every other report stamps, including none configured (the history row is the
     /// delivery), muted and a null report. Memory is stamped first so a failed store write still gates this process.
+    /// <paramref name="span"/> is the key and end of the delivered span, for a document that has one.
     /// </summary>
     private async Task RecordDocumentDeliveredAsync(
         ConcurrentDictionary<string, DateTime> lastDelivered, string memoryKey, string stampKey,
-        AlertDelivery? delivery, TimeSpan interval, DateTime now, string documentName, CancellationToken cancellationToken)
+        AlertDelivery? delivery, TimeSpan interval, DateTime now, string documentName, CancellationToken cancellationToken,
+        (string StateKey, DateTime EndUtc)? span = null)
     {
         if (delivery is { Channel: AlertDelivery.ChannelFailed })
         {
@@ -1599,6 +1678,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
         var previousSlot = lastDelivered.TryGetValue(memoryKey, out var known) ? known : (DateTime?)null;
         var slot = ServedSlot(previousSlot, now, interval);
         lastDelivered[memoryKey] = slot;
+        if (span is { } covered)
+        {
+            _deliveredSpanEnds[covered.StateKey] = covered.EndUtc;
+        }
 
         if (_deliveryStamps is null)
         {
@@ -1608,6 +1691,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
         try
         {
             await _deliveryStamps.RecordDeliveredAtUtcAsync(stampKey, slot, cancellationToken);
+            if (span is { } delivered)
+            {
+                await _deliveryStamps.RecordDeliveredAtUtcAsync(delivered.StateKey, delivered.EndUtc, cancellationToken);
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1814,8 +1901,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             $" This is a REPORT, not an incident. It is the fleet sweep's one channel post for the day (the web feed's"
             + $" Fleet Sweeps timeline is the workhorse at full cadence, and"
             + $" channel delivery is bounded at one daily rollup). It covers {spanStartUtc:o} to"
-            + $" {spanEndUtc:o}: the trailing day only, never a recap of older history, because the sweep"
-            + $" documents are the permanent record and this is their ceiling."));
+            + $" {spanEndUtc:o}.{SpanLimitNote(spanStartUtc, spanEndUtc)} The sweep documents are the permanent record."));
 
         if (facts.NewestBands.Count > 0)
         {

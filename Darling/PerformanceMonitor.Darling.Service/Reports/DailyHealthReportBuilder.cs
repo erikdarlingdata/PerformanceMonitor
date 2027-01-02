@@ -317,12 +317,15 @@ WHERE s.is_enabled";
             }
         }
 
-        return CountAlerts(rows);
+        var ruleNames = await CustomAlertRuleNames.ReadAsync(
+            _postgres, rows.Select(r => r.Metric), McpCommandDeadlines.ReadSeconds, ct).ConfigureAwait(false);
+        return CountAlerts(rows, ruleNames);
     }
 
     /// <summary>Folds (server, metric, count) rows into each server's counts: resolutions dropped, metric names that differ only by
-    /// case summed under the first spelling, most frequent first.</summary>
-    internal static Dictionary<int, IReadOnlyList<DailyHealthAlertCount>> CountAlerts(IEnumerable<(int ServerId, string Metric, long Count, long Held)> rows) =>
+    /// case summed under the first spelling, a custom rule shown by its name, most frequent first.</summary>
+    internal static Dictionary<int, IReadOnlyList<DailyHealthAlertCount>> CountAlerts(
+        IEnumerable<(int ServerId, string Metric, long Count, long Held)> rows, IReadOnlyDictionary<string, string>? ruleNames = null) =>
         rows
             .Where(a => !AlertMetricClassifier.IsResolution(a.Metric)
                         && !string.Equals(a.Metric, DeliveryMetricName, StringComparison.OrdinalIgnoreCase))
@@ -332,7 +335,7 @@ WHERE s.is_enabled";
                 g => (IReadOnlyList<DailyHealthAlertCount>)g
                     .GroupBy(a => a.Metric, StringComparer.OrdinalIgnoreCase)
                     .Select(m => new DailyHealthAlertCount(
-                        m.First().Metric, (int)Math.Min(int.MaxValue, m.Sum(r => r.Count)), (int)Math.Min(int.MaxValue, m.Sum(r => r.Held))))
+                        CustomAlertRuleNames.NameOf(m.First().Metric, ruleNames), (int)Math.Min(int.MaxValue, m.Sum(r => r.Count)), (int)Math.Min(int.MaxValue, m.Sum(r => r.Held))))
                     .OrderByDescending(m => m.Count).ThenBy(m => m.Metric, StringComparer.OrdinalIgnoreCase)
                     .ToList());
 

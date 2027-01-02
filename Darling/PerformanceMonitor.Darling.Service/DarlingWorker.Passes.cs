@@ -730,11 +730,11 @@ public sealed partial class DarlingWorker
 
                 /* #3466 (lane 4): the fleet sweep's DAILY channel rollup — the delivery half the sweep
                    engine deliberately does not have. Attempted on this same hourly tick because the
-                   ceiling is enforced inside (one post per trailing day, and only on a day with
+                   ceiling is enforced inside (one post a day, and only on a day with
                    something to say — 23 of every 24 ticks cost one dictionary lookup); master-gated
                    inside like every self-alert, so master-off delivers nothing while the sweeps keep
                    publishing to the web feed. Deliberately NOT gated on FleetSweepEnabled: sweeps
-                   recorded before the switch went off are still the trailing day's record, and with the
+                   recorded before the switch went off are still on record, and with the
                    sweep off the store simply serves an empty day, which posts nothing. Failure-isolated
                    like its sibling above. */
                 try
@@ -748,7 +748,7 @@ public sealed partial class DarlingWorker
 
                 /* #3712: the third daily document — the analysis singles digest, the once-a-day channel copy
                    of the findings the corroboration gate routed away from the paging channels. Same hourly
-                   tick, same one-post-per-trailing-day ceiling enforced inside, same master gate inside,
+                   tick, same one-post-a-day ceiling enforced inside, same master gate inside,
                    same failure isolation as the two siblings above. */
                 try
                 {
