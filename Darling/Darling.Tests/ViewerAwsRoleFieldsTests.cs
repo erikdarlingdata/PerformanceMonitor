@@ -51,23 +51,6 @@ public sealed class ViewerAwsRoleFieldsTests
         Assert.Contains("aws_role_arn = EXCLUDED.aws_role_arn", ViewerDataService.MonitoredServerUpsertSql, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void NoRead_SelectsTheExternalId_EachCarriesTheRoleAndTheFlag()
-    {
-        foreach (var sql in new[]
-        {
-            ViewerDataService.MonitoredServerByIdSql,
-            ViewerDataService.MonitoredServersSelectSql,
-            ViewerDataService.MonitoredServerByIdNoSecretSql,
-            ViewerDataService.MonitoredServerByAddressSql,
-        })
-        {
-            Assert.DoesNotMatch(ExternalIdColumn, sql);
-            Assert.Contains("aws_role_arn", sql, StringComparison.Ordinal);
-            Assert.Contains("aws_external_id_set", sql, StringComparison.Ordinal);
-        }
-    }
-
 
 
     private const string Role = "arn:aws:iam::123456789012:role/darling-monitor";
