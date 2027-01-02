@@ -31,7 +31,7 @@ import { READ_FIELDS } from "../read-fields.js";
 import { getSession } from "../views-api.js";
 import { serverNamesForRows } from "../server-names.js";
 import { canCloseState, closeRequest, writeAccess, limitLine, SIGN_IN_SENTENCE, CLOSE_REASON_MAX_LENGTH } from "../investigation-writes.js";
-import { el, mount, onPageLeave, loadingStrip, emptyStrip, replyStrip, noticeStrip, listOnlyNote, errorStrip, readErrorStrip, readTool, apiGet, localTime, makeRowPickable, rowsUnder } from "../util.js";
+import { el, mount, onPageLeave, loadingStrip, emptyStrip, replyStrip, noticeStrip, listOnlyNote, errorStrip, readErrorStrip, readTool, apiGet, localTime, fmtHeld, makeRowPickable, rowsUnder } from "../util.js";
 
 /** The states the list read takes; an empty value is every state. */
 export const STATES = [
@@ -102,8 +102,11 @@ export const LEASE_GROUP = "Lease and route";
 const GROUPED = ["lease_until", "route_id", "claim_count", "expires_at"];
 const claimsColumn = (c) => ({ ...c, render: (row) => (row.claim_count == null ? "—" : row.claim_count + " of 3") });
 const practiceColumn = (c) => ({ ...c, render: (row) => (row.practice_of ? "Practice" : "") });
+/* A hold explains a request that waits or expired. One that an agent claimed, or that is reported or closed, needs no such line. */
+const heldText = (row) => (row.held_by && !row.held_by.released_at && (row.state === "open" || row.state === "expired") ? fmtHeld(row.held_by) : "");
+const heldColumn = (c) => ({ ...c, sortValue: heldText, copyValue: heldText, render: heldText });
 export const REQUEST_COLUMNS = REQUEST_CATALOG_COLUMNS.map((c) => {
-  const shaped = c.key === "display_name" ? serverColumn(c) : c.key === "claim_count" ? claimsColumn(c) : c.key === "practice_of" ? practiceColumn(c) : c;
+  const shaped = c.key === "held_by" ? heldColumn(c) : c.key === "display_name" ? serverColumn(c) : c.key === "claim_count" ? claimsColumn(c) : c.key === "practice_of" ? practiceColumn(c) : c;
   return GROUPED.includes(c.key) ? { ...shaped, group: LEASE_GROUP } : shaped;
 });
 
@@ -269,6 +272,23 @@ function section(title, children) {
   return el("div", { class: "inv-section" }, [el("strong", { text: title }), ...children]);
 }
 
+const feedbackRows = (rep) => (Array.isArray(rep.feedback) ? rep.feedback : []);
+
+/* What one person said about the report (#14654). Feedback the read withheld has no author and says so in its own words. */
+function feedbackBlock(f) {
+  const said = [
+    (f.author != null ? valueText(f.author) : "a person") + (f.verdict != null ? " said " + valueText(f.verdict) : ""),
+    f.corrected_verdict != null ? "the verdict should be " + valueText(f.corrected_verdict) : null,
+    f.recorded_at ? localTime(f.recorded_at) : null,
+  ].filter(Boolean).join(", ");
+  const notes = [
+    f.missed_step != null ? "Missed step: " + valueText(f.missed_step) : null,
+    f.comment != null ? "Comment: " + valueText(f.comment) : null,
+    f.withheld != null ? valueText(f.withheld) : null,
+  ].filter(Boolean);
+  return el("div", {}, [el("strong", { text: "Feedback: " }), el("span", { text: said }), ...notes.map((n) => el("pre", { class: "jh-detail-message", text: n }))]);
+}
+
 function reportBlock(rep) {
   const found = rep.root_cause_found === true ? "Root cause found" : rep.root_cause_found === false ? "Root cause not found" : null;
   const head = [rep.agent_id ? "Agent " + rep.agent_id : null, rep.submitted_at ? "reported " + localTime(rep.submitted_at) : null, found]
@@ -286,6 +306,7 @@ function reportBlock(rep) {
       el("pre", { class: "jh-detail-message", text: c.withheld != null ? valueText(c.withheld) : valueText(c.text) }),
     ]));
   }
+  for (const f of feedbackRows(rep)) parts.push(feedbackBlock(f));
   /* #6004: the evidence arrives as verified and inferred lists (items stored before the basis was required are unlabelled);
      a store that sends one list keeps the old block. */
   const evidenceLists = [
@@ -320,7 +341,8 @@ function detailPane(row, data, access, single, offNote) {
     row.claimed_by ? "agent " + row.claimed_by : "no agent",
     claimed ? "claimed " + localTime(claimed) : "never claimed",
     row.reported_at ? "reported " + localTime(row.reported_at) : "not reported",
-  ].join(", ");
+    heldText(row),
+  ].filter(Boolean).join(", ");
   const parts = [
     el("div", { class: "jh-detail-head" }, [
       el("strong", { class: "jh-detail-title", tabindex: "-1", text: "Request on " + (serverLabel(row) || "?") + " (" + (row.family || "?") + ")" }),
@@ -339,7 +361,7 @@ function detailPane(row, data, access, single, offNote) {
   parts.push(section("Alerts", [VIZ.table({ alerts }, { id: "investigation-alerts", rowsKey: "alerts", columns: ALERT_COLUMNS, emptyText: "No alerts on this request." })]));
 
   if (reports.length) {
-    parts.push(noticeStrip("An agent wrote this report, and nobody has reviewed it."));
+    parts.push(noticeStrip("An agent wrote this report" + (reports.some((r) => feedbackRows(r).length) ? ". The feedback people gave it is shown with it." : ", and nobody has reviewed it.")));
     parts.push(section("Report" + (reports.length > 1 ? "s" : ""), reports.map(reportBlock)));
   } else {
     parts.push(section("Report", [emptyStrip("No agent has reported on this request.")]));

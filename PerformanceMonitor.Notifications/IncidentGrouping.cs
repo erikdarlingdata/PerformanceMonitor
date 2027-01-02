@@ -182,7 +182,7 @@ public static class BlockingIncidentGrouper
     /// <summary>One blocked-process sample projected from each app's row model into a shared shape.</summary>
     /// <param name="Attachment">
     /// #3330: this sample's own blocked-process report, so the incident it groups into attaches its own rather than the first in the
-    /// window. Null on a DMV-snapshot row, which has no report, so the group takes the first sample with one.
+    /// window. Null on a DMV-snapshot row, which has no report.
     /// </param>
     /// <param name="Blocker">#13880: the blocking session at this sample. Null from a producer whose rows do not carry it. Not part of the identity.</param>
     /// <param name="Wait">#14445: what tells this row's wait from another. Null from a producer whose rows do not carry it, and each such row
@@ -284,21 +284,27 @@ public static class BlockingIncidentGrouper
         foreach (var identity in order)
         {
             var rows = buckets[identity];
-            var representative = rows[0];
+            /* The identity reads the first row, so the objects it lists keep their spelling whichever row the card shows. */
+            var first = rows[0];
+            var heads = HeadSamples(rows);
+            var representative = heads
+                .Where(r => !string.IsNullOrWhiteSpace(r.BlockingQuery))
+                .DefaultIfEmpty(first)
+                .First();
             var minWait = rows.Min(r => r.WaitTimeMs);
             var maxWait = rows.Max(r => r.WaitTimeMs);
             var waitRange = FormatWaitRange(minWait, maxWait);
             var waitCount = CountWaits(rows);
 
-            var hasObject = !string.IsNullOrWhiteSpace(representative.ContentiousObject);
+            var hasObject = !string.IsNullOrWhiteSpace(first.ContentiousObject);
             var incident = hasObject
                 ? AlertFingerprint.ForObjects(
                     serverName, AlertFingerprint.Blocking,
-                    new[] { representative.ContentiousObject! }, waitCount, waitRange)
+                    new[] { first.ContentiousObject! }, waitCount, waitRange)
                 : AlertFingerprint.ForKey(
                     serverName, AlertFingerprint.Blocking,
-                    FingerprintKey(identity, representative),
-                    DatabaseDisplay(representative.Database), waitCount, waitRange);
+                    FingerprintKey(identity, first),
+                    DatabaseDisplay(first.Database), waitCount, waitRange);
 
             // ForObjects/ForKey only return null on empty identity, which IdentityKey already excludes,
             // so incident is non-null here; guard defensively rather than assert.
@@ -312,16 +318,14 @@ public static class BlockingIncidentGrouper
                ForKey branches above get it from one place. UnknownDatabase is ContentiousObjectLabel's sentinel for
                "the row had none" and becomes null here -- a literal "unknown" in a Database field reads as a
                database actually called that. */
-            /* #3330: the first sample in THIS group that carried a report, which is not always the
-               representative -- the XE and DMV feeds merge into one list, and a DMV-snapshot row has no
-               report XML at all. Scoped to the group's own rows, so an incident whose every sample came from
-               the DMV fallback gets null rather than a neighbouring incident's report. */
-            var blockerState = BlockerState(rows, representative);
+            /* #3330: the report of the sample on the card. A DMV-snapshot sample has none, so the group's first report
+               stands in, and never one of another incident. */
+            var blockerState = BlockerState(heads.FirstOrDefault(), representative);
             var enriched = incident with
             {
                 DetailFields = BlockingDetail(representative, blockerState, cutStatement ?? Truncate),
                 Database = IncidentDatabaseHelpers.NormalizeDatabase(representative.Database),
-                Attachment = rows.Select(r => r.Attachment).FirstOrDefault(a => a is { IsComplete: true }),
+                Attachment = rows.Prepend(representative).Select(r => r.Attachment).FirstOrDefault(a => a is { IsComplete: true }),
                 MuteEvents = rows.Select(r => new AlertMuteEvent(r.Database, new[] { r.BlockedQuery, r.BlockingQuery })).ToList(),
             };
 
@@ -357,8 +361,8 @@ public static class BlockingIncidentGrouper
     /// <summary>The text the incident fingerprint is keyed on: the query pair for a text-keyed incident, the
     /// withheld-chain key for one whose text was withheld (database, visible side, lock mode; see
     /// <see cref="IdentityKey"/>).</summary>
-    private static string FingerprintKey(string identity, BlockedEvent representative) =>
-        identity.StartsWith("withheld|", StringComparison.Ordinal) ? identity : QueryPairKey(representative);
+    private static string FingerprintKey(string identity, BlockedEvent first) =>
+        identity.StartsWith("withheld|", StringComparison.Ordinal) ? identity : QueryPairKey(first);
 
     private static bool HasWithheldQuery(BlockedEvent e) =>
         IsWithheld(e.BlockedQuery) || IsWithheld(e.BlockingQuery);
@@ -392,18 +396,21 @@ public static class BlockingIncidentGrouper
         return minMs == maxMs ? Sec(maxMs) : Sec(minMs) + "-" + Sec(maxMs);
     }
 
-    /// <summary>
-    /// The text of <see cref="BlockerStateLabel"/>, from the newest sample that knows its blocker, or null when that blocker was
-    /// not asleep with an open transaction. An asleep session waits for nothing, so it is the head of its chain.
-    /// </summary>
-    private static string? BlockerState(List<BlockedEvent> rows, BlockedEvent representative)
-    {
-        var newest = rows
+    /// <summary>The samples that know their blocker and whose blocker was not itself blocked, newest first. At one time, an asleep
+    /// blocker comes first.</summary>
+    private static IEnumerable<BlockedEvent> HeadSamples(List<BlockedEvent> rows) =>
+        rows
             .Where(r => r.Blocker is { } facts && IsKnown(facts.Status, facts.OpenTransactionCount))
             .OrderByDescending(r => r.Blocker!.EventTime ?? DateTime.MinValue)
             .ThenByDescending(r => IsIdle(r.Blocker!))
-            .FirstOrDefault(r => !IsBlockedItself(r.Blocker!, rows));
+            .Where(r => !IsBlockedItself(r.Blocker!, rows));
 
+    /// <summary>
+    /// The text of <see cref="BlockerStateLabel"/>, from the newest of <see cref="HeadSamples"/>, or null when that blocker was
+    /// not asleep with an open transaction.
+    /// </summary>
+    private static string? BlockerState(BlockedEvent newest, BlockedEvent representative)
+    {
         if (newest.Blocker is not { } blocker || !IsIdle(blocker))
             return null;
 

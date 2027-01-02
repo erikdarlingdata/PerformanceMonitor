@@ -119,6 +119,10 @@ public sealed record AlertDelivery
     /// a shown toast is true here and still retried. In memory only, never stored.</summary>
     public bool ReachedSomebody { get; init; }
 
+    /// <summary>What a digest rule's open window was asked about when it held this alert, so the sender can ask again on a later
+    /// look. Null when no window held it. In memory only, never stored.</summary>
+    public AlertMuteContext? HeldFor { get; init; }
+
     private IReadOnlyList<RosterTicket>? EmailTickets { get; init; }
 
     private IReadOnlyList<RosterTicket>? WebhookTickets { get; init; }
