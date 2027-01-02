@@ -149,9 +149,9 @@ public static class PgVacuumRecommendations
         IReadOnlyList<LogRun>? LogRuns = null, long? VacuumMaxThreshold = null,
         DateTime? BehindSinceUtc = null, OpenTransactionBasis? OpenTransaction = null);
 
-    /// <summary>A transaction that held an xid or xmin when it was last sampled.</summary>
+    /// <summary>A transaction that held an xid or xmin when it was last sampled. The role stays out: the advice text is not masked for a token without login names.</summary>
     /// <param name="DurationMs">How long it had been open at that sample.</param>
-    public sealed record OpenTransactionBasis(int Pid, string? Application, string? Role, string? State, long DurationMs, DateTime StartedAtUtc);
+    public sealed record OpenTransactionBasis(int Pid, string? Application, string? State, long DurationMs, DateTime StartedAtUtc);
 
     /// <param name="Relation">The relation the age belongs to. A TOAST table (relkind t) is advised through its owner.</param>
     /// <param name="XidAge">The relation's own <c>age(relfrozenxid)</c> from <c>pg_wraparound_tables</c>, not the database's age.</param>
@@ -378,13 +378,12 @@ public static class PgVacuumRecommendations
             var duration = PgTargetAdvice.FormatDuration(open.DurationMs);
             var started = open.StartedAtUtc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
             var application = string.IsNullOrEmpty(open.Application) ? "an unnamed application" : open.Application;
-            var role = string.IsNullOrEmpty(open.Role) ? "an unknown role" : open.Role;
             var state = string.IsNullOrEmpty(open.State) ? string.Empty : $" (state {open.State})";
             return new Recommendation("per_table_open_transaction", "table", t.Database, qualified,
                 behind
-                + $"The session with pid {open.Pid} of {application} as {role} in this database{state} had one transaction open for {duration} and held an xid or xmin when it was last sampled. That transaction began before the table's newest run of samples past its trigger. "
+                + $"The session with pid {open.Pid} of {application} in this database{state} had one transaction open for {duration} and held an xid or xmin when it was last sampled. That transaction began before the table's newest run of samples past its trigger. "
                 + "VACUUM cannot remove a row that died after that hold began, so an earlier trigger adds runs that do not remove those rows. The two are measured apart, so this can be what keeps them, not proof that it is. "
-                + $"First confirm on the server that the same transaction is still open: in pg_stat_activity, pid {open.Pid} must still have an xact_start of about {started} UTC and a backend_xid or backend_xmin that is not null. If it does not, that transaction has ended, so end nothing. "
+                + $"First confirm on the server that the same transaction is still open: in pg_stat_activity, pid {open.Pid} must still have an xact_start of about {started} UTC and a backend_xid or backend_xmin that is not null. If it does not, it keeps no rows now, so end nothing. "
                 + "If it does, commit it or roll it back in the application, or run pg_terminate_backend on that pid, which rolls its work back. Look at this advice again after the next VACUUM of the table.",
                 null, OpenTransactionBasisText,
                 new Dictionary<string, double>(StringComparer.Ordinal)

@@ -151,7 +151,7 @@ WHERE server_id = $1";
                 foreach (var x in await DarlingPgVacuumAdviceReader.ReadOpenTransactionsAsync(postgres, serverId, start, end, cancellationToken))
                 {
                     openTransactions[x.DatabaseName] = new PgVacuumRecommendations.OpenTransactionBasis(
-                        x.Pid, x.ApplicationName, x.UserName, x.State, x.DurationMs, x.StartedAtUtc);
+                        x.Pid, x.ApplicationName, x.State, x.DurationMs, x.StartedAtUtc);
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)

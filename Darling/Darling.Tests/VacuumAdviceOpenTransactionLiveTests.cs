@@ -55,6 +55,8 @@ public sealed class VacuumAdviceOpenTransactionLiveTests
         var held = Assert.Single(items, i => i.Database == "appdb");
         Assert.Equal("per_table_open_transaction", held.Kind);
         Assert.Null(held.Sql);
+        Assert.Contains("pid 101", held.Summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("app_user", held.Summary, StringComparison.Ordinal);
         Assert.Equal(55 * 60_000, held.Numbers["open_transaction_ms"]);
         Assert.Equal("per_table_trigger", Assert.Single(items, i => i.Database == "otherdb").Kind);
     }

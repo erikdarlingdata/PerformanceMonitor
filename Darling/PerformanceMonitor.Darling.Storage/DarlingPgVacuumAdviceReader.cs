@@ -28,7 +28,7 @@ public static class DarlingPgVacuumAdviceReader
 
     /// <summary>A database's longest open transaction that held an xid or xmin at the newest capture of the sessions.</summary>
     public sealed record OpenTransactionRow(
-        string DatabaseName, int Pid, string? ApplicationName, string? UserName, string? State, long DurationMs, DateTime StartedAtUtc);
+        string DatabaseName, int Pid, string? ApplicationName, string? State, long DurationMs, DateTime StartedAtUtc);
 
     /// <summary>One table's vacuum progress samples, and how many were in an index phase.</summary>
     public sealed record IndexPhaseRow(string? DatabaseName, string? Relation, int Samples, int IndexPhaseSamples);
@@ -109,7 +109,7 @@ public static class DarlingPgVacuumAdviceReader
             AND   collection_time <= $3
         )
         SELECT DISTINCT ON (s.database_name)
-               s.database_name, s.application_name, s.username, s.state, s.xact_duration_ms,
+               s.database_name, s.application_name, s.state, s.xact_duration_ms,
                s.collection_time - s.xact_duration_ms * interval '1 millisecond' AS xact_started_at, s.pid
         FROM newest AS n
         JOIN pg_session_states AS s
@@ -187,12 +187,11 @@ public static class DarlingPgVacuumAdviceReader
         {
             rows.Add(new OpenTransactionRow(
                 reader.GetString(0),
-                reader.GetInt32(6),
+                reader.GetInt32(5),
                 reader.IsDBNull(1) ? null : reader.GetString(1),
                 reader.IsDBNull(2) ? null : reader.GetString(2),
-                reader.IsDBNull(3) ? null : reader.GetString(3),
-                reader.GetInt64(4),
-                reader.GetDateTime(5)));
+                reader.GetInt64(3),
+                reader.GetDateTime(4)));
         }
 
         return rows;
