@@ -758,7 +758,7 @@ public sealed class AlertResolutionDeliveryTests
         Assert.Empty(slack.Bodies);
         Assert.Equal(2, rig.History.Records.Count);
         Assert.All(rig.History.Records, r => Assert.True(r.Muted));
-        Assert.Null(report);
+        AssertReachedNobody(report);
     }
 
     [Fact]
@@ -793,6 +793,123 @@ public sealed class AlertResolutionDeliveryTests
         Assert.Contains("SalesB", page, StringComparison.Ordinal);
         Assert.False(Assert.Single(rig.History.Records).Muted);
     }
+
+    /// <summary>#14641: blocked sessions on one object share a message, and it is judged on all of them.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PerEvent_BlockedSessionsOnOneObject_AreMutedOnlyWhenTheRuleCoversEachOne(bool bothCovered)
+    {
+        using var slack = new CapturingWebhookEndpoint();
+        var rule = new MuteRule { QueryTextPattern = "purge" };
+        var rig = Rig.Build(TwoEventConfig(slack, AlertNotificationMode.PerEvent), isMuted: rule.Matches);
+
+        await rig.Deliverer.DeliverAsync(
+            BlockedByPurge(bothCovered ? "DELETE dbo.Orders /* purge 2 */" : "UPDATE dbo.Orders SET Paid = 1"), TestContext.Current.CancellationToken);
+
+        var record = Assert.Single(rig.History.Records);
+        Assert.Equal(bothCovered, record.Muted);
+        Assert.Equal(bothCovered ? 0 : 1, slack.Bodies.Count);
+        /* The statement of the second session decides the page and is on no surface. */
+        Assert.DoesNotContain("SET Paid", record.DetailText + record.ContextJson + string.Concat(slack.Bodies), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PerEvent_ARuleForAWaitOrForTheEndOfALongStatement_MutesItsQueryOnly(bool byWait)
+    {
+        using var slack = new CapturingWebhookEndpoint();
+        var rule = byWait ? new MuteRule { WaitTypePattern = "BACKUPIO" } : new MuteRule { QueryTextPattern = "nightly_report" };
+        var rig = Rig.Build(TwoEventConfig(slack, AlertNotificationMode.PerEvent), isMuted: rule.Matches);
+
+        await rig.Deliverer.DeliverAsync(LongQueries(
+            LongQuery(71, "SalesA", "SELECT " + new string('x', 400) + " /* nightly_report */", "BACKUPIO"),
+            LongQuery(72, "SalesB", wait: "LCK_M_X")), TestContext.Current.CancellationToken);
+
+        Assert.Contains("SalesA", Assert.Single(rig.History.Records, r => r.Muted).DetailText, StringComparison.Ordinal);
+        Assert.Contains("SalesB", Assert.Single(slack.Bodies), StringComparison.Ordinal);
+    }
+
+    /// <summary>#14641: the card shows three sessions. A fourth that no rule covers still reaches somebody.</summary>
+    [Fact]
+    public async Task PerEvent_AnUncoveredSessionThatNoMessageShows_SendsTheLastMessage()
+    {
+        using var slack = new CapturingWebhookEndpoint();
+        var rule = new MuteRule { DatabasePattern = "SalesA" };
+        var rig = Rig.Build(TwoEventConfig(slack, AlertNotificationMode.PerEvent), isMuted: rule.Matches);
+
+        await rig.Deliverer.DeliverAsync(
+            LongQueries(LongQuery(71, "SalesA"), LongQuery(72, "SalesA"), LongQuery(73, "SalesA"), LongQuery(74, "SalesB")), TestContext.Current.CancellationToken);
+
+        Assert.Single(slack.Bodies);
+        Assert.Equal(new[] { true, true, false }, rig.History.Records.Select(r => r.Muted));
+    }
+
+    /// <summary>#14641: deadlocks on the same objects share a message. Each PostgreSQL deadlock report has its own.</summary>
+    [Fact]
+    public async Task PerEvent_Deadlocks_AreJudgedOnEveryVictim()
+    {
+        using var slack = new CapturingWebhookEndpoint();
+        var rule = new MuteRule { QueryTextPattern = "purge" };
+        var rig = Rig.Build(TwoEventConfig(slack, AlertNotificationMode.PerEvent), isMuted: rule.Matches);
+        const string graph = "<deadlock><victim-list><victimProcess id=\"p1\"/></victim-list><process-list>"
+            + "<process id=\"p1\" spid=\"61\" currentdbname=\"SalesA\"/></process-list><resource-list>"
+            + "<keylock objectname=\"SalesA.dbo.Orders\" indexname=\"IX\"/></resource-list></deadlock>";
+        var deadlocks = new[] { "DELETE dbo.Orders /* purge */", "UPDATE dbo.Orders SET Paid = 1" }
+            .Select(s => new DeadlockAlertRow { VictimProcessId = "p1", VictimSqlText = s, DeadlockGraphXml = graph }).ToList();
+
+        await rig.Deliverer.DeliverAsync(
+            EventOutcome("Deadlocks Detected", AlertContextBuilders.BuildDeadlockContext(Server, deadlocks, Array.Empty<string>())!),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(Assert.Single(rig.History.Records).Muted);
+
+        await rig.Deliverer.DeliverAsync(
+            EventOutcome("PostgreSQL Deadlock", new AlertContext
+            {
+                Incidents = new[] { "DELETE FROM orders /* purge */", "UPDATE orders SET paid = true" }
+                    .Select((s, i) => DarlingWorker.BuildPgDeadlockIncident(new DarlingPgDeadlockReader.PgDeadlockRow(
+                        FiredAt, 3301 + i, 2, $"hash{i}", null, null, s, 1))).ToList(),
+            }),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(new[] { false, true, false }, rig.History.Records.Select(r => r.Muted));
+        Assert.Equal(2, slack.Bodies.Count);
+    }
+
+    private static void AssertReachedNobody(AlertDelivery? report)
+    {
+        Assert.NotNull(report);
+        Assert.False(report.ReachedSomebody);
+        Assert.False(FailedSendBackoff.EveryChannelFailed(report));
+        Assert.False(FailedSendBackoff.HeldByCooldown(report));
+    }
+
+    private static AlertOutcome BlockedByPurge(string secondStatement) => EventOutcome("Blocking Detected",
+        AlertContextBuilders.BuildBlockingContext(Server, new List<BlockedProcessAlertRow>
+        {
+            BlockedRow(61, "DELETE dbo.Orders /* purge */"), BlockedRow(62, secondStatement),
+        }, Array.Empty<string>())!);
+
+    private static BlockedProcessAlertRow BlockedRow(int spid, string statement) => new()
+    {
+        EventTime = new DateTime(2026, 7, 1, 11, 55, 0), DatabaseName = "SalesA", BlockedSpid = spid, BlockingSpid = 90, WaitTimeMs = 20000,
+        LockMode = "X", BlockedSqlText = statement, BlockingSqlText = "BEGIN TRAN", ContentiousObject = "SalesA.dbo.Orders",
+        Source = BlockedProcessAlertRow.XeReportSource,
+    };
+
+    private static AlertOutcome LongQueries(params LongRunningQueryInfo[] queries) =>
+        EventOutcome("Long-Running Query", AlertContextBuilders.BuildLongRunningQueryContext(Server, queries.ToList())!);
+
+    private static LongRunningQueryInfo LongQuery(int session, string database, string text = "SELECT 1", string? wait = null) => new()
+    {
+        SessionId = session, DatabaseName = database, QueryText = text, WaitType = wait, ElapsedSeconds = 2700, QueryHash = $"0x{session:X16}",
+    };
+
+    private static AlertOutcome EventOutcome(string metric, AlertContext context) =>
+        new(ServerKey, Server, metric, "2", "1", context, AlertContextBuilders.ContextToDetailText(context),
+            NumericCurrentValue: 2, NumericThresholdValue: 1, Muted: false, Severity: null);
 
     private const string QueryMetric = "Long-Running Query";
 
