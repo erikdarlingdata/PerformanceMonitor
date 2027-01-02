@@ -36,7 +36,7 @@ internal sealed class PgPlanCompareWindow : Window
         Width = 1500;
         Height = 700;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        SetResourceReference(BackgroundProperty, "BackgroundDarkBrush");
+        SetResourceReference(BackgroundProperty, "BackgroundBrush");
 
         var unavailable = PgPlanCompareText.Unavailable(planJsonA, planJsonB);
         var comparison = unavailable is null ? BuildComparison(planJsonA, planJsonB, durationMsA, durationMsB, estimatedA, estimatedB) : null;

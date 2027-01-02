@@ -25,7 +25,7 @@
         <TextBlock Grid.Row="0" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,6"
                    Text="A practice request replays a case somebody gave feedback on. The agent sees the case without its answers, cannot change anything, and its report is scored against the feedback. Scores are advisory and turn no route on or off."/>
 
-        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,6">
+        <DockPanel Grid.Row="1" Margin="0,0,0,6">
             <ComboBox x:Name="PracticeWindowBox" Width="100" SelectedIndex="1" AutomationProperties.Name="Practice window"
                       SelectionChanged="PracticeWindowBox_SelectionChanged">
                 <ComboBoxItem Content="30 days" Tag="30"/>
@@ -35,7 +35,7 @@
             <Button Content="Refresh" Width="80" Height="28" Margin="8,0,0,0" Click="PracticeRefresh_Click"/>
             <TextBlock x:Name="PracticeStatusText" VerticalAlignment="Center" Margin="12,0,0,0" TextWrapping="Wrap"
                        Foreground="{DynamicResource ForegroundMutedBrush}"/>
-        </StackPanel>
+        </DockPanel>
 
         <DataGrid Grid.Row="2" x:Name="PracticeCasesGrid" Style="{StaticResource DarkGrid}" IsReadOnly="True" SelectionMode="Single"
                   AutomationProperties.Name="Judged cases">

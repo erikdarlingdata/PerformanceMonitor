@@ -12,8 +12,7 @@
         Foreground="{DynamicResource ForegroundBrush}">
     <!-- The Darling viewer's collector-schedule editor: a faithful port of Lite's CollectorScheduleEditorWindow,
          rewired to write the control-plane config.config_collector_schedules the running service honors (scope =
-         All servers / a specific server; presets change frequencies only). Dark-styled via the shared
-         ViewerDarkTheme resource dictionary, like the other write-back dialogs. -->
+         All servers / a specific server; presets change frequencies only). -->
     <Window.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>

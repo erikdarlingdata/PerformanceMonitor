@@ -10,8 +10,7 @@
         Foreground="{DynamicResource ForegroundBrush}">
     <!-- Copied from Lite's AlertDetailWindow (Lite/Windows/AlertDetailWindow.xaml) for the W2a Alert
          History parity: the modal alert detail the grid opens on double-click / View Details, replacing
-         the shell's inline detail pane (Lite has no inline pane, only this window). The grid styles
-         come from the shared ViewerDarkTheme dictionary, every other style from the app theme. -->
+         the shell's inline detail pane (Lite has no inline pane, only this window). -->
     <Window.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
@@ -177,9 +176,7 @@
                                                  MaxHeight="240"
                                                  VerticalScrollBarVisibility="Auto"
                                                  HorizontalScrollBarVisibility="Auto"
-                                                 Background="Transparent"
-                                                 Foreground="{DynamicResource ForegroundBrush}"
-                                                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"/>
+                                                 Background="Transparent"/>
                                     </StackPanel>
 
                                     <!-- Advice prose. -->

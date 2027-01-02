@@ -43,8 +43,7 @@
                  IsReadOnly="True" IsReadOnlyCaretVisible="True"
                  FontFamily="Consolas" Padding="6" Margin="0,0,0,10"
                  Background="{DynamicResource BackgroundBrush}"
-                 Foreground="{DynamicResource ForegroundBrush}"
-                 BorderBrush="{DynamicResource BorderBrush}"/>
+                 Foreground="{DynamicResource ForegroundBrush}"/>
 
         <TextBlock Grid.Row="3" Text="Code" FontWeight="Bold" Margin="0,0,0,4"
                    Foreground="{DynamicResource ForegroundBrush}"/>
@@ -53,8 +52,7 @@
                  IsReadOnly="True" IsReadOnlyCaretVisible="True"
                  FontFamily="Consolas" FontSize="20" Padding="6" Margin="0,0,0,10"
                  Background="{DynamicResource BackgroundBrush}"
-                 Foreground="{DynamicResource ForegroundBrush}"
-                 BorderBrush="{DynamicResource BorderBrush}"/>
+                 Foreground="{DynamicResource ForegroundBrush}"/>
 
         <TextBlock Grid.Row="5" TextWrapping="Wrap" FontSize="11"
                    Foreground="{DynamicResource ForegroundMutedBrush}"

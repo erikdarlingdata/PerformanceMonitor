@@ -8,7 +8,7 @@
         ResizeMode="CanResizeWithGrip"
         Background="{DynamicResource BackgroundBrush}"
         Foreground="{DynamicResource ForegroundBrush}">
-    <!-- The custom alert rule manager (#6390 S4), laid out like MuteRulesWindow and grid and text styles from the shared ViewerDarkTheme dictionary.
+    <!-- The custom alert rule manager (#6390 S4), laid out like MuteRulesWindow.
          Reads and writes go through CustomAlertRuleStore (via ViewerDataService), the same store the web dashboard and MCP tools use. -->
     <Window.Resources>
         <ResourceDictionary>
