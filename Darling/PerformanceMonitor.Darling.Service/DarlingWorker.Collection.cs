@@ -1220,6 +1220,12 @@ public sealed partial class DarlingWorker
             /* #5825: an external alert's clear goes where its fire went, under the same setting as every clear. */
             deliverResolution: (resolution, options, token) => deliverer.DeliverResolutionAsync(resolution, options, token),
             digestWindowReason: muteRuleService.DigestWindowReason);
+        _teardownResolutions = new TeardownResolutionSender(
+            new TeardownResolutionStore(postgres, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds),
+            alertsEnabled: () => alertSettings.AlertsEnabled,
+            deliverer,
+            (metric, serverName, serverKey, detail, severity, token) => deliverer.TryResolvePagerDutyAsync(metric, serverName, serverKey, detail, severity, token),
+            _loggerFactory.CreateLogger<TeardownResolutionSender>());
 
         /* #5654: the drain runs on its own 15-second loop, like the command loop, and is never awaited inside the fleet
            loop, so collection, the custom alerts and the self alerts do not wait on a channel send or a store lock. The

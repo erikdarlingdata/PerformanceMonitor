@@ -50,6 +50,13 @@ public sealed partial class McpAlertTools
         return serverNames is not null && serverNames.TryGetValue(serverId, out name);
     }
 
+    /// <summary>The refusal for a name sent with an id it does not belong to, or null. A name that the id's own server has is fine, also when shared.</summary>
+    private static string? OtherServersName(int serverId, string? sentName, IReadOnlyDictionary<int, string>? serverNames) =>
+        Trimmed(sentName) is { } name && serverNames is not null
+        && !(serverNames.TryGetValue(serverId, out var own) && Same(own, name)) && serverNames.Values.Any(other => Same(other, name))
+            ? $"server_name '{name}' is the name of another server, not of server_id {serverId}. Send the one you mean, or only one of the two fields."
+            : null;
+
     private static string UnknownServerId(int serverId) =>
         $"server_id {serverId} is not a listed server. Use a server_id from list_servers, or leave it out to scope by server_name.";
 
@@ -104,7 +111,7 @@ public sealed partial class McpAlertTools
         "Served only when mcp_allow_writes is true. server_name and metric_name match the alert's exact values (see get_alert_history, get_mute_rules); the *_pattern fields are case-insensitive substrings, and each applies only to the metrics whose alerts carry that dimension (the window hides the other boxes), so a pattern the metric never carries is refused. " +
         "expires_at is an optional ISO-8601 UTC instant in the future after which the rule stops applying; omit it for a permanent rule. The running app uses the rule at once. " +
         "Returns {status:\"created\", mute_rule:{...} as stored, previous:null, undo (the delete_mute_rule call)}, or {status:\"already_exists\", rule_id, mute_rule} when an enabled, unexpired rule already holds the same scope, patterns and expiry (nothing is written; a retry is safe), {status:\"invalid\"} with nothing written, or {status:\"unavailable\"} while an earlier database reset's saved-settings restore is pending. " +
-        "server_id scopes the rule to one server when several share a name: only that server's alerts match, and server_name is then only a label. " +
+        "server_id scopes the rule to one server when several share a name: only that server's alerts match, and server_name is then only a label: the registered name is stored, and another server's name is refused. " +
         "Lite has no start time, repeat schedule, digest action or external_source for a rule, so this tool takes none of them.")]
     public static Task<string> CreateMuteRule(
         LocalDataService dataService,
@@ -149,15 +156,24 @@ public sealed partial class McpAlertTools
             }
 
             /* An id of no listed server would make a rule that mutes nothing. One that a stored rule has is a removed server's, not a typo. */
-            string? registeredName = null;
-            if (server_id is { } id && !KnownServer(id, serverNames, out registeredName))
+            string? storedName = Trimmed(server_name);
+            if (server_id is { } id && KnownServer(id, serverNames, out var registeredName))
             {
-                if (service.GetRules().FirstOrDefault(r => r.ServerId == id) is not { } sibling)
+                storedName = registeredName;
+            }
+            else if (server_id is not null)
+            {
+                if (service.GetRules().FirstOrDefault(r => r.ServerId == server_id) is not { } sibling)
                 {
-                    return Invalid("server_id", UnknownServerId(id));
+                    return Invalid("server_id", UnknownServerId(server_id.Value));
                 }
 
-                registeredName = sibling.ServerName;
+                storedName ??= sibling.ServerName;
+            }
+
+            if (server_id is { } keyedId && OtherServersName(keyedId, server_name, serverNames) is { } otherServer)
+            {
+                return Invalid("server_name", otherServer);
             }
 
             var rule = new MuteRule
@@ -166,7 +182,7 @@ public sealed partial class McpAlertTools
                 CreatedAtUtc = now,
                 ExpiresAtUtc = expiresAtUtc,
                 Reason = Trimmed(reason),
-                ServerName = Trimmed(server_name) ?? registeredName,
+                ServerName = storedName,
                 ServerId = server_id,
                 MetricName = Trimmed(metric_name),
                 DatabasePattern = Trimmed(database_pattern),
@@ -537,6 +553,26 @@ public sealed partial class McpAlertTools
                 }
 
                 changes.Add(("server_id", _ => { }));
+            }
+
+            var nameSent = changes.Exists(c => c.Field == "server_name");
+            if (merged.ServerId is { } mergedId && (nameSent || changes.Exists(c => c.Field == "server_id")))
+            {
+                if (nameSent && OtherServersName(mergedId, merged.ServerName, serverNames) is { } otherServer)
+                {
+                    return Invalid("server_name", otherServer);
+                }
+
+                if (KnownServer(mergedId, serverNames, out var registeredName))
+                {
+                    merged.ServerName = registeredName;
+                }
+
+                /* The name moved with the id, so the undo carries it too. */
+                if (!nameSent && !string.Equals(merged.ServerName, existing.ServerName, StringComparison.Ordinal))
+                {
+                    changes.Add(("server_name", _ => { }));
+                }
             }
 
             if (PatternScopeRefusal(merged, out var scopeParameter, existing) is { } scopeProblem)

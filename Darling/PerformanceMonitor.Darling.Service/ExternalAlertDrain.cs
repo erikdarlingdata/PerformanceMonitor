@@ -392,10 +392,10 @@ public sealed class ExternalAlertDrain
     /// <summary>Every tier an episode's fires went out at (#6928), so the close reaches the destination of each tier's route: a
     /// Warning-only route's incident stays open when the alert climbs to Critical unless the close names Warning too. An episode
     /// opened before the list was kept has only the newest word. Empty (one close with no tier) when none was confirmed.</summary>
-    private static List<AlertSeverityLevel?> SeveritiesOfFired(ExternalAlertFiringState state)
+    internal static List<AlertSeverityLevel?> SeveritiesOfFired(string? severities)
     {
         var tiers = new List<AlertSeverityLevel?>();
-        foreach (var word in (state.FiredSeverities ?? state.FiredSeverity ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (var word in (severities ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             if (SeverityOfFired(word) is { } tier && !tiers.Contains(tier))
             {
@@ -431,7 +431,7 @@ public sealed class ExternalAlertDrain
         /* The PagerDuty resolve goes first: it posts only with auto-resolve on and a PagerDuty destination for this alert, and
            if it fails the firing state is left alone so the retry still finds a fire to close. */
         var pagerDuty = await _resolvePagerDuty(
-            firingMetric, firedLabel, firedKey, message, SeveritiesOfFired(state), cancellationToken);
+            firingMetric, firedLabel, firedKey, message, SeveritiesOfFired(state.FiredSeverities ?? state.FiredSeverity), cancellationToken);
         if (pagerDuty == AlertChannelOutcome.Failed)
         {
             return await RetryOrFailAsync(row, "the PagerDuty resolve failed");
@@ -557,8 +557,11 @@ public sealed class ExternalAlertDrain
         }
 
         var label = name.Length > 0 ? name : "External (" + row.SourceName + ")";
-        return new Identity("external:" + label, label, 0, stateLabel);
+        return new Identity(UnregisteredKeyPrefix + label, label, 0, stateLabel);
     }
+
+    /// <summary>What the key of a server that is not registered starts with.</summary>
+    internal const string UnregisteredKeyPrefix = "external:";
 
     private static string StateLabelOf(string? serverName) => Clean(serverName, MaxServerLength).ToLowerInvariant();
 

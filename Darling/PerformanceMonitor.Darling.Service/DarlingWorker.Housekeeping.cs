@@ -177,7 +177,7 @@ public sealed partial class DarlingWorker
         await _selfAlerts!.EvaluateExternalAlertsAsync(new DarlingSelfAlertEvaluator.ExternalAlertsReport(counts), cancellationToken);
     }
 
-    /// <summary>#3305: force-resolves and cleans state for DISABLED rules (the enabled-only sweep would orphan their
+    /// <summary>#3305: ends the alerts and cleans the state of disabled, expired and unreadable rules (the sweep would orphan their
     /// incidents) and for servers that left a rule's scope or left monitoring.</summary>
     private async Task ReconcileCustomAlertStateAsync(IReadOnlyList<ServerLoopState> servers, CancellationToken cancellationToken)
     {

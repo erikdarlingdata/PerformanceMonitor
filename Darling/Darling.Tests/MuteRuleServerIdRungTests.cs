@@ -24,6 +24,51 @@ namespace Darling.Tests;
 [Collection("live-postgres")]
 public sealed class MuteRuleServerIdLivePostgresTests
 {
+    /// <summary>Two people save the same opened rule at once: one save lands and the other is a 409. A repeat with the stored values lands.</summary>
+    [Fact]
+    public async Task TwoSavesOfTheSameOpenedRule_OneIsRefused()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live mute-rule save test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(connectionString!);
+        var store = new PgMuteRuleStore(postgres);
+        var rule = new MuteRule
+        {
+            Id = "mute-opened-" + Guid.NewGuid().ToString("N"), ServerName = "opened-host", MetricName = "High CPU", CreatedAtUtc = DateTime.UtcNow,
+            ExpiresAtUtc = DateTime.UtcNow.AddDays(1), RecurDays = null, RecurStartTime = new TimeOnly(1, 0), RecurEndTime = new TimeOnly(2, 0), RecurTimeZone = "UTC",
+        };
+
+        async Task<int> SaveAsync(MuteRule opened, string reason)
+        {
+            var body = new JsonObject { ["reason"] = reason, ["opened"] = DarlingMcpAlertTools.BuildMuteRuleWithState(opened, DateTime.UtcNow) };
+            return DarlingWebEndpoints.MuteRuleEnvelopeStatus(await DarlingMcpAlertTools.UpdateOpenedMuteRuleAsync(postgres, rule.Id, body.ToJsonString()));
+        }
+
+        try
+        {
+            await store.InsertAsync(rule);
+            var opened = (await DarlingMcpAlertTools.FindRuleAsync(store, rule.Id))!;
+
+            var answers = await Task.WhenAll(SaveAsync(opened, "first"), SaveAsync(opened, "second"));
+            Assert.Equal([200, 409], answers.Order());
+
+            var stored = (await DarlingMcpAlertTools.FindRuleAsync(store, rule.Id))!;
+            await store.SetEnabledAsync(rule.Id, false);
+            Assert.Equal(200, await SaveAsync(stored, "third"));
+            Assert.Equal("third", (await DarlingMcpAlertTools.FindRuleAsync(store, rule.Id))!.Reason);
+        }
+        finally
+        {
+            await store.DeleteAsync(rule.Id);
+        }
+    }
+
     /// <summary>Live round trip through the production store: an id-keyed rule reads back its id, a name-keyed rule
     /// reads back null, and an UPDATE can set and clear it.</summary>
     [Fact]
@@ -98,14 +143,38 @@ public sealed class MuteRuleServerIdMcpTests
     }
 
     [Fact]
-    public async Task Create_WithAServerIdAndAName_KeepsTheCallersNameAsTheLabel()
+    public async Task Create_WithAServerIdAndAnotherLabel_StoresTheRegisteredName()
     {
         var store = new FakeMuteRuleStore();
         var result = await Create(store, "my label", 7);
 
         var payload = JsonNode.Parse(result)!["mute_rule"]!;
         Assert.Equal(7, (int)payload["server_id"]!);
-        Assert.Equal("my label", (string)payload["server_name"]!);
+        Assert.Equal("Display Seven", (string)payload["server_name"]!);
+    }
+
+    [Fact]
+    public async Task ARuleWithAnId_NeverHoldsAnotherServersName()
+    {
+        static Task<string?> Names(int id) => Task.FromResult(id switch { 7 => "Display Seven", 8 => "Display Eight", _ => null });
+        static Task<int?> Ids(string name, int own) => Task.FromResult<int?>(name switch { "Display Seven" => 7, "Display Eight" => 8, _ => null });
+        var store = new FakeMuteRuleStore().Seed(new MuteRule { Id = "r1", ServerId = 7, ServerName = "Display Seven", CreatedAtUtc = DateTime.UtcNow });
+
+        var tool = await DarlingMcpAlertTools.CreateMuteRuleOver(store, "Display Eight", null, null, null, null, null, "r", null, 7, Names, serverIdLookup: Ids);
+        var web = await DarlingMcpAlertTools.CreateMuteRuleCore(store, "{\"server_id\":7,\"server_name\":\"Display Eight\"}", Names, Ids);
+        var update = await DarlingMcpAlertTools.UpdateMuteRuleCore(store, "r1", "{\"server_id\":7,\"server_name\":\"Display Eight\"}", Names, Ids);
+        Assert.All(new[] { tool, web, update }, answer => Assert.Equal("invalid", DarlingMcpTestData.StatusOf(answer)));
+        Assert.Equal(1, store.Count);
+
+        var moved = await DarlingMcpAlertTools.UpdateMuteRuleCore(store, "r1", "{\"server_id\":8}", Names, Ids);
+        Assert.Equal((8, "Display Eight"), (store.Row("r1")!.ServerId, store.Row("r1")!.ServerName));
+
+        var undo = (string)JsonNode.Parse(moved)!["undo"]!["arguments"]!["changes_json"]!;
+        await DarlingMcpAlertTools.UpdateMuteRuleCore(store, "r1", undo, Names, Ids);
+        Assert.Equal((7, "Display Seven"), (store.Row("r1")!.ServerId, store.Row("r1")!.ServerName));
+
+        await DarlingMcpAlertTools.UpdateMuteRuleCore(store, "r1", "{\"server_name\":\"Display Eight\"}", Names, Ids);
+        Assert.Equal((8, "Display Eight"), (store.Row("r1")!.ServerId, store.Row("r1")!.ServerName));
     }
 
     [Fact]

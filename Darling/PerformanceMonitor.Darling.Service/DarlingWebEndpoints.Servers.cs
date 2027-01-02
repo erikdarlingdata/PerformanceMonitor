@@ -1284,8 +1284,8 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// The HTTP status a server-tag verb's string maps to: <see cref="MuteRuleEnvelopeStatus"/>'s mapping plus <c>conflict</c> (a sibling
-    /// holds the name) and <c>confirm_required</c> (a delete that would orphan custom alert rules until repeated with <c>confirm=true</c>),
+    /// The HTTP status a server-tag verb's string maps to: <see cref="MuteRuleEnvelopeStatus"/>'s mapping, with its <c>conflict</c> (here a sibling
+    /// holds the name), plus <c>confirm_required</c> (a delete that would orphan custom alert rules until repeated with <c>confirm=true</c>),
     /// both 409. The body is untouched so <c>affected_rules</c> reaches the caller.
     /// </summary>
     internal static int ServerTagEnvelopeStatus(string result, int successStatus = StatusCodes.Status200OK)
@@ -1357,7 +1357,7 @@ public static partial class DarlingWebEndpoints
 
     /// <summary>
     /// Maps a mute-rule verb's envelope to the HTTP status: <c>invalid</c> 400, <c>not_found</c> 404,
-    /// <c>already_exists</c> 409 (#4734), else <paramref name="successStatus"/>. The caught-exception envelope is 500,
+    /// <c>already_exists</c> (#4734) and <c>conflict</c> (the rule changed since it was opened) 409, else <paramref name="successStatus"/>. The caught-exception envelope is 500,
     /// classified first so it is never read as a verb outcome, and any other bare string is 400.
     /// <para>The <c>"invalid"</c> case covers an envelope whose whitespace or key order missed the classifier's
     /// <c>Refusal</c> prefix test (#3739).</para>
@@ -1380,7 +1380,7 @@ public static partial class DarlingWebEndpoints
             {
                 "invalid" => StatusCodes.Status400BadRequest,
                 "not_found" => StatusCodes.Status404NotFound,
-                "already_exists" => StatusCodes.Status409Conflict,
+                "already_exists" or "conflict" => StatusCodes.Status409Conflict,
                 _ => successStatus,
             };
         }

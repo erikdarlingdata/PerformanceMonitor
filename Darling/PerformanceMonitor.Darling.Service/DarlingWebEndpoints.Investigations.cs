@@ -909,15 +909,16 @@ public static partial class DarlingWebEndpoints
             }
 
             var stopwatch = Stopwatch.StartNew();
-            var result = await Mcp.DarlingMcpAlertTools.CreateMuteRuleCore(store, await ReadBodyAsync(context), serverNameLookup);
+            var result = await Mcp.DarlingMcpAlertTools.CreateMuteRuleCore(store, await ReadBodyAsync(context), serverNameLookup,
+                (name, ruleServerId) => Mcp.DarlingMcpAlertTools.ServerIdForTypedNameAsync(postgres, name, ruleServerId));
             return MuteRuleToolResult(result, "/api/mute-rules", logger, stopwatch.ElapsedMilliseconds, context.RequestAborted, StatusCodes.Status201Created);
         });
 
         /* Update — PARTIAL, the merged update_mute_rule semantics verbatim: the body carries ONLY the fields to
            change, an explicit JSON null clears one, a field not sent does not move, 'enabled' is refused toward
            the flag route, and created_at_utc is structurally out of reach. 200 updated/unchanged, 404 unknown
-           id, 400 bad field/value with nothing written. The raw body text IS the core's changes_json — no
-           web-side re-parse to drift. application/json required. */
+           id, 400 bad field/value with nothing written. Beside the changes the body can carry 'opened', the rule as
+           the form opened it: 409 conflict when the stored rule differs from it. application/json required. */
         app.MapPatch("/api/mute-rules/{id}", async (HttpContext context, string id) =>
         {
             if (!IsJsonContentType(context.Request.ContentType))
@@ -926,8 +927,7 @@ public static partial class DarlingWebEndpoints
             }
 
             var stopwatch = Stopwatch.StartNew();
-            var result = await Mcp.DarlingMcpAlertTools.UpdateMuteRuleCore(store, id, await ReadBodyAsync(context), serverNameLookup,
-                (name, ruleServerId) => Mcp.DarlingMcpAlertTools.ServerIdForTypedNameAsync(postgres, name, ruleServerId));
+            var result = await Mcp.DarlingMcpAlertTools.UpdateOpenedMuteRuleAsync(postgres, id, await ReadBodyAsync(context));
             return MuteRuleToolResult(result, "/api/mute-rules/{id}", logger, stopwatch.ElapsedMilliseconds, context.RequestAborted);
         });
 

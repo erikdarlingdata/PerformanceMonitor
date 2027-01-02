@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
 using System.Threading;
@@ -29,6 +30,14 @@ public static class CustomAlertTeardown
 
     /// <summary>The reason a firing (rule, server) subject is force-resolved when the rule is deleted (#3305).</summary>
     public const string ReasonDeleted = "the rule was deleted";
+
+    /// <summary>The prefix of a custom rule's metric name, before its id.</summary>
+    public const string MetricPrefix = "Custom:";
+
+    /// <summary>The delete's reason with the rule's metric name at its end. The rule is gone when the service sends the resolution, so
+    /// <see cref="TeardownResolutionStore"/> reads which alert the row closes from this text.</summary>
+    public static string DeletedReasonFor(long ruleId) =>
+        string.Create(CultureInfo.InvariantCulture, $"{ReasonDeleted} ({MetricPrefix}{ruleId})");
 
     /// <summary>
     /// Makes a user-authored rule name or description safe for a notification title and for <c>detail_text</c>, which
@@ -135,7 +144,7 @@ public static class CustomAlertTeardown
         {
             // #3334: the recovery row goes through the SECURITY DEFINER config.record_custom_alert_resolution, so it succeeds on the
             // least-privilege delete pools that may not INSERT config_alert_log (#3305). The row is pinned to a no-channel row
-            // (alert_sent false, notification_type 'none'), unlike the natural-clear resolve's 'tray': a teardown notifies nobody, and the
+            // (alert_sent false, notification_type 'none'), unlike the natural-clear resolve's 'tray': this call notifies nobody, and the
             // definer function must never let a grantee write a row claiming a delivery. Nothing pairs open and resolved on those columns.
             await historyStore.RecordCustomAlertResolutionAsync(serverId, serverName, title, message);
         }
@@ -149,7 +158,7 @@ public static class CustomAlertTeardown
     /// <summary>
     /// Force-resolves any open incident of a rule, then deletes the rule (#3305). Recovery rows are written BEFORE
     /// <see cref="CustomAlertRuleStore.DeleteAsync"/>, whose FK cascade drops the <c>custom_alert_state</c> rows naming the firing
-    /// pairs. Static, since the MCP delete tool holds only the owner pool. The resolve is best-effort and never blocks the delete.
+    /// pairs. The service sends each row's resolution later (<see cref="TeardownResolutionStore"/>). Static, since the MCP delete tool holds only the owner pool. The resolve is best-effort and never blocks the delete.
     /// <paramref name="commandTimeoutSeconds"/> covers the rule and state reads and the delete,
     /// <paramref name="historyCommandTimeoutSeconds"/> the recovery-row writes.
     /// </summary>
@@ -175,15 +184,22 @@ public static class CustomAlertTeardown
             var stateStore = new CustomAlertStateStore(postgres, commandTimeoutSeconds);
             try
             {
-                var firing = await stateStore.ListFiringWithNamesAsync(ruleId, cancellationToken);
-                if (firing.Count > 0)
+                var historyStore = new PgAlertHistoryStore(postgres, historyCommandTimeoutSeconds, logger);
+                var closed = new HashSet<int>();
+                int before;
+                do
                 {
-                    var historyStore = new PgAlertHistoryStore(postgres, historyCommandTimeoutSeconds, logger);
-                    foreach (var (serverId, serverName) in firing)
+                    /* Read again after the writes: the rule can start to fire on one more server meanwhile. */
+                    before = closed.Count;
+                    foreach (var (serverId, serverName) in await stateStore.ListFiringWithNamesAsync(ruleId, cancellationToken))
                     {
-                        await WriteTeardownResolutionAsync(historyStore, logger, ruleId, ok.Rule.Name, serverId, serverName, ReasonDeleted);
+                        if (closed.Add(serverId))
+                        {
+                            await WriteTeardownResolutionAsync(historyStore, logger, ruleId, ok.Rule.Name, serverId, serverName, DeletedReasonFor(ruleId));
+                        }
                     }
                 }
+                while (closed.Count > before);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
