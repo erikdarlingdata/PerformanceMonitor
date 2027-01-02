@@ -203,11 +203,16 @@ public static class PgLogEntryAssembler
         @"(?<![\w.-])(?:user|(?<db>db))=",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    /* user@db is read only without the fields, or as the whole value of a user= field with no db= beside it (`user=%u@%d`). */
+    /* user@db at the start of a user= value, up to its end or a delimiter of the prefix (`user=%u@%d:`, `[user=%u@%d]`). Any other
+       character may belong to a quoted name, and a cut name would be a wrong one. */
+    private static readonly Regex s_pairInUserField = new(
+        @"^(?<user>[A-Za-z_][\w$.-]*)@(?<db>[A-Za-z_][\w$.-]*)(?=$|[:;|/\])}>])",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /* user@db is read only without the fields, or from a user= field with no db= beside it. */
     private static (string? User, string? Database) UserAndDatabase(string prefixRest)
     {
         var pair = s_userAtDatabase.Match(prefixRest);
-
         var fields = s_userOrDatabaseField.Matches(prefixRest);
 
         if (fields.Count > 0)
@@ -215,7 +220,8 @@ public static class PgLogEntryAssembler
             var user = FieldValue(s_userField, prefixRest);
             var database = FieldValue(s_databaseField, prefixRest);
 
-            if (!pair.Success || fields.Any(field => field.Groups["db"].Success) || user != pair.Value)
+            pair = s_pairInUserField.Match(user ?? string.Empty);
+            if (!pair.Success || fields.Any(field => field.Groups["db"].Success))
             {
                 return (user, database);
             }
