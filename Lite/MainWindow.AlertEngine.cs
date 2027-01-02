@@ -261,7 +261,8 @@ public partial class MainWindow : Window
     /// <see cref="PerformanceMonitor.Common.AlertMetricClassifier"/> understand.</para>
     /// <para><see cref="ConnectionAlertEvaluator"/> decides when. Returns the send's task so the caller can record the outcome
     /// without waiting.</para>
-    /// <para>A mute rule flags the row muted and skips the channels, and a silenced server sends none. Never throws.</para>
+    /// <para>A mute rule flags the row muted and skips the channels, and a silenced server sends none. A notice that is
+    /// <see cref="ConnectionNotice.HistoryOnly"/> always gets its row, as a muted one. Never throws.</para>
     /// </summary>
     private Task<PerformanceMonitor.Notifications.AlertDelivery?> SendConnectionAlert(
         ServerConnection server, ConnectionNotice notice)
@@ -277,12 +278,12 @@ public partial class MainWindow : Window
 
             /* A silenced server suppresses the channels, as it suppresses the sweep's. The tray balloon in the caller is
                left alone: it never consults the silence. */
-            if (_alertStateService.IsDeliverySilenced(server))
+            if (!notice.HistoryOnly && _alertStateService.IsDeliverySilenced(server))
             {
                 return Task.FromResult<PerformanceMonitor.Notifications.AlertDelivery?>(null);
             }
 
-            bool isMuted = _muteRuleService.IsAlertMuted(new AlertMuteContext
+            bool isMuted = notice.HistoryOnly || _muteRuleService.IsAlertMuted(new AlertMuteContext
             {
                 ServerName = serverName,
                 ServerId = serverId,
@@ -624,7 +625,7 @@ public partial class MainWindow : Window
     {
         try
         {
-            bool isMuted = silenced || _muteRuleService.IsAlertMuted(new AlertMuteContext
+            bool isMuted = silenced || alert.HistoryOnly || _muteRuleService.IsAlertMuted(new AlertMuteContext
             {
                 ServerName = serverName,
                 ServerId = serverId,

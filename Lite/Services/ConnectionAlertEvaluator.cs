@@ -25,6 +25,10 @@ public readonly record struct ConnectionAlertSettings(bool NoticesOn, bool Notif
 /// <summary>One connection notice to send. Every down notice has the same metric name, because webhook automation matches on it.</summary>
 public sealed record ConnectionNotice(string MetricName, string CurrentValue, string DetailText)
 {
+    /// <summary>True when the outage ended long before this start (<see cref="AlertHistoryStanding.OldOpenFireAge"/>): the row is written,
+    /// and nobody gets a message.</summary>
+    public bool HistoryOnly { get; init; }
+
     public bool IsRestored => MetricName == ConnectionAlertEvaluator.RestoredMetric;
 }
 
@@ -173,7 +177,9 @@ public sealed class ConnectionAlertEvaluator
             }
 
             _historySettled.Add(historyServerId);
-            return standing.NewestOpen() is null ? null : Restored();
+            return standing.NewestOpen() is { } open
+                ? Restored() with { HistoryOnly = _utcNow() - open.FireAtUtc > AlertHistoryStanding.OldOpenFireAge }
+                : null;
         }
         catch (Exception ex)
         {

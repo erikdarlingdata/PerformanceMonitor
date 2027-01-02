@@ -1424,9 +1424,19 @@ internal sealed partial class DarlingSelfAlertEvaluator
            Cancellation still propagates. */
         try
         {
-            var endedWhileDown = online && decision != ConnectionAlertDecision.Restored
-                && await EpisodeEndedAsync(false, key, ServerUnreachableMetric, key, cancellationToken, (serverId, generation));
-            if (decision == ConnectionAlertDecision.Restored || endedWhileDown)
+            var leftOpen = online && decision != ConnectionAlertDecision.Restored && !IsStaleSweep(serverId, generation)
+                ? await ReadFireLeftOpenAsync(key, ServerUnreachableMetric, key, cancellationToken, (serverId, generation))
+                : null;
+            /* A down stamp means this process announced an outage itself, and that one's end is news. */
+            if (leftOpen is not null && nowUtc - leftOpen.FireAtUtc > AlertHistoryStanding.OldOpenFireAge
+                && !_lastConnectionDownAlertUtc.ContainsKey(key))
+            {
+                await RecordResolutionAsync(
+                    new AlertResolution(key, serverName, ServerUnreachableMetric, "Server Restored", $"{serverName}: connection restored")
+                    { ReachedNobody = true },
+                    cancellationToken);
+            }
+            else if (decision == ConnectionAlertDecision.Restored || leftOpen is not null)
             {
                 /* Severity null → the shared AlertSeverity map renders "Server Restored" green/RESOLVED. */
                 await FireAsync(
@@ -1858,6 +1868,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 if (open is not null)
                 {
                     (seen, wasSuspended) = (true, true);
+                    NoteIfEndedLongAgo(AgDatabaseSuspendedMetric, key, serverId, open, stands: suspended);
                     _openAlertServers.Fired(AgDatabaseSuspendedMetric, key, serverId, serverName);
                 }
 
@@ -2006,6 +2017,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             if (open is not null)
             {
                 _activeAgSyncBehind[key] = true;
+                NoteIfEndedLongAgo(AgSyncFellBehindMetric, key, serverId, open, stands: false);
             }
 
             SawStateClear(AgSyncFellBehindMetric, key);
@@ -2069,7 +2081,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             {
                 if (!await TakeOverDagAlertAsync(
                         _activeDagDisconnected, _lastDagDisconnectAlert, DagLinkDisconnectedMetric, key, serverId, serverName, link.DagName, link.MemberAgName,
-                        sweepGeneration, cancellationToken))
+                        DagAlertPolicy.IsDisconnected(link.ConnectedStateDesc), sweepGeneration, cancellationToken))
                 {
                     continue;
                 }
@@ -2114,7 +2126,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             if (health is DagHealthJudgement.Unhealthy or DagHealthJudgement.Healthy
                 && !await TakeOverDagAlertAsync(
                     _activeDagNotHealthy, _lastDagNotHealthyAlert, DagLinkNotHealthyMetric, key, serverId, serverName, link.DagName,
-                    link.MemberAgName, sweepGeneration, cancellationToken))
+                    link.MemberAgName, health == DagHealthJudgement.Unhealthy, sweepGeneration, cancellationToken))
             {
                 continue;
             }
@@ -2199,7 +2211,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             {
                 if (!await TakeOverDagAlertAsync(
                         _activeDagLag, _lastDagLagAlert, DagLagMetric, key, serverId, serverName, first.DagName, first.MemberAgName,
-                        sweepGeneration, cancellationToken))
+                        stands: true, sweepGeneration, cancellationToken))
                 {
                     continue;
                 }
@@ -2246,7 +2258,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     {
         if (!await TakeOverDagAlertAsync(
                 _activeDagLag, _lastDagLagAlert, DagLagMetric, key, serverId, serverName, dagName, memberAgName,
-                sweepGeneration, cancellationToken))
+                stands: false, sweepGeneration, cancellationToken))
         {
             return;
         }
@@ -2272,9 +2284,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// its last send counts unless this process judged the link before. A failed read is tried again at the next judgement. False when
     /// the sweep became stale or another server took the link over meanwhile, and then nothing is kept for the link.
     /// </summary>
+    /// <param name="stands">True when this look found the trouble.</param>
     private async Task<bool> TakeOverDagAlertAsync(
         ConcurrentDictionary<string, bool> active, ConcurrentDictionary<string, DateTime> stamps, string metric, string key,
-        int serverId, string serverName, string dagName, string memberAgName, int? sweepGeneration, CancellationToken cancellationToken)
+        int serverId, string serverName, string dagName, string memberAgName, bool stands, int? sweepGeneration,
+        CancellationToken cancellationToken)
     {
         AlertHistoryFire? open = null;
         var readKey = (metric, serverId, AgAlertContexts.LinkSubject(dagName, memberAgName));
@@ -2296,6 +2310,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
         }
 
+        NoteIfEndedLongAgo(metric, key, serverId, open, stands);
         var firstJudgement = _standingSeedDone.TryAdd(StateRetryKey(metric, key), true);
         if (open is not null)
         {
@@ -2351,6 +2366,24 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
     }
 
+    /* The servers' old open alerts whose trouble this process never saw. */
+    private readonly ConcurrentDictionary<(string Metric, string Key, int ServerId), bool> _endedLongAgo = new();
+
+    /// <summary>Marks a taken-over alert that ended long ago, so that <see cref="RecordRecoveryAsync"/> only writes its row. Call it before
+    /// the alert is noted as open: after a late history read, an alert this process sent itself must not be taken for the old one.</summary>
+    private void NoteIfEndedLongAgo(string metric, string key, int serverId, AlertHistoryFire? open, bool stands)
+    {
+        if (stands)
+        {
+            _endedLongAgo.TryRemove((metric, key, serverId), out _);
+        }
+        else if (open is not null && _utcNow() - open.FireAtUtc > AlertHistoryStanding.OldOpenFireAge
+            && !_openAlertServers.IsOpen(metric, key, serverId))
+        {
+            _endedLongAgo[(metric, key, serverId)] = true;
+        }
+    }
+
     /// <summary>Records the recovery of a group's or link's alert under every server the alert went out under (#14114).</summary>
     private async Task RecordRecoveryAsync(
         string metric, string key, int serverId, string serverName, string title, string text, string subject, CancellationToken cancellationToken)
@@ -2360,7 +2393,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
             /* This recovery also closes the row from before the start, so a read that failed until now must not find it open. */
             _dagHistoryRead[(metric, firedId, subject)] = true;
             await RecordResolutionAsync(
-                new AlertResolution(Key(firedId), firedName, metric, title, $"{firedName}: {text}", Subject: subject), cancellationToken);
+                new AlertResolution(Key(firedId), firedName, metric, title, $"{firedName}: {text}", Subject: subject)
+                { ReachedNobody = _endedLongAgo.TryRemove((metric, key, firedId), out _) },
+                cancellationToken);
         }
     }
 
