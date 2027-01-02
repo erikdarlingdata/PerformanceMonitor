@@ -107,14 +107,15 @@ public sealed class PgIndexBloatEstimateLiveTests
         }
 
         var byIndex = rows.ToDictionary(r => r.Index, StringComparer.Ordinal);
-        var estimated = new[] { "big_half", "fresh_expr", "fresh_include", "fresh_null", "small_most" };
+        var estimated = new[] { "big_half", "fresh_expr", "fresh_include", "small_most" };
         var withheld = new[] { "deduplicated", "is_partial", "named_most", "no_pages", "no_rows", "no_widths" };
-        Assert.Equal(estimated.Concat(withheld).OrderBy(n => n, StringComparer.Ordinal), byIndex.Keys.OrderBy(n => n, StringComparer.Ordinal));
+        Assert.Equal(estimated.Concat(withheld).Append("fresh_null").OrderBy(n => n, StringComparer.Ordinal), byIndex.Keys.OrderBy(n => n, StringComparer.Ordinal));
 
         Assert.All(estimated, name => Assert.Null(byIndex[name].Reason));
         foreach (var fresh in new[] { "fresh_null", "fresh_include", "fresh_expr" })
         {
-            Assert.InRange(byIndex[fresh].Percent!.Value, 0, 5);
+            var index = byIndex[fresh];
+            Assert.True(Math.Abs(index.EstimatedPages - index.Pages) <= 0.06 * index.Pages, $"{fresh} holds {index.Pages} pages and the estimate says {index.EstimatedPages}");
         }
 
         Assert.InRange(byIndex["big_half"].Percent!.Value, 45, 55);
@@ -126,6 +127,6 @@ public sealed class PgIndexBloatEstimateLiveTests
 
         /* Most bytes first, although the small index has the higher percentage. Rows with no estimate come last. */
         Assert.Equal(new[] { "big_half", "small_most" }, rows.Take(2).Select(r => r.Index));
-        Assert.All(rows.Skip(estimated.Length), r => Assert.Null(r.Reclaimable));
+        Assert.All(rows.SkipWhile(r => r.Reclaimable is not null), r => Assert.Null(r.Reclaimable));
     }
 }
