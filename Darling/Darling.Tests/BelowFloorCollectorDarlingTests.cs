@@ -184,14 +184,14 @@ public sealed class BelowFloorCollectorDarlingLiveTests
             Assert.DoesNotContain(NewId, reasons.Keys);
 
             /* get_collection_health for the server: the collector it logged before the floor read as not collected, with the reason. */
-            using (var health = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(postgres, OldName, cancellationToken: ct)))
+            using (var health = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(postgres, OldName, full_detail: true, cancellationToken: ct)))
             {
                 var row = health.RootElement.GetProperty("collectors").EnumerateArray().Single(r => r.GetProperty("collector").GetString() == "file_io_stats");
                 Assert.Equal("not_collected", row.GetProperty("status").GetString());
                 Assert.Contains(CollectorEngineCapability.SupportedVersionsDescription, row.GetProperty("message").GetString(), StringComparison.Ordinal);
             }
 
-            using (var health = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(postgres, NewName, cancellationToken: ct)))
+            using (var health = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(postgres, NewName, full_detail: true, cancellationToken: ct)))
             {
                 var row = health.RootElement.GetProperty("collectors").EnumerateArray().Single(r => r.GetProperty("collector").GetString() == "file_io_stats");
                 Assert.NotEqual("not_collected", row.GetProperty("status").GetString());

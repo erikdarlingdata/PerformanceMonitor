@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Ui;
 
@@ -25,8 +26,19 @@ internal sealed class ColumnFilterPopupController
     private ColumnFilterPopup? _content;
     private DataGrid? _currentGrid;
 
-    internal ColumnFilterPopupController(IReadOnlyDictionary<DataGrid, IDataGridFilterManager> managers)
-        => _managers = managers;
+    /// <param name="managers">Each grid's filter manager.</param>
+    /// <param name="filtersChanged">Runs after the user set or cleared a filter, for text and buttons beside the grid that follow its rows.</param>
+    internal ColumnFilterPopupController(IReadOnlyDictionary<DataGrid, IDataGridFilterManager> managers, Action? filtersChanged = null)
+    {
+        _managers = managers;
+        if (filtersChanged is not null)
+        {
+            foreach (var manager in managers.Values)
+            {
+                manager.FiltersChanged += filtersChanged;
+            }
+        }
+    }
 
     /// <summary>
     /// Opens the column-filter popup for the clicked filter button: walks up to the owning DataGrid, seeds the
@@ -80,10 +92,16 @@ internal sealed class ColumnFilterPopupController
         if (_popup != null)
             _popup.IsOpen = false;
 
-        if (_currentGrid != null && _managers.TryGetValue(_currentGrid, out var manager))
-        {
-            manager.SetFilter(e.FilterState);
-        }
+        if (_currentGrid != null)
+            Apply(_currentGrid, e.FilterState);
+    }
+
+    /// <summary>Applies one column's filter to the grid, the way the popup's Apply and Clear buttons do.</summary>
+    internal void Apply(DataGrid grid, ColumnFilterState filterState)
+    {
+        if (!_managers.TryGetValue(grid, out var manager)) return;
+
+        manager.SetFilter(filterState);
     }
 
     /// <summary>#5565: "Clear all filters" removes the grid's filters and its stored copy.</summary>

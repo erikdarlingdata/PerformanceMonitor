@@ -1006,6 +1006,10 @@ public sealed partial class DarlingWorker : BackgroundService
        Periodic tick from launching a second overlapping repair while one it started is still running. */
     private volatile bool _materializationHoleRepairRunning;
 
+    /* #14525: the start's retention pass, which runs beside the collection loop. The store-maintenance tick waits for it, so no raw
+       purge (#4299) and no policy health read runs before every policy has been judged once. Completed without TimescaleDB. */
+    private volatile Task _startupRetention = Task.CompletedTask;
+
     /* #4299/#4391: the Periodic pass's own launch of RunMaterializationHoleRepairAsync, kept so the same
        shutdown drain that awaits the start-path launch (holeRepair, above) also awaits this one — before
        this field existed the Periodic launch was fired with a bare "_ = ", neither drained on shutdown nor

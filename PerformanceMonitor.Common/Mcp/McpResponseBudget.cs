@@ -160,8 +160,7 @@ public static class McpResponseBudget
 
     /// <summary>
     /// #12204, #12214: get_collection_health's <c>size_note</c> for a reply that left rows off. A <c>full_detail</c> call is
-    /// told to call again without it. A default call is told to read the row with get_collection_log and a <c>collector_name</c>,
-    /// or its fleet form. The note is the same for every kind of left-off row. They are named in <c>collectors_omitted</c>.
+    /// told to call again without it, a default call to ask for one collector. The rows are named in <c>collectors_omitted</c>.
     /// </summary>
     public static string CollectionHealthSizeNote(int leftOff, int total, bool fullDetail)
     {
@@ -171,11 +170,11 @@ public static class McpResponseBudget
         if (fullDetail)
         {
             return string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                $"{cut}. Call again without full_detail: healthy collectors are then compacted and every collector fits.");
+                $"{cut}. Call again without full_detail: healthy collectors are then only named.");
         }
 
         return string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $"{cut} (collectors_omitted names them): read one with get_collection_log and its collector_name, or with this read's fleet form (server_name \"*\" with collector_name).");
+            $"{cut} (collectors_omitted names them): call again with one of those names as collector_name.");
     }
 
     /// <summary>

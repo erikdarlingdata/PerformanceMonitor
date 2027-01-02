@@ -137,13 +137,20 @@ public sealed class XamlStaticResourceHygieneTests
                 /* "/Assembly;component/path" or "pack://application:,,,/Assembly;component/path". A shared library
                    that sits at the repo root as <Assembly>/<Assembly>.csproj (PerformanceMonitor.Ui) resolves from its
                    own folder, so the keys it defines join the scope of the file that merges it. Any other assembly
-                   keeps the same-assembly reading: the path resolved against the referencing file. */
+                   is the app's own, whose path starts at the folder of the project that holds the referencing file. */
                 var assembly = src[..componentIndex];
                 assembly = assembly[(assembly.LastIndexOf('/') + 1)..];
                 src = src[(componentIndex + ";component/".Length)..];
                 if (FindRepoRoot() is { } repo && File.Exists(Path.Combine(repo, assembly, assembly + ".csproj")))
                 {
                     baseDirectory = Path.Combine(repo, assembly);
+                }
+                else
+                {
+                    while (Directory.GetFiles(baseDirectory, "*.csproj").Length == 0 && Path.GetDirectoryName(baseDirectory) is { } parent)
+                    {
+                        baseDirectory = parent;
+                    }
                 }
             }
 

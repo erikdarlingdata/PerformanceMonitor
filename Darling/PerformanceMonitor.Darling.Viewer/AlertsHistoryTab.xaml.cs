@@ -12,7 +12,6 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Threading;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
@@ -41,9 +40,8 @@ public partial class AlertsHistoryTab : UserControl
 
     /// <summary>The registered servers' names and addresses by server id, for a name that two servers share (#14110). Set by the shell.</summary>
     internal Func<IReadOnlyDictionary<int, (string Name, string Address)>>? RegisteredServers { get; set; }
-    private DataGridFilterManager<ViewerAlertRow>? _filterManager;
-    private Popup? _filterPopup;
-    private ColumnFilterPopup? _filterPopupContent;
+    private readonly DataGridFilterManager<ViewerAlertRow> _filterManager;
+    private readonly ColumnFilterPopupController _filterPopup;
     private DateTime? _lastRefreshed;
 
     /// <summary>#7211: the newest <see cref="LoadAlertsAsync"/> claims the tab, so a slower read for a server or window the operator
@@ -72,6 +70,8 @@ public partial class AlertsHistoryTab : UserControl
     public AlertsHistoryTab()
     {
         InitializeComponent();
+        _filterManager = new DataGridFilterManager<ViewerAlertRow>(AlertsDataGrid);
+        _filterPopup = new ColumnFilterPopupController(new Dictionary<DataGrid, IDataGridFilterManager> { [AlertsDataGrid] = _filterManager }, ShowFilteredCount);
         /* #6136: each column is at least as wide as its own header ("Channel" was cut to "Channe"). */
         Loaded += (_, _) => DataGridHeaderFit.Apply(this);
         /* #5562: the shared picker; the old combo defaulted to the last 24 hours. */
@@ -91,11 +91,10 @@ public partial class AlertsHistoryTab : UserControl
     /// <summary>The tooltip on every alert write control a read-only seat has disabled: the two Dismiss buttons and the row menu's write items.</summary>
     private const string ReadOnlyAlertWriteTip = "This viewer is connected read-only, so alert dismissal and muting are disabled. " + ViewerReadOnlyException.HowToConnectAsAdmin;
 
-    /// <summary>Wires the data service and the column-filter manager, and starts the stale-data ticker.</summary>
+    /// <summary>Wires the data service and starts the stale-data ticker.</summary>
     public void Initialize(ViewerDataService dataService)
     {
         _dataService = dataService;
-        _filterManager = new DataGridFilterManager<ViewerAlertRow>(AlertsDataGrid);
 
         /* V8 security hardening: a read-only (viewer-role) connection can't dismiss or mute alerts, so the Dismiss
            buttons and the three write items of the row context menu (Mute This Alert, Mute Similar Alerts, Dismiss
@@ -212,14 +211,7 @@ public partial class AlertsHistoryTab : UserControl
             row.ServerLabel = labelOf.GetValueOrDefault(new JobHistoryFilterChoices.ServerChoice(row.ServerId, row.ServerName), row.ServerName);
         }
 
-        if (_filterManager != null)
-        {
-            _filterManager.UpdateData(alerts);
-        }
-        else
-        {
-            AlertsDataGrid.ItemsSource = alerts;
-        }
+        _filterManager.UpdateData(alerts);
 
         var displayCount = AlertsDataGrid.Items.Count;
         NoAlertsMessage.Visibility = displayCount == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -383,52 +375,18 @@ public partial class AlertsHistoryTab : UserControl
 
     #region Column Filter Handlers
 
-    private void FilterButton_Click(object sender, RoutedEventArgs e)
+    private void FilterButton_Click(object sender, RoutedEventArgs e) => _filterPopup.HandleFilterButtonClick(sender);
+
+    internal void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e) => _filterPopup.Apply(AlertsDataGrid, e.FilterState);
+
+    /// <summary>Sets the count, Dismiss All and the empty sentence after a column filter changed, from what the grid now shows.</summary>
+    private void ShowFilteredCount()
     {
-        if (sender is not Button button || button.Tag is not string columnName)
-        {
-            return;
-        }
-
-        if (_filterPopup == null)
-        {
-            _filterPopupContent = new ColumnFilterPopup();
-            _filterPopupContent.FilterApplied += FilterPopup_FilterApplied;
-            _filterPopupContent.FilterCleared += FilterPopup_FilterCleared;
-
-            _filterPopup = new Popup
-            {
-                Child = _filterPopupContent,
-                StaysOpen = false,
-                Placement = PlacementMode.Bottom,
-                AllowsTransparency = true
-            };
-        }
-
-        ColumnFilterState? existingFilter = null;
-        _filterManager?.Filters.TryGetValue(columnName, out existingFilter);
-        _filterPopupContent!.Initialize(columnName, existingFilter, columnHeader: ColumnFilterPopup.ColumnHeaderFor(button));
-
-        _filterPopup.PlacementTarget = button;
-        _filterPopup.IsOpen = true;
-    }
-
-    internal void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e)
-    {
-        if (_filterPopup != null)
-        {
-            _filterPopup.IsOpen = false;
-        }
-
-        _filterManager?.SetFilter(e.FilterState);
         AlertCountIndicator.Text = JobHistoryCap.CountText(AlertsDataGrid.Items.Count, _lastReadRowCount, RowCap, "alert");
-    }
-
-    private void FilterPopup_FilterCleared(object? sender, EventArgs e)
-    {
-        if (_filterPopup != null)
+        DismissAllButton.IsEnabled = AlertsDataGrid.Items.Count > 0 && _dataService?.IsReadOnly != true;
+        if (AlertsDataGrid.Items.Count > 0)
         {
-            _filterPopup.IsOpen = false;
+            NoAlertsMessage.Visibility = Visibility.Collapsed;
         }
     }
 
@@ -542,7 +500,7 @@ public partial class AlertsHistoryTab : UserControl
 
         /* #7160: the window write ignores column filters and the row cap, so with either in play it would dismiss alerts
            the grid never showed. Then dismiss the rows on screen by key, the way Dismiss Selected does. */
-        var dismissShownRows = AlertDismissScope.UseShownRows(_filterManager?.AnyFilterActive == true, _lastReadRowCount, RowCap);
+        var dismissShownRows = AlertDismissScope.UseShownRows(_filterManager.AnyFilterActive, _lastReadRowCount, RowCap);
 
         var result = MessageBox.Show(
             $"Dismiss {CountText.Plural(allAlerts.Count, "alert")}?\n\nDismissed alerts are hidden from this view but remain in the store.",

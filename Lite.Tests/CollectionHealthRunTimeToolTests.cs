@@ -28,12 +28,12 @@ namespace PerformanceMonitorLite.Tests;
 /// <summary>
 /// #4938: <c>get_collection_health</c> shows a collector's run time. A collector with a run time carries
 /// <c>run_at</c> (24-hour <c>HH:MM</c> on the monitored server's clock) and <c>next_run_utc</c> (the next time it is due,
-/// UTC, from the shared rules). A collector without one carries null for both on a full row, and a compact row leaves
-/// the keys out. The health band is read from the shipped cadence and a run time does not move it, so a day that was
+/// UTC, from the shared rules). A collector without one carries null for both on a full row, and a partial row
+/// leaves the keys out. The health band is read from the shipped cadence and a run time does not move it, so a day that was
 /// skipped reads STALE before the next run. A server with no clock yet reads the run time as UTC. These are the same
 /// two fields Darling's tool publishes. A day that was skipped also carries a <c>run_time_note</c> that says so, in Lite's
 /// terms (it collects only while it is open): a full row always has the key, a partial row has it only for a collector with a
-/// run time, and a compact row never does. The app's own registration hands the tool the schedule that holds the run times.
+/// run time. The app's own registration hands the tool the schedule that holds the run times.
 /// </summary>
 public sealed class CollectionHealthRunTimeToolTests : IClassFixture<SharedDuckDbFixture>, IDisposable
 {
@@ -174,29 +174,6 @@ public sealed class CollectionHealthRunTimeToolTests : IClassFixture<SharedDuckD
     }
 
     [Fact]
-    public async Task ACompactRow_CarriesTheRunTimeOnlyWhenTheCollectorHasOne()
-    {
-        var now = DateTime.UtcNow;
-        var (_, text) = RunTimeAwayFromNow();
-        await SeedLogAsync(Daily, now.AddMinutes(-30), "SUCCESS", 5000, 10);
-        await SeedLogAsync(Frequent, now.AddMinutes(-1), "SUCCESS", 80, 40);
-
-        var (rows, _) = await CallAsync(RunTimes((Daily, 1440, text, true), (Frequent, 1, null, true)), fullDetail: false);
-
-        Assert.True(rows[Daily].GetProperty("compact").GetBoolean());
-        Assert.Equal(text, rows[Daily].GetProperty("run_at").GetString());
-        Assert.Equal(JsonValueKind.String, rows[Daily].GetProperty("next_run_utc").ValueKind);
-
-        Assert.True(rows[Frequent].GetProperty("compact").GetBoolean());
-        Assert.False(rows[Frequent].TryGetProperty("run_at", out _), "a compact row without a run time stays seven fields");
-        Assert.False(rows[Frequent].TryGetProperty("next_run_utc", out _));
-
-        /* A skipped day reads STALE or worse, so a compact row never carries the note, with a run time or without one. */
-        Assert.False(rows[Daily].TryGetProperty("run_time_note", out _));
-        Assert.False(rows[Frequent].TryGetProperty("run_time_note", out _));
-    }
-
-    [Fact]
     public async Task ASkippedDay_CrossesTheStaleLineBeforeTheNextRun_AndTheBandIsTheSameWithoutARunTime()
     {
         var now = DateTime.UtcNow;
@@ -260,10 +237,9 @@ public sealed class CollectionHealthRunTimeToolTests : IClassFixture<SharedDuckD
             Assert.Contains($"{text} slot", note, StringComparison.Ordinal);
         }
 
-        /* It ran a minute ago: a null note on a full row, and the compact row it takes by default never carries one. */
+        /* It ran a minute ago: a null note on a full row, and only a name by default. */
         Assert.Equal(JsonValueKind.Null, full[FiveMinutes].GetProperty("run_time_note").ValueKind);
-        Assert.True(partial[FiveMinutes].GetProperty("compact").GetBoolean());
-        Assert.False(partial[FiveMinutes].TryGetProperty("run_time_note", out _));
+        Assert.DoesNotContain(FiveMinutes, partial.Keys);
     }
 
     [Fact]
@@ -272,7 +248,7 @@ public sealed class CollectionHealthRunTimeToolTests : IClassFixture<SharedDuckD
         var now = DateTime.UtcNow;
         var (_, text) = RunTimeAwayFromNow();
 
-        /* A success and then a failure for each collector: an error in the window fails the compact test, so both take the
+        /* A success and then a failure for each collector: an error in the window needs a look, so both take the
            partial shape. */
         foreach (var collector in new[] { Daily, Frequent })
         {

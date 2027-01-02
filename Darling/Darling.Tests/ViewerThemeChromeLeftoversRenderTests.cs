@@ -128,7 +128,7 @@ public sealed class ViewerThemeChromeLeftoversRenderTests
                 var bitmap = Render(Root(window));
                 var bounds = BoundsIn(scroll, Root(window));
                 var pixel = PixelAt(bitmap, (int)(bounds.Right - 4), (int)(bounds.Bottom - 4));
-                var trackColour = ColorOf(((Setter)((Style)app.FindResource(typeof(ScrollBar))).Setters.OfType<Setter>().First(s => s.Property == Control.BackgroundProperty)).Value as Brush);
+                var trackColour = ColorOf((Brush)app.FindResource(((DynamicResourceExtension)((Setter)((Style)app.FindResource(typeof(ScrollBar))).Setters.OfType<Setter>().First(s => s.Property == Control.BackgroundProperty)).Value).ResourceKey));
                 return (pixel, trackColour, bars);
             }
             finally
@@ -240,7 +240,7 @@ public sealed class ViewerThemeChromeLeftoversRenderTests
                 var border = (Border)popup.Child;
                 var block = (TextBlock)typeof(CorrelatedCrosshairManager).GetField("_tooltipText", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(manager)!;
                 var tooltipStyle = (Style)app.FindResource(typeof(ToolTip));
-                Color Setter(DependencyProperty property) => ColorOf(tooltipStyle.Setters.OfType<Setter>().First(s => s.Property == property).Value as Brush);
+                Color Setter(DependencyProperty property) => ColorOf((Brush)app.FindResource(((DynamicResourceExtension)tooltipStyle.Setters.OfType<Setter>().First(s => s.Property == property).Value).ResourceKey));
                 return (ColorOf(border.Background), ColorOf(block.Foreground), Setter(Control.BackgroundProperty), Setter(Control.ForegroundProperty));
             }
             finally

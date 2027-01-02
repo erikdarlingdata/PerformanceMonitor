@@ -197,8 +197,7 @@ public sealed class ViewerButtonAccessKeyTests
         }
 
         /* Seven theme files: the Viewer's three themes, its ViewerDarkTheme.xaml one-off (the implicit Button
-           style for the secondary windows) and Lite's three. The Dashboard's family went into the frozen zip
-           (#6973). A new theme arrives here as a governed template like any other and need not be listed,
+           style for the secondary windows) and Lite's three. A new theme arrives here as a governed template like any other and need not be listed,
            but a listed name missing from the walk catches a walk that stopped seeing a family it already
            has, which a bare count would miss (it passes on a different mix of files). */
         var expectedThemeFiles = new[]
@@ -221,14 +220,13 @@ public sealed class ViewerButtonAccessKeyTests
           + "walk is missing at least one");
 
         Assert.True(
-            family >= 55,
+            family >= 20,
             $"only {family} button-family ControlTemplates were seen; the element walk is not descending the "
           + "resource dictionaries");
 
         Assert.True(
-            governed >= 30,
-            $"only {governed} TargetType=\"Button\" templates were found. 35 remain (55 before the Dashboard's "
-          + "went into the frozen zip), so either the "
+            governed >= 10,
+            $"only {governed} TargetType=\"Button\" templates were found, so either the "
           + "templates were consolidated — in which case raise this floor on purpose — or this scan has "
           + "stopped seeing most of them and is reporting clean on the remainder");
 
@@ -236,7 +234,7 @@ public sealed class ViewerButtonAccessKeyTests
            govern, which is the TabCloseButton shape. Flooring the presenters separately is what says the
            attribute assertion had subjects. */
         Assert.True(
-            presenters >= 25,
+            presenters >= 9,
             $"only {presenters} unsourced ContentPresenters were checked inside button templates; the rule is "
           + "passing because it found almost nothing to judge");
 

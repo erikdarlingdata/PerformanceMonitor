@@ -94,7 +94,7 @@ VALUES (6828001, $1, $2, $3, 'Edition', '15.0.2000.5', 'RTM', 3, $4::boolean)", 
             await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
 
             /* get_collection_health: one row per collector, counted by status. */
-            var json = await DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, cancellationToken: ct);
+            var json = await DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, full_detail: true, cancellationToken: ct);
             using var doc = JsonDocument.Parse(json);
             var statuses = doc.RootElement.GetProperty("collectors").EnumerateArray()
                 .Select(c => c.GetProperty("status").GetString()!).ToList();

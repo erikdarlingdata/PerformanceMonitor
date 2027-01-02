@@ -143,15 +143,13 @@ public sealed class CollectionHealthPayloadBudgetToolTests : IClassFixture<Share
         using var defaultDoc = JsonDocument.Parse(defaultJson);
         var defaultRows = defaultDoc.RootElement.GetProperty("collectors").EnumerateArray()
             .ToDictionary(r => r.GetProperty("collector").GetString()!, r => r);
-        Assert.Equal(sqlServerCollectors.Length, defaultRows.Count);
+        var named = Names(defaultDoc.RootElement, "healthy_collectors").Concat(Names(defaultDoc.RootElement, "healthy_zero_rows_collectors"));
+        Assert.Equal(sqlServerCollectors.Order(StringComparer.Ordinal), named.Concat(defaultRows.Keys).Order(StringComparer.Ordinal));
+        Assert.Equal(neverCompact.Order(StringComparer.Ordinal), defaultRows.Keys.Order(StringComparer.Ordinal));
 
         foreach (var name in neverCompact)
         {
             Assert.True(defaultRows[name].TryGetProperty("errors", out _), $"{name} must keep at least partial detail by default.");
-            Assert.False(defaultRows[name].TryGetProperty("compact", out _), $"{name} must not be marked compact.");
-            /* #4198's second tier: a row that needs a look gets partial_detail, never the full ~30-field shape,
-               and never the compact marker -- reusing `compact` here would teach a `compact != true` scan to
-               skip a row that needs a look, exactly what #4268's marker exists to prevent. */
             Assert.True(defaultRows[name].TryGetProperty("partial_detail", out var partial) && partial.GetBoolean(),
                 $"{name} must carry partial_detail: true.");
             Assert.False(defaultRows[name].TryGetProperty("avg_duration_ms", out _),
@@ -167,7 +165,7 @@ public sealed class CollectionHealthPayloadBudgetToolTests : IClassFixture<Share
             "tempdb_stats' only issue is abandoned cycles; the partial row must say how many.");
         Assert.Equal(JsonValueKind.String, defaultRows["query_store_health"].GetProperty("last_denied_at").ValueKind);
 
-        Assert.True(defaultRows["deadlocks"].TryGetProperty("compact", out var deadlocksCompact) && deadlocksCompact.GetBoolean());
+        Assert.Contains("deadlocks", Names(defaultDoc.RootElement, "healthy_zero_rows_collectors"));
 
         using var fullDoc = JsonDocument.Parse(fullJson);
 
@@ -185,12 +183,11 @@ public sealed class CollectionHealthPayloadBudgetToolTests : IClassFixture<Share
 
         Assert.All(fullDoc.RootElement.GetProperty("collectors").EnumerateArray(), r =>
         {
-            Assert.False(r.TryGetProperty("compact", out _));
             Assert.False(r.TryGetProperty("partial_detail", out _), "full_detail=true must serve every field on every row, not the leaner shape.");
         });
 
         var note = defaultDoc.RootElement.GetProperty("collector_detail_note").GetString();
-        Assert.Contains($"of {sqlServerCollectors.Length} collector", note, StringComparison.Ordinal);
+        Assert.Contains($"Of {sqlServerCollectors.Length} collector", note, StringComparison.Ordinal);
         Assert.Contains($"{neverCompact.Length} need a look", note, StringComparison.Ordinal);
     }
 
@@ -201,7 +198,7 @@ public sealed class CollectionHealthPayloadBudgetToolTests : IClassFixture<Share
     /// row of each regression shape through the real read: a dense collector three zero-row runs after its
     /// last productive one (memory_grant_stats, which has rows whether or not anything runs, so #6453 leaves it out of the activity-sourced set), an activity-only collector 73 hours after its last productive run
     /// (job_history), and a skip regression (wait_stats, PERMISSIONS on every run since it last stored rows).
-    /// Beside them, an activity-only collector only 71 hours quiet (waiting_tasks) reads HEALTHY and compacts,
+    /// Beside them, an activity-only collector only 71 hours quiet (waiting_tasks) reads HEALTHY and is only named,
     /// where before #4620 it banded WARNING.
     /// </summary>
     [Fact]
@@ -263,11 +260,10 @@ public sealed class CollectionHealthPayloadBudgetToolTests : IClassFixture<Share
             Assert.Contains("has recorded SUCCESS with zero rows on 870 runs since", rows["job_history"].GetProperty("regression_finding").GetString()!, StringComparison.Ordinal);
             Assert.Contains("has reported PERMISSIONS since", rows["wait_stats"].GetProperty("regression_finding").GetString()!, StringComparison.Ordinal);
 
-            Assert.Equal(CollectorHealthClassifier.Healthy, rows["waiting_tasks"].GetProperty("status").GetString());
         }
 
         /* On the default call the regressed rows are partial rows, which is the shape that used to drop the
-           sentence, and the quiet activity-only row compacts. */
+           sentence, and the quiet activity-only collector is a name. */
         using var defaultDoc = JsonDocument.Parse(defaultJson);
         var defaultRows = defaultDoc.RootElement.GetProperty("collectors").EnumerateArray()
             .ToDictionary(r => r.GetProperty("collector").GetString()!, r => r.Clone());
@@ -276,9 +272,11 @@ public sealed class CollectionHealthPayloadBudgetToolTests : IClassFixture<Share
             Assert.True(defaultRows[name].TryGetProperty("partial_detail", out var partial) && partial.GetBoolean(), $"{name} must be a partial row by default.");
         }
 
-        Assert.True(defaultRows["waiting_tasks"].TryGetProperty("compact", out var compact) && compact.GetBoolean(),
-            "an activity-only collector 71 hours quiet is healthy and should compact.");
+        Assert.Contains("waiting_tasks", Names(defaultDoc.RootElement, "healthy_collectors"));
     }
+
+    private static string[] Names(JsonElement root, string key) =>
+        root.GetProperty(key).EnumerateArray().Select(n => n.GetString()!).ToArray();
 
     private async Task<DuckDBConnection> SeedConnectionAsync()
     {
