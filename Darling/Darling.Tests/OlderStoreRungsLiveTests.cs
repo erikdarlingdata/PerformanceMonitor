@@ -31,12 +31,13 @@ public sealed class OlderStoreRungsLiveTests
     ];
 
     [Fact]
-    public async Task TheCollectionLogRungs_AddTheirColumnsToTheView_AndAnOlderRowReadsNull()
+    public async Task TheCollectionLogRungs_AddTheirColumnsToTheView_AndARowWithoutThemReadsNull()
     {
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await EmptyStoreAsync(ct);
         await using var connection = await BelowAsync(scratch, 108, ct);
-        await ExecAsync(connection, "INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) VALUES (1, 1, 'rungs', 'wait_stats', '2026-09-01', 5, 'SUCCESS', 3)", ct);
+        Task LogAsync(int id) => ExecAsync(connection, $"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) VALUES ({id}, 1, 'rungs', 'wait_stats', '2026-09-01', 5, 'SUCCESS', 3)", ct);
+        await LogAsync(1);
 
         foreach (var (version, columns) in CollectionLogRungs)
         {
@@ -45,10 +46,13 @@ public sealed class OlderStoreRungsLiveTests
             var added = (await ViewColumnsAsync(connection, ct)).Except(before).ToList();
             Assert.Equal(columns, added);
 
+            /* A column default would leave the older row null and give this one a measurement nobody took. */
+            await LogAsync(version);
+
             foreach (var name in columns.Select(c => c.Split(' ')[0]))
             {
-                Assert.True(await ScalarAsync(connection, $"SELECT {name} IS NULL FROM collect.v_collection_log WHERE log_id = 1", ct) is true,
-                    $"the row logged before V{version} claims a measured {name}");
+                Assert.True(await ScalarAsync(connection, $"SELECT count({name}) = 0 AND count(*) = 2 FROM collect.v_collection_log WHERE log_id IN (1, {version})", ct) is true,
+                    $"a row logged without {name}, before or after V{version}, claims a measured one");
             }
         }
     }
