@@ -974,33 +974,89 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM config_database_state_expected WHERE database_name = 'Chosen' AND is_user_override AND expected_state = 'STANDBY'"));
     }
 
-    [Fact]
-    public async Task FailedNoteRestore_RefusesAReportWithANote_ThenRestartRestoresTheSavedNote()
-    {
-        await SeedAsync(
-            $"INSERT INTO investigation_notes (note_id, note_text, author, state, created_at, expires_at) VALUES (1, 'saved', 'agent:a', 'approved', {Ts(T1)}, {Ts(T2)})");
-        await ResetWithFailedRestoreAsync("investigation_notes");
+    private const string ClaimedRequest = "aaaaaaaa-2222-3333-4444-555555555555";
 
-        var ct = TestContext.Current.CancellationToken;
+    private static readonly string ClaimedRequestSeed =
+        "INSERT INTO investigation_requests (request_id, route_id, server_id, server_name, family, first_metric, first_alert_at, last_alert_at, window_until, state, opened_at, expires_at, claimed_by, claim_id, claimed_at, lease_until, claim_count) "
+        + $"VALUES ('{ClaimedRequest}', 1, 7, 'srv-7', 'blocking', 'Blocking', {Ts(DateTime.UtcNow)}, {Ts(DateTime.UtcNow)}, {Ts(DateTime.UtcNow)}, 'claimed', {Ts(DateTime.UtcNow)}, {Ts(DateTime.UtcNow.AddHours(4))}, 'agent-a', '{ClaimedRequest}', {Ts(DateTime.UtcNow)}, {Ts(DateTime.UtcNow.AddHours(1))}, 1)";
+
+    [Theory]
+    [InlineData("investigation_reports", null)]
+    [InlineData("investigation_notes", "new")]
+    public async Task FailedInvestigationRestore_RefusesASubmit_ThenRestartRestoresTheSavedRows(string failed, string? note)
+    {
+        await SeedAsync([.. InvestigationSeed, ClaimedRequestSeed]);
+        await ResetWithFailedRestoreAsync(failed);
+        Assert.Equal(0, await CountAsync($"SELECT COUNT(*) FROM {failed}"));
+
         var store = new DuckDbInvestigationStore(_duckDb);
-        var id = (await store.OpenOrJoinAsync(
-            new InvestigationAlert(1, 7, "srv-7", "blocking", "Blocking", DateTime.UtcNow, ["7:Blocking"], null, 20, 100, LeaseMinutes: 15, ExpiryMinutes: 240), ct)).RequestId!.Value;
-        var claim = (await store.ClaimAsync(id, "agent-a", ct)).ClaimId!.Value;
-        async Task<JsonElement> SubmitAsync(string? note)
+        async Task<JsonElement> SubmitAsync()
         {
-            using var answer = JsonDocument.Parse(await McpInvestigationTools.SubmitAsync(store, id.ToString(), claim.ToString(), 1, "real", "a chain",
-                "[{\"tool\":\"get_blocking\",\"arguments\":{},\"key_numbers\":\"412 s\",\"basis\":\"verified\"}]", "summary", note, null, ct));
+            using var answer = JsonDocument.Parse(await McpInvestigationTools.SubmitAsync(store, ClaimedRequest, ClaimedRequest, 1, "real", "a new chain",
+                "[{\"tool\":\"get_blocking\",\"arguments\":{},\"key_numbers\":\"412 s\",\"basis\":\"verified\"}]", "summary", note, null,
+                TestContext.Current.CancellationToken));
             return answer.RootElement.Clone();
         }
 
-        var refused = await SubmitAsync("new");
-        Assert.Equal("unavailable", refused.GetProperty("status").GetString());
-        Assert.Contains(Path.Combine(_archiveDir, PendingMarkerName), refused.GetProperty("message").GetString());
-        Assert.Equal(0, await CountAsync("SELECT COUNT(*) FROM investigation_reports"));
-        Assert.Equal("reported", (await SubmitAsync(null)).GetProperty("status").GetString());
+        var first = await SubmitAsync();
+        await _duckDb.InitializeAsync();
+
+        Assert.Equal(1, await CountAsync($"SELECT COUNT(*) FROM investigation_reports WHERE report_id = 1 AND request_id = '{Request}'"));
+        Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM investigation_notes WHERE note_id = 1 AND note_text = 'the nightly ETL holds this lock'"));
+        Assert.Equal("unavailable", first.GetProperty("status").GetString());
+        var message = first.GetProperty("message").GetString();
+        Assert.Contains(Path.Combine(_archiveDir, PendingMarkerName), message);
+        Assert.Contains("The report was not stored. Keep it and submit it again after Lite restarts.", message);
+
+        Assert.Equal("reported", (await SubmitAsync()).GetProperty("status").GetString());
+        Assert.Equal(2, await CountAsync("SELECT COUNT(*) FROM investigation_reports"));
+    }
+
+    [Fact]
+    public async Task FailedCorrectionRestore_RefusesACorrection_ThenRestartRestoresTheSavedOne()
+    {
+        await SeedAsync(InvestigationSeed);
+        await ResetWithFailedRestoreAsync("investigation_report_corrections");
+
+        var store = new DuckDbInvestigationStore(_duckDb);
+        async Task<string?> CorrectAsync()
+        {
+            using var answer = JsonDocument.Parse(await McpInvestigationTools.CorrectReportAsync(store, Request, Request, "a second look", TestContext.Current.CancellationToken));
+            return answer.RootElement.GetProperty("status").GetString();
+        }
+
+        var first = await CorrectAsync();
+        await _duckDb.InitializeAsync();
+
+        Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM investigation_report_corrections WHERE correction_id = 1 AND text = 'the chain was the nightly job'"));
+        Assert.Equal("unavailable", first);
+        Assert.Equal("corrected", await CorrectAsync());
+        Assert.Equal(2, await CountAsync("SELECT COUNT(*) FROM investigation_report_corrections"));
+    }
+
+    [Fact]
+    public async Task FailedJournalRestore_RefusesEveryJournaledWrite_ThenRestartRestoresTheSavedJournal()
+    {
+        await SeedAsync([.. InvestigationSeed, ClaimedRequestSeed]);
+        await ResetWithFailedRestoreAsync("investigation_journal");
+
+        var ct = TestContext.Current.CancellationToken;
+        var store = new DuckDbInvestigationStore(_duckDb);
+        var id = Guid.Parse(ClaimedRequest);
+        var alert = new InvestigationAlert(1, 7, "srv-7", "jobs", "Failed Job", DateTime.UtcNow, ["7:Job"], null, 20, 100, LeaseMinutes: 15, ExpiryMinutes: 240);
+        await Assert.ThrowsAsync<PendingRestoreException>(() => store.OpenOrJoinAsync(alert, ct));
+        await Assert.ThrowsAsync<PendingRestoreException>(() => store.ClaimAsync(id, "agent-b", ct));
+        await Assert.ThrowsAsync<PendingRestoreException>(() => store.RecordRecurringSkipAsync(alert, ct));
+        await Assert.ThrowsAsync<PendingRestoreException>(() => store.RecordRefusalAsync(id, "agent-b", "claim", "unsupported_format", null, ct));
+        await Assert.ThrowsAsync<PendingRestoreException>(() => store.SweepAsync(ct));
+        await Assert.ThrowsAsync<PendingRestoreException>(() => store.RecordEvidenceAsync(id, 7, [new LiteEvidenceWrite("blocking", "ready", "{}")], null, true, ct));
+        using (var claim = JsonDocument.Parse(await McpInvestigationTools.ClaimInvestigationRequest(store, null!, ClaimedRequest, "agent-b", cancellationToken: ct)))
+            Assert.Equal("unavailable", claim.RootElement.GetProperty("status").GetString());
+        Assert.Equal(0, await CountAsync("SELECT COUNT(*) FROM investigation_journal"));
 
         await _duckDb.InitializeAsync();
-        Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM investigation_notes WHERE note_id = 1 AND note_text = 'saved'"));
+        Assert.Equal(1, await CountAsync($"SELECT COUNT(*) FROM investigation_journal WHERE journal_id = 1 AND once_key = 'claimed:{Request}'"));
+        Assert.Equal(InvestigationOpenOutcome.Opened, (await store.OpenOrJoinAsync(alert, ct)).Outcome);
     }
 
     private async Task ResetWithFailedRestoreAsync(string table)

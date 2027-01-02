@@ -89,6 +89,7 @@ public sealed class McpInvestigationTools
         "Claims an investigation request and returns its brief, claim_id and lease_until. Writes only investigation state. " +
         "Pass your claim_id again to renew. status claimed, renewed, already_claimed, not_open, not_found or " +
         "unsupported_format. <<GUIDE>> " +
+        "unavailable: an earlier database reset's restore is pending, so nothing was claimed. Claim again after Lite restarts. " +
         "The brief says what fired, what changed, earlier reports and the next calls to make. " +
         "A claim is one conditional update, so two agents claiming at once cannot both win; a request takes at most three " +
         "claims. The lease is the route's agent_lease_minutes; a renewal moves it on by that much, never past the request's " +
@@ -237,6 +238,10 @@ public sealed class McpInvestigationTools
             await TryAsync(() => store.ReleaseAsync(requestId, claimWritten.Value, CancellationToken.None), requestId, step, "release the claim");
             throw;
         }
+        catch (PendingRestoreException ex)
+        {
+            return McpHelpers.Status("unavailable", ex.Message + " This call holds no claim. Claim again after Lite restarts.");
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             AppLogger.Error(LogSource, $"claim_investigation_request {requestId}: step {step} failed", ex);
@@ -265,7 +270,7 @@ public sealed class McpInvestigationTools
     [McpServerTool(Name = "submit_investigation_report"), Description(
         "Returns your report on a request you claimed. Writes only investigation state. status reported, invalid, " +
         "unsupported_format, lease_lost, already_reported or not_found. <<GUIDE>> " +
-        "unavailable: the report has a proposed_note while an earlier database reset's saved-settings restore is pending (it finishes at the next Lite start), so nothing was stored. Send it without proposed_note. " +
+        "unavailable: an earlier database reset's restore is pending (it finishes at the next Lite start), so nothing was stored. Keep the report and submit it again after Lite restarts. " +
         "A report is verdict (real, false_positive, needs_person), root_cause, evidence (the calls you made and the numbers " +
         "they showed) and summary, with an optional proposed_note for a person to approve. " +
         "evidence is a JSON array of at least one {\"tool\":\"...\",\"arguments\":{...},\"key_numbers\":\"...\",\"basis\":\"" + InvestigationReportFields.BasesAlternation + "\"}: " +
@@ -409,7 +414,7 @@ public sealed class McpInvestigationTools
         }
         catch (PendingRestoreException ex)
         {
-            return McpHelpers.Status("unavailable", ex.Message + " The report was not stored. Send it again without proposed_note.");
+            return McpHelpers.Status("unavailable", ex.Message + " The report was not stored. Keep it and submit it again after Lite restarts.");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -423,6 +428,7 @@ public sealed class McpInvestigationTools
     [McpServerTool(Name = "correct_investigation_report"), Description(
         "Adds a dated correction to the report you submitted, after its request has closed. Writes only investigation state. " +
         "status corrected, invalid, not_found, not_reported, not_yours, claim_not_token or corrections_capped. <<GUIDE>> " +
+        "unavailable: an earlier database reset's restore is pending, so nothing was stored. Keep the text and send it again after Lite restarts. " +
         "Use it when you find your report was wrong: get_investigation_reports and the next brief show the correction beside the report, " +
         "with its time. Corrections only append: the report itself never changes, and a correction cannot be edited or removed. " +
         "claim_id must be the one you submitted the report under; another agent's report, or a claim_id that is not the report's, answers " +
@@ -458,14 +464,6 @@ public sealed class McpInvestigationTools
 
         try
         {
-            var owner = await store.ReadReportOwnerAsync(requestId, cancellationToken);
-            if (!owner.RequestExists)
-                return InvestigationToolCore.Status("not_found", $"No investigation request has id {requestId}.");
-            if (!owner.HasReport)
-                return InvestigationToolCore.Status("not_reported", "The request has no report to correct.");
-            if (owner.ClaimId != claimId)
-                return InvestigationToolCore.Status("not_yours", "That claim_id is not the one this report was submitted under. Only the agent that submitted a report can correct it.");
-
             return await store.CorrectReportAsync(requestId, claimId, trimmed, cancellationToken) switch
             {
                 InvestigationCorrectionOutcome.Corrected => new JsonObject
@@ -480,6 +478,10 @@ public sealed class McpInvestigationTools
                 _ => InvestigationToolCore.Status("corrections_capped",
                     $"The report already holds {InvestigationRules.MaxReportCorrections} corrections; this one was refused."),
             };
+        }
+        catch (PendingRestoreException ex)
+        {
+            return McpHelpers.Status("unavailable", ex.Message + " The correction was not stored. Keep it and send it again after Lite restarts.");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
