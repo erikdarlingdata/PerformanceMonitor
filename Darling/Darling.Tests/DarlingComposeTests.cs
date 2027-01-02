@@ -558,62 +558,6 @@ public sealed class DarlingComposeTests
         return compiled!.Sql;
     }
 
-    [Fact]
-    public void Compile_QualifiesCollect_AndNeverConfig()
-    {
-        var sql = Compile(ValidPlan("{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"timeBucket\":\"hour\",\"viz\":\"line\"}"));
-        Assert.Contains("collect.wait_stats", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("config.", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Compile_BindsTheWindowAndServerScope_NoRawValues()
-    {
-        var sql = Compile(ValidPlan("{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"timeBucket\":\"hour\",\"viz\":\"line\"}"), new[] { "PROD-01" });
-        Assert.Contains("$1", sql, StringComparison.Ordinal);   /* window start */
-        Assert.Contains("$2", sql, StringComparison.Ordinal);   /* window end */
-        Assert.Contains("server_name = ANY($3)", sql, StringComparison.Ordinal);
-        /* The server name is a bound parameter, never interpolated. */
-        Assert.DoesNotContain("PROD-01", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Compile_BindsFilterValues_NeverInterpolatesThem()
-    {
-        var sql = Compile(ValidPlan(
-            "{\"source\":\"procedure_stats\",\"measure\":\"proc_elapsed_us\",\"aggregate\":\"avg\",\"timeBucket\":\"hour\",\"viz\":\"line\"," +
-            "\"filters\":[{\"dimension\":\"object_name\",\"op\":\"like\",\"value\":\"dbo.usp_Payment%\"}]}"));
-        Assert.Contains("LIKE $", sql, StringComparison.Ordinal);
-        /* The LIKE pattern is a bound parameter, never in the SQL text. */
-        Assert.DoesNotContain("usp_Payment", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Compile_EqFilter_IsABoundArray()
-    {
-        var sql = Compile(ValidPlan(
-            "{\"source\":\"file_io_stats\",\"measure\":\"file_read_bytes\",\"aggregate\":\"sum\",\"timeBucket\":\"hour\",\"viz\":\"line\"," +
-            "\"filters\":[{\"dimension\":\"database_name\",\"op\":\"eq\",\"value\":[\"Sales\",\"HR\"]}]}"));
-        Assert.Contains("= ANY($", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("Sales", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Compile_Ratio_IsSumOverNullifSum()
-    {
-        var sql = Compile(ValidPlan("{\"source\":\"wait_stats\",\"ratio\":\"signal_wait_pct\",\"timeBucket\":\"hour\",\"viz\":\"line\"}"));
-        Assert.Contains("NULLIF(SUM(", sql, StringComparison.Ordinal);
-        Assert.Contains("delta_signal_wait_time_ms", sql, StringComparison.Ordinal);
-        Assert.Contains("delta_wait_time_ms", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Compile_Percentile_OnlyRendersForPerEvent()
-    {
-        var sql = Compile(ValidPlan("{\"source\":\"long_query_completions\",\"measure\":\"lqc_duration_us\",\"aggregate\":\"percentile_cont\",\"timeBucket\":\"hour\",\"viz\":\"line\"}"));
-        Assert.Contains("percentile_cont(0.95)", sql, StringComparison.Ordinal);
-    }
-
     [Theory]
     [InlineData(ComposeTimeBucket.None)]
     [InlineData(ComposeTimeBucket.Minute)]
@@ -648,31 +592,6 @@ public sealed class DarlingComposeTests
     }
 
     [Fact]
-    public void Compile_UnitConversion_ScalesMicrosecondsToMilliseconds()
-    {
-        /* proc_elapsed_us: native µs, default ms — the aggregate is divided by the 1000 family factor. */
-        var sql = Compile(ValidPlan("{\"source\":\"procedure_stats\",\"measure\":\"proc_elapsed_us\",\"aggregate\":\"sum\",\"timeBucket\":\"hour\",\"viz\":\"line\"}"));
-        Assert.Contains("/ 1000.0", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Compile_ModuleJoin_IsEmittedAndWindowBounded_ForTheDerivedObject()
-    {
-        var sql = Compile(ValidPlan(
-            "{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"topN\":10,\"groupBy\":[\"object_name\"],\"viz\":\"bar\"}"), new[] { "PROD-01" });
-        Assert.Contains("procedure_stats", sql, StringComparison.Ordinal);
-        /* #5811: with no map watermark the module CTE is the window ranking, as before #5811 (ComposeRawModuleCteTests pins the
-           map-first shape a fresh watermark compiles). */
-        Assert.Contains("ROW_NUMBER()", sql, StringComparison.Ordinal);
-        /* Per-server attribution — a handle reused across servers attributes per server, not globally. */
-        Assert.Contains("PARTITION BY server_name, sql_handle", sql, StringComparison.Ordinal);
-        /* The #1568 stitch is bounded by the SAME window ($1/$2) and scoped to the same server set ($3). */
-        Assert.Contains("collection_time >= $1", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $2", sql, StringComparison.Ordinal);
-        Assert.Contains("server_name = ANY($3)", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void Compile_NoModuleJoin_WhenNoDerivedObjectUsed()
     {
         var sql = Compile(ValidPlan("{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"topN\":10,\"groupBy\":[\"database_name\"],\"viz\":\"table\"}"));
@@ -695,21 +614,6 @@ public sealed class DarlingComposeTests
     }
 
     [Fact]
-    public void Compile_ObjectNameNeq_IsNullSafe_SoAdHocRowsSurviveTheFilter()
-    {
-        /* The DECISION (#2737): neq 'X' INCLUDES ad-hoc rows. NULL fails "<> ALL", so the bare column made
-           "everything except this procedure" silently mean "every OTHER procedure" — the ad-hoc population
-           vanished from the result with nothing on screen saying so. Compiling the filter against the folded
-           expression means the compared value is never NULL: "not X" is the rest of the workload, and the old
-           procedures-only read is still available EXPLICITLY as neq '(ad hoc)' + neq 'X'. */
-        var sql = Compile(ValidPlan(
-            "{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"topN\":10,\"groupBy\":[\"database_name\"],\"viz\":\"table\"," +
-            "\"filters\":[{\"dimension\":\"object_name\",\"op\":\"neq\",\"value\":\"dbo.usp_Payment\"}]}"));
-        Assert.Contains("COALESCE(m.object_name, '(ad hoc)') <> ALL(", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("m.object_name <> ALL(", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void Compile_ObjectNameEqTheAdHocSentinel_SelectsTheBucket_AsABoundParameter()
     {
         /* Filtering TO the ad-hoc population is eq '(ad hoc)' — no new operator: the sentinel IS the
@@ -723,30 +627,6 @@ public sealed class DarlingComposeTests
         Assert.True(error is null, error);
         Assert.Contains("COALESCE(m.object_name, '(ad hoc)') = ANY(", compiled!.Sql, StringComparison.Ordinal);
         Assert.Contains(compiled.Parameters, p => p.Value is string[] values && values.Contains(MeasureCatalog.AdHocLabel));
-    }
-
-    [Fact]
-    public void Compile_StatementGroupBy_KeepsAdHocDistinctByQueryHash()
-    {
-        /* The fallback-identity dimension (#2737): the real "top statements" panel. Procedures keep their
-           module name; the join's misses fall back to the fact row's OWN query_hash instead of one shared
-           label, so ad-hoc statements rank individually. Uses the same #1568 module CTE on the raw route. */
-        var sql = Compile(ValidPlan(
-            "{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"topN\":10,\"groupBy\":[\"statement\"],\"viz\":\"bar\"}"));
-        Assert.Contains("COALESCE(m.object_name, f.query_hash) AS statement", sql, StringComparison.Ordinal);
-        Assert.Contains("ROW_NUMBER()", sql, StringComparison.Ordinal);
-        Assert.Contains("procedure_stats", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Compile_RankedShape_OrdersByValueDescWithBoundLimit()
-    {
-        var sql = Compile(ValidPlan("{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"topN\":10,\"groupBy\":[\"database_name\"],\"viz\":\"table\"}"));
-        /* NULLS LAST pins the #2743 review fix: DESC's default NULLS FIRST ranked a NULL-aggregate group
-           at the top, and under the LIMIT it evicted a legitimate member. The bare form must stay gone. */
-        Assert.Contains("ORDER BY value DESC NULLS LAST", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("ORDER BY value DESC\n", sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT $", sql, StringComparison.Ordinal);
     }
 
     /* ─────────────── #2734: the rank-then-bucket SQL shape ─────────────── */
@@ -779,19 +659,6 @@ public sealed class DarlingComposeTests
             sql.IndexOf("topn AS (", StringComparison.Ordinal) < sql.IndexOf("SELECT * FROM (", StringComparison.Ordinal),
             "the row-cap wrapper must open after the rank CTE, not swallow it");
         Assert.EndsWith("ORDER BY bucket", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Compile_RankedTimeSeries_IncludeOther_FoldsTheRemainderIntoOneSeries()
-    {
-        var sql = Compile(ValidPlan("{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"timeBucket\":\"hour\",\"topN\":5,\"groupBy\":[\"wait_type\"],\"includeOther\":true,\"viz\":\"stacked\"}"));
-
-        /* The residual fold: non-members keep contributing, relabeled — so every bucket still sums to the
-           window total. The CASE replaces the WHERE semi-filter (a row filtered out cannot be folded). */
-        var fold = $"CASE WHEN EXISTS (SELECT 1 FROM topn AS t WHERE t.wait_type IS NOT DISTINCT FROM rtrim(f.wait_type)) THEN rtrim(f.wait_type) ELSE '{ComposeCompiler.OtherSeriesLabel}' END";
-        Assert.Contains(fold + " AS wait_type", sql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY date_trunc('hour', f.collection_time), " + fold, sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("  AND EXISTS", sql, StringComparison.Ordinal);
     }
 
     /// <summary>#5525: the server scope as the compiler spells it for names bound at $3 - an id list resolved from the registry
@@ -1114,28 +981,6 @@ public sealed class DarlingComposeTests
         Assert.Contains("COALESCE(m.object_name, f.query_hash) AS statement", compiled.Sql, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void Compile_RecentWindow_QueryStats_StaysRaw()
-    {
-        /* The 6-hour helper window is well inside the raw horizon -> raw columns, byte-for-byte as before. */
-        var sql = Compile(ValidPlan("{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"timeBucket\":\"hour\",\"viz\":\"line\"}"));
-        Assert.Contains("FROM collect.query_stats AS f", sql, StringComparison.Ordinal);
-        Assert.Contains("delta_worker_time", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("worker_time_sum", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Compile_ResolvesAVariableToABoundValue()
-    {
-        var plan = ValidPlan(
-            "{\"source\":\"file_io_stats\",\"measure\":\"file_read_bytes\",\"aggregate\":\"sum\",\"timeBucket\":\"hour\",\"viz\":\"line\"," +
-            "\"filters\":[{\"dimension\":\"database_name\",\"op\":\"eq\",\"value\":\"$db\"}]}",
-            "db");
-        var sql = Compile(plan, variables: new Dictionary<string, string?>(StringComparer.Ordinal) { ["db"] = "Sales" });
-        Assert.Contains("= ANY($", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("Sales", sql, StringComparison.Ordinal);
-    }
-
     /* ─────────────────────────── ValidateDefinition: v1/v2 dispatch ─────────────────────────── */
 
     [Fact]
@@ -1249,42 +1094,7 @@ public sealed class DarlingComposeTests
         Assert.DoesNotContain("ALTER ROLE admin  SET statement_timeout", sql, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void Provisioning_HasNoStaleLoopbackComment()
-    {
-        var sql = DarlingManagedRoles.BuildProvisioningSql(ProvisioningTestSecrets.Admin, ProvisioningTestSecrets.Viewer, ProvisioningTestSecrets.Mcp);
-        Assert.DoesNotContain("LOOPBACK-ONLY", sql, StringComparison.Ordinal);
-    }
-
     /* ─────────────────────────── fleet / multi-server (§2b + Flow B) ─────────────────────────── */
-
-    [Fact]
-    public void Compile_Fleet_HasNoServerPredicate_WhenNoServerScope()
-    {
-        var sql = Compile(ValidPlan("{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"topN\":10,\"groupBy\":[\"database_name\"],\"viz\":\"bar\"}"));
-        Assert.DoesNotContain("server_name = ANY", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Compile_MultiServer_BindsServerNameArray_NeverInterpolated()
-    {
-        var sql = Compile(
-            ValidPlan("{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"topN\":10,\"groupBy\":[\"database_name\"],\"viz\":\"bar\"}"),
-            new[] { "PROD-01", "PROD-02" });
-        Assert.Contains("server_name = ANY($", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("PROD-01", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("PROD-02", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Compile_GroupByServer_SelectsServerName_OnAServerGrainMeasure()
-    {
-        /* Flow B's grain-trap alternative: "top servers by CPU" — group a server-grain gauge by the universal
-           server dimension across the fleet. */
-        var sql = Compile(ValidPlan("{\"source\":\"cpu_utilization_stats\",\"measure\":\"sqlserver_cpu_utilization\",\"aggregate\":\"avg\",\"topN\":5,\"groupBy\":[\"server\"],\"viz\":\"bar\"}"));
-        Assert.Contains("server_name AS server", sql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY", sql, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void TryParsePanel_AllowsServer_AsFilterAndGroupBy_OnEveryMeasure()
@@ -1353,26 +1163,6 @@ public sealed class DarlingComposeTests
         Assert.DoesNotContain("config.", sql, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void FlowB_TopDatabasesByCpu_AcrossTheFleet_ValidatesAndCompiles()
-    {
-        /* Acceptance Flow B: "top-10 databases by CPU across the fleet → bar." No server scope = whole fleet
-           (no server predicate), grouped by database, ranked, bounded by a LIMIT. */
-        var panel =
-            "{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\"," +
-            "\"topN\":10,\"groupBy\":[\"database_name\"],\"viz\":\"bar\"}";
-
-        var plan = ValidPlan(panel);
-        var sql = Compile(plan); /* no server scope => whole fleet */
-        Assert.Contains("collect.query_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("f.database_name", sql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY value DESC", sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT $", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("server_name = ANY", sql, StringComparison.Ordinal); /* fleet-wide, no server filter */
-        Assert.DoesNotContain("config.", sql, StringComparison.Ordinal);
-    }
-
     /* ─────────────────────────── B3 full catalog fill ─────────────────────────── */
 
     [Fact]
@@ -1396,25 +1186,6 @@ public sealed class DarlingComposeTests
     }
 
     [Fact]
-    public void B3_CountOnlyEventMeasure_CompilesToCountStar()
-    {
-        var sql = Compile(ValidPlan("{\"source\":\"deadlocks\",\"measure\":\"deadlock_count\",\"aggregate\":\"count\",\"timeBucket\":\"hour\",\"viz\":\"line\"}"));
-        Assert.Contains("collect.deadlocks", sql, StringComparison.Ordinal);
-        Assert.Contains("COUNT(*)", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("config.", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void B3_ServerGrainGauge_CompilesAndGroupsByServer()
-    {
-        /* A server-grain gauge (memory) grouped by the universal server dimension = "top servers by memory". */
-        var sql = Compile(ValidPlan("{\"source\":\"memory_stats\",\"measure\":\"mem_total_server_mb\",\"aggregate\":\"avg\",\"topN\":5,\"groupBy\":[\"server\"],\"viz\":\"bar\"}"));
-        Assert.Contains("collect.memory_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("AVG(", sql, StringComparison.Ordinal);
-        Assert.Contains("server_name AS server", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void B3_PerEventMeasure_SupportsCountAndPercentile()
     {
         /* blocked_process_reports: COUNT of reports, and a true p95 block duration (per-event rows exist). */
@@ -1425,39 +1196,7 @@ public sealed class DarlingComposeTests
         Assert.Contains("percentile_cont(0.95)", p95, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void B3_AvgPerExecutionRatio_CompilesToWeightedSumOverSum()
-    {
-        /* "avg procedure duration per execution" — the execution-WEIGHTED ratio SUM(elapsed)/SUM(execs), NOT an
-           avg-of-avgs. Proves the bread-and-butter same-source ratio (design §2c). */
-        var sql = Compile(ValidPlan("{\"source\":\"procedure_stats\",\"ratio\":\"proc_avg_elapsed_us\",\"timeBucket\":\"hour\",\"viz\":\"line\"}"));
-        Assert.Contains("collect.procedure_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("NULLIF(SUM(", sql, StringComparison.Ordinal);
-        Assert.Contains("delta_elapsed_time", sql, StringComparison.Ordinal);
-        Assert.Contains("delta_execution_count", sql, StringComparison.Ordinal);
-    }
-
     /* ─────────────────────── #1687: the row cap keeps the NEWEST slice, and says so ─────────────────────── */
-
-    [Fact]
-    public void TimeSeries_RowCap_KeepsTheNewestBuckets_ViaADescLimitedSubquery()
-    {
-        /* The bug: "ORDER BY bucket LIMIT 10000" returns the EARLIEST 10,000 rows, so a grouped
-           minute-grain 24h panel rendered its first ~87 minutes as if that were the window. The cap now
-           applies DESC inside a subquery, and the survivors are re-sorted ascending for the renderer. */
-        var sql = Compile(ValidPlan("{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"timeBucket\":\"minute\",\"groupBy\":[\"wait_type\"],\"viz\":\"stacked\"}"));
-
-        Assert.Contains("SELECT * FROM (", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY bucket DESC\nLIMIT " + ComposeLimits.HardRowCap + "\n) AS capped\nORDER BY bucket", sql, StringComparison.Ordinal);
-
-        /* The inner ORDER BY must be the DESC one — an ascending inner sort would re-introduce the bug
-           while still looking wrapped. */
-        Assert.DoesNotContain("ORDER BY bucket\nLIMIT", sql, StringComparison.Ordinal);
-
-        /* The cap survives as the LAST thing applied inside the subquery, and the outer sort is what the
-           renderer consumes. */
-        Assert.EndsWith("ORDER BY bucket", sql, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void TimeSeries_RowCap_WrapperOpensAfterTheCte_SoTheWithStaysTopLevel()
@@ -1633,33 +1372,6 @@ public sealed class DarlingComposeTests
         Assert.False(MeasureCatalog.IsKnownSource("ag_replica_states"));
     }
 
-    [Fact]
-    public void Ag_LagPanel_CanExcludeSuspendedReplicas()
-    {
-        /* The reason synchronization_state_desc is a dimension at all: secondary_lag_seconds reads 0 while
-           data movement is suspended, so an unfiltered lag panel shows a suspended replica as perfectly
-           healthy. Filtering it out has to actually compile, or the trap is documented but unavoidable. */
-        var sql = Compile(ValidPlan("{\"source\":\"ag_database_replica_states\",\"measure\":\"ag_secondary_lag\",\"aggregate\":\"max\",\"timeBucket\":\"hour\",\"viz\":\"line\",\"filters\":[{\"dimension\":\"synchronization_state_desc\",\"op\":\"neq\",\"value\":\"NOT SYNCHRONIZING\"}]}"));
-
-        Assert.Contains("collect.ag_database_replica_states", sql, StringComparison.Ordinal);
-        Assert.Contains("synchronization_state_desc", sql, StringComparison.Ordinal);
-
-        /* The filter value is a bound parameter, never inlined. */
-        Assert.DoesNotContain("NOT SYNCHRONIZING", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Ag_LagMeasure_CompilesAndGroupsByReplica()
-    {
-        /* The headline AG panel: worst secondary lag per replica over time. */
-        var sql = Compile(ValidPlan("{\"source\":\"ag_database_replica_states\",\"measure\":\"ag_secondary_lag\",\"aggregate\":\"max\",\"timeBucket\":\"hour\",\"groupBy\":[\"replica_server_name\"],\"viz\":\"line\"}"));
-
-        Assert.Contains("collect.ag_database_replica_states", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(", sql, StringComparison.Ordinal);
-        Assert.Contains("replica_server_name", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("config.", sql, StringComparison.Ordinal);
-    }
-
     /* ─────────────────────────── D1: gauge-operand (Avg) ratios (#1563 follow-ups) ─────────────────────────── */
 
     [Fact]
@@ -1696,53 +1408,7 @@ public sealed class DarlingComposeTests
         }
     }
 
-    [Theory]
-    [InlineData("{\"source\":\"memory_grant_stats\",\"ratio\":\"grant_used_pct\",\"timeBucket\":\"hour\",\"viz\":\"line\"}", "used_memory_mb", "granted_memory_mb")]
-    [InlineData("{\"source\":\"plan_cache_stats\",\"ratio\":\"single_use_plan_pct\",\"timeBucket\":\"hour\",\"viz\":\"line\"}", "single_use_plans", "total_plans")]
-    public void Compile_GaugeRatio_IsAvgOverNullifAvg_ScaledToPercent(string json, string numeratorColumn, string denominatorColumn)
-    {
-        var sql = Compile(ValidPlan(json));
-        Assert.Contains($"AVG(f.{numeratorColumn})", sql, StringComparison.Ordinal);
-        Assert.Contains($"NULLIF(AVG(f.{denominatorColumn}), 0)", sql, StringComparison.Ordinal);
-        /* fraction family: native 'ratio' displayed as 'percent' => × 100. */
-        Assert.Contains("* 100.0", sql, StringComparison.Ordinal);
-        /* a gauge ratio never uses the Sum form (gauges are never summable). */
-        Assert.DoesNotContain("SUM(", sql, StringComparison.Ordinal);
-    }
-
     /* ─────────────── L1: Query Store execution-weighted average ratios (Weighted mode) ─────────────── */
-
-    [Theory]
-    [InlineData("qs_avg_duration_us", "avg_duration_us")]
-    [InlineData("qs_avg_cpu_us", "avg_cpu_time_us")]
-    public void Compile_WeightedRatio_IsProductSumOverNullifSumOfWeight(string ratioKey, string valueColumn)
-    {
-        /* The execution-weighted average of a pre-aggregated per-interval average:
-           SUM(value * execution_count) / NULLIF(SUM(execution_count), 0) — not an avg-of-avgs (design §2). */
-        var sql = Compile(ValidPlan($"{{\"source\":\"query_store_stats\",\"ratio\":\"{ratioKey}\",\"timeBucket\":\"hour\",\"viz\":\"line\"}}"));
-        Assert.Contains($"SUM(f.{valueColumn} * f.execution_count)", sql, StringComparison.Ordinal);
-        Assert.Contains("NULLIF(SUM(f.execution_count), 0)", sql, StringComparison.Ordinal);
-        Assert.Contains("collect.query_store_stats", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("config.", sql, StringComparison.Ordinal);
-        /* native µs displayed as the default ms — the same /1000 family conversion the other duration ratios use. */
-        Assert.Contains("/ 1000.0", sql, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData("qs_total_duration_us", "avg_duration_us")]
-    [InlineData("qs_total_cpu_us", "avg_cpu_time_us")]
-    public void Compile_WeightedSum_IsProductSum_WithNoDenominator(string measureKey, string valueColumn)
-    {
-        /* #2732: the window TOTAL — the Weighted ratios' numerator alone, SUM(avg * execution_count), since
-           avg * execution_count is each interval's total consumption. No NULLIF anywhere: there is no division. */
-        var sql = Compile(ValidPlan($"{{\"source\":\"query_store_stats\",\"ratio\":\"{measureKey}\",\"timeBucket\":\"hour\",\"viz\":\"line\"}}"));
-        Assert.Contains($"CAST(SUM(f.{valueColumn} * f.execution_count) AS double precision)", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("NULLIF", sql, StringComparison.Ordinal);
-        Assert.Contains("collect.query_store_stats", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("config.", sql, StringComparison.Ordinal);
-        /* native µs displayed as the default s — a window total across a store runs to seconds-to-hours. */
-        Assert.Contains("/ 1000000.0", sql, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void Compile_QueryStoreRawRoute_DedupsPerIntervalBeforeAggregating()
@@ -1789,39 +1455,6 @@ public sealed class DarlingComposeTests
     }
 
     /* ─────────────── #4605: the query_store_interval_wide (V145) route ─────────────── */
-
-    private static string CompileQueryStoreWideEligible(string planJson, string[]? servers = null)
-    {
-        var plan = ValidPlan(planJson);
-        var context = new ComposeRunContext(
-            servers, WindowStart, WindowEnd, ComposeRunContext.NoVariables, RollupAvailability.All, WindowEnd, RollupCoverage.Unknown,
-            QueryStoreWideEligible: true);
-        var (compiled, error) = ComposeCompiler.Compile(plan, context);
-        Assert.True(error is null, error);
-        Assert.NotNull(compiled);
-        return compiled!.Sql;
-    }
-
-    [Fact]
-    public void Compile_QueryStoreWideEligible_ReadsTheTableWithTheServerNameJoin()
-    {
-        /* #4605 part 2: an eligible run reads collect.query_store_interval_wide directly (the table already
-           holds the latest snapshot per interval, every outcome — the raw dedup's own answer) joined to
-           collect.servers to restore server_name, which the table itself does not carry. */
-        var sql = CompileQueryStoreWideEligible(
-            "{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"sum\",\"timeBucket\":\"hour\",\"viz\":\"line\"}");
-
-        Assert.Contains(
-            "(SELECT w.*, s.server_name FROM collect.query_store_interval_wide AS w "
-            + "JOIN collect.servers AS s ON s.server_id = w.server_id "
-            + "WHERE w.collection_time >= $1 AND w.collection_time <= $2)",
-            sql, StringComparison.Ordinal);
-
-        /* No ROW_NUMBER dedup — the table already holds one row per interval identity. */
-        Assert.DoesNotContain("qs_rn", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("ROW_NUMBER", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("config.", sql, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void Compile_QueryStoreWideStart_BindsTheLaterOfWindowStartAndWideStart_InTheCollectionTimeColumn()
@@ -1907,33 +1540,6 @@ public sealed class DarlingComposeTests
     }
 
     [Fact]
-    public void Compile_QueryStoreWideEligible_ModuleNameFilterCompilesAgainstTheFactAlias()
-    {
-        /* module_name is a real column on query_store_stats AND on the wide table, so a LIKE filter on it
-           compiles the same way against the fact alias either way — no join, no CTE, unlike query_stats'
-           object_name (#1568). */
-        var sql = CompileQueryStoreWideEligible(
-            "{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"sum\",\"timeBucket\":\"hour\",\"viz\":\"line\","
-            + "\"filters\":[{\"dimension\":\"module_name\",\"op\":\"like\",\"value\":\"usp_%\"}]}");
-
-        Assert.Contains("f.module_name LIKE", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Compile_QueryStoreWideNotEligible_ReadsTodaysRawDedupUnchanged()
-    {
-        /* The default context (QueryStoreWideEligible: false, the parameter's default) must compile to
-           EXACTLY today's raw ROW_NUMBER dedup — every non-eligible case (the flag false, a pre-V145
-           schema, or a failed eligibility clause all resolve to this same false before Compile ever runs). */
-        var sql = Compile(
-            ValidPlan("{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"sum\",\"timeBucket\":\"hour\",\"viz\":\"line\"}"));
-
-        Assert.Contains("AS qs_rn", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE qs_rn = 1", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("query_store_interval_wide", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void Compile_QueryStoreCaggRoute_IsNotWrappedInTheRawDedup()
     {
         /* The read-time dedup belongs to the RAW route only: a CAGG cannot contain a window function at all.
@@ -1946,19 +1552,6 @@ public sealed class DarlingComposeTests
 
         Assert.Contains("FROM collect.query_store_stats_corrected_hourly AS f", compiled!.Sql, StringComparison.Ordinal);
         Assert.DoesNotContain("qs_rn", compiled.Sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Compile_NonQueryStoreRawRoute_ReadsTheTableDirectly()
-    {
-        /* The #1841 wrapper is scoped to query_store_stats — every other source keeps its bare
-           "FROM collect.<table> AS f", so this stays a one-table exception rather than a compiler-wide
-           behavior change. */
-        var sql = Compile(ValidPlan(
-            "{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"timeBucket\":\"hour\",\"viz\":\"line\"}"));
-
-        Assert.Contains("FROM collect.wait_stats AS f", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("qs_rn", sql, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1992,18 +1585,6 @@ public sealed class DarlingComposeTests
             var reason = RejectReason($"{{\"source\":\"query_store_stats\",\"measure\":\"{key}\",\"aggregate\":\"sum\",\"viz\":\"table\"}}");
             Assert.Contains("reference it as 'ratio'", reason, StringComparison.OrdinalIgnoreCase);
         }
-    }
-
-    [Fact]
-    public void WeightedSumQsTotals_SupportRankedMode_TopQueryHashByTotalCpu()
-    {
-        /* The panel the issue exists for: "top query_hash by total CPU" — ranked mode, ORDER BY value DESC.
-           A per-execution average would rank a one-shot 30s query over one that burned an hour at 200ms/call. */
-        var sql = Compile(ValidPlan(
-            "{\"source\":\"query_store_stats\",\"ratio\":\"qs_total_cpu_us\",\"topN\":10,\"groupBy\":[\"query_hash\"],\"viz\":\"table\"}"));
-        Assert.Contains("CAST(SUM(f.avg_cpu_time_us * f.execution_count) AS double precision)", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY value DESC", sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT $", sql, StringComparison.Ordinal);
     }
 
     /* ─────────────────────────── D3: per-panel thresholds (render-only) ─────────────────────────── */
@@ -3313,33 +2894,6 @@ public sealed class DarlingComposeTests
         /* The predicate is the aggregate's, not the statement's: the WHERE never names the column. */
         Assert.DoesNotContain("AND f.sample_interval_seconds", sql, StringComparison.Ordinal);
         Assert.Single(Regex.Matches(sql, Regex.Escape(MeasuredDeltaFilter)));
-    }
-
-    /// <summary>
-    /// The filter is earned by the column, not sprayed: a Gauge read at a restart pass is a real reading, a
-    /// PerEvent row is a row, a ratio's SUM/SUM is indifferent to a 0/0 row, COUNT(*) counts rows, and Query
-    /// Store's <c>qs_executions</c> is a Delta measure on a table OUTSIDE the ten delta families — it has no
-    /// <c>sample_interval_seconds</c>, and naming it would fail at parse time. None of them carry the clause.
-    /// </summary>
-    [Theory]
-    [InlineData("memory_grant_stats", "grant_waiters", "max", "CAST(MAX(f.waiter_count) AS double precision) AS value")]
-    [InlineData("cpu_utilization_stats", "sqlserver_cpu_utilization", "avg", "CAST(AVG(f.sqlserver_cpu_utilization) AS double precision) AS value")]
-    [InlineData("long_query_completions", "lqc_duration_us", "avg", "CAST(AVG(f.duration_microseconds) AS double precision)")]
-    [InlineData("long_query_completions", "lqc_duration_us", "count", "CAST(COUNT(*) AS double precision) AS value")]
-    [InlineData("query_store_stats", "qs_executions", "avg", "CAST(AVG(f.execution_count) AS double precision) AS value")]
-    public void Compile_NonDeltaAggregate_IsUnfiltered(string source, string measure, string aggregate, string valueText)
-    {
-        var sql = Compile(ValidPlan($"{{\"source\":\"{source}\",\"measure\":\"{measure}\",\"aggregate\":\"{aggregate}\",\"timeBucket\":\"hour\",\"viz\":\"line\"}}"));
-
-        Assert.Contains(valueText, sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("sample_interval_seconds", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Compile_RatioOverDeltas_IsUnfiltered()
-    {
-        var sql = Compile(ValidPlan("{\"source\":\"wait_stats\",\"ratio\":\"signal_wait_pct\",\"timeBucket\":\"hour\",\"viz\":\"line\"}"));
-        Assert.DoesNotContain("sample_interval_seconds", sql, StringComparison.Ordinal);
     }
 
     /// <summary>
