@@ -399,6 +399,9 @@ VALUES ($1, 78, 'OnlineArchived', $2, $3, 100, 'SUCCESS', 0)", NextIds(), collec
             _service.CommandCreated = null;
             File.Delete(file);
             await _duckDb.CreateArchiveViewsAsync();
+        }
+    }
+
     /// <summary>#14556: a server's only attempt failed five minutes after it was added. A range that ends before it holds no failed collection.</summary>
     [Fact]
     public async Task ARangeThatEndsBeforeTheFirstFailedAttempt_IsNotCalledOffline_AndOneThatEndsAfterItIs()
