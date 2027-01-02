@@ -182,7 +182,7 @@ public static class BlockingIncidentGrouper
     /// <summary>One blocked-process sample projected from each app's row model into a shared shape.</summary>
     /// <param name="Attachment">
     /// #3330: this sample's own blocked-process report, so the incident it groups into attaches its own rather than the first in the
-    /// window. Null on a DMV-snapshot row, which has no report, so the group takes the first sample with one.
+    /// window. Null on a DMV-snapshot row, which has no report.
     /// </param>
     /// <param name="Blocker">#13880: the blocking session at this sample. Null from a producer whose rows do not carry it. Not part of the identity.</param>
     /// <param name="Wait">#14445: what tells this row's wait from another. Null from a producer whose rows do not carry it, and each such row
@@ -318,16 +318,14 @@ public static class BlockingIncidentGrouper
                ForKey branches above get it from one place. UnknownDatabase is ContentiousObjectLabel's sentinel for
                "the row had none" and becomes null here -- a literal "unknown" in a Database field reads as a
                database actually called that. */
-            /* #3330: the first sample in THIS group that carried a report, which is not always the
-               representative -- the XE and DMV feeds merge into one list, and a DMV-snapshot row has no
-               report XML at all. Scoped to the group's own rows, so an incident whose every sample came from
-               the DMV fallback gets null rather than a neighbouring incident's report. */
+            /* #3330: the report of the sample on the card. A DMV-snapshot sample has none, so the group's first report
+               stands in, and never one of another incident. */
             var blockerState = BlockerState(heads.FirstOrDefault(), representative);
             var enriched = incident with
             {
                 DetailFields = BlockingDetail(representative, blockerState, cutStatement ?? Truncate),
                 Database = IncidentDatabaseHelpers.NormalizeDatabase(representative.Database),
-                Attachment = rows.Select(r => r.Attachment).FirstOrDefault(a => a is { IsComplete: true }),
+                Attachment = rows.Prepend(representative).Select(r => r.Attachment).FirstOrDefault(a => a is { IsComplete: true }),
             };
 
             groups.Add(new BlockingGroup(

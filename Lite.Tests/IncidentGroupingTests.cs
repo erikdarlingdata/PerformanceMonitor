@@ -175,6 +175,23 @@ public class IncidentGroupingTests
         Assert.Equal(WithheldStatementMarker.Text, marked.BlockingQuery);
     }
 
+    /// <summary>The report is the shown sample's own. A head without one leaves the group's other report.</summary>
+    [Fact]
+    public void Blocking_TheReportAttached_IsTheShownSamples()
+    {
+        var (head, middle) = Chain();
+        var headReport = new AlertIncidentAttachment("<head/>", AlertIncidentAttachment.BlockedProcessReportFileName);
+        var middleReport = new AlertIncidentAttachment("<middle/>", AlertIncidentAttachment.BlockedProcessReportFileName);
+        middle = middle with { Attachment = middleReport };
+
+        var own = Assert.Single(BlockingIncidentGrouper.Group(Server, new[] { middle, head with { Attachment = headReport } }));
+        var other = Assert.Single(BlockingIncidentGrouper.Group(Server, new[] { middle, head }));
+
+        Assert.Equal(headReport, own.Incident.Attachment);
+        Assert.Equal(Rebuild, other.BlockingQuery);
+        Assert.Equal(middleReport, other.Incident.Attachment);
+    }
+
     [Fact]
     public void Blocking_EmptyInput_ReturnsEmpty()
     {
