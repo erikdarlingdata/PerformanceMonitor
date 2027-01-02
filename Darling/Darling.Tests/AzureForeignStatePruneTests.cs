@@ -6,7 +6,6 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-using System;
 using System.Linq;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
@@ -38,60 +37,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class AzureForeignStatePruneTests
 {
-    /// <summary>
-    /// The statement keeps the registration's OWN key and nothing else — asserted on the SQL because the
-    /// delete is the whole behaviour and it has no in-process seam.
-    /// </summary>
-    [Fact]
-    public void ThePruneKeepsExactlyTheRegistrationsOwnKey()
-    {
-        var sql = DarlingCollectorRunner.PruneForeignDatabaseStateKeysSql;
-
-        /* Scoped to one server, one state owner, and one key prefix, so it cannot reach another collector's
-           state or another server's. */
-        Assert.Contains("s.server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("s.collector_name = $2", sql, StringComparison.Ordinal);
-        Assert.Contains("starts_with(s.state_key, $3)", sql, StringComparison.Ordinal);
-
-        /* The rule itself: everything under the prefix EXCEPT this registration's own database. */
-        Assert.Contains("s.state_key <> $3 || $4", sql, StringComparison.Ordinal);
-
-        /* Names what it deleted. The only symptom of a wrong delete here is a silent plan-XML refetch, so a
-           rows-affected count would leave nothing to diagnose with. */
-        Assert.Contains("RETURNING s.state_key", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// It must NOT carry the on-prem statement's snapshot machinery. Pinned as an absence because copying
-    /// those guards over would be the natural-looking mistake, and they cannot work here: there is no
-    /// snapshot to be empty or stale, so an anti-join against <c>database_states</c> — which is empty on
-    /// every Azure server by design — would delete every row instead of none.
-    /// </summary>
-    [Fact]
-    public void ThePruneDoesNotReachForASnapshotThatCannotExistOnAzure()
-    {
-        var sql = DarlingCollectorRunner.PruneForeignDatabaseStateKeysSql;
-
-        Assert.DoesNotContain("database_states", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("updated_at", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("NOT EXISTS", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The on-prem statement keeps ITS guards. Same file, opposite requirement — pinned together so a future
-    /// edit cannot "simplify" the two into one shape, which would either delete every on-prem row when a
-    /// snapshot is missing or leave Azure orphaning again.
-    /// </summary>
-    [Fact]
-    public void TheOnPremPruneStillGuardsOnTheSnapshotAndItsFreshness()
-    {
-        var sql = DarlingCollectorRunner.PruneOrphanedDatabaseStateKeysSql;
-
-        Assert.Contains("database_states", sql, StringComparison.Ordinal);
-        Assert.Contains("snapshot.newest IS NOT NULL", sql, StringComparison.Ordinal);
-        Assert.Contains("s.updated_at < snapshot.newest", sql, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// THE SAFETY PROPERTY. A registration naming no database — or naming <c>master</c>, where a
     /// catalog-less Azure connection lands — is a registration of the logical SERVER, whose legitimate

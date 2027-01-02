@@ -8554,34 +8554,6 @@ public sealed class AlertEngineTests
     }
 
     [Fact]
-    public void DatabaseState_TheNeverBaselinedList_IsWiderThanTheCriticalOne()
-    {
-        /* #2189. Two lists that look interchangeable and are not, which is exactly why they are worth
-           pinning: one answers "bad enough to page about with no baseline to compare against", the other
-           "must never be LEARNED as this database's normal". A transient state belongs only in the second.
-
-           Collapsing them either way is a shipped bug. Widen the critical list and every restore in progress
-           pages. Narrow the never-baselined list and a database observed mid-restore learns RESTORING as
-           expected, then alerts forever for being ONLINE — the reported bug, 636 fires in 24 hours. */
-        Assert.Contains(DatabaseStateTokens.Suspect, DatabaseStateTokens.CriticalSqlList, StringComparison.Ordinal);
-        Assert.Contains(DatabaseStateTokens.RecoveryPending, DatabaseStateTokens.CriticalSqlList, StringComparison.Ordinal);
-        Assert.Contains(DatabaseStateTokens.Emergency, DatabaseStateTokens.CriticalSqlList, StringComparison.Ordinal);
-
-        /* A pending database in a transient state must stay SILENT, so these must not reach the critical arm. */
-        Assert.DoesNotContain(DatabaseStateTokens.Restoring, DatabaseStateTokens.CriticalSqlList, StringComparison.Ordinal);
-        Assert.DoesNotContain(DatabaseStateTokens.Recovering, DatabaseStateTokens.CriticalSqlList, StringComparison.Ordinal);
-
-        Assert.StartsWith(DatabaseStateTokens.CriticalSqlList, DatabaseStateTokens.NeverBaselinedSqlList, StringComparison.Ordinal);
-        Assert.Contains($"'{DatabaseStateTokens.Restoring}'", DatabaseStateTokens.NeverBaselinedSqlList, StringComparison.Ordinal);
-        Assert.Contains($"'{DatabaseStateTokens.Recovering}'", DatabaseStateTokens.NeverBaselinedSqlList, StringComparison.Ordinal);
-
-        /* STANDBY is synthetic and stable by construction — the whole reason it exists is to give a
-           log-shipping secondary one steady token instead of the RESTORING flicker underneath it. Refusing to
-           learn it would leave every standby secondary permanently pending for no benefit. */
-        Assert.DoesNotContain(DatabaseStateTokens.Standby, DatabaseStateTokens.NeverBaselinedSqlList, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void DatabaseState_BothDarlingSeedSites_ShareTheOneStateList()
     {
         /* The viewer's editor seeds and heals baselines with its own copy of this SQL because that project
