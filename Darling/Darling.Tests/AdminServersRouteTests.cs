@@ -51,17 +51,6 @@ public sealed class AdminServersRouteTests
     }
 
     [Fact]
-    public void TheStatement_NamesNoCredentialColumn_AndNoWildcard()
-    {
-        var sql = DarlingAdminServersReader.AdminServersSql;
-        Assert.DoesNotContain("*", sql, StringComparison.Ordinal);
-        foreach (var banned in new[] { "username", "password", "encrypted", "secret", "remediation", "token", "key" })
-        {
-            Assert.DoesNotContain(banned, sql, StringComparison.OrdinalIgnoreCase);
-        }
-    }
-
-    [Fact]
     public void EveryConfigColumnTheStatementReads_IsOneTheViewerRoleMayRead_AndNoneIsASecretColumn()
     {
         var acl = DarlingManagedRoles.ViewerRestrictedConfigTables.Single(t => t.Table == "config_monitored_servers");
