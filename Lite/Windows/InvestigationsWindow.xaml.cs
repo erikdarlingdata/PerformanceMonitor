@@ -108,7 +108,7 @@ public partial class InvestigationsWindow : Window
     private async Task LoadDetailAsync(Guid requestId)
     {
         var seq = ++_detailSeq;
-        DetailHead.Text = "Loading this request...";
+        ClearDetail("Loading this request...");
         try
         {
             var detail = await Task.Run(() => _reader.ReadDetailAsync(requestId));
