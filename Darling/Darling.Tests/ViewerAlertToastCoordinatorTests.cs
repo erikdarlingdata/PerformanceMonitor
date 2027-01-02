@@ -100,6 +100,28 @@ public sealed class ViewerAlertToastCoordinatorTests
         Assert.Empty(toasts);
     }
 
+    /// <summary>#14648: nobody is paged for a held row, so it shows no toast and leaves the cooldown to the row that pages.</summary>
+    [Fact]
+    public void SelectToasts_HeldRowBesideAPagingRowOfTheSameCondition_ToastsOnlyTheOneThatPages()
+    {
+        var coordinator = new AlertToastCoordinator(Retention);
+        var held = new ViewerAlertRow
+        {
+            AlertTime = T0,
+            ServerId = 1,
+            ServerName = "Server1",
+            MetricName = "Failed Agent Job",
+            CurrentValue = 1,
+            ThresholdValue = 1,
+            AlertSent = false,
+            NotificationType = PerformanceMonitor.Notifications.AlertDelivery.ChannelDigest,
+            Muted = false,
+        };
+        var paging = Row(T0.AddSeconds(1), 1, "Failed Agent Job");
+
+        Assert.Same(paging, Assert.Single(coordinator.SelectToasts(new[] { held, paging }, T0.AddSeconds(2), Cooldown)));
+    }
+
     [Fact]
     public void SelectToasts_MutedRow_IsMarkedSeen_SoAnUnmuteInTheStoreDoesNotReplay()
     {

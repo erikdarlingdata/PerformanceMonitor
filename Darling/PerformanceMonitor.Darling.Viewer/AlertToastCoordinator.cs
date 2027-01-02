@@ -114,6 +114,11 @@ public sealed class AlertToastCoordinator
                 continue; /* Lite parity: a muted row is logged but never toasted */
             }
 
+            if (row.IsHeldForDigest)
+            {
+                continue; /* nobody is paged for it, so it must not take the cooldown of a row that pages (#14648) */
+            }
+
             if (IsMutedByViewerRules(row, muteRules, nowUtc))
             {
                 continue; /* #3570: a rule this viewer holds covers the row — the tray honors it without waiting on the service */

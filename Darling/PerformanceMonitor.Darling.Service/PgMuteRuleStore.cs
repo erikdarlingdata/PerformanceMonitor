@@ -204,10 +204,12 @@ WHERE id = $1", scope.Connection, scope.Transaction) { CommandTimeout = DarlingA
         }
 
         await using var scope = await OpenAsync();
+        var now = DateTime.UtcNow;
         foreach (var id in expiredIds)
         {
-            using var command = new NpgsqlCommand(MuteRulePurge.DeleteByIdSql, scope.Connection, scope.Transaction) { CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds };
+            using var command = new NpgsqlCommand(MuteRulePurge.DeleteExpiredByIdSql, scope.Connection, scope.Transaction) { CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds };
             command.Parameters.AddWithValue(id);
+            AddNullable(command, now);
             await command.ExecuteNonQueryAsync();
         }
     }
