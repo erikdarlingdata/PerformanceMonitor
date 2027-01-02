@@ -35,8 +35,6 @@ namespace Darling.Tests;
 [Collection("live-postgres")]
 public sealed class DarlingEndpointToggleCliTests
 {
-    /* ---------------- pure: the four targeted store-write SQL strings ---------------- */
-
     /// <summary>
     /// #2626: on a non-Windows host the refusal must name the path that WORKS, not only the platform it is
     /// not.
@@ -364,8 +362,6 @@ public sealed class DarlingEndpointToggleCliTests
             Assert.DoesNotContain(metacharacter, cidr, StringComparison.Ordinal);
         }
     }
-
-    /* ---------------- #2414: the toggle write hands back the port the endpoint BINDS ---------------- */
 
     /* ---------------- pure: the shared scoped firewall rule names (CLI + host reconcile the SAME DisplayName) ---------------- */
 

@@ -11,7 +11,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
-using PerformanceMonitor.Common;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
 
@@ -43,7 +43,8 @@ public sealed class DarlingBlockingReaderRowsLiveTests
             await Report(ServerId, 101, 0, "<r/>", null, 1);    /* the window leaves out its start */
             await Report(ServerId, 102, 30, "<r/>", null, 2);
             await Report(ServerId, 103, 40, "", "<p/>", 3);
-            await Report(ServerId, 104, 60, null, "", 4);       /* and includes its end */
+            await Report(ServerId, 104, 60, "<r/>", "", 4);    /* and includes its end */
+            await Report(ServerId, 107, 45, null, null, 7);
             await Report(ServerId, 105, 61, "<r/>", null, 5);
             await Report(OtherServerId, 106, 30, "<r/>", "<p/>", 2); /* the same key on another server */
             await Snapshot(ServerId, 201, 0);
@@ -53,24 +54,25 @@ public sealed class DarlingBlockingReaderRowsLiveTests
             await Snapshot(OtherServerId, 205, 35);
 
             var rows = await DarlingBlockingReader.GetRecentBlockedProcessReportsAsync(postgres, ServerId, Start, End, 50, ct);
-            Assert.Equal(new[] { 102, 103, 104, 202, 203 }, rows.Select(r => r.BlockedSpid).Order());
+            Assert.Equal(new[] { 102, 103, 104, 107, 202, 203 }, rows.Select(r => r.BlockedSpid).Order());
             Assert.All(rows, r => Assert.Equal("dbo.t" + r.BlockedSpid, r.ContentiousObject));
 
             var reports = rows.Where(r => r.Source != BlockedProcessAlertRow.DmvSnapshotSource).ToList();
-            Assert.Equal(new[] { 104, 103, 102 }, reports.Select(r => r.BlockedSpid));
+            Assert.Equal(new[] { 104, 107, 103, 102 }, reports.Select(r => r.BlockedSpid));
             await DarlingBlockingReader.ReadBlockedPlanFlagsAsync(postgres, ServerId, reports, ct);
-            Assert.Equal(new[] { false, true, false }, reports.Select(r => r.HasBlockedPlan));
-            Assert.Equal(new[] { false, true, false }, reports.Select(r => r.HasBlockingPlan));
+            Assert.Equal(new[] { false, false, true, false }, reports.Select(r => r.HasBlockedPlan));
+            Assert.Equal(new[] { false, false, true, false }, reports.Select(r => r.HasBlockingPlan));
 
             var withXml = await DarlingBlockingReader.GetRecentBlockedProcessReportsWithXmlAsync(postgres, ServerId, Start, End, 50, ct);
-            Assert.Equal(new[] { 102 }, withXml.Select(r => r.BlockedSpid));
+            Assert.Equal(new[] { 104, 102 }, withXml.Select(r => r.BlockedSpid));
 
             /* A caller that asks for more rows than a page used to hold gets them. */
             await CopyAsync(connection, "blocked_process_reports", "event_time", "blocked_spid", 102, ct);
             await CopyAsync(connection, "dmv_blocking_snapshots", "event_time", "blocked_spid", 202, ct);
             var many = await DarlingBlockingReader.GetRecentBlockedProcessReportsAsync(postgres, ServerId, Start, End, 2_000, ct);
-            Assert.Equal(303, many.Count(r => r.Source != BlockedProcessAlertRow.DmvSnapshotSource));
+            Assert.Equal(304, many.Count(r => r.Source != BlockedProcessAlertRow.DmvSnapshotSource));
             Assert.Equal(302, many.Count(r => r.Source == BlockedProcessAlertRow.DmvSnapshotSource));
+            Assert.Equal(302, (await DarlingBlockingReader.GetRecentBlockedProcessReportsWithXmlAsync(postgres, ServerId, Start, End, 2_000, ct)).Count);
         });
     }
 
@@ -86,22 +88,24 @@ public sealed class DarlingBlockingReaderRowsLiveTests
             await Deadlock(ServerId, "start", 0, "<deadlock/>", null, 1);
             await Deadlock(ServerId, "a", 30, "<deadlock/>", null, 2);
             await Deadlock(ServerId, "b", 40, "", "<p/>", 3);
-            await Deadlock(ServerId, "end", 60, null, "", 4);
+            await Deadlock(ServerId, "end", 60, "<deadlock/>", "", 4);
+            await Deadlock(ServerId, "bare", 45, null, null, 7);
             await Deadlock(ServerId, "after", 61, "<deadlock/>", null, 5);
             await Deadlock(OtherServerId, "other", 30, "<deadlock/>", "<p/>", 2);
 
             var rows = await DarlingBlockingReader.GetRecentDeadlocksAsync(postgres, ServerId, Start, End, 50, cancellationToken: ct);
-            Assert.Equal(new[] { ("end", "dbend"), ("b", "dbb"), ("a", "dba") }, rows.Select(r => (r.VictimProcessId!, r.DatabaseName!)));
+            Assert.Equal(new[] { ("end", "dbend"), ("bare", "dbbare"), ("b", "dbb"), ("a", "dba") }, rows.Select(r => (r.VictimProcessId!, r.DatabaseName!)));
             await DarlingBlockingReader.ReadVictimPlanFlagsAsync(postgres, ServerId, rows, ct);
-            Assert.Equal(new[] { false, true, false }, rows.Select(r => r.HasVictimPlan));
+            Assert.Equal(new[] { false, false, true, false }, rows.Select(r => r.HasVictimPlan));
 
             var newest = await DarlingBlockingReader.GetRecentDeadlocksAsync(postgres, ServerId, Start, End, 1, cancellationToken: ct);
             Assert.Equal(new[] { "end" }, newest.Select(r => r.VictimProcessId));
             var graphs = await DarlingBlockingReader.GetRecentDeadlocksAsync(postgres, ServerId, Start, End, 50, graphOnly: true, ct);
-            Assert.Equal(new[] { "a" }, graphs.Select(r => r.VictimProcessId));
+            Assert.Equal(new[] { "end", "a" }, graphs.Select(r => r.VictimProcessId));
 
             await CopyAsync(connection, "deadlocks", "deadlock_time", "deadlock_id", 2, ct);
-            Assert.Equal(303, (await DarlingBlockingReader.GetRecentDeadlocksAsync(postgres, ServerId, Start, End, 2_000, cancellationToken: ct)).Count);
+            Assert.Equal(304, (await DarlingBlockingReader.GetRecentDeadlocksAsync(postgres, ServerId, Start, End, 2_000, cancellationToken: ct)).Count);
+            Assert.Equal(302, (await DarlingBlockingReader.GetRecentDeadlocksAsync(postgres, ServerId, Start, End, 2_000, graphOnly: true, ct)).Count);
         });
     }
 
