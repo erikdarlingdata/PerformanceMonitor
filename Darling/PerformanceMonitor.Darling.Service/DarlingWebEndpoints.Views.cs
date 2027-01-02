@@ -976,7 +976,7 @@ public static partial class DarlingWebEndpoints
             ["get_collection_log"] = R(CatData, "Raw per-run collector log for a server, newest first. Or slowest first when min_duration_ms is supplied.", PServer(), PHours(24), PLimit(200), PAsOf(), PText("collector_name"), PDouble("min_duration_ms"), PText("status")),
             ["get_current_waits_trend"] = R(CatData, "Waiting-task and blocked-session series over time, in time buckets.", PServer(), PHours(4), PDatabases(), PAsOf(), PInt("bucket_minutes")),
             ["get_client_timeouts"] = R(CatData, "Client-timeout (attention) counts, rate and top databases, applications and statements over the window, with the newest sampled events.", PServer(), PHours(1), PLimit(20), PAsOf()),
-            ["get_blocking_stats"] = R(CatData, "Blocking duration and deadlock severity per minute.", PServer(), PHours(24), PDatabases(), PAsOf()),
+            ["get_blocking_stats"] = R(CatData, "Blocking duration per minute (from the DMV blocking snapshots in a minute with no blocked-process report; the source key says which) and deadlock severity per minute.", PServer(), PHours(24), PDatabases(), PAsOf()),
             ["get_cpu_utilization"] = R(CatData, "CPU utilization over time.", PServer(), PHours(4), PAsOf(), PInt("bucket_minutes")),
             ["get_file_io_stats"] = R(CatData, "Per-file IO stall/throughput stats.", PServer(), PDatabases(), PAsOf()),
             ["get_memory_clerks"] = R(CatData, "Top memory clerks by allocation.", PServer()),

@@ -30,8 +30,8 @@ public sealed partial class ViewerDataService
 {
     /// <summary>
     /// Blocking-duration aggregate per minute, the severity companion to <see cref="BlockingTrendSql"/> over the
-    /// same two sources. This read chooses between them for the window, the trend for each minute: XE buckets on <c>event_time</c>, and DMV snapshot rows count
-    /// only for a scope (<see cref="SnapshotSessionScope"/>) with no XE row in the window (#13667). COUNT(*) is <c>bigint</c> (GetInt64), SUM of a bigint is <c>numeric</c> (cast back)
+    /// same two sources and with the same choice: DMV snapshot rows count only in a minute where their scope
+    /// (<see cref="SnapshotSessionScope"/>) has no XE row (#13667, #14539). COUNT(*) is <c>bigint</c> (GetInt64), SUM of a bigint is <c>numeric</c> (cast back)
     /// and AVG is cast to <c>double precision</c>. $1 server_id, $2 window start, $3 window end (naive UTC), $4 the
     /// <see cref="EventWindowFloor"/> for $2 (the hypertables partition on <c>collection_time</c>, so an event-time window alone
     /// excludes no chunk, #4229), $5 the database filter on BOTH arms (#5244). The last column names the arms counted. Both
@@ -72,7 +72,6 @@ public sealed partial class ViewerDataService
                 AND   collection_time >= $4
                 AND   ($5::text[] IS NULL OR database_name = ANY($5))
                 AND   {PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql}
-                AND   (NOT EXISTS (SELECT 1 FROM bpr) OR {SnapshotSessionScope.IsPerDatabaseServer})
             ) AS session_rows
             WHERE session_row = 1
             GROUP BY 1, 2
@@ -88,7 +87,7 @@ public sealed partial class ViewerDataService
             SELECT bucket, event_count, total_duration_ms, max_duration_ms, timed_count, source FROM bpr
             UNION ALL
             SELECT bucket, event_count, total_duration_ms, max_duration_ms, timed_count, source FROM dmv
-            WHERE session_scope NOT IN (SELECT session_scope FROM bpr)
+            WHERE NOT EXISTS (SELECT 1 FROM bpr WHERE bpr.bucket = dmv.bucket AND bpr.session_scope = dmv.session_scope)
         ) AS arms
         GROUP BY bucket
         ORDER BY bucket
@@ -96,7 +95,7 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// Blocking-duration-severity buckets for one server over the window (Blocking Stats sub-tab): events and total / max / avg
-    /// block duration per minute, XE-preferred with the DMV-snapshot fallback.
+    /// block duration per minute, from the reports, or from the DMV snapshots in a minute with no report.
     /// </summary>
     public async Task<List<BlockingDurationStatsPoint>> GetBlockingDurationStatsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)

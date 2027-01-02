@@ -26,7 +26,7 @@ namespace Lite.Tests;
 /// severity aggregates, themselves the on-the-fly equivalent of the Dashboard's pre-aggregated
 /// <c>collect.blocking_deadlock_stats</c>. These plant blocked_process_reports / dmv_blocking_snapshots /
 /// deadlocks rows into the store, read back through the reader, and assert the per-minute duration aggregate
-/// (event count + total/max/avg block duration), the XE-preferred / DMV-fallback union (so the severity
+/// (event count + total/max/avg block duration), the XE-preferred / DMV-fallback union per minute (so the severity
 /// reconciles with the blocking-incident count trend), the #1319 database filter, window bounding, and the
 /// deadlock-severity aggregate parsed on-the-fly from the graph XML (victim_count + total/max/avg wait,
 /// reconciling in period with the deadlock count over the same v_deadlocks window). Mirrors the Darling
@@ -133,22 +133,46 @@ public sealed class BlockingStatsReaderTests : IClassFixture<SharedDuckDbFixture
     }
 
     [Fact]
-    public async Task BlockingDurationStats_FallsBackToDmvSnapshot_OnlyWhenNoXeInWindow()
+    public async Task BlockingDurationStats_FallsBackToDmvSnapshot_OnlyInAMinuteWithNoReport()
     {
         var service = new LocalDataService(_duckDb);
 
-        /* No blocked_process_reports at all → the DMV snapshot arm contributes (WHERE NOT EXISTS). */
         await SeedDmvBlockingSnapshotAsync(MinuteA.AddSeconds(15), "DB1", 6000);
         var dmvOnly = Assert.Single(await service.GetBlockingDurationStatsAsync(ServerId));
-        Assert.Equal(MinuteA, dmvOnly.Time);
-        Assert.Equal(6000, dmvOnly.TotalDurationMs);
+        Assert.Equal((MinuteA, 6000L, "DMV snapshot"), (dmvOnly.Time, dmvOnly.TotalDurationMs, dmvOnly.Source));
 
-        /* Now add an XE report: the XE arm is preferred and the DMV arm is fully excluded (no double-count). */
+        /* #14539: a report in another minute leaves the snapshot's minute in the answer. */
         await SeedBlockedProcessReportAsync(MinuteB.AddSeconds(15), "DB1", 1000);
-        var withXe = await service.GetBlockingDurationStatsAsync(ServerId);
-        var bucket = Assert.Single(withXe);
-        Assert.Equal(MinuteB, bucket.Time);       // the XE minute only — the DMV minute is dropped
-        Assert.Equal(1000, bucket.TotalDurationMs);
+        Assert.Equal(
+            [(MinuteA, 6000L, "DMV snapshot"), (MinuteB, 1000L, "blocked-process-report")],
+            (await service.GetBlockingDurationStatsAsync(ServerId)).Select(p => (p.Time, p.TotalDurationMs, p.Source!)));
+
+        /* A report in the snapshot's own minute takes that minute: it counts once. */
+        await SeedBlockedProcessReportAsync(MinuteA.AddSeconds(40), "DB1", 2000);
+        Assert.Equal(
+            [(MinuteA, 1, 2000L, "blocked-process-report"), (MinuteB, 1, 1000L, "blocked-process-report")],
+            (await service.GetBlockingDurationStatsAsync(ServerId)).Select(p => (p.Time, p.EventCount, p.TotalDurationMs, p.Source!)));
+    }
+
+    /// <summary>#14539: the slicer chooses for each minute and counts its distinct sessions over the whole bucket, so a pair that a
+    /// report saw in one minute and a snapshot in another is one blocker and one blocked session.</summary>
+    [Fact]
+    public async Task BlockingSlicer_ChoosesPerMinute_AndCountsDistinctSessionsOverTheBucket()
+    {
+        var service = new LocalDataService(_duckDb);
+        var hour = MinuteA.AddHours(-2).AddMinutes(-MinuteA.Minute);
+        await SeedBlockedProcessReportAsync(hour.AddMinutes(10), "DB1", 1000);
+        await SeedDmvBlockingSnapshotAsync(hour.AddMinutes(10).AddSeconds(20), "DB1", 50000);
+        await SeedDmvBlockingSnapshotAsync(hour.AddMinutes(20), "DB1", 4000);
+        await SeedDmvBlockingSnapshotAsync(hour.AddMinutes(30), "DB1", 5000);
+
+        var bucket = Assert.Single(await service.GetBlockingSlicerDataAsync(ServerId, 24));
+
+        Assert.Equal(hour, bucket.BucketTime);
+        Assert.Equal(3, bucket.SessionCount);
+        Assert.Equal(10.0, bucket.TotalCpu, 3);
+        Assert.Equal((1.0, 1.0, 1.0), (bucket.TotalElapsed, bucket.TotalReads, bucket.TotalLogicalReads));
+        Assert.True(bucket.FromSnapshots);
     }
 
     // ── #6645 / #6705: a self-wait (same non-zero blocked and blocking spid) is not blocking, on both arms ──

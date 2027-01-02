@@ -233,7 +233,7 @@ public partial class ViewerServerTab
                 var deadlockSeverityTask = Timed(timer, "Deadlock severity read", _dataService.GetDeadlockSeverityStatsAsync(_server.ServerId, startUtc, endUtc));
                 /* #4966: the blocking pair draws from the blocked-process-report sources and the deadlock pair from deadlocks, so each pair has its
                    own probe and banner. The probes stay OUT of any join: one that throws costs only its pair's note. */
-                var blockingStartTask = Timed(timer, "Blocking data start read", _dataService.GetBlockingChartDataStartAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
+                var blockingStartTask = Timed(timer, "Blocking data start read", _dataService.GetBlockingTrendDataStartAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
                 var deadlockStartTask = Timed(timer, "Deadlock data start read", _dataService.GetDeadlocksDataStartAsync(_server.ServerId, startUtc, endUtc));
 
                 /* #5022: as in Trends, each call watches one probe and passes the join on. */

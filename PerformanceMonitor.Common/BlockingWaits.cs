@@ -45,10 +45,10 @@ public static class BlockingWaits
     /// <summary>The <c>source</c> of a blocking chart row counted from the DMV snapshots.</summary>
     public const string SnapshotSource = "DMV snapshot";
 
-    /// <summary>#13667: the <c>source</c> where both kinds of row were counted: each database of an Azure SQL Database server has its own, and so has each minute of the trend (#14516).</summary>
+    /// <summary>#13667: the <c>source</c> where both kinds of row were counted: each database of an Azure SQL Database server has its own, and so has each minute of the trend and the duration charts (#14516, #14539).</summary>
     public const string MixedSource = ReportSource + " and " + SnapshotSource;
 
-    /// <summary>What the trend's counts mean when its <c>source</c> is <see cref="MixedSource"/>. <paramref name="perDatabase"/> is true for Azure
+    /// <summary>What the counts of a blocking read mean when its <c>source</c> is <see cref="MixedSource"/>. <paramref name="perDatabase"/> is true for Azure
     /// SQL Database, where each database has its own source and one minute can add reports to blocked sessions.</summary>
     public static string MixedCountNote(bool perDatabase) => perDatabase
         ? "Each database counts reports in a minute that has them, else blocked sessions, and a minute's count is the sum over the databases."

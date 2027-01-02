@@ -220,12 +220,11 @@ public sealed class BlockingDatabaseFilterToolTests : IClassFixture<SharedDuckDb
         Assert.Equal(JsonValueKind.Null, unfiltered.GetProperty("database_name").ValueKind);
     }
 
-    /// <summary>#13667: on Azure SQL Database (edition 5) each database has its own source, so a severity answer can hold both kinds of row.
-    /// The trend can on every edition (#14516). The first point is DbB's snapshot, so the answer's source is not the first point's.</summary>
+    /// <summary>An answer can hold both kinds of row on every edition (#14516, #14539), and its note says what the counts mean. The first point is DbB's snapshot, so the answer's source is not the first point's.</summary>
     [Theory]
-    [InlineData(5, 2, "blocked-process-report and DMV snapshot")]
-    [InlineData(3, 1, "blocked-process-report")]
-    public async Task TheAnswersSource_NamesBothKinds_OnlyWhereEachDatabaseHasItsOwn(int edition, int points, string source)
+    [InlineData(5)]
+    [InlineData(3)]
+    public async Task TheAnswersSource_NamesBothKinds_AndTheNoteSaysHow(int edition)
     {
         await ExecAsync(
             "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, utc_offset_minutes) VALUES ($1, $2, $3, $4, 'E', '16.0.1000.6', 'RTM', $5, 0)",
@@ -237,10 +236,12 @@ public sealed class BlockingDatabaseFilterToolTests : IClassFixture<SharedDuckDb
         var stats = Parse(await McpHealthTools.GetBlockingStats(_service, _serverManager, ServerName));
 
         Assert.Equal(2, trend.GetProperty("trend").GetArrayLength());
-        Assert.Equal(points, stats.GetProperty("blocking_duration").GetArrayLength());
-        Assert.Equal("blocked-process-report and DMV snapshot", trend.GetProperty("source").GetString());
-        Assert.Equal(PerformanceMonitor.Common.BlockingWaits.MixedCountNote(perDatabase: edition == 5), trend.GetProperty("count_note").GetString());
-        Assert.Equal(source, stats.GetProperty("source").GetString());
+        Assert.Equal(2, stats.GetProperty("blocking_duration").GetArrayLength());
+        foreach (var answer in new[] { trend, stats })
+        {
+            Assert.Equal("blocked-process-report and DMV snapshot", answer.GetProperty("source").GetString());
+            Assert.Equal(PerformanceMonitor.Common.BlockingWaits.MixedCountNote(perDatabase: edition == 5), answer.GetProperty("count_note").GetString());
+        }
     }
 
     /// <summary>The severity read names its source too (#5244 M1): the DMV snapshot answers only where the reports have no rows.</summary>
@@ -254,6 +255,7 @@ public sealed class BlockingDatabaseFilterToolTests : IClassFixture<SharedDuckDb
         Assert.Equal("blocked-process-report", a.GetProperty("source").GetString());
         var b = Parse(await McpHealthTools.GetBlockingStats(_service, _serverManager, ServerName, database_name: "DbB"));
         Assert.Equal("DMV snapshot", b.GetProperty("source").GetString());
+        Assert.Equal(JsonValueKind.Null, b.GetProperty("count_note").ValueKind);
     }
 
     [Fact]
