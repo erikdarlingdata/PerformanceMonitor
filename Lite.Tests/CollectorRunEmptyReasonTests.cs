@@ -182,9 +182,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)";
         }
     }
 
-    /// <summary>#8464: a server whose only collector runs have failed has been reached and refused, so it is offline by the rule every
-    /// surface shares, whatever its registration's age; the empty answer gives way to <c>unavailable</c> with the lead that names the failing
-    /// collectors as the cause, as it does for every other read of such a server. A server with no run at all keeps the tools' own answers.</summary>
+    /// <summary>#8464: a server whose only collector runs have failed is offline, whatever its registration's age. The answer is
+    /// <c>unavailable</c>: the sentence that names the failing collectors comes first, and the read's own message follows it.
+    /// A server with no run at all keeps the tools' own answers.</summary>
     [Fact]
     public async Task TraceFlagChanges_WithNoSuccessfulRun_IsOffline_WithTheCollectorsFailLead()
     {
@@ -194,8 +194,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)";
         var changes = await McpConfigHistoryTools.GetTraceFlagChanges(service, _serverManager, ServerName);
 
         Assert.Equal("unavailable", Field(changes, "status"));
-        Assert.Contains(" is offline: its collectors run and every collection fails", Field(changes, "message"), StringComparison.Ordinal);
-        Assert.DoesNotContain("at least two snapshots", Field(changes, "message"), StringComparison.Ordinal);
+        var parts = Field(changes, "message").Split(McpHelpers.ReadAnsweredOpening);
+        Assert.Equal(2, parts.Length);
+        Assert.StartsWith(ServerName + " is offline: its collectors run and every collection fails", parts[0], StringComparison.Ordinal);
+        Assert.StartsWith("No trace flag changes detected", parts[1], StringComparison.Ordinal);
+        Assert.Contains("at least two snapshots", parts[1], StringComparison.Ordinal);
     }
 
     [Fact]

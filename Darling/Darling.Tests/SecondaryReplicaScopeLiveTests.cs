@@ -477,7 +477,10 @@ VALUES ($1,$2,$3,$4,$5,7,'dbo',100,'Big',1,'PK_Big',$6,0,0)",
             var now = Now();
             var service = new DarlingAnalysisService(postgres);
 
-            /* Nothing stored, no AG rows: the plain empty answer, no note. */
+            /* wait_stats is the table the analysis reads, so its runs are what makes the range watched. */
+            await WindowFloorLiveHarness.SeedWatchedAsync(c, ServerName, "wait_stats", now.AddHours(-25), now, ct);
+
+            /* No finding stored, no AG rows: the plain empty answer, no note. */
             using (var plain = JsonDocument.Parse(await DarlingMcpTools.GetAnalysisFindings(service, postgres, ServerName)))
             {
                 Assert.Equal("empty", plain.RootElement.GetProperty("status").GetString());
@@ -488,6 +491,7 @@ VALUES ($1,$2,$3,$4,$5,7,'dbo',100,'Big',1,'PK_Big',$6,0,0)",
             await SeedAgAsync(c, ct, now.AddMinutes(-1));
             using (var empty = JsonDocument.Parse(await DarlingMcpTools.GetAnalysisFindings(service, postgres, ServerName)))
             {
+                Assert.Equal("empty", empty.RootElement.GetProperty("status").GetString());
                 Assert.Contains(AgReplicaScope.SkippedNote(1)!, empty.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
             }
 

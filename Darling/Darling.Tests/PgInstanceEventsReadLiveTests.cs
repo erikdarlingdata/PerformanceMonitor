@@ -443,13 +443,14 @@ public sealed class PgInstanceEventsReadLiveTests
 
         await WithStoreAsync(cs!, async (postgres, connection, ct) =>
         {
-            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'postgres' WHERE server_id = $1", ServerId);
+            var now = DateTime.UtcNow;
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE servers SET engine_kind = 'postgres', created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(now.AddDays(-10)));
 
-            /* The only run on record is five days old. Read as of four days ago it is one day before the anchor, inside the two-day floor
-               measured back from as_of, so the RDS target is not answered as not collected (the last run is a day before the anchor, so the read says unavailable). A floor taken from the clock (two days before now) leaves that run
-               outside and answers not_collected (#12056). */
-            await InsertRunAtAsync(connection, ct, DateTime.UtcNow.AddDays(-5));
-            var asOf = DateTime.UtcNow.AddDays(-4).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+            /* The only run is one day before the anchor, inside the two-day floor measured back from as_of, so the answer is not
+               not_collected. A floor measured from the clock leaves that run outside (#12056). */
+            await InsertRunAtAsync(connection, ct, now.AddDays(-5));
+            var asOf = now.AddDays(-4).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
             var anchored = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, as_of: asOf, cancellationToken: ct));
             Assert.NotEqual("not_collected", anchored.GetProperty("status").GetString());
         });

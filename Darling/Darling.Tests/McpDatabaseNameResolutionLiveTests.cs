@@ -582,10 +582,13 @@ public sealed class McpDatabaseNameResolutionLiveTests
             Assert.StartsWith(McpDatabaseNameResolver.NotSeenMessage(given), answer.GetProperty(McpDatabaseNameResolver.NoteField).GetString(), StringComparison.Ordinal);
             Assert.False(Has(answer, McpDatabaseNameResolver.ResolvedField));
 
-            /* The tool's own empty answer is still there, word for word: the note is the only thing added. */
+            /* The tool's own empty answer is still there, word for word, and only the sentence about the last collection follows it. */
             var direct = JsonDocument.Parse(await DarlingMcpLongQueryTools.GetLongQueryCompletions(
                 postgres, Listed, 24, 10, null, DatabaseFilter.One(given), null, ct)).RootElement;
-            Assert.Equal(direct.GetProperty("message").GetString(), answer.GetProperty("message").GetString());
+            var newest = answer.GetProperty("newest_collection_at").GetDateTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+            Assert.Equal(
+                $"{direct.GetProperty("message").GetString()} Activity after the last collection at {newest} is not in this answer yet.",
+                answer.GetProperty("message").GetString());
         });
 
     /// <summary>A database dropped before the newest list was taken still has history: its rows read as before, beside the note.</summary>
