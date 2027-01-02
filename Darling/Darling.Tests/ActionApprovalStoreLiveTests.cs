@@ -13,9 +13,12 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Chat;
 using PerformanceMonitor.Darling.Service.Hosting;
 using PerformanceMonitor.Darling.Service.Investigations;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -429,6 +432,104 @@ ORDER BY last_at DESC, kind, lower(db), lower(item), login, program";
             }
 
             Assert.Equal(new[] { 7, 7, 7, 0 }, counts);
+        });
+    }
+
+    private sealed class NoticeSends : IInvestigationEventSends
+    {
+        public List<string> Details { get; } = [];
+
+        public Task<string?> PostEventAsync(int routeId, string url, string payload, string eventId, CancellationToken cancellationToken) =>
+            Task.FromResult<string?>(null);
+
+        public Task<IReadOnlyList<string>> SendNoticeAsync(IReadOnlyList<(string Channel, string Destination)> targets, string title,
+            string serverName, string currentValue, string detail, CancellationToken cancellationToken)
+        {
+            Details.Add(detail);
+            return Task.FromResult<IReadOnlyList<string>>(["Slack"]);
+        }
+
+        public Task<bool> RaiseSelfAlertAsync(Guid requestId, string serverName, int serverId, string shortMessage, string detail, CancellationToken cancellationToken) =>
+            Task.FromResult(true);
+    }
+
+    private sealed class BotPosts : ISlackBotPosts
+    {
+        private int _count;
+
+        public Task<SlackPostResult> PostAsync(string channel, string text, IReadOnlyList<object>? blocks, string? threadTs, CancellationToken cancellationToken) =>
+            Task.FromResult(new SlackPostResult(true, "1700000000." + (++_count).ToString("D6", CultureInfo.InvariantCulture), channel, null));
+    }
+
+    private sealed class WarningLog : ILogger
+    {
+        public List<string> Warnings { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel >= LogLevel.Warning)
+                Warnings.Add(formatter(state, exception));
+        }
+    }
+
+    /// <summary>Two pending evictions on a server where an eviction already ran, in a store that lost the table their earlier-runs read needs.</summary>
+    private async Task<Guid[]> TwoProposalsWhoseRunsCannotBeReadAsync(InvestigationRequestStore store, NpgsqlConnection connection, CancellationToken ct)
+    {
+        await ArmAsync(connection, ct);
+        await ExecAsync(connection, "INSERT INTO config.config_notification_routes (route_id, metric_match, slack_bot_channel, enabled) OVERRIDING SYSTEM VALUE VALUES (1, 'Blocking', 'C07658A1', true) ON CONFLICT DO NOTHING", ct);
+        var (request, _) = await OpenAndClaimAsync(store, connection, chat: false, ct);
+        await RanAsync(connection, request, AgentChangeKinds.PlanEvict, """{"statements":[{"query_hash":"0xAA"}]}""", T0.AddDays(-1), ct);
+        var ids = new List<Guid>();
+        foreach (var handle in new[] { "0x01", "0x02" })
+        {
+            var made = await store.CreateProposalAsync(new ActionProposalDraft(request, 1, "agent-a", "evict_cached_plan", 7,
+                new JsonObject { ["plan_handle"] = handle }, [], "why"), ct);
+            ids.Add(made.ProposalId);
+        }
+
+        await ExecAsync(connection, "ALTER TABLE collect.query_stats RENAME TO query_stats_gone", ct);
+        return [.. ids];
+    }
+
+    [Fact]
+    public async Task AFailedReadOfTheEarlierRuns_StillSendsEveryProposalNotice_AndLogsEachOnce()
+    {
+        await RunAsync(async (store, connection, source, ct) =>
+        {
+            var ids = await TwoProposalsWhoseRunsCannotBeReadAsync(store, connection, ct);
+            var sends = new NoticeSends();
+            var log = new WarningLog();
+            var route = new NotificationRoute(1, "Blocking", "", "https://hooks.example/slack", "", "", "", Enabled: true) { AgentLevel = 3 };
+            var delivery = new InvestigationEventDelivery(store, () => [route], sends, null, log, () => T0.AddMinutes(1));
+
+            Assert.Equal(2, (await delivery.RunOnceAsync(ct)).Notices);
+
+            Assert.Equal(2, sends.Details.Count);
+            Assert.All(sends.Details, d => Assert.Contains(InvestigationRequestStore.RunsNotReadText, d, StringComparison.Ordinal));
+            Assert.All(ids, id => Assert.Single(log.Warnings, w => w.Contains(id.ToString(), StringComparison.OrdinalIgnoreCase)));
+        });
+    }
+
+    [Fact]
+    public async Task AFailedReadOfTheEarlierRuns_StillPostsTheProposalsToTheSlackThread()
+    {
+        await RunAsync(async (store, connection, source, ct) =>
+        {
+            await TwoProposalsWhoseRunsCannotBeReadAsync(store, connection, ct);
+            var now = T0.AddMinutes(1);
+            async Task<int> PendingAsync() => (await store.PendingSlackThreadRowsAsync(SlackThreadPass.PostedEvents, now.AddDays(-7), now.AddMinutes(-10), 100, ct))
+                .Count(r => r.Event == ProposalEvents.Created);
+            var poster = new SlackThreadPoster(store, new BotPosts(), NullLogger<SlackThreadPoster>.Instance);
+            var route = new NotificationRoute(1, "Blocking", "", "", "", "", "", Enabled: true) { SlackBotChannel = "C07658A1" };
+            var pass = new SlackThreadPass(store, store, poster, poster.Throttle, () => [route], NullLogger.Instance, McpDataDetail.Full, () => "", () => now);
+
+            Assert.Equal(2, await PendingAsync());
+            await pass.RunOnceAsync(ct);
+            Assert.Equal(0, await PendingAsync());
         });
     }
 

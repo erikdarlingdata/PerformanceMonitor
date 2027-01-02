@@ -94,6 +94,21 @@ public sealed class CollectionHealthReadSourceTests : IDisposable
         Assert.Equal("", rows.Single(r => r.CollectorName == "wait_stats").NoteFormatted);
     }
 
+    /// <summary>The default answer keeps the row of a healthy collector that has a read source, and only names one that has none.</summary>
+    [Fact]
+    public async Task Health_DefaultAnswer_KeepsTheRowThatHasAReadSource()
+    {
+        var (service, servers, server) = await StoreAsync("rs-default");
+        await RunAsync(server, "query_store", TimeSpan.FromMinutes(5), Replica);
+        await RunAsync(server, "wait_stats", TimeSpan.FromMinutes(2), null);
+
+        var health = JsonDocument.Parse(await McpHealthTools.GetCollectionHealth(service, servers, server.ServerName)).RootElement;
+        var row = Assert.Single(health.GetProperty("collectors").EnumerateArray());
+        Assert.Equal("query_store", row.GetProperty("collector").GetString());
+        Assert.Equal(Replica, row.GetProperty("read_source").GetString());
+        Assert.Equal(["wait_stats"], health.GetProperty("healthy_collectors").EnumerateArray().Select(n => n.GetString()!));
+    }
+
     /// <summary>A server whose setting was turned off stops showing a source as soon as its runs stop writing one.</summary>
     [Fact]
     public async Task Health_NewestRunWithNoSource_ShowsNoSource()
