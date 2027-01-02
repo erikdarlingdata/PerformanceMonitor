@@ -375,53 +375,55 @@ AND   {CollectionRunSql.SuccessfulCollectorRun}";
     internal Func<int, string?>? ServerDisplayNameLookup { get; set; }
 
     /// <summary>
-    /// The time up to which an answer from <paramref name="collectorNames"/> is complete (#14517): the oldest of their newest good runs at or
-    /// after <paramref name="windowStartUtc"/>. With none there, or no start, the newest of all. Null when no collector has a good run stored.
+    /// The time up to which an answer from <paramref name="collectorNames"/> is complete (#14517), by
+    /// <see cref="CollectorWatchRules.CompleteTo"/>. Null when no collector has a good run stored.
     /// Darling's twin is <c>CollectorWatchReader.CompleteToAsync</c>.
     /// </summary>
     internal async Task<DateTime?> GetCompleteToAsync(int serverId, IReadOnlyCollection<string> collectorNames, DateTime? windowStartUtc)
     {
-        /* A run in the archive is older than any run in the hot table, so the archive is read only for a window that reaches it,
-           or when the hot table holds no run (a collector that stopped over a week ago, or a store just reset to Parquet). */
-        if (windowStartUtc is { } start
-            && await ReadWindowSkippingEmptyArchiveAsync("collection_log", "collection_time", start, ReadAsync, System.Threading.CancellationToken.None) is { } inReach)
+        /* An archived run is older than any run in the hot table, so the archive is read only for a feed with no hot run, and only
+           when its run can be inside the window or no feed has one (a store just reset to Parquet). */
+        var runs = await ReadAsync("collection_log", collectorNames);
+        var feeds = runs.Keys.Select(CollectorWatchRules.FeedOf).ToHashSet(StringComparer.Ordinal);
+        var absent = collectorNames.Where(name => !feeds.Contains(CollectorWatchRules.FeedOf(name))).ToList();
+        if (absent.Count > 0
+            && (runs.Count == 0
+                || (windowStartUtc is { } start
+                    && !ArchiveHoldsNothingFrom(await GetArchiveSpanAsync("collection_log", "collection_time", System.Threading.CancellationToken.None), start))))
         {
-            return inReach;
-        }
-
-        foreach (var relation in NewestFirstRelations("collection_log"))
-        {
-            if (await ReadAsync(relation) is { } newest)
+            foreach (var (name, newest) in await ReadAsync("v_collection_log", absent))
             {
-                return newest;
+                runs[name] = newest;
             }
         }
 
-        return null;
+        return CollectorWatchRules.CompleteTo(runs, windowStartUtc);
 
-        async Task<DateTime?> ReadAsync(string relation)
+        async Task<Dictionary<string, DateTime>> ReadAsync(string relation, IReadOnlyCollection<string> names)
         {
             using var connection = await OpenConnectionAsync();
             using var command = connection.CreateCommand();
             command.CommandText = $@"
-SELECT COALESCE(MIN(newest) FILTER (WHERE newest >= CAST($2 AS TIMESTAMP)), MAX(newest))
-FROM
-(
-    SELECT MAX(collection_time) AS newest
-    FROM {relation}
-    WHERE server_id = $1
-    AND   collector_name IN ({string.Join(", ", collectorNames.Select((_, i) => $"${i + 3}"))})
-    AND   {CollectorWatchRules.GoodRunPredicateSql}
-    GROUP BY collector_name
-) AS runs";
+SELECT collector_name, MAX(collection_time)
+FROM {relation}
+WHERE server_id = $1
+AND   collector_name IN ({string.Join(", ", names.Select((_, i) => $"${i + 2}"))})
+AND   {CollectorWatchRules.GoodRunPredicateSql}
+GROUP BY collector_name";
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
-            command.Parameters.Add(new DuckDBParameter { Value = windowStartUtc is { } from ? DateTime.SpecifyKind(from, DateTimeKind.Unspecified) : DBNull.Value });
-            foreach (var name in collectorNames)
+            foreach (var name in names)
             {
                 command.Parameters.Add(new DuckDBParameter { Value = name });
             }
 
-            return await command.ExecuteScalarAsync() is DateTime at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null;
+            var found = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                found[reader.GetString(0)] = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
+            }
+
+            return found;
         }
     }
 

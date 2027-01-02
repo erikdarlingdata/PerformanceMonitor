@@ -437,9 +437,9 @@ public static class CollectorWatchReader
             : null;
     }
 
-    /// <summary>$1 server_id, $2 collectors, $3 window start or NULL. One descent of <c>idx_collection_log_watermark</c> for each collector.</summary>
+    /// <summary>$1 server_id, $2 collectors. The newest good run of each. One descent of <c>idx_collection_log_watermark</c> for each collector.</summary>
     private const string CompleteToSql = $$"""
-        SELECT COALESCE(MIN(newest.collection_time) FILTER (WHERE newest.collection_time >= $3), MAX(newest.collection_time))
+        SELECT c.name, newest.collection_time
         FROM unnest($2::text[]) AS c(name)
         CROSS JOIN LATERAL (
             SELECT collection_time
@@ -453,9 +453,8 @@ public static class CollectorWatchReader
         """;
 
     /// <summary>
-    /// The time up to which an answer from <paramref name="collectorNames"/> is complete (#14517): the oldest of their newest good runs at or
-    /// after <paramref name="windowStartUtc"/>, so a collector that stopped before the window does not date it. With none there, or no start,
-    /// the newest of all. Null when no collector has a good run in the log.
+    /// The time up to which an answer from <paramref name="collectorNames"/> is complete (#14517), by
+    /// <see cref="CollectorWatchRules.CompleteTo"/>. Null when no collector has a good run in the log.
     /// </summary>
     public static async Task<DateTime?> CompleteToAsync(
         NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<string> collectorNames, DateTime? windowStartUtc, CancellationToken cancellationToken = default)
@@ -465,12 +464,14 @@ public static class CollectorWatchReader
         await using var command = Command(postgres, CompleteToSql);
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = System.Linq.Enumerable.ToArray(collectorNames) });
-        command.Parameters.Add(new NpgsqlParameter
+        var runs = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
         {
-            NpgsqlDbType = NpgsqlDbType.Timestamp,
-            Value = windowStartUtc is { } start ? DateTime.SpecifyKind(start, DateTimeKind.Unspecified) : DBNull.Value,
-        });
-        return await command.ExecuteScalarAsync(cancellationToken) is DateTime at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null;
+            runs[reader.GetString(0)] = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
+        }
+
+        return CollectorWatchRules.CompleteTo(runs, windowStartUtc);
     }
 
     private static async Task<DateTime?> PartReadAtAsync(

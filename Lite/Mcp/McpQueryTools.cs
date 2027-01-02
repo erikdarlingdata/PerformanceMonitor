@@ -1312,19 +1312,38 @@ public sealed class McpQueryTools
         /* #13021: "no query regressed" is a claim about the recent window, so that is the range judged. Darling's twin does the same. */
         notice = notice.Judged(await dataService.JudgeWatchedRangeAsync(serverId, "query_store", windowEnd.AddHours(-hours_back), windowEnd), windowEnd);
 
-        var (queriesWithoutBaseline, databasesNotCompared, anyCompared) =
-            await dataService.GetQueryStoreNotComparedAsync(serverId, hours_back, databases, asOfUtc: windowEnd, droppedDatabases);
+        (long Queries, List<string> Databases, bool AnyCompared)? notCompared = null;
+        try
+        {
+            notCompared = await dataService.GetQueryStoreNotComparedAsync(serverId, hours_back, databases, asOfUtc: windowEnd, droppedDatabases);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !ReadScope.IsCancelled)
+        {
+            AppLogger.Error("MCP", "get_query_store_regressions: which queries and databases had no baseline was not read, so the all-clear does not name them.", ex);
+        }
+
+        var (queriesWithoutBaseline, databasesNotCompared, anyCompared) = notCompared ?? (0, [], true);
         var nothingCompared = databasesNotCompared.Count > 0 && !anyCompared;
         var answer = System.Text.Json.Nodes.JsonNode.Parse(McpHelpers.Status(
             nothingCompared ? "unavailable" : "empty",
             nothingCompared ? QueryStoreRegressionRules.NothingComparedMessage(serverName, databasesNotCompared, queriesWithoutBaseline) : notice.QuietUnlessCut(
                 factual: $"No query on {serverName} regressed {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. Both a baseline and this window were collected and no query's Regular average CPU is more than 25% worse than its baseline with at least 1 s of added CPU, and none of their timeouts or errors rose",
                 coveredClaim: databasesNotCompared.Count > 0 ? QueryStoreRegressionRules.LimitedAllClearClaim : ": this is the all-clear for this read.",
-                tail: QueryStoreRegressionRules.AllClearTail(databasesNotCompared, queriesWithoutBaseline, LocalDataService.BaselineLookbackDays, plansRead: null)),
+                tail: notCompared is null
+                    ? QueryStoreRegressionRules.UnreadAllClearTail(LocalDataService.BaselineLookbackDays, plansRead: null)
+                    : QueryStoreRegressionRules.AllClearTail(databasesNotCompared, queriesWithoutBaseline, LocalDataService.BaselineLookbackDays, plansRead: null)),
             notice.AsHints()))!.AsObject();
         var hints = answer["hints"] as System.Text.Json.Nodes.JsonObject ?? new System.Text.Json.Nodes.JsonObject();
-        hints["queries_without_baseline"] = queriesWithoutBaseline;
-        hints["databases_not_compared"] = JsonSerializer.SerializeToNode(databasesNotCompared);
+        if (notCompared is null)
+        {
+            hints[QueryStoreRegressionRules.NotComparedUnreadHint] = true;
+        }
+        else
+        {
+            hints["queries_without_baseline"] = queriesWithoutBaseline;
+            hints["databases_not_compared"] = JsonSerializer.SerializeToNode(databasesNotCompared);
+        }
+
         answer["hints"] = hints;
         return answer.ToJsonString(McpHelpers.JsonOptions);
     }

@@ -7,6 +7,8 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Collectors;
@@ -14,6 +16,31 @@ namespace PerformanceMonitor.Collectors;
 /// <summary>What both products' <see cref="WatchedRange"/> reads take from the collector definitions (#12948).</summary>
 public static class CollectorWatchRules
 {
+    /// <summary>
+    /// The feed a collector belongs to: collectors of which any one can show what a read looks for (<see cref="WatchVerdict.Either"/>) share
+    /// one, and every other collector is its own (#14517).
+    /// </summary>
+    public static string FeedOf(string collectorName) =>
+        CollectorScheduleDefaults.BlockingCollectors.Contains(collectorName) ? CollectorScheduleDefaults.BlockingCollectors[0] : collectorName;
+
+    /// <summary>
+    /// The time up to which an answer is complete (#14517), from the newest good run of each collector it read: the oldest feed among those
+    /// that ran at or after <paramref name="windowStart"/>, where a feed is as new as the newest of its collectors. With none there, or no
+    /// start, the newest of all. Null for no runs.
+    /// </summary>
+    public static DateTime? CompleteTo(IReadOnlyDictionary<string, DateTime> newestRuns, DateTime? windowStart)
+    {
+        ArgumentNullException.ThrowIfNull(newestRuns);
+        if (newestRuns.Count == 0)
+        {
+            return null;
+        }
+
+        var feeds = newestRuns.GroupBy(run => FeedOf(run.Key), run => run.Value).Select(feed => feed.Max()).ToList();
+        var inWindow = feeds.Where(newest => newest >= windowStart).ToList();
+        return inWindow.Count > 0 ? inWindow.Min() : feeds.Max();
+    }
+
     /// <summary>
     /// A run that looked: SUCCESS, and neither one that gave up at its time budget nor a blocked process report run on a server whose
     /// threshold is 0, which raises no report to read, nor one whose note says that it did not ask its source and that stored nothing (#13242). Reads <c>status</c>, <c>rows_collected</c> and <c>error_message</c>.

@@ -287,7 +287,7 @@ FROM collect.servers CROSS JOIN generate_series(0, 1) AS n WHERE server_name = $
     }
 
     [Fact]
-    public async Task AnEmptyAnswerFromTwoCollectors_IsNotDatedByTheOneThatStoppedBeforeTheRange()
+    public async Task AnEmptyBlockingAnswer_IsDatedByTheNewerOfItsTwoFeeds()
     {
         Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
         var ct = TestContext.Current.CancellationToken;
@@ -304,8 +304,9 @@ FROM collect.servers CROSS JOIN generate_series(0, 1) AS n WHERE server_name = $
             Assert.EndsWith($" Activity after the last collection at {second}Z is not in this answer yet.", (string?)blocking["message"], StringComparison.Ordinal);
         }
 
+        /* The reports ran to the end, and either collector shows blocking. */
         await AgeAsync("20 minutes");
-        await DatedAtAsync(now.AddMinutes(-21));
+        await DatedAtAsync(now.AddMinutes(-1));
         await AgeAsync("3 days");
         await DatedAtAsync(now.AddMinutes(-1));
 

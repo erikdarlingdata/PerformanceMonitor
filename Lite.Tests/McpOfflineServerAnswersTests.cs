@@ -300,8 +300,8 @@ VALUES ($1, $2, $3, $4, 'max degree of parallelism', 4, 4, true, true)", NextIds
         DatedAt(await CallAsync("get_server_config_changes", server, ("hours_back", 4)), now.AddMinutes(-40));
         DatedAt(await CallAsync("get_deadlocks", server, ("hours_back", 4)), now.AddMinutes(-1));
 
-        /* Either of two collectors can feed this read: the older one dates it while it runs, and not once it has stopped before the range. */
-        DatedAt(await CallAsync("get_blocked_process_reports", server, ("hours_back", 4)), now.AddMinutes(-21));
+        /* Either of two collectors shows blocking, so the one that ran last dates this read. */
+        DatedAt(await CallAsync("get_blocked_process_reports", server, ("hours_back", 4)), now.AddMinutes(-1));
         await AgeAsync("blocked_process_report", TimeSpan.FromDays(3));
         DatedAt(await CallAsync("get_blocked_process_reports", server, ("hours_back", 4)), now.AddMinutes(-1));
 
@@ -351,6 +351,50 @@ VALUES ($1, 77, $2, $3, $4, 100, $5, 0)", NextIds(), server, collector, now.AddM
         var at = await _service.GetCompleteToAsync(77, ["deadlocks", "wait_stats", "server_config", "never_ran"], start);
 
         Assert.Equal(now.AddMinutes(-expectedMinutes), at);
+    }
+
+    /// <summary>An archived run counts for a feed with no run in the hot table, and not for the older half of a pair that still runs.</summary>
+    [Fact]
+    public async Task AnArchivedRun_CountsOnlyForAFeedWithNoHotRun()
+    {
+        var now = Naive(new DateTime(2026, 12, 10, 12, 0, 0));
+        Task RunAsync(string collector, int minutes) => ExecuteAsync(@"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1, 78, 'OnlineArchived', $2, $3, 100, 'SUCCESS', 0)", NextIds(), collector, now.AddMinutes(-minutes));
+        async Task CompleteAsync(int expectedMinutes, int? startMinutes, params string[] collectors) =>
+            Assert.Equal(now.AddMinutes(-expectedMinutes), await _service.GetCompleteToAsync(78, collectors, startMinutes is { } ago ? now.AddMinutes(-ago) : null));
+
+        await ExecuteAsync("DELETE FROM collection_log");
+        await RunAsync("wait_stats", 180);
+        await RunAsync("blocked_process_report", 120);
+        Directory.CreateDirectory(_duckDb.ArchivePath);
+        var file = Path.Combine(_duckDb.ArchivePath, "202612_collection_log_pt001.parquet");
+        try
+        {
+            await ExecuteAsync($"COPY collection_log TO '{file.Replace("\\", "/", StringComparison.Ordinal)}' (FORMAT PARQUET)");
+            await ExecuteAsync("DELETE FROM collection_log");
+            await _duckDb.CreateArchiveViewsAsync();
+            await RunAsync("deadlocks", 10);
+            await RunAsync("dmv_blocking_snapshot", 20);
+
+            await CompleteAsync(180, 240, "deadlocks", "wait_stats");
+            await CompleteAsync(10, 60, "deadlocks", "wait_stats");
+            await CompleteAsync(180, null, "wait_stats");
+            await CompleteAsync(180, 60, "wait_stats");
+            await CompleteAsync(20, 240, "blocked_process_report", "dmv_blocking_snapshot");
+
+            /* The hot table answers a live collector: no other statement runs, however far back the window starts. */
+            var commands = 0;
+            _service.CommandCreated = () => commands++;
+            await CompleteAsync(10, 240, "deadlocks");
+            Assert.Equal(1, commands);
+        }
+        finally
+        {
+            _service.CommandCreated = null;
+            File.Delete(file);
+            await _duckDb.CreateArchiveViewsAsync();
+        }
     }
 
     /// <summary>A server whose collectors all ran without error each hour for the day ending at <paramref name="lastRunUtc"/> and found
