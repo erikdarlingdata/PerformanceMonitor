@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using PerformanceMonitor.Common;
@@ -15,7 +16,7 @@ namespace PerformanceMonitor.Alerting;
 
 /// <summary>
 /// The history row both products write when an alert clears (#6003, #6010). The investigation <c>resolved</c>
-/// detector in each store reads exactly the <see cref="ResolvesMember"/> this writes.
+/// detector (<see cref="InvestigationResolution"/>) reads exactly the members this writes.
 /// </summary>
 public static class AlertResolutionRecords
 {
@@ -99,9 +100,16 @@ public static class AlertResolutionRecords
         return node.ToJsonString();
     }
 
-    /// <summary>A fire row's <c>context_json</c>: the fire's context plus <see cref="FiredSubjectMember"/>.</summary>
-    public static string FireContextJson(string? contextJson, string subject)
+    /// <summary>A fire row's <c>context_json</c>: the fire's context plus <see cref="FiredSubjectMember"/>, or the context itself
+    /// when the fire is about no single subject.</summary>
+    [return: NotNullIfNotNull(nameof(subject))]
+    public static string? FireContextJson(string? contextJson, string? subject)
     {
+        if (subject is null)
+        {
+            return contextJson;
+        }
+
         var node = ObjectOf(contextJson);
         node[FiredSubjectMember] = subject;
         return node.ToJsonString();

@@ -145,7 +145,8 @@ public class EmailAlertService : IFindingAlertSender
                     serverId.ToString(), serverName, metricName, muted, alertTimeUtc, context, storyPathHash,
                     InvestigationDispatchCore.Facts(
                         currentValue, numericCurrentValue, thresholdValue, numericThresholdValue, muted, detailText,
-                        context is not null ? AlertContextSerializer.Serialize(context) : null),
+                        AlertResolutionRecords.FireContextJson(
+                            context is not null ? AlertContextSerializer.Serialize(context) : null, subject)),
                     _readInvestigation, _investigationDataDetail(), recurringAtThisHour, cancellationToken);
 
             var result = await _core.TrySendAsync(
@@ -183,11 +184,8 @@ public class EmailAlertService : IFindingAlertSender
                webhooks show (and survive purge of the source findings). detailText in full here
                whatever the channels were handed — deliverProse governs delivery only, so the
                column the Alerts tab, the MCP reader and the mute pre-fill read is unaffected. */
-            string? contextJson = context is not null ? AlertContextSerializer.Serialize(context) : null;
-            if (subject is not null)
-            {
-                contextJson = AlertResolutionRecords.FireContextJson(contextJson, subject);
-            }
+            var contextJson = AlertResolutionRecords.FireContextJson(
+                context is not null ? AlertContextSerializer.Serialize(context) : null, subject);
 
             var record = new AlertHistoryRecord(
                 serverId.ToString(), serverName, metricName,
@@ -362,11 +360,7 @@ public class EmailAlertService : IFindingAlertSender
         {
             context ??= new AlertContext();
             context.Routing = hold.ToRouting();
-            var contextJson = AlertContextSerializer.Serialize(context);
-            if (subject is not null)
-            {
-                contextJson = AlertResolutionRecords.FireContextJson(contextJson, subject);
-            }
+            var contextJson = AlertResolutionRecords.FireContextJson(AlertContextSerializer.Serialize(context), subject);
 
             var delivery = AlertDelivery.RoutedToDigest();
             await _historyStore.RecordAlertAsync(new AlertHistoryRecord(
