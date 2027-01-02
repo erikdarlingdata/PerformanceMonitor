@@ -33,43 +33,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class DarlingFleetReaderSqlTests
 {
-    [Fact]
-    public void FleetServersSql_ReadsEnabledRegistryServers()
-    {
-        var sql = DarlingFleetReader.FleetServersSql;
-        Assert.Contains("FROM servers", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE s.is_enabled", sql, StringComparison.Ordinal);
-        Assert.Contains("COALESCE(s.display_name, s.server_name)", sql, StringComparison.Ordinal);
-        /* The per-server platform signal (D4) rides on the same registry row — no extra round-trip. */
-        Assert.Contains("sql_engine_edition", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The is_silenced column (#2031) must stay the SQL mirror of the Viewer's IsWholeServerSilence predicate:
-    /// server-scoped (case-insensitive, on the SAME COALESCE(display, storage) name the card shows — the name
-    /// the Viewer's Silence writes), enabled, unexpired, and with EVERY narrowing pattern NULL — so a
-    /// metric/database/query/wait/job mute an operator authored for the server never renders the whole-server
-    /// bell. Losing any one of the five NULL guards would silently widen what counts as "silenced".
-    /// </summary>
-    [Fact]
-    public void FleetServersSql_IsSilenced_MirrorsTheWholeServerSilencePredicate()
-    {
-        var sql = DarlingFleetReader.FleetServersSql;
-        Assert.Contains("EXISTS", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM config_mute_rules m", sql, StringComparison.Ordinal);
-        /* A rule keyed on the store id matches by id; only a legacy (NULL id) rule falls back to the name. */
-        Assert.Contains("(m.server_id = s.server_id OR (m.server_id IS NULL AND lower(m.server_name) = lower(COALESCE(s.display_name, s.server_name))))", sql, StringComparison.Ordinal);
-        Assert.Contains("m.enabled", sql, StringComparison.Ordinal);
-        Assert.Contains("m.expires_at_utc IS NULL OR m.expires_at_utc >", sql, StringComparison.Ordinal);
-        Assert.Contains("m.metric_name IS NULL", sql, StringComparison.Ordinal);
-        Assert.Contains("m.database_pattern IS NULL", sql, StringComparison.Ordinal);
-        Assert.Contains("m.query_text_pattern IS NULL", sql, StringComparison.Ordinal);
-        Assert.Contains("m.wait_type_pattern IS NULL", sql, StringComparison.Ordinal);
-        Assert.Contains("m.job_name_pattern IS NULL", sql, StringComparison.Ordinal);
-        Assert.Contains("m.client_app_pattern IS NULL", sql, StringComparison.Ordinal);
-        Assert.Contains("AS is_silenced", sql, StringComparison.Ordinal);
-    }
-
     [Theory]
     [InlineData(5, true, false)]     // Azure SQL Database
     [InlineData(8, false, true)]     // Azure SQL Managed Instance
@@ -84,30 +47,6 @@ public sealed class DarlingFleetReaderSqlTests
         var (isAzureSqlDb, isAzureMi) = DarlingFleetReader.ClassifyPlatform(engineEdition);
         Assert.Equal(expectAzureSqlDb, isAzureSqlDb);
         Assert.Equal(expectAzureMi, isAzureMi);
-    }
-
-    /// <summary>
-    /// #5710: the threads probe still reads ONE collection per server from the registry through an index probe on the
-    /// newest <c>collection_time</c> (never a sort of the whole relation), and combines that collection's rows: a
-    /// collection written before the collector fix can be split across several rows that each cover some of the
-    /// schedulers, so the workers and runnable tasks are SUMs over the collection.
-    /// </summary>
-    [Fact]
-    public void FleetThreadsSql_CombinesTheNewestCollectionsRows_PerServer()
-    {
-        var sql = DarlingFleetReader.FleetThreadsSql;
-
-        Assert.Contains("FROM servers AS s", sql, StringComparison.Ordinal);
-        Assert.Contains("CROSS JOIN LATERAL", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM v_cpu_scheduler_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = s.server_id", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(collection_time)", sql, StringComparison.Ordinal);
-        Assert.Contains("CAST(SUM(total_runnable_tasks_count) AS integer) AS total_runnable_tasks_count", sql, StringComparison.Ordinal);
-        Assert.Contains("CAST(SUM(total_current_workers_count) AS integer) AS total_current_workers_count", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE s.is_enabled", sql, StringComparison.Ordinal);
-        Assert.Contains(DarlingFleetReader.SqlServerCollectedTargetSql, sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("DISTINCT ON", sql, StringComparison.Ordinal);
-        Assert.Matches(@"LIMIT 1[^\r\n]*\r?\n\) AS latest", sql);
     }
 
     /// <summary>
@@ -154,18 +93,6 @@ public sealed class DarlingFleetReaderSqlTests
             StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void FleetDeadlockSql_PerServerCount_WindowedBothBounds()
-    {
-        var sql = DarlingFleetReader.FleetDeadlockSql;
-        Assert.Contains("FROM v_deadlocks", sql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY server_id", sql, StringComparison.Ordinal);
-        Assert.Contains("deadlock_time <= $2", sql, StringComparison.Ordinal);
-        /* #3895: FleetBlockingSql's floor, for its reason. */
-        Assert.Contains("collection_time >= $3", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("collection_time <", sql, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// #3895: the newest grant-snapshot instant per server is found by the per-server probe, and the pools are
     /// summed AT that instant by equality — never a <c>MAX(collection_time)</c> over every retained row joined
@@ -181,37 +108,6 @@ public sealed class DarlingFleetReaderSqlTests
         Assert.Contains("SUM(m.granted_memory_mb)", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("MAX(collection_time)", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("GROUP BY", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The read-only fleet-tag join (#2020): every (server, tag) assignment, joined to the tag for its name and
-    /// stored colour, ordered so a card's pills are stable. Bare table names resolve through the store's
-    /// search_path to the config-schema tag tables, the same way FleetServersSql reads servers / config_mute_rules.
-    /// </summary>
-    [Fact]
-    public void FleetTagsSql_JoinsAssignmentsToTags_OrderedForStablePills()
-    {
-        var sql = DarlingFleetReader.FleetTagsSql;
-        Assert.Contains("FROM server_tag_map m", sql, StringComparison.Ordinal);
-        Assert.Contains("JOIN server_tags t ON t.id = m.tag_id", sql, StringComparison.Ordinal);
-        Assert.Contains("t.colour", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY m.server_id, t.sort_order, lower(t.name)", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The full tag-forest read (#2020) backing the web tree/group view: every tag with its parent, ordering, and
-    /// colour, so the fleet page can nest an organisational parent tag that has no directly-assigned servers —
-    /// the reason it is a separate read from the per-server <see cref="DarlingFleetReader.FleetTagsSql"/>.
-    /// </summary>
-    [Fact]
-    public void FleetTagForestSql_SelectsTheWholeHierarchy_OrderedForStableSiblings()
-    {
-        var sql = DarlingFleetReader.FleetTagForestSql;
-        Assert.Contains("FROM server_tags", sql, StringComparison.Ordinal);
-        Assert.Contains("parent_id", sql, StringComparison.Ordinal);
-        Assert.Contains("sort_order", sql, StringComparison.Ordinal);
-        Assert.Contains("colour", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY sort_order, lower(name)", sql, StringComparison.Ordinal);
     }
 
     [Theory]

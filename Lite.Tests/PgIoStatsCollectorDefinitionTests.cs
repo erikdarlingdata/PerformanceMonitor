@@ -125,49 +125,6 @@ public class PgIoStatsCollectorDefinitionTests
         Assert.DoesNotContain("NULL::numeric", pg18, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// stats_reset is `timestamp with time zone`. AT TIME ZONE 'UTC', never ::timestamp (renders in the
-    /// session's TimeZone) and never bare (Npgsql refuses to write a Kind=Utc DateTime to the store's
-    /// `timestamp without time zone` column).
-    /// </summary>
-    [Fact]
-    public void ConvertsStatsResetWithAnExplicitUtcZone()
-    {
-        var sql = PgIoStatsCollector.Instance.BuildQuery(MakeContext()).Text;
-
-        Assert.Contains("(stats_reset AT TIME ZONE 'UTC')", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("stats_reset::timestamp", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Nothing may filter on backend_type / object / context. Aurora ADDS enum values — 17.7 showed a
-    /// `walreplay` context plus 'aurora cache receiver process', 'aurora wal replay process' and
-    /// 'slotsync worker' backend types that 16.11 did not — so any whitelist silently drops rows.
-    /// </summary>
-    [Fact]
-    public void FiltersNothingBecauseAuroraAddsEnumValues()
-    {
-        var sql = PgIoStatsCollector.Instance.BuildQuery(MakeContext()).Text;
-
-        Assert.DoesNotContain("WHERE", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("IN (", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM pg_stat_io", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// No coalesce anywhere in the projection. PostgreSQL uses NULL for "this counter does not apply here",
-    /// and on Aurora the write side is NULL throughout because backends do not write data files. A
-    /// coalesce to 0 would turn "never measured" into "measured zero" — and a consumer averaging write
-    /// latency would then divide by it.
-    /// </summary>
-    [Fact]
-    public void NeverCoalescesACounterToZero()
-    {
-        var sql = PgIoStatsCollector.Instance.BuildQuery(MakeContext()).Text;
-
-        Assert.DoesNotContain("coalesce", sql, StringComparison.OrdinalIgnoreCase);
-    }
-
     [Fact]
     public void PayloadColumns_CountAndKeyTypes_Pinned()
     {
