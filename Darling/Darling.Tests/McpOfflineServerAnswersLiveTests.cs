@@ -287,6 +287,43 @@ FROM collect.servers CROSS JOIN generate_series(0, 1) AS n WHERE server_name = $
     }
 
     [Fact]
+    public async Task AnEmptyAnswerFromTwoCollectors_IsNotDatedByTheOneThatStoppedBeforeTheRange()
+    {
+        Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        var server = await _store.AddServerLastCollectedAsync(McpEveryReadStore.SqlServer, "twocollectors", now.AddMinutes(-1), ct);
+        Task AgeAsync(string by) => _store.ExecuteAsync(
+            $"UPDATE collect.collection_log SET collection_time = collection_time - interval '{by}' WHERE server_name = $1 AND collector_name = 'dmv_blocking_snapshot'", ct, server);
+        async Task DatedAtAsync(DateTime at)
+        {
+            var second = at.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
+            var blocking = await CallAsync("get_blocking", server, ("hours_back", 4));
+            Assert.True((string?)blocking["status"] == "empty", blocking.ToJsonString());
+            Assert.StartsWith(second, (string?)blocking["newest_collection_at"], StringComparison.Ordinal);
+            Assert.EndsWith($" Activity after the last collection at {second}Z is not in this answer yet.", (string?)blocking["message"], StringComparison.Ordinal);
+        }
+
+        await AgeAsync("20 minutes");
+        await DatedAtAsync(now.AddMinutes(-21));
+        await AgeAsync("3 days");
+        await DatedAtAsync(now.AddMinutes(-1));
+
+        /* Stored findings are on analysis time: one newer than the newest wait sample is in the answer, so that sample does not date it. */
+        await _store.ExecuteAsync(@"
+INSERT INTO collect.analysis_findings (finding_id, analysis_time, server_id, server_name, database_name, severity, confidence, category, story_path, story_path_hash, story_text, root_fact_key, fact_count)
+SELECT server_id::bigint * 1000000, $2, server_id, server_name, 'AppDb', 0.8, 0.6, 'queries', 'path', 'hash', 'story', 'LATER_FACT', 2
+FROM collect.servers WHERE server_name = $1", ct, server, DateTime.SpecifyKind(now, DateTimeKind.Unspecified));
+        var findings = await CallAsync("get_analysis_findings", server, ("hours_back", 4), ("root_fact", "NO_SUCH_FACT"));
+        Assert.Contains("LATER_FACT", findings.ToJsonString(), StringComparison.Ordinal);
+        foreach (var answer in new[] { findings, await CallAsync("get_alert_history", server, ("hours_back", 4)) })
+        {
+            Assert.True((string?)answer["status"] == "empty" && !answer.ContainsKey("newest_collection_at"), answer.ToJsonString());
+            Assert.DoesNotContain("not in this answer yet", (string?)answer["message"], StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public async Task ConfigChanges_OnAnOfflineServerWithOneCapture_KeepsTheCountAndItsSentence()
     {
         Assert.SkipWhen(!_store.Available, McpEveryReadStore.SkipReason);

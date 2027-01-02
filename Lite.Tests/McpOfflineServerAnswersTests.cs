@@ -275,6 +275,84 @@ VALUES ($1, $2, $3, 'High CPU', 95, 80, true)", Naive(DateTime.UtcNow.AddHours(-
         Assert.Equal(1, (int?)answer["hints"]?["dismissed_excluded_count"]);
     }
 
+    [Fact]
+    public async Task AnOnlineServersEmptyAnswer_IsDatedByItsOwnCollectors_ThatRanInTheRange()
+    {
+        const string server = "OnlineDated";
+        var now = DateTime.UtcNow;
+        var id = await AddServerAsync(server, now.AddMinutes(-1));
+        Task AgeAsync(string collector, TimeSpan by) =>
+            ExecuteAsync("UPDATE collection_log SET collection_time = collection_time - to_seconds($1) WHERE server_id = $2 AND collector_name = $3", by.TotalSeconds, id, collector);
+        await AgeAsync("server_config", TimeSpan.FromMinutes(39));
+        await AgeAsync("blocked_process_report", TimeSpan.FromMinutes(20));
+        await ExecuteAsync(@"
+INSERT INTO server_config (config_id, capture_time, server_id, server_name, configuration_name, value_configured, value_in_use, is_dynamic, is_advanced)
+VALUES ($1, $2, $3, $4, 'max degree of parallelism', 4, 4, true, true)", NextIds(), Naive(now.AddHours(-5)), id, server);
+
+        void DatedAt(JsonObject answer, DateTime at)
+        {
+            var second = at.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
+            Assert.True((string?)answer["status"] == "empty", Short(answer));
+            Assert.StartsWith(second, (string?)answer["newest_collection_at"], StringComparison.Ordinal);
+            Assert.EndsWith($" Activity after the last collection at {second}Z is not in this answer yet.", (string?)answer["message"], StringComparison.Ordinal);
+        }
+
+        DatedAt(await CallAsync("get_server_config_changes", server, ("hours_back", 4)), now.AddMinutes(-40));
+        DatedAt(await CallAsync("get_deadlocks", server, ("hours_back", 4)), now.AddMinutes(-1));
+
+        /* Either of two collectors can feed this read: the older one dates it while it runs, and not once it has stopped before the range. */
+        DatedAt(await CallAsync("get_blocked_process_reports", server, ("hours_back", 4)), now.AddMinutes(-21));
+        await AgeAsync("blocked_process_report", TimeSpan.FromDays(3));
+        DatedAt(await CallAsync("get_blocked_process_reports", server, ("hours_back", 4)), now.AddMinutes(-1));
+
+        var past = await CallAsync("get_server_config_changes", server, ("hours_back", 2), ("as_of", AsOf(now.AddHours(-3))));
+        Assert.True((string?)past["status"] == "empty" && past.ContainsKey("newest_collection_at"), Short(past));
+        Assert.DoesNotContain("not in this answer yet", (string?)past["message"], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AReadOfTheAppsOwnRecords_IsNotDatedByItsCoverageCollector()
+    {
+        const string server = "OnlineRecords";
+        var now = DateTime.UtcNow;
+        var id = await AddServerAsync(server, now.AddMinutes(-6));
+        /* The finding is newer than the newest wait sample. */
+        await ExecuteAsync(@"
+INSERT INTO analysis_findings (finding_id, analysis_time, server_id, server_name, database_name, severity, confidence, category, story_path, story_path_hash, story_text, root_fact_key, fact_count)
+VALUES ($1, $2, $3, $4, 'AppDb', 0.8, 0.6, 'queries', 'path', 'hash', 'story', 'LATER_FACT', 2)", NextIds(), Naive(now.AddMinutes(-1)), id, server);
+
+        var findings = await CallAsync("get_analysis_findings", server, ("hours_back", 4), ("root_fact", "NO_SUCH_FACT"));
+        Assert.Contains("LATER_FACT", findings.ToJsonString(), StringComparison.Ordinal);
+        foreach (var answer in new[] { findings, await CallAsync("get_alert_history", server, ("hours_back", 4)) })
+        {
+            Assert.True((string?)answer["status"] == "empty" && !answer.ContainsKey("newest_collection_at"), Short(answer));
+            Assert.DoesNotContain("not in this answer yet", (string?)answer["message"], StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData(40, 30)]
+    [InlineData(50, 50)]
+    [InlineData(-10, 10)]
+    [InlineData(null, 10)]
+    public async Task ACompleteTime_IsTheOldestRunInTheRange_ElseTheNewestOfAll(int? startMinutesAgo, int expectedMinutes)
+    {
+        const string server = "OnlineComplete";
+        var now = Naive(new DateTime(2026, 12, 10, 12, 0, 0));
+        await ExecuteAsync("DELETE FROM collection_log");
+        foreach (var (collector, minutes, status) in new[] { ("deadlocks", 10, "SUCCESS"), ("wait_stats", 30, "SUCCESS"), ("wait_stats", 5, "ERROR"), ("server_config", 50, "SUCCESS") })
+        {
+            await ExecuteAsync(@"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1, 77, $2, $3, $4, 100, $5, 0)", NextIds(), server, collector, now.AddMinutes(-minutes), status);
+        }
+
+        DateTime? start = startMinutesAgo is { } ago ? now.AddMinutes(-ago) : null;
+        var at = await _service.GetCompleteToAsync(77, ["deadlocks", "wait_stats", "server_config", "never_ran"], start);
+
+        Assert.Equal(now.AddMinutes(-expectedMinutes), at);
+    }
+
     /// <summary>A server whose collectors all ran without error each hour for the day ending at <paramref name="lastRunUtc"/> and found
     /// nothing, and then never ran again. It holds one index with no contention. It was added 30 days before, unless <paramref name="addedUtc"/> is given.</summary>
     private async Task<int> AddServerAsync(string name, DateTime lastRunUtc, DateTime? addedUtc = null)

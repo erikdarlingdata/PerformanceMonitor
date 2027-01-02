@@ -692,6 +692,89 @@ ORDER BY p.page_ord";
     };
 
     /// <summary>
+    /// #14517: what the regressions read did not compare. <c>Queries</c> counts the (database, query_id) pairs that ran in the window with no
+    /// Regular run in the baseline. <c>Databases</c> ran in the window and have no baseline. <c>AnyCompared</c>: one that ran has one.
+    /// The time bounds, filters and side of each interval are <see cref="GetQueryStoreRegressionsWithCoverageAsync"/>'s.
+    /// </summary>
+    public async Task<(long Queries, List<string> Databases, bool AnyCompared)> GetQueryStoreNotComparedAsync(
+        int serverId, int hoursBack, IReadOnlyList<string>? databaseNames, DateTime? asOfUtc, IReadOnlyList<string>? excludedDatabases)
+    {
+        var (startTime, endTime) = GetTimeRange(hoursBack, null, null, asOfUtc);
+        var baselineStartTime = startTime.AddDays(-BaselineLookbackDays);
+        var plan = await PlanArchiveReadAsync(CancellationToken.None, new ArchiveWindow("query_store_stats", "collection_time", baselineStartTime));
+
+        using var connection = await OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+        var dbClause = BuildDbInClause(databaseNames, "database_name", 5, out var dbValues);
+        var excludeClause = BuildDbExcludeClause(excludedDatabases, "database_name", 5 + dbValues.Count, out var excludeValues);
+        command.CommandText = @"
+WITH latest AS (
+    SELECT
+        database_name,
+        query_id,
+        execution_type_desc,
+        execution_count,
+        last_execution_time,
+        ROW_NUMBER() OVER
+        (
+            PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+            ORDER BY collection_time DESC, execution_count DESC
+        ) AS rn
+    FROM /*QSS*/v_query_store_stats
+    WHERE server_id = $1
+    AND   collection_time >= $4
+    AND   collection_time <= $3" + dbClause + excludeClause + @"
+),
+queries AS (
+    SELECT
+        database_name,
+        COALESCE(BOOL_OR(last_execution_time >= $2), FALSE) AS ran,
+        COALESCE(BOOL_OR(last_execution_time >= $4 AND last_execution_time < $2), FALSE) AS has_baseline,
+        COALESCE(BOOL_OR(last_execution_time >= $4 AND last_execution_time < $2 AND execution_type_desc = 'Regular' AND execution_count > 0), FALSE) AS has_cost
+    FROM latest
+    WHERE rn = 1
+    GROUP BY database_name, query_id
+)
+SELECT
+    database_name,
+    COUNT(*) FILTER (WHERE ran AND NOT has_cost) AS without_cost,
+    BOOL_OR(has_baseline) AS has_baseline
+FROM queries
+GROUP BY database_name
+HAVING BOOL_OR(ran)
+ORDER BY database_name";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = startTime });
+        command.Parameters.Add(new DuckDBParameter { Value = endTime });
+        command.Parameters.Add(new DuckDBParameter { Value = baselineStartTime });
+        foreach (var value in dbValues.Concat(excludeValues))
+            command.Parameters.Add(new DuckDBParameter { Value = value });
+
+        long queries = 0;
+        var databases = new List<string>();
+        var anyCompared = false;
+        await QueryStoreReducedSource.RunAsync(
+            connection.Connection, _duckDb, plan, serverId, [new QueryStoreReducedSource.Window(baselineStartTime, endTime)],
+            async source =>
+            {
+                command.CommandText = source.Apply(command, command.CommandText);
+                using var reader = await command.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                {
+                    queries += reader.GetInt64(1);
+                    if (reader.GetBoolean(2))
+                        anyCompared = true;
+                    else
+                        databases.Add(reader.GetString(0));
+                }
+
+                return 0;
+            },
+            CancellationToken.None, QueryStoreReducedSource.Kind.Regressions);
+        return (queries, databases, anyCompared);
+    }
+
+    /// <summary>
     /// Whether this server has Query Store rows in the baseline lookback before the window, and whether it has any inside it. Run only
     /// on the empty path: a server whose whole history sits inside the window has no baseline, so it can never show a regression.
     /// Reads <c>v_query_store_stats</c>. Darling twin: <c>DarlingQueryStoreRegressionReader.RegressionCoverageSql</c>.
