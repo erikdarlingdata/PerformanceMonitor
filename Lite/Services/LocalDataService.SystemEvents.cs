@@ -68,28 +68,6 @@ internal static class SystemEventRowFormat
         : "";
 }
 
-/// <summary>One system_health snapshot row (system_health Entries sub-tab), the web table's columns.</summary>
-public sealed class SystemHealthEntryRow(SystemHealthRecord record)
-{
-    public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
-    public DateTime? EventTime => record.EventTime;
-    public long? SqlCpuUtilization => record.SqlCpuUtilization;
-    public long? SystemCpuUtilization => record.SystemCpuUtilization;
-    public long? NonYieldingTasksReported => record.NonYieldingTasksReported;
-    public long? LatchWarnings => record.LatchWarnings;
-    public long? SpinlockBackoffs => record.SpinlockBackoffs;
-    public string? SickSpinlockType => record.SickSpinlockType;
-    public long? BadPagesDetected => record.BadPagesDetected;
-    public long? BadPagesFixed => record.BadPagesFixed;
-    public long? IsAccessViolationOccurred => record.IsAccessViolationOccurred;
-    public long? TotalDumpRequests => record.TotalDumpRequests;
-    public long? PageFaults => record.PageFaults;
-
-    /// <summary>The grid's rows from the charts' oldest-first read, newest first.</summary>
-    public static List<SystemHealthEntryRow> NewestFirst(IEnumerable<SystemHealthRecord> records) =>
-        records.OrderByDescending(r => r.EventTime).Select(r => new SystemHealthEntryRow(r)).ToList();
-}
-
 /// <summary>One row of the Scheduler Issues sub-tab: a scheduler problem event, or a utilization sample with SQL CPU pinned,
 /// other-process CPU high, or memory utilization low.</summary>
 public sealed class SchedulerIssueRow(SchedulerIssueRecord record)
@@ -111,163 +89,6 @@ public sealed class SchedulerIssueRow(SchedulerIssueRecord record)
     public int? WorkerUtilization => record.WorkerUtilization;
     public long? UserModeTimeMs => record.UserModeTimeMs;
     public long? KernelModeTimeMs => record.KernelModeTimeMs;
-}
-
-/// <summary>
-/// One severe-error row (Severe Errors sub-tab). Mirrors sp_HealthParser's <c>*_SevereErrors</c>. <see cref="DatabaseName"/> is the name the
-/// collected database_id carried at the error's time (<see cref="DatabaseNameHistory"/>, #5373).
-/// </summary>
-public sealed class SevereErrorRow(SevereErrorRecord record, string databaseName)
-{
-    public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
-    /// <summary>Raw naive-UTC event time (the XE @timestamp) for the MCP layer's ISO output.</summary>
-    public DateTime? EventTime => record.EventTime;
-    public int? ErrorNumber => record.ErrorNumber;
-    public int? Severity => record.Severity;
-    public int? State => record.State;
-    public int? DatabaseId => record.DatabaseId;
-    public string DatabaseName => databaseName;
-    public string? Message => record.Message;
-}
-
-/// <summary>One RESOURCE_MEMPHYSICAL_LOW memory-conditions snapshot (Memory Conditions sub-tab). Mirrors <c>*_MemoryConditions</c>.</summary>
-public sealed class MemoryConditionsRow(MemoryConditionsRecord record)
-{
-    public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
-    /// <summary>Raw naive-UTC event time (the XE @timestamp) for the MCP layer's ISO output.</summary>
-    public DateTime? EventTime => record.EventTime;
-    public string? LastNotification => record.LastNotification;
-    public long? OutOfMemoryExceptions => record.OutOfMemoryExceptions;
-    public bool? IsAnyPoolOutOfMemory => record.IsAnyPoolOutOfMemory;
-    public long? ProcessOutOfMemoryPeriod => record.ProcessOutOfMemoryPeriod;
-    public string? Name => record.Name;
-    public decimal? AvailablePhysicalMemoryGb => record.AvailablePhysicalMemoryGb;
-    public decimal? AvailableVirtualMemoryGb => record.AvailableVirtualMemoryGb;
-    public decimal? AvailablePagingFileGb => record.AvailablePagingFileGb;
-    public decimal? WorkingSetGb => record.WorkingSetGb;
-    public long? PercentOfCommittedMemoryInWs => record.PercentOfCommittedMemoryInWs;
-    public long? PageFaults => record.PageFaults;
-    public long? SystemPhysicalMemoryHigh => record.SystemPhysicalMemoryHigh;
-    public long? SystemPhysicalMemoryLow => record.SystemPhysicalMemoryLow;
-    public long? ProcessPhysicalMemoryLow => record.ProcessPhysicalMemoryLow;
-    public long? ProcessVirtualMemoryLow => record.ProcessVirtualMemoryLow;
-    public decimal? VmReservedGb => record.VmReservedGb;
-    public decimal? VmCommittedGb => record.VmCommittedGb;
-    public long? LockedPagesAllocated => record.LockedPagesAllocated;
-    public long? LargePagesAllocated => record.LargePagesAllocated;
-    public decimal? EmergencyMemoryGb => record.EmergencyMemoryGb;
-    public decimal? EmergencyMemoryInUseGb => record.EmergencyMemoryInUseGb;
-    public decimal? TargetCommittedGb => record.TargetCommittedGb;
-    public decimal? CurrentCommittedGb => record.CurrentCommittedGb;
-    public long? PagesAllocated => record.PagesAllocated;
-    public long? PagesReserved => record.PagesReserved;
-    public long? PagesFree => record.PagesFree;
-    public long? PagesInUse => record.PagesInUse;
-    public long? PageAllocPotential => record.PageAllocPotential;
-    public long? NumaGrowthPhase => record.NumaGrowthPhase;
-    public long? LastOomFactor => record.LastOomFactor;
-    public long? LastOsError => record.LastOsError;
-}
-
-/// <summary>One SHRINK memory-broker ratio change (Memory Broker sub-tab). Mirrors <c>*_MemoryBroker</c>.</summary>
-public sealed class MemoryBrokerRow(MemoryBrokerRecord record)
-{
-    public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
-    /// <summary>Raw naive-UTC event time (the XE @timestamp) for the MCP layer's ISO output.</summary>
-    public DateTime? EventTime => record.EventTime;
-    public long? BrokerId => record.BrokerId;
-    public long? PoolMetadataId => record.PoolMetadataId;
-    public long? DeltaTime => record.DeltaTime;
-    public long? MemoryRatio => record.MemoryRatio;
-    public decimal? NewTarget => MemoryBrokerRecord.PagesToMb(record.NewTarget);
-    public decimal? Overall => MemoryBrokerRecord.PagesToMb(record.Overall);
-    public long? Rate => record.Rate;
-    public decimal? CurrentlyPredicated => MemoryBrokerRecord.PagesToMb(record.CurrentlyPredicated);
-    public decimal? CurrentlyAllocated => MemoryBrokerRecord.PagesToMb(record.CurrentlyAllocated);
-    public decimal? PreviouslyAllocated => MemoryBrokerRecord.PagesToMb(record.PreviouslyAllocated);
-    public string? Broker => record.Broker;
-    public string? Notification => record.Notification;
-}
-
-/// <summary>One memory-node OOM row (Memory Node OOM sub-tab). Mirrors <c>*_MemoryNodeOOM</c> (never gated — every OOM shows).</summary>
-public sealed class MemoryNodeOomRow(MemoryNodeOomRecord record)
-{
-    public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
-    /// <summary>Raw naive-UTC event time (the XE @timestamp) for the MCP layer's ISO output.</summary>
-    public DateTime? EventTime => record.EventTime;
-    public long? NodeId => record.NodeId;
-    public long? MemoryNodeId => record.MemoryNodeId;
-    public long? MemoryUtilizationPct => record.MemoryUtilizationPct;
-    public long? TotalPhysicalMemoryKb => record.TotalPhysicalMemoryKb;
-    public long? AvailablePhysicalMemoryKb => record.AvailablePhysicalMemoryKb;
-    public long? TotalPageFileKb => record.TotalPageFileKb;
-    public long? AvailablePageFileKb => record.AvailablePageFileKb;
-    public long? TotalVirtualAddressSpaceKb => record.TotalVirtualAddressSpaceKb;
-    public long? AvailableVirtualAddressSpaceKb => record.AvailableVirtualAddressSpaceKb;
-    public long? TargetKb => record.TargetKb;
-    public long? ReservedKb => record.ReservedKb;
-    public long? CommittedKb => record.CommittedKb;
-    public decimal? SharedCommittedKb => record.SharedCommittedKb;
-    public long? AweKb => record.AweKb;
-    public long? PagesKb => record.PagesKb;
-    public string? FailureType => record.FailureType;
-    public long? FailureValue => record.FailureValue;
-    public long? Resources => record.Resources;
-    public string? FactorText => record.FactorText;
-    public long? FactorValue => record.FactorValue;
-    public long? LastError => record.LastError;
-    public long? PoolMetadataId => record.PoolMetadataId;
-    public string? IsProcessInJob => record.IsProcessInJob;
-    public string? IsSystemPhysicalMemoryHigh => record.IsSystemPhysicalMemoryHigh;
-    public string? IsSystemPhysicalMemoryLow => record.IsSystemPhysicalMemoryLow;
-    public string? IsProcessPhysicalMemoryLow => record.IsProcessPhysicalMemoryLow;
-    public string? IsProcessVirtualMemoryLow => record.IsProcessVirtualMemoryLow;
-}
-
-/// <summary>One significant-wait row (Significant Waits sub-tab). Mirrors <c>*_SignificantWaits</c>.</summary>
-public sealed class SignificantWaitRow(SignificantWaitRecord record)
-{
-    public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
-    /// <summary>Raw naive-UTC event time (the XE @timestamp) for the MCP layer's ISO output.</summary>
-    public DateTime? EventTime => record.EventTime;
-    public string? WaitType => record.WaitType;
-    public long? DurationMs => record.DurationMs;
-    public long? SignalDurationMs => record.SignalDurationMs;
-    public string? WaitResource => record.WaitResource;
-    public int? SessionId => record.SessionId;
-    public string? QueryText => record.QueryText;
-}
-
-/// <summary>One CPU-task-details row (CPU Tasks sub-tab). Mirrors <c>*_CPUTasks</c> (QUERY_PROCESSING component).</summary>
-public sealed class CpuTasksRow(CpuTasksRecord record)
-{
-    public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
-    /// <summary>Raw naive-UTC event time (the XE @timestamp) for the MCP layer's ISO output.</summary>
-    public DateTime? EventTime => record.EventTime;
-    public string? State => record.State;
-    public long? MaxWorkers => record.MaxWorkers;
-    public long? WorkersCreated => record.WorkersCreated;
-    public long? WorkersIdle => record.WorkersIdle;
-    public long? TasksCompletedWithinInterval => record.TasksCompletedWithinInterval;
-    public long? PendingTasks => record.PendingTasks;
-    public long? OldestPendingTaskWaitingTime => record.OldestPendingTaskWaitingTime;
-    public bool? HasUnresolvableDeadlockOccurred => record.HasUnresolvableDeadlockOccurred;
-    public bool? HasDeadlockedSchedulersOccurred => record.HasDeadlockedSchedulersOccurred;
-    public bool? DidBlockingOccur => record.DidBlockingOccur;
-}
-
-/// <summary>One potential-IO-issue row (I/O Issues sub-tab). Mirrors <c>*_IOIssues</c> (IO_SUBSYSTEM component).</summary>
-public sealed class IoIssuesRow(IoIssuesRecord record)
-{
-    public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
-    /// <summary>Raw naive-UTC event time (the XE @timestamp) for the MCP layer's ISO output.</summary>
-    public DateTime? EventTime => record.EventTime;
-    public string? State => record.State;
-    public long? IoLatchTimeouts => record.IoLatchTimeouts;
-    public long? IntervalLongIos => record.IntervalLongIos;
-    public long? TotalLongIos => record.TotalLongIos;
-    public long? LongestPendingRequestsDurationMs => record.LongestPendingRequestsDurationMs;
-    public string? LongestPendingRequestsFilePath => record.LongestPendingRequestsFilePath;
 }
 
 /// <summary>
@@ -434,7 +255,7 @@ ORDER BY event_time DESC";
         foreach (var record in records)
         {
             if (filter == null || names.IsIn(record.DatabaseId, record.EventTime, filter))
-                rows.Add(new SevereErrorRow(record, names.Resolve(record.DatabaseId, record.EventTime)));
+                rows.Add(new SevereErrorRow(record, names.Resolve(record.DatabaseId, record.EventTime), SystemEventRowFormat.Local));
         }
         return rows;
     }
@@ -454,7 +275,7 @@ ORDER BY event_time DESC";
             // Only the RESOURCE component yields a record; other sp_server_diagnostics components parse to null.
             var record = SystemHealthParser.ParseMemoryConditions(xml);
             if (record != null && SystemHealthSignificance.IsSignificant(record))
-                rows.Add(new MemoryConditionsRow(record));
+                rows.Add(new MemoryConditionsRow(record, SystemEventRowFormat.Local));
         }
         return rows;
     }
@@ -470,7 +291,7 @@ ORDER BY event_time DESC";
         using var _q = TimeQuery("GetMemoryBrokerAsync", "v_system_health_events memory_broker shred");
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc);
         var xmls = await ReadSystemHealthEventXmlAsync(serverId, startTime, endTime, SystemHealthParser.MemoryBrokerEvent);
-        return SystemHealthSignificance.SignificantBrokerRecords(xmls).Select(r => new MemoryBrokerRow(r)).ToList();
+        return SystemHealthSignificance.SignificantBrokerRecords(xmls).Select(r => new MemoryBrokerRow(r, SystemEventRowFormat.Local)).ToList();
     }
 
     /// <summary>
@@ -509,7 +330,7 @@ ORDER BY event_time DESC";
         phases.Add("shred of shown events", shredTicks);
         phases.Add("count", System.Diagnostics.Stopwatch.GetTimestamp() - loop - shredTicks);
 
-        return (answer.Shown.Select(r => new MemoryBrokerRow(r)).ToList(), answer.SignificantCount, answer.NotificationCounts, answer.RawEventCount);
+        return (answer.Shown.Select(r => new MemoryBrokerRow(r, SystemEventRowFormat.Local)).ToList(), answer.SignificantCount, answer.NotificationCounts, answer.RawEventCount);
     }
 
     private const string BrokerWindowWhere = "server_id = $1 AND event_time > $2 AND event_time <= $3 AND event_type = $4 AND event_xml IS NOT NULL";
@@ -753,7 +574,7 @@ ORDER BY event_time DESC NULLS LAST";
         {
             var record = SystemHealthParser.ParseMemoryNodeOom(xml);
             if (record != null && SystemHealthSignificance.IsSignificant(record))
-                rows.Add(new MemoryNodeOomRow(record));
+                rows.Add(new MemoryNodeOomRow(record, SystemEventRowFormat.Local));
         }
         return rows;
     }
@@ -783,7 +604,7 @@ ORDER BY event_time DESC NULLS LAST";
         {
             var record = SystemHealthParser.ParseSignificantWait(xml);
             if (record != null && SystemHealthSignificance.IsSignificant(record))
-                rows.Add(new SignificantWaitRow(record));
+                rows.Add(new SignificantWaitRow(record, SystemEventRowFormat.Local));
         }
         return (rows, xmls.Count);
     }
@@ -1019,7 +840,7 @@ FROM " + StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $
             // Only the QUERY_PROCESSING component yields a record; other sp_server_diagnostics components parse to null.
             var record = SystemHealthParser.ParseCpuTasks(xml);
             if (record != null && SystemHealthSignificance.IsSignificant(record))
-                rows.Add(new CpuTasksRow(record));
+                rows.Add(new CpuTasksRow(record, SystemEventRowFormat.Local));
         }
         return rows;
     }
@@ -1043,7 +864,7 @@ FROM " + StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $
             foreach (var record in SystemHealthParser.ParseIoIssues(xml))
             {
                 if (SystemHealthSignificance.IsSignificant(record))
-                    rows.Add(new IoIssuesRow(record));
+                    rows.Add(new IoIssuesRow(record, SystemEventRowFormat.Local));
             }
         }
         return rows;

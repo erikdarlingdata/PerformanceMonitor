@@ -192,7 +192,7 @@ public sealed class ViewerGridRowsArrivingAtAnEmptyGridTests
             CurrentlyPredicated = 3000000,
             CurrentlyAllocated = 3100000,
             PreviouslyAllocated = 3050000,
-        })).ToList();
+        }, SystemEventRowFormat.Local)).ToList();
 
         AssertBuiltOnlyTheRowsInView(OnTheServerTab("MemoryBrokerGrid", rows), "System Events > Memory Broker at 900x600");
     }

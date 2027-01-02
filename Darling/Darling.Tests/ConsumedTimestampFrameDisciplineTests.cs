@@ -1011,11 +1011,11 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     private const int JudgedRenderSites = 46;
 
     /* Call sites of a declared RenderWrapper passing a census column, and how many (file, method)
-       wrappers reach one at all. Measured at 16 sites across 2 of the 6 wrappers - every one of them
-       event_time through a SystemEvents wrapper. Floored, and the reaching-wrapper count pinned
+       wrappers reach one at all: the SchedulerIssueRow of each app, event_time through a SystemEvents wrapper
+       (the rows in Common take the wrapper as a delegate, which this scan cannot see). Floored, and the reaching-wrapper count pinned
        exactly, so the check cannot report a clean bill of health by examining nothing: with no
        offenders left, "examined nothing" and "found nothing" are otherwise the same result. */
-    private const int WrapperCallSitesOverCensusColumns = 16;
+    private const int WrapperCallSitesOverCensusColumns = 2;
     private const int WrapperFilesReachingACensusColumn = 2;
 
     /// <summary>
@@ -1275,8 +1275,9 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     /// spans both frames - <c>event_time</c> is five tables and two of them - a wrapper site cannot be
     /// judged from the name, and the direct-call scan's resolution machinery does not apply here: a
     /// wrapper is not the site of the read, so the file it sits in is not the file whose SQL decides
-    /// the table. Sixteen <c>event_time</c> sites through the two <c>SystemEvents</c> wrappers are
-    /// therefore out of this check's reach rather than cleared by it, which is why the count of sites
+    /// the table. The <c>event_time</c> sites through the two <c>SystemEvents</c> wrappers, and the shared rows in
+    /// Common that take a wrapper as a delegate, are therefore out of this check's
+    /// reach rather than cleared by it, which is why the count of sites
     /// EXAMINED is floored: a check that decides nothing and examines nothing look identical.</para>
     /// </summary>
     [Fact]

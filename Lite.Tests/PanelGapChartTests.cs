@@ -67,7 +67,7 @@ public sealed class PanelGapChartTests
             {
                 new SystemHealthRecord { EventTime = older, SqlCpuUtilization = 1 },
                 new SystemHealthRecord { EventTime = older.AddMinutes(5), SqlCpuUtilization = 2 },
-            }));
+            }, SystemEventRowFormat.Local));
             var grid = (DataGrid)tab.FindName("SystemHealthEntriesGrid");
             Assert.Equal(new long?[] { 2, 1 }, grid.Items.OfType<SystemHealthEntryRow>().Select(r => r.SqlCpuUtilization));
 

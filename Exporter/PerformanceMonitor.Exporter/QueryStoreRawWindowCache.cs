@@ -6,16 +6,11 @@ namespace PerformanceMonitor.Exporter;
 /// Run-scoped cache around one Query Store raw-window DuckDB temp file (<see cref="QueryStoreWindow.BuildRawWindowFileAsync"/>).
 /// Built lazily at most once per <see cref="ExportRunner.RunAsync"/> by the first consumer that needs it (`query_store_stats`,
 /// or plan_shape/query_text when `--dimension-origin` is `query_store` or `both`), so a run needing none never reads Query Store.
-/// The temp file is deleted once, in the caller's `finally`, by <see cref="DisposeAsync"/> or <see cref="Dispose"/>, never per consumer.
+/// The temp file is deleted once, in the caller's `finally`, by <see cref="RawWindowFileCache.Dispose"/>, never per consumer.
 /// </summary>
-public sealed class QueryStoreRawWindowCache : IDisposable
+public sealed class QueryStoreRawWindowCache : RawWindowFileCache
 {
-    private readonly Func<CancellationToken, Task<string>> _buildRawWindow;
-    private string? _tempDbPath;
     private readonly QueryStoreSourceReport? _sourceReport;
-
-    /// <summary>How many times the underlying raw-window build actually ran. Test-visible; production code never reads it.</summary>
-    public int BuildCount { get; private set; }
 
     public QueryStoreRawWindowCache(Func<CancellationToken, Task<string>> buildRawWindow)
         : this(buildRawWindow, null)
@@ -25,8 +20,8 @@ public sealed class QueryStoreRawWindowCache : IDisposable
     /// <param name="buildRawWindow">Builds the window file.</param>
     /// <param name="sourceReport">What the build did (`--query-store-source wide|compare`), filled in by the build. Null in raw mode.</param>
     public QueryStoreRawWindowCache(Func<CancellationToken, Task<string>> buildRawWindow, QueryStoreSourceReport? sourceReport)
+        : base(buildRawWindow)
     {
-        _buildRawWindow = buildRawWindow;
         _sourceReport = sourceReport;
     }
 
@@ -53,39 +48,5 @@ public sealed class QueryStoreRawWindowCache : IDisposable
 
         var report = new QueryStoreSourceReport { Mode = options.QueryStoreSource };
         return new(ct => QueryStoreWindow.BuildWindowFileAsync(connectionStringBuilder, options, report, utcNow, ct), report);
-    }
-
-    /// <summary>
-    /// Returns the cached raw-window temp file path, building it on the first call. Every
-    /// later call in the same run returns the same path without touching the store again.
-    /// </summary>
-    public Task<string> GetOrBuildAsync(CancellationToken ct) => GetOrBuildAsync(null, ct);
-
-    /// <summary>
-    /// Same as <see cref="GetOrBuildAsync(CancellationToken)"/>, and when THIS call runs the build, adds its wall time to
-    /// <paramref name="timings"/> (<c>window_cache_build_ms</c>). A call that finds the window already built adds nothing.
-    /// </summary>
-    public async Task<string> GetOrBuildAsync(ExportTimings? timings, CancellationToken ct)
-    {
-        if (_tempDbPath is not null)
-        {
-            return _tempDbPath;
-        }
-
-        var start = System.Diagnostics.Stopwatch.GetTimestamp();
-        _tempDbPath = await _buildRawWindow(ct).ConfigureAwait(false);
-        BuildCount++;
-        timings?.AddWindowCacheBuild(System.Diagnostics.Stopwatch.GetTimestamp() - start);
-        return _tempDbPath;
-    }
-
-    /// <summary>Deletes the temp file if it was ever built. Safe to call whether or not any consumer used the cache.</summary>
-    public void Dispose()
-    {
-        if (_tempDbPath is not null)
-        {
-            QueryStoreWindow.TryDeleteTempFile(_tempDbPath);
-            _tempDbPath = null;
-        }
     }
 }
