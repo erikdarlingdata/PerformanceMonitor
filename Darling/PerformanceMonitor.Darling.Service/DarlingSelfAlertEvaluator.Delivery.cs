@@ -641,11 +641,14 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
     /// <summary>
     /// #7076: the <c>alert_key</c> a row is stored with: the same key string the alert is delivered and tracked under
-    /// (<paramref name="serverKey"/>) when <paramref name="firingMetric"/> is one of <see cref="KeyedFleetMetrics"/>, else null. A
-    /// resolution row passes the metric it resolves, so a clear carries its fire's key.
+    /// (<paramref name="serverKey"/>) when <paramref name="firingMetric"/> is one of <see cref="KeyedFleetMetrics"/> or the server is
+    /// an external source's unregistered one (<see cref="ExternalAlertDrain.UnregisteredKeyPrefix"/>), else null. A resolution row passes the metric it resolves, so a clear carries its fire's key.
     /// </summary>
     internal static string? StoredAlertKey(string serverKey, string firingMetric) =>
-        KeyedFleetMetrics.Contains(firingMetric) && !string.IsNullOrEmpty(serverKey) ? serverKey : null;
+        !string.IsNullOrEmpty(serverKey)
+        && (KeyedFleetMetrics.Contains(firingMetric) || serverKey.StartsWith(ExternalAlertDrain.UnregisteredKeyPrefix, StringComparison.Ordinal))
+            ? serverKey
+            : null;
 
     /// <summary>
     /// #7068: this process saw the condition clear (or not breach) before it saw it standing, so an open fire row in the

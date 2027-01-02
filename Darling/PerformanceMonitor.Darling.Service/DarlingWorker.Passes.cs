@@ -296,7 +296,7 @@ public sealed partial class DarlingWorker
             _nextCustomAlertHealthCheckUtc = DateTime.UtcNow.Add(s_customAlertHealthInterval);
             /* #3305: on the same cadence, the persisted state is reconciled — force-resolve + clean the state of
                disabled rules (which the enabled-only sweep would orphan) and of servers that have left a
-               rule's scope. Deleted rules are resolved on the delete path (their state cascades away). */
+               rule's scope. A deleted rule's resolution is sent by _teardownResolutions below (its state cascades away). */
             await RunCustomAlertHealthAsync(fleet, stoppingToken);
         }
 
@@ -325,6 +325,10 @@ public sealed partial class DarlingWorker
         {
             _nextExternalAlertsCheckUtc = DateTime.UtcNow.Add(s_externalAlertsCheckInterval);
             await EvaluateExternalAlertsAsync(externalAlertStore, stoppingToken);
+            if (_teardownResolutions is not null)
+            {
+                await _teardownResolutions.SendAsync(stoppingToken);
+            }
         }
 
         /* #4750: a webhook channel that has failed three times in a row. A channel can fail for weeks while
