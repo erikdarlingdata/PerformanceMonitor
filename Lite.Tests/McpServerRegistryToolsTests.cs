@@ -252,7 +252,8 @@ public sealed class McpServerRegistryToolsTests : IDisposable
         var id = RemoteCollectorService.GetServerId(Assert.Single(manager.GetAllServers()));
         var ended = new List<(int Id, string Name)>();
         manager.EndServerAlerts = (serverId, name) => ended.Add((serverId, name));
-        const string off = "[{\"host\":\"sql01\",\"display_name\":\"Renamed\",\"auth\":\"windows\",\"is_enabled\":false}]";
+        const string off = "[{\"host\":\"sql01\",\"display_name\":\"Renamed\",\"auth\":\"sql\",\"username\":\"monitor\",\"password\":\"" + Secret
+            + "\",\"encrypt_mode\":\"Optional\",\"is_enabled\":false}]";
 
         for (var save = 0; save < 2; save++)
         {
