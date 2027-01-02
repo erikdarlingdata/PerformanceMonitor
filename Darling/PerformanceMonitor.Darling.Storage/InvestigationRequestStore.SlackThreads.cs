@@ -61,6 +61,9 @@ public interface ISlackThreadRowSource
 
     /// <summary>The agent changes of one request, oldest first, for the report post.</summary>
     Task<IReadOnlyList<RequestChangeRow>> ChangesForRequestAsync(Guid requestId, CancellationToken cancellationToken = default);
+
+    /// <summary>The line on earlier runs for a proposal's card (#14548), or null when there is nothing to say.</summary>
+    Task<string?> ProposalRepeatLineAsync(Guid proposalId, CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
 }
 
 public sealed partial class InvestigationRequestStore : ISlackRequestThreadStore, ISlackThreadRowSource

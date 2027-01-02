@@ -87,7 +87,7 @@ public sealed class LanesTooltipThemeLifetimeTests
     private static Color TooltipBackground(Application app)
     {
         var style = (Style)app.FindResource(typeof(ToolTip));
-        return ColorOf(style.Setters.OfType<Setter>().First(s => s.Property == Control.BackgroundProperty).Value as Brush);
+        return ColorOf((Brush)app.FindResource(((DynamicResourceExtension)style.Setters.OfType<Setter>().First(s => s.Property == Control.BackgroundProperty).Value).ResourceKey));
     }
 
     private static string Hex(Color c) => $"#{c.R:X2}{c.G:X2}{c.B:X2}";

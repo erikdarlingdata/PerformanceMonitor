@@ -41,7 +41,7 @@ const proposal = {
   proposal_id: ID, request_id: "aa000000-0000-4000-8000-000000000001", kind: "kill_session", tool: "kill_session", agent: "agent-a",
   server_id: 7, server_name: "pg-7", state: "pending", target: { session_id: 87 },
   binding: { pid: 87, state: "idle in transaction", application_name: "<img src=x onerror=alert(1)>" },
-  agent_reason: "<b>blocks</b> everyone", proposed_at_utc: "2026-11-01T10:00:00Z", expires_at_utc: "2026-11-01T11:00:00Z",
+  agent_reason: "<b>blocks</b> everyone", repeat_text: "Ran 2 times on this target", proposed_at_utc: "2026-11-01T10:00:00Z", expires_at_utc: "2026-11-01T11:00:00Z",
   first_press_by: null, first_press_at_utc: null, first_press_facts: null, decided_by: null, outcome: null,
 };
 let pressAnswer = { status: 200, body: { status: "first_pressed", code: null, message: "These are the facts now.", facts: { pid: 87 }, changed: [] } };
@@ -87,6 +87,7 @@ try {
     async person() {
       await draw(ID);
       out.reason = role("agent-reason") ? role("agent-reason").textContent : null;
+      out.repeat = role("earlier-runs") ? role("earlier-runs").textContent : null;
       out.markupNodes = imgNodes();
       out.binding = role("binding") ? role("binding").textContent : null;
       const request = role("request");

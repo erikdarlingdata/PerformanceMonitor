@@ -160,7 +160,8 @@ public static partial class DarlingWebEndpoints
                 var list = new JsonArray();
                 foreach (var row in rows)
                 {
-                    list.Add(ProposalJson(row, names.GetValueOrDefault(row.RequestId), masker, people));
+                    list.Add(ProposalJson(row, names.GetValueOrDefault(row.RequestId), masker, people,
+                        await reads.RepeatedRunLineAsync(row, context.RequestAborted)));
                 }
 
                 var body = await SeatFieldsAsync(context, new JsonObject { ["proposals_returned"] = rows.Count, ["proposals"] = list });
@@ -188,7 +189,8 @@ public static partial class DarlingWebEndpoints
                 var people = await ProposalDisplay.PeopleAsync(postgres, [row.FirstPressBy, row.DecidedBy], context.RequestAborted);
                 var body = await SeatFieldsAsync(context, new JsonObject
                 {
-                    ["proposal"] = ProposalJson(row, names.GetValueOrDefault(row.RequestId), McpDataDetailMasker.ForAnswer(dataDetail), people),
+                    ["proposal"] = ProposalJson(row, names.GetValueOrDefault(row.RequestId), McpDataDetailMasker.ForAnswer(dataDetail), people,
+                        await reads.RepeatedRunLineAsync(row, context.RequestAborted)),
                 });
                 return DarlingWebStatementSweep.JsonText(body, ProposalsRoute + "/{id}", logger, stopwatch.ElapsedMilliseconds, context.RequestAborted);
             }
@@ -311,7 +313,8 @@ public static partial class DarlingWebEndpoints
     /// <summary>One proposal as the page reads it. The target, binding, first press facts and outcome pass through the masker by key, so a
     /// <c>statement</c> follows <c>mcp.dataDetail</c>. <c>target_text</c> is the short line the list shows, built from the masked target.
     /// <c>first_press_name</c> and <c>decided_by_name</c> say who pressed: a person's display name, or the administrator path in words.</summary>
-    internal static JsonObject ProposalJson(ActionProposalRow row, string? serverName, McpDataDetailMasker masker, IReadOnlyDictionary<long, string> people)
+    internal static JsonObject ProposalJson(ActionProposalRow row, string? serverName, McpDataDetailMasker masker, IReadOnlyDictionary<long, string> people,
+        string? repeatText = null)
     {
         var target = MaskedJson(row.TargetJson, masker);
         return new JsonObject
@@ -326,6 +329,7 @@ public static partial class DarlingWebEndpoints
             ["state"] = row.State,
             ["target"] = target,
             ["target_text"] = ProposalDisplay.TargetLine(row.Tool, target),
+            ["repeat_text"] = repeatText,
             ["binding"] = MaskedJson(row.BindingJson, masker),
             /* #11269: the reason is prose, masked as prose so a possessive does not become a quoted string. */
             ["agent_reason"] = row.Reason is null ? null : masker.FreeProse(row.Reason),

@@ -178,6 +178,19 @@ FOR SHARE OF p";
         _ => throw new ArgumentOutOfRangeException(nameof(tool), tool, "Not a Level 3 tool."),
     };
 
+    /// <summary>The tool that journals a server action of <paramref name="kind"/>, the reverse of <see cref="ChangeKindForTool"/>.</summary>
+    public static string ToolForChangeKind(string kind) => kind switch
+    {
+        AgentChangeKinds.PlanForce => "force_query_store_plan",
+        AgentChangeKinds.PlanUnforce => "unforce_query_store_plan",
+        AgentChangeKinds.PlanEvict => "evict_cached_plan",
+        AgentChangeKinds.SessionKill => "kill_session",
+        AgentChangeKinds.ModuleRecompile => "recompile_module",
+        AgentChangeKinds.PlanGuideCreate => "create_plan_guide",
+        AgentChangeKinds.PlanGuideDrop => "drop_plan_guide",
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Not a server action's kind."),
+    };
+
     /// <summary>
     /// The object a proposal's permit names, read from the stored target the way the agent's call writes the permit's id: the pid or session id
     /// in decimal for a kill, the plan id for force and unforce, the plan handle for evict. The database is the target's own.

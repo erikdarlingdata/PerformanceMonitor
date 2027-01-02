@@ -225,7 +225,7 @@ public sealed class InvestigationEventDelivery
     /// <summary>
     /// #7109: one notice for each new proposal, driven by its <c>proposal_created</c> journal row (a retry that returns the same proposal writes
     /// none). The once mark is written before the send. The notice goes to the email, Teams and Slack destinations of the request's route and
-    /// carries the kind, the server, the link, and the sentence when nobody can approve (<see cref="ProposalNotice"/>). A route with no channel
+    /// carries the kind, the server, the earlier runs on the same target, the link, and the sentence when nobody can approve (<see cref="ProposalNotice"/>). A route with no channel
     /// gets the mark and no send. Answers how many proposals reached at least one channel.
     /// </summary>
     private async Task<int> ProposalNoticePassAsync(IReadOnlyList<NotificationRoute> routes, CancellationToken cancellationToken)
@@ -252,12 +252,13 @@ public sealed class InvestigationEventDelivery
                 (connection, _, token) => Mcp.DarlingAgentActionGate.LoadRoutesAsync(connection, _logger, token), cancellationToken);
             var nobody = approval is { } state
                 && await _store.NobodyCanApproveAsync(candidate.ServerId, InvestigationRequestStore.ServerActionForTool(candidate.Tool), state.SinglePerson, cancellationToken);
+            var repeatLine = await _store.ProposalRepeatLineAsync(candidate.ProposalId, cancellationToken);
             if (!await _store.MarkProposalNoticeAsync(candidate, "sent", cancellationToken))
             {
                 continue;
             }
 
-            var (currentValue, detail) = ProposalNotice.Build(candidate, _baseUrl(), nobody);
+            var (currentValue, detail) = ProposalNotice.Build(candidate, _baseUrl(), nobody, repeatLine);
             try
             {
                 var reached = await _sends.SendNoticeAsync(targets, ProposalNotice.Title, candidate.ServerName, currentValue, detail, cancellationToken);

@@ -130,6 +130,7 @@ public partial class AgentChangesTab : UserControl
     internal static string ApproveConfirmText(ProposalViewRow row, ProposalPressAnswer first) =>
         first.Message + Environment.NewLine + Environment.NewLine + row.Kind + " on " + row.Server + Environment.NewLine
         + (row.Target.Length > 0 ? row.Target + Environment.NewLine : "")
+        + (row.RepeatText is not null ? row.RepeatText + Environment.NewLine : "")
         + (first.FactsText.Length > 0 ? first.FactsText + Environment.NewLine : "") + Environment.NewLine
         + "The facts the agent saw when it proposed:" + Environment.NewLine
         + (row.BindingText.Length > 0 ? row.BindingText : ProposalViewRow.NotRecorded) + Environment.NewLine + Environment.NewLine
