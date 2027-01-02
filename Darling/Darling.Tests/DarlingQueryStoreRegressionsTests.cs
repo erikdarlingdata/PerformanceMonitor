@@ -811,7 +811,7 @@ public sealed class DarlingQueryStoreRegressionsLiveTests
         Assert.Contains("more than 25% worse than its baseline", message, StringComparison.Ordinal);
         /* Every fixture here has a baseline that starts 40 hours back, so the notice names a start: the CutWindowNothingMessage variant. */
         Assert.NotEqual(System.Text.Json.JsonValueKind.Null, answer.GetProperty("hints").GetProperty("effective_start").ValueKind);
-        Assert.EndsWith(". " + McpHelpers.CutWindowNothingMessage, message, StringComparison.Ordinal);
+        Assert.EndsWith(". " + McpHelpers.CutWindowNothingMessage + QueryStoreRegressionRules.AllClearTail([], 0, DarlingQueryStoreRegressionReader.BaselineLookbackDays), message, StringComparison.Ordinal);
         Assert.DoesNotContain("this is the all-clear", message, StringComparison.Ordinal);
     }
 
