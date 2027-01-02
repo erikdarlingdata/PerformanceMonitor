@@ -299,6 +299,7 @@ public sealed partial class DarlingWorker
         var relationSizesWriter = StoreRelationSizesWriter.RunAsync(
             postgres,
             DarlingStoreTableHealthCache.For(postgres),
+            StoreHealthWarmGate.Shared.StartSizes,
             () => DarlingConfig.ClampStoreHealthSizesInterval(config.StoreHealthSizesIntervalMinutes),
             _logger,
             stoppingToken);

@@ -294,7 +294,7 @@ Google bills reads of Cloud Monitoring by the number of time series returned, an
 
 | Key | Default | Notes |
 |---|---|---|
-| `storeHealthSizesIntervalMinutes` | `60` | How many minutes pass between the service's measurements of the size of every table and index in the store. Each measurement is saved in the store, so the Viewer's Store Health tab can show the last sizes when it opens and then refresh them. The default matches the hourly store size telemetry. A measurement takes several seconds on a store with thousands of chunks. Clamped to `[5,1440]`, and a value of `0` or less reads as `60`. An edit takes effect on the next restart. |
+| `storeHealthSizesIntervalMinutes` | `1440` | How many minutes pass between the service's measurements of the size of every table and index in the store. Each measurement is saved in the store, so the Viewer's Store Health tab can show the last sizes, and say how old they are, when it opens and then refresh them. The default is once a day. The service also measures once when it starts, and the web dashboard and the MCP server use that same measurement. A measurement takes several seconds on a store with thousands of chunks. Clamped to `[5,1440]`, and a value of `0` or less reads as `1440`. An edit takes effect on the next restart. |
 
 ## schemaFullReadDays (integer, optional)
 

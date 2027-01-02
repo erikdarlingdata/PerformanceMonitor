@@ -627,4 +627,115 @@ ANALYZE;";
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
         }
     }
+
+    /* #14705: one service start. Each host and the service read through a data source and a cache of their own. */
+    [Fact]
+    public async Task AServiceStart_SizesTheRelationsOnce_ForBothHostsAndTheStoredMeasurement()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), SkipMessage);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        Assert.SkipUnless(scratch.TimescaleEnabled, "TimescaleDB is not enabled on this cluster.");
+        var bodySucceeded = false;
+        try
+        {
+            await using var web = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await using var mcp = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await using var service = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await ExecAsync(service, SeedSql, ct);
+
+            var gate = new PerformanceMonitor.Darling.Service.Mcp.StoreHealthWarmGate();
+            var (webCache, mcpCache, serviceRig) = (new Rig().Cache, new Rig().Cache, new Rig());
+            webCache.OnSizesMeasured = null;
+            mcpCache.OnSizesMeasured = null;
+            var webPass = gate.WarmWhenReady(web, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, webCache, ct);
+            var mcpPass = gate.WarmWhenReady(mcp, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, mcpCache, ct);
+            gate.MarkStoreReady();
+            await Task.WhenAll(webPass, mcpPass);
+            ShareStartSizes(service, gate.StartSizes, TimeSpan.FromDays(1));
+            Assert.True(await serviceRig.Cache.RunDueSizePassAsync(service, TimeSpan.FromDays(1), ct));
+            await serviceRig.Cache.WhenIdleAsync();
+
+            Assert.True(RelationsSizedOn(web) > 0);
+            Assert.Equal(0, RelationsSizedOn(mcp) + RelationsSizedOn(service));
+            var webTables = (await webCache.GetTablesAsync(web, cancellationToken: ct)).Rows;
+            var mcpTables = (await mcpCache.GetTablesAsync(mcp, cancellationToken: ct)).Rows;
+            Assert.Equal(webTables.Select(t => (t.SchemaName, t.TableName, t.HeapBytes)), mcpTables.Select(t => (t.SchemaName, t.TableName, t.HeapBytes)));
+            Assert.NotEmpty((await mcpCache.GetIndexesAsync(mcp, cancellationToken: ct)).Rows);
+
+            /* The stored measurement is the web host's pass, stamped with the time that pass was taken. */
+            Assert.Empty(serviceRig.Reported);
+            var stored = await StoreRelationSizesStore.ReadLastSizesAsync(service, ct);
+            Assert.NotNull(stored);
+            Assert.True(Math.Abs((stored.MeasuredAtUtc - LastSizePassOn(web)!.MeasuredAtUtc).Ticks) < 20);
+
+            /* A source whose limit the start pass has passed measures for itself. */
+            await using var late = NpgsqlDataSource.Create(scratch.ConnectionString);
+            ShareStartSizes(late, gate.StartSizes, TimeSpan.Zero);
+            Assert.NotEmpty(await GetAsync(late, ct));
+            Assert.True(RelationsSizedOn(late) > 0);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public async Task AFailedStartPass_FailsOnlyTheSourceThatRanIt_AndTheOthersMeasureOnceBetweenThem()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), SkipMessage);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        Assert.SkipUnless(scratch.TimescaleEnabled, "TimescaleDB is not enabled on this cluster.");
+        var bodySucceeded = false;
+        try
+        {
+            await using var first = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await using var second = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await using var third = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await ExecAsync(first, SeedSql, ct);
+            var start = new StartSizePass();
+            foreach (var source in new[] { first, second, third })
+            {
+                ShareStartSizes(source, start, TimeSpan.FromMinutes(5));
+            }
+
+            var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            OnSizePassGrantOn(first, async part =>
+            {
+                if (part == SizePassPart.Main)
+                {
+                    reached.TrySetResult();
+                    await release.Task;
+                    throw new InvalidOperationException("injected main failure");
+                }
+            });
+
+            var failing = GetAsync(first, ct);
+            await reached.Task.WaitAsync(TimeSpan.FromSeconds(60), ct);
+            var rig = new Rig();
+            var secondRead = GetAsync(second, ct);
+            var thirdRead = rig.Cache.GetTablesAsync(third, cancellationToken: ct);
+            release.SetResult();
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => failing);
+            Assert.NotEmpty(await secondRead);
+            Assert.NotEmpty((await thirdRead).Rows);
+            Assert.Single(new[] { MainRelationsSizedOn(second), MainRelationsSizedOn(third) }, sized => sized > 0);
+
+            /* Both halves come from one relation list, so the measurement is stored. */
+            await rig.Cache.WhenIdleAsync();
+            Assert.Equal(1, rig.WriteCount);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
 }

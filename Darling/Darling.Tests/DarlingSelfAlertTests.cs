@@ -6527,6 +6527,7 @@ public sealed class DarlingSelfAlertTests
             Assert.DoesNotContain(h.Deliverer.Outcomes, o => o.MetricName == "Collection Stopped");
 
             await evaluator.ApplyConnectionOutcomeAsync(LiveServerId, Name, online: true, error: null, ct); /* arm */
+            h.Now += DarlingSelfAlertEvaluator.CollectionStoppedCheckInterval;
             await evaluator.EvaluateStoreAlertsAsync(postgres, LiveServerId, Name, connected: true, ct);
             Assert.Contains(h.Deliverer.Outcomes, o => o.MetricName == "Collection Stopped");
 
@@ -6858,6 +6859,61 @@ VALUES (0, $1, $2, $3, $4, $5, $6, FALSE, 'SYNCHRONIZING', NULL, NULL, 0, $7, 0,
         {
             using var cleanup = new NpgsqlCommand($"DELETE FROM {table} WHERE server_id = {id}", connection);
             await cleanup.ExecuteNonQueryAsync(ct);
+        }
+    }
+
+    /* #14705: the alert's limit is in minutes, so a server with a known success is asked about once a minute. */
+    [Fact]
+    public async Task CollectionStopped_AsksTheStoreOnceAMinutePerServer_AndEveryPassUntilAServerHasASuccess()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live self-alert store reads.");
+
+        var ct = Ct;
+        const string source = "collection-stopped-14705";
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteLiveRowsAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(
+            new NpgsqlConnectionStringBuilder(connectionString) { ApplicationName = source }.ConnectionString);
+        using var reads = new StatementCount(source, "AS last_success");
+        var bodySucceeded = false;
+        try
+        {
+            var h = new Harness { Now = DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc) };
+            var evaluator = h.Build();
+            async Task<int> PassAfterAsync(int seconds)
+            {
+                h.Now = h.Now.AddSeconds(seconds);
+                var before = reads.Value;
+                await evaluator.EvaluateStoreAlertsAsync(postgres, LiveServerId, Name, connected: false, ct);
+                return reads.Value - before;
+            }
+
+            /* No success on record yet: every pass asks. */
+            Assert.Equal(1, await PassAfterAsync(0));
+            Assert.Equal(1, await PassAfterAsync(25));
+
+            await InsertLogAsync(connection, ct, 9_700_000, "wait_stats", LiveClock.Now().AddMinutes(-1), "SUCCESS");
+            Assert.Equal(1, await PassAfterAsync(25));
+            Assert.Equal(0, await PassAfterAsync(25));
+            Assert.Equal(0, await PassAfterAsync(25));
+            Assert.Equal(1, await PassAfterAsync(25));
+
+            /* A server removed and added again is a server with no check yet. */
+            evaluator.Forget(LiveServerId);
+            Assert.Equal(1, await PassAfterAsync(1));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                await DeleteLiveRowsAsync(cleanup, cleanupCt);
+            });
         }
     }
 

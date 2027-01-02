@@ -17,12 +17,17 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #10112: the service's hourly relation-size measurement loop (<c>StoreRelationSizesWriter.RunLoopAsync</c>). It runs a pass on each check, never
+/// #10112: the service's relation-size measurement loop (<c>StoreRelationSizesWriter.RunLoopAsync</c>). It runs a pass on each check, never
 /// two at once, goes on after a failed pass (one warning for each failure), stops with the service, and takes no pass while a store retention pass is
 /// running (<c>StoreMaintenanceBusy</c>). The pass and the delays are handed in, so no store and no real hour is needed.
 /// </summary>
 public sealed class StoreRelationSizesLoopTests
 {
+    /* #14705 */
+    [Fact]
+    public void TheDefaultCadence_IsOnceADay() =>
+        Assert.Equal(TimeSpan.FromDays(1), DarlingConfig.ClampStoreHealthSizesInterval(new DarlingConfig().StoreHealthSizesIntervalMinutes));
+
     private static readonly TimeSpan Tick = TimeSpan.FromMilliseconds(5);
     private static readonly TimeSpan Long = TimeSpan.FromHours(1);
 

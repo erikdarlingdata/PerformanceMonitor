@@ -239,9 +239,9 @@ public sealed class DarlingConfig
     public int StoreHealthSizesIntervalMinutes { get; set; } = DefaultStoreHealthSizesIntervalMinutes;
 
     /// <summary>The default of <see cref="StoreHealthSizesIntervalMinutes"/>.</summary>
-    public const int DefaultStoreHealthSizesIntervalMinutes = 60;
+    public const int DefaultStoreHealthSizesIntervalMinutes = 1440;
 
-    /// <summary><see cref="StoreHealthSizesIntervalMinutes"/> as the service uses it: a value of 0 or less is the default, anything else is held to [5,1440].</summary>
+    /// <summary><see cref="StoreHealthSizesIntervalMinutes"/> as the service uses it: a value of 0 or less is the default (once a day), anything else is held to [5,1440].</summary>
     public static TimeSpan ClampStoreHealthSizesInterval(int minutes) =>
         TimeSpan.FromMinutes(minutes <= 0 ? DefaultStoreHealthSizesIntervalMinutes : Math.Clamp(minutes, 5, 1440));
 

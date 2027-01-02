@@ -88,10 +88,18 @@ HAVING count(*) FILTER (WHERE a.state IS DISTINCT FROM 'absent') = 0";
     public static async Task<Dictionary<int, HashSet<string>>> ReadAsync(
         NpgsqlDataSource postgres, int? serverId, int commandTimeoutSeconds, CancellationToken cancellationToken, bool throwOnFailure = false)
     {
+        await using var command = postgres.CreateCommand(Sql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        return await ReadAsync(command, serverId, cancellationToken, throwOnFailure);
+    }
+
+    /// <summary>The same read on <paramref name="command"/>, which holds <see cref="Sql"/> and its deadline, for a caller that reads on a connection it already holds.</summary>
+    public static async Task<Dictionary<int, HashSet<string>>> ReadAsync(
+        NpgsqlCommand command, int? serverId, CancellationToken cancellationToken, bool throwOnFailure = false)
+    {
+        ArgumentNullException.ThrowIfNull(command);
         try
         {
-            await using var command = postgres.CreateCommand(Sql);
-            command.CommandTimeout = commandTimeoutSeconds;
             AddParameters(command.Parameters, serverId);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             return await ReadRowsAsync(reader, cancellationToken);
@@ -103,7 +111,7 @@ HAVING count(*) FILTER (WHERE a.state IS DISTINCT FROM 'absent') = 0";
     }
 
     /// <summary>Binds <see cref="Sql"/>'s parameters for one server or (<paramref name="serverId"/> null) every server.</summary>
-    public static void AddParameters(NpgsqlParameterCollection parameters, int? serverId)
+    private static void AddParameters(NpgsqlParameterCollection parameters, int? serverId)
     {
         parameters.Add(new NpgsqlParameter<string[]> { TypedValue = WatchedExtensions });
         parameters.Add(new NpgsqlParameter<DateTime>
@@ -118,7 +126,7 @@ HAVING count(*) FILTER (WHERE a.state IS DISTINCT FROM 'absent') = 0";
     }
 
     /// <summary>The answer in <paramref name="reader"/>'s current result set, the rows of <see cref="Sql"/>. A failure throws.</summary>
-    public static async Task<Dictionary<int, HashSet<string>>> ReadRowsAsync(NpgsqlDataReader reader, CancellationToken cancellationToken)
+    private static async Task<Dictionary<int, HashSet<string>>> ReadRowsAsync(NpgsqlDataReader reader, CancellationToken cancellationToken)
     {
         var byServer = new Dictionary<int, HashSet<string>>();
         while (await reader.ReadAsync(cancellationToken))

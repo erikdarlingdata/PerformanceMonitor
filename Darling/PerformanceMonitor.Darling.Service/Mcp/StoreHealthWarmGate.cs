@@ -19,6 +19,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// #9224: takes the first pass of every store table health part (<see cref="DarlingStoreTableHealthCache.WarmAsync"/>) once the store is
 /// migrated, so the first MCP call or Store Health page finds every part held instead of waiting 8 to 13 s on a store with thousands of chunks.
 /// The MCP host and the web host each read through their own data source and cache, so each hands in its own and gets its pass, one at a time.
+/// The relation sizes are measured once for both hosts and the service (<see cref="StartSizes"/>, #14705).
 /// No pass starts before the worker calls <see cref="MarkStoreReady"/>, so none runs during a migration. There is no timer: later refreshes
 /// happen behind the first call past <see cref="DarlingStoreTableHealthCache.Lifetime"/>.
 /// </summary>
@@ -26,6 +27,9 @@ public sealed class StoreHealthWarmGate
 {
     /// <summary>The process's gate: the worker marks it ready and the hosts wait on it.</summary>
     public static StoreHealthWarmGate Shared { get; } = new();
+
+    /// <summary>#14705: the size pass of this service start, which both hosts and the relation size writer use.</summary>
+    public DarlingStoreTableHealthReader.StartSizePass StartSizes { get; } = new();
 
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly object _chainGate = new();
@@ -47,6 +51,8 @@ public sealed class StoreHealthWarmGate
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(logger);
         var held = cache ?? DarlingStoreTableHealthCache.For(source);
+        /* A host enabled long after the start measures for itself: its page shows the sizes as new. */
+        DarlingStoreTableHealthReader.ShareStartSizes(source, StartSizes, DarlingStoreTableHealthCache.Lifetime);
         held.OnReadFailed = (part, ex) => logger.LogWarning(
             ex, "Store table health read of {Part} failed ({Reason}); a later call reads it again",
             part, ex.GetType().Name);

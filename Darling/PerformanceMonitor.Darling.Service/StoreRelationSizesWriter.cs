@@ -23,7 +23,7 @@ namespace PerformanceMonitor.Darling.Service;
 /// </summary>
 internal static class StoreRelationSizesWriter
 {
-    /// <summary>How long after the store is ready the first pass waits, so it does not start with the MCP and web hosts' own first passes.</summary>
+    /// <summary>How long after the store is ready the first pass waits, so the MCP or web host's first pass is there to use (#14705).</summary>
     internal static readonly TimeSpan FirstPassDelay = TimeSpan.FromMinutes(2);
 
     /// <summary>How often the loop asks whether a pass is due. The check is a lock and a clock read, so the cadence is kept to within this.</summary>
@@ -49,15 +49,17 @@ internal static class StoreRelationSizesWriter
     /// due is taken anyway, so a long or constant job cannot starve the measurement.</summary>
     internal static readonly TimeSpan MaxDeferral = TimeSpan.FromMinutes(30);
 
-    /// <summary>The cadence loop. Ends at shutdown.</summary>
+    /// <summary>The cadence loop. Ends at shutdown. Its first pass is <paramref name="startSizes"/> when that is inside the cadence (#14705).</summary>
     internal static async Task RunAsync(
-        NpgsqlDataSource postgres, DarlingStoreTableHealthCache cache, Func<TimeSpan> cadence, ILogger logger, CancellationToken stoppingToken)
+        NpgsqlDataSource postgres, DarlingStoreTableHealthCache cache, DarlingStoreTableHealthReader.StartSizePass startSizes, Func<TimeSpan> cadence,
+        ILogger logger, CancellationToken stoppingToken)
     {
         ArgumentNullException.ThrowIfNull(postgres);
         ArgumentNullException.ThrowIfNull(cache);
         ArgumentNullException.ThrowIfNull(cadence);
         ArgumentNullException.ThrowIfNull(logger);
         Attach(cache, logger);
+        DarlingStoreTableHealthReader.ShareStartSizes(postgres, startSizes, cadence());
         await RunLoopAsync(
             () => cache.IsSizePassDue(cadence()),
             (token) => cache.RunDueSizePassAsync(postgres, cadence(), token),
