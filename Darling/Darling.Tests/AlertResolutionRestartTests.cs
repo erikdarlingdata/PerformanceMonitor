@@ -485,6 +485,8 @@ public sealed class AlertResolutionRestartTests
     [InlineData("one wait", true)]
     [InlineData("two waits", false)]
     [InlineData("two waits, rule on the metric", true)]
+    [InlineData("two waits, rule on the database", true)]
+    [InlineData("two incidents, rule on one database", false)]
     [InlineData("two incidents, one with two waits", false)]
     [InlineData("one wait, two blockers", false)]
     [InlineData("one deadlock", true)]
@@ -498,7 +500,8 @@ public sealed class AlertResolutionRestartTests
         {
             "one wait" => [Wait(50, 60, shown)],
             "two waits" or "two waits, rule on the metric" => [Wait(50, 60, shown), Wait(51, 61, other)],
-            "two incidents, one with two waits" => [Wait(50, 60, shown), Wait(51, 61, other), Wait(52, 62, shown, "Payroll")],
+            "two waits, rule on the database" => [Wait(50, 60, shown), Wait(51, 61, other)],
+            "two incidents, one with two waits" or "two incidents, rule on one database" => [Wait(50, 60, shown), Wait(51, 61, other), Wait(52, 62, shown, "Payroll")],
             "one wait, two blockers" => [Wait(50, 60, shown), Wait(50, 61, other)],
             _ => [],
         };
@@ -514,7 +517,8 @@ public sealed class AlertResolutionRestartTests
         {
             ServerName = Server,
             MetricName = metric,
-            QueryTextPattern = alert.EndsWith("rule on the metric", StringComparison.Ordinal) ? null : shown,
+            QueryTextPattern = alert.Contains("rule on", StringComparison.Ordinal) ? null : shown,
+            DatabasePattern = alert.EndsWith("database", StringComparison.Ordinal) ? "Sales" : null,
         };
         var judged = new AlertMuteContext
         {

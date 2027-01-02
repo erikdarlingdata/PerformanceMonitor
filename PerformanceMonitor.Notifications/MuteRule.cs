@@ -686,9 +686,13 @@ public class AlertMuteContext
         {
             events.Add(new AlertMuteEvent(database, queries, waitType, jobName));
 
-            /* #14663: the item shows one sample of several events. The text cannot describe the others. */
+            /* #14663: the item shows one sample of several events. The text cannot describe the others, except that the
+               waits of one blocking incident share its database (BlockingIncidentGrouper.IdentityKey). */
             if (showsOneOfSeveral)
-                events.Add(new AlertMuteEvent());
+            {
+                var isBlocking = metricName is OpenEngineAlerts.BlockingDetectedMetric or OpenEngineAlerts.BlockingWaitTimeMetric;
+                events.Add(new AlertMuteEvent(isBlocking ? database : null));
+            }
         }
     }
 
