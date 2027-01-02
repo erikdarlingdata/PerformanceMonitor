@@ -1099,7 +1099,7 @@ public sealed partial class DarlingWorker
            builder is the one source the scheduled send and send_daily_health_report_now share. */
         _selfAlerts.DailyReportSchedule = () => new PerformanceMonitor.Darling.Service.Reports.DailyHealthReportSchedule(
             alertSettings.DailyReportEnabled, alertSettings.DailyReportSendAt, alertSettings.DailyReportTimeZone, alertSettings.DailyReportTitle);
-        _selfAlerts.DailyReportSource = CreateDailyHealthReportSource(postgres);
+        _selfAlerts.DailyReportSource = CreateDailyHealthReportSource(postgres, _logger);
         if (_dailyReportHub is not null)
         {
             _dailyReportHub.Evaluator = _selfAlerts;

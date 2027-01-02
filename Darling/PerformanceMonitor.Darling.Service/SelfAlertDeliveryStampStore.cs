@@ -38,6 +38,11 @@ public interface ISelfAlertDeliveryStampStore
     /// <paramref name="deliveredAtUtc"/>, replacing any earlier stamp. A stamp written before slots were recorded
     /// holds a send instant, which is simply the first slot.</summary>
     Task RecordDeliveredAtUtcAsync(string stateKey, DateTime deliveredAtUtc, CancellationToken cancellationToken);
+
+    /// <summary>Records a delivery's slot and the end of the span it covered (#14647), both or neither: a slot without its
+    /// span end makes the next document repeat the span.</summary>
+    Task RecordDeliveredSpanAsync(
+        string stateKey, DateTime deliveredAtUtc, string spanEndKey, DateTime spanEndUtc, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -142,7 +147,26 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
         ArgumentException.ThrowIfNullOrEmpty(stateKey);
 
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, cancellationToken);
-        using var command = new NpgsqlCommand(UpsertSql, connection) { CommandTimeout = CommandTimeoutSeconds };
+        await UpsertAsync(connection, transaction: null, stateKey, deliveredAtUtc, cancellationToken);
+    }
+
+    public async Task RecordDeliveredSpanAsync(
+        string stateKey, DateTime deliveredAtUtc, string spanEndKey, DateTime spanEndUtc, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(stateKey);
+        ArgumentException.ThrowIfNullOrEmpty(spanEndKey);
+
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await UpsertAsync(connection, transaction, stateKey, deliveredAtUtc, cancellationToken);
+        await UpsertAsync(connection, transaction, spanEndKey, spanEndUtc, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    private static async Task UpsertAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, string stateKey, DateTime valueUtc, CancellationToken cancellationToken)
+    {
+        using var command = new NpgsqlCommand(UpsertSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = FleetServerId });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = StateCollectorName });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = stateKey });
@@ -151,7 +175,7 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
             NpgsqlDbType = NpgsqlDbType.Text,
             /* Stamped Utc before formatting so the text always carries Z — a Kind-Unspecified caller value
                would otherwise format without a zone and read back as Unspecified. */
-            Value = DateTime.SpecifyKind(deliveredAtUtc, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture),
+            Value = DateTime.SpecifyKind(valueUtc, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture),
         });
         command.Parameters.Add(new NpgsqlParameter
         {

@@ -925,8 +925,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
+        var spanEndUtc = now - DocumentSettleTime;
         if (await DocumentSpanStartAsync(
-                PgSelfAlertDeliveryStampStore.FleetSweepRollupSpanEndStateKey, FleetSweepRollupInterval, now,
+                PgSelfAlertDeliveryStampStore.FleetSweepRollupSpanEndStateKey, FleetSweepRollupInterval, spanEndUtc,
                 "fleet-sweep rollup", cancellationToken) is not DateTime spanStartUtc)
         {
             return;
@@ -940,11 +941,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
         {
             /* One clock, restarted per read: the failure surface census requires the elapsed a fault
                records to belong to the operation that faulted, not to everything the try ran first. */
-            runs = await FleetSweepStore.GetSweepsBySpanAsync(postgres, spanStartUtc, now, cancellationToken);
+            runs = await FleetSweepStore.GetSweepsBySpanAsync(postgres, spanStartUtc, spanEndUtc, cancellationToken);
             readClock.Restart();
-            ledger = await FleetSweepStore.GetWouldHavePagedBySpanAsync(postgres, spanStartUtc, now, cancellationToken);
+            ledger = await FleetSweepStore.GetWouldHavePagedBySpanAsync(postgres, spanStartUtc, spanEndUtc, cancellationToken);
             readClock.Restart();
-            serverNames = await FleetSweepStore.GetSweepServerNamesBySpanAsync(postgres, spanStartUtc, now, cancellationToken);
+            serverNames = await FleetSweepStore.GetSweepServerNamesBySpanAsync(postgres, spanStartUtc, spanEndUtc, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -957,7 +958,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
-        await ApplyFleetSweepRollupAsync(runs, ledger, serverNames, spanStartUtc, now, cancellationToken);
+        await ApplyFleetSweepRollupAsync(runs, ledger, serverNames, spanStartUtc, spanEndUtc, cancellationToken);
     }
 
     /// <summary>
@@ -1042,8 +1043,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
+        var spanEndUtc = now - DocumentSettleTime;
         if (await DocumentSpanStartAsync(
-                PgSelfAlertDeliveryStampStore.AnalysisSinglesDigestSpanEndStateKey, AnalysisSinglesDigestInterval, now,
+                PgSelfAlertDeliveryStampStore.AnalysisSinglesDigestSpanEndStateKey, AnalysisSinglesDigestInterval, spanEndUtc,
                 "analysis singles digest", cancellationToken) is not DateTime spanStartUtc)
         {
             return;
@@ -1053,7 +1055,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         var readClock = Stopwatch.StartNew();
         try
         {
-            rows = await AnalysisSinglesDigestReader.GetDigestRoutedRowsAsync(postgres, spanStartUtc, now, cancellationToken);
+            rows = await AnalysisSinglesDigestReader.GetDigestRoutedRowsAsync(postgres, spanStartUtc, spanEndUtc, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -1080,7 +1082,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             _readFailures?.RecordReadFailure(null, "analysis singles digest rule-name self-alert", nameClock.ElapsedMilliseconds);
         }
 
-        await ApplyAnalysisSinglesDigestAsync(rows, spanStartUtc, now, cancellationToken, ruleNames);
+        await ApplyAnalysisSinglesDigestAsync(rows, spanStartUtc, spanEndUtc, cancellationToken, ruleNames);
     }
 
     /// <summary>
@@ -1524,16 +1526,20 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <summary>The longest span one daily document covers, however long ago the last one was delivered (#14647).</summary>
     internal static readonly TimeSpan DocumentSpanLimit = TimeSpan.FromDays(7);
 
+    /// <summary>How long before the send a document's span ends (#14647). A row is stamped before it is stored, and a sweep reads
+    /// every server one after another in between, so a row stamped later than this may not be stored yet.</summary>
+    internal static readonly TimeSpan DocumentSettleTime = TimeSpan.FromMinutes(10);
+
     /// <summary>The end of each document's last delivered span, by state key: a cache of the stamp store.</summary>
     private readonly ConcurrentDictionary<string, DateTime> _deliveredSpanEnds = new();
 
     /// <summary>
     /// Where a document's next span starts (#14647): the end of its last delivered span, at most <see cref="DocumentSpanLimit"/>
-    /// back. One interval back when no end is known or the end is ahead of the clock. Null when the store could not be read: the
+    /// before <paramref name="spanEndUtc"/>. One interval before it when no end is known or the known end is later. Null when the store could not be read: the
     /// caller skips the tick, because a guessed start repeats or loses alerts.
     /// </summary>
     private async Task<DateTime?> DocumentSpanStartAsync(
-        string spanEndKey, TimeSpan interval, DateTime now, string documentName, CancellationToken cancellationToken)
+        string spanEndKey, TimeSpan interval, DateTime spanEndUtc, string documentName, CancellationToken cancellationToken)
     {
         DateTime? lastEnd = _deliveredSpanEnds.TryGetValue(spanEndKey, out var known) ? known : null;
         if (lastEnd is null && _deliveryStamps is not null)
@@ -1553,12 +1559,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
         }
 
-        if (lastEnd is not DateTime end || end > now)
+        if (lastEnd is not DateTime end || end > spanEndUtc)
         {
-            return now - interval;
+            return spanEndUtc - interval;
         }
 
-        var earliest = now - DocumentSpanLimit;
+        var earliest = spanEndUtc - DocumentSpanLimit;
         return end < earliest ? earliest : end;
     }
 
@@ -1690,10 +1696,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
         try
         {
-            await _deliveryStamps.RecordDeliveredAtUtcAsync(stampKey, slot, cancellationToken);
             if (span is { } delivered)
             {
-                await _deliveryStamps.RecordDeliveredAtUtcAsync(delivered.StateKey, delivered.EndUtc, cancellationToken);
+                await _deliveryStamps.RecordDeliveredSpanAsync(stampKey, slot, delivered.StateKey, delivered.EndUtc, cancellationToken);
+            }
+            else
+            {
+                await _deliveryStamps.RecordDeliveredAtUtcAsync(stampKey, slot, cancellationToken);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

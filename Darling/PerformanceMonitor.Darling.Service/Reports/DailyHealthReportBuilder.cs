@@ -8,10 +8,12 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
@@ -34,17 +36,19 @@ internal sealed class DailyHealthReportBuilder : IDailyHealthReportSource
 
     private readonly NpgsqlDataSource _postgres;
     private readonly Func<CancellationToken, Task<List<int>>> _readEnabledServerIds;
+    private readonly ILogger? _logger;
 
-    public DailyHealthReportBuilder(NpgsqlDataSource postgres)
-        : this(postgres, enabledServerIds: null)
+    public DailyHealthReportBuilder(NpgsqlDataSource postgres, ILogger? logger = null)
+        : this(postgres, enabledServerIds: null, logger)
     {
     }
 
     /// <summary>A test passes its own enabled-server-ids read to stand for a server enabled after that read; null reads the registry.</summary>
-    internal DailyHealthReportBuilder(NpgsqlDataSource postgres, Func<CancellationToken, Task<List<int>>>? enabledServerIds)
+    internal DailyHealthReportBuilder(NpgsqlDataSource postgres, Func<CancellationToken, Task<List<int>>>? enabledServerIds, ILogger? logger = null)
     {
         _postgres = postgres ?? throw new ArgumentNullException(nameof(postgres));
         _readEnabledServerIds = enabledServerIds ?? ReadEnabledServerIdsAsync;
+        _logger = logger;
     }
 
     public async Task<DailyHealthReportRendered> BuildAsync(DateTime periodEndUtc, CancellationToken ct)
@@ -317,13 +321,24 @@ WHERE s.is_enabled";
             }
         }
 
-        var ruleNames = await CustomAlertRuleNames.ReadAsync(
-            _postgres, rows.Select(r => r.Metric), McpCommandDeadlines.ReadSeconds, ct).ConfigureAwait(false);
+        IReadOnlyDictionary<string, string>? ruleNames = null;
+        var nameClock = Stopwatch.StartNew();
+        try
+        {
+            ruleNames = await CustomAlertRuleNames.ReadAsync(
+                _postgres, rows.Select(r => r.Metric), McpCommandDeadlines.ReadSeconds, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            /* The report is still built, with the rule ids in place of the names. */
+            _logger?.LogWarning(ex, "Daily Health Report could not read the custom rule names after {ElapsedMs} ms", nameClock.ElapsedMilliseconds);
+        }
+
         return CountAlerts(rows, ruleNames);
     }
 
     /// <summary>Folds (server, metric, count) rows into each server's counts: resolutions dropped, metric names that differ only by
-    /// case summed under the first spelling, a custom rule shown by its name, most frequent first.</summary>
+    /// case summed under the first spelling, a custom rule's name beside its metric, most frequent first.</summary>
     internal static Dictionary<int, IReadOnlyList<DailyHealthAlertCount>> CountAlerts(
         IEnumerable<(int ServerId, string Metric, long Count, long Held)> rows, IReadOnlyDictionary<string, string>? ruleNames = null) =>
         rows
@@ -335,8 +350,9 @@ WHERE s.is_enabled";
                 g => (IReadOnlyList<DailyHealthAlertCount>)g
                     .GroupBy(a => a.Metric, StringComparer.OrdinalIgnoreCase)
                     .Select(m => new DailyHealthAlertCount(
-                        CustomAlertRuleNames.NameOf(m.First().Metric, ruleNames), (int)Math.Min(int.MaxValue, m.Sum(r => r.Count)), (int)Math.Min(int.MaxValue, m.Sum(r => r.Held))))
-                    .OrderByDescending(m => m.Count).ThenBy(m => m.Metric, StringComparer.OrdinalIgnoreCase)
+                        m.First().Metric, (int)Math.Min(int.MaxValue, m.Sum(r => r.Count)), (int)Math.Min(int.MaxValue, m.Sum(r => r.Held)),
+                        CustomAlertRuleNames.NameOf(m.First().Metric, ruleNames)))
+                    .OrderByDescending(m => m.Count).ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
                     .ToList());
 
     /// <summary>

@@ -9,12 +9,15 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Service.Reports;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Notifications;
@@ -72,7 +75,7 @@ public sealed class DigestSpanLivePostgresTests
         var sent = Assert.Single(await store.DigestAsync(Morning.AddHours(6)));
         Assert.Contains("Early Alert", sent.DetailText, StringComparison.Ordinal);
         Assert.DoesNotContain("Seed Alert", sent.DetailText, StringComparison.Ordinal);
-        Assert.Contains($"{Morning.AddDays(-1):o}", sent.DetailText, StringComparison.Ordinal);
+        Assert.Contains($"{Morning.AddDays(-1).AddMinutes(-10):o}", sent.DetailText, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -135,8 +138,88 @@ public sealed class DigestSpanLivePostgresTests
 
         var data = await new DailyHealthReportBuilder(store.Postgres).BuildDataAsync(now, Ct);
 
-        var alerts = Assert.Single(data.Servers, s => s.ServerId == ServerId).Alerts;
-        Assert.Equal(new[] { ("Waits over budget", 2), (deleted, 1) }, alerts.Select(a => (a.Metric, a.Count)));
+        var text = DailyHealthReportBuilder.Render(data).Text;
+        Assert.Contains("Waits over budget x2", text, StringComparison.Ordinal);
+        Assert.Contains(deleted + " x1", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ARowStampedBeforeADocumentAndStoredAfterIt_IsInTheNextOne()
+    {
+        await using var store = await Store.CreateAsync();
+        var first = Morning.AddDays(-1);
+        await store.HoldAsync("First Alert", first.AddHours(-2));
+        await store.SweepAsync(1, first.AddHours(-2));
+        Assert.Contains("First Alert", Assert.Single(await store.DigestAsync(first)).DetailText, StringComparison.Ordinal);
+        Assert.Equal("1", Assert.Single(await store.RollupAsync(first)).CurrentValue);
+
+        await store.HoldAsync("Late Alert", first.AddMinutes(-1));
+        await store.SweepAsync(2, first.AddMinutes(-1));
+
+        var next = Assert.Single(await store.DigestAsync(Morning));
+        Assert.Contains("Late Alert", next.DetailText, StringComparison.Ordinal);
+        Assert.DoesNotContain("First Alert", next.DetailText, StringComparison.Ordinal);
+        Assert.Equal("1", Assert.Single(await store.RollupAsync(Morning)).CurrentValue);
+    }
+
+    [Fact]
+    public async Task ASpanEndThatCannotBeStored_LeavesNoSlotEither()
+    {
+        await using var store = await Store.CreateAsync();
+        await store.ExecAsync($@"
+ALTER TABLE collect.collector_state ADD CONSTRAINT refuse_span_end
+CHECK (state_key <> '{PgSelfAlertDeliveryStampStore.AnalysisSinglesDigestSpanEndStateKey}')");
+        await store.HoldAsync("Held Alert", Morning.AddHours(-2));
+
+        Assert.Single(await store.DigestAsync(Morning));
+
+        var stamps = new PgSelfAlertDeliveryStampStore(store.Postgres);
+        Assert.Null(await stamps.GetDeliveredAtUtcAsync(PgSelfAlertDeliveryStampStore.AnalysisSinglesDigestSpanEndStateKey, Ct));
+        Assert.Null(await stamps.GetDeliveredAtUtcAsync(PgSelfAlertDeliveryStampStore.AnalysisSinglesDigestStateKey, Ct));
+    }
+
+    [Fact]
+    public async Task TheDailyHealthReport_IsBuiltWithTheRuleId_WhenTheRuleNamesCannotBeRead()
+    {
+        await using var store = await Store.CreateAsync();
+        var metric = CustomAlertEvaluator.MetricNameFor(await store.AddRuleAsync("Waits over budget"));
+        var now = DateTime.UtcNow;
+        await store.RegisterServerAsync();
+        await store.HoldAsync(metric, now.AddHours(-2));
+        await store.ExecAsync("ALTER TABLE config.custom_alert_rules RENAME COLUMN name TO name_moved");
+        var log = new CapturingTestLogger();
+
+        var report = await new DailyHealthReportBuilder(store.Postgres, log).BuildAsync(now, Ct);
+
+        Assert.Contains(metric + " x1", report.Text, StringComparison.Ordinal);
+        Assert.Equal(1, log.CountAtLevel(LogLevel.Warning));
+    }
+
+    [Fact]
+    public async Task ACustomRuleNamedLikeABuiltInAlert_KeepsItsOwnMetricInTheReportsJson()
+    {
+        await using var store = await Store.CreateAsync();
+        var metric = CustomAlertEvaluator.MetricNameFor(await store.AddRuleAsync("High CPU"));
+        await store.RegisterServerAsync();
+        DateTime periodEnd;
+        string day;
+        using (var empty = JsonDocument.Parse(await DarlingMcpDailyReportTools.GetDailyHealthReport(store.Postgres, cancellationToken: Ct)))
+        {
+            periodEnd = empty.RootElement.GetProperty("period_end").GetDateTime().ToUniversalTime();
+            day = empty.RootElement.GetProperty("local_date").GetString()!;
+        }
+
+        await store.HoldAsync("High CPU", periodEnd.AddHours(-2));
+        await store.HoldAsync(metric, periodEnd.AddHours(-3));
+
+        using var report = JsonDocument.Parse(await DarlingMcpDailyReportTools.GetDailyHealthReport(
+            store.Postgres, day, Ct));
+        var alerts = Assert.Single(report.RootElement.GetProperty("servers").EnumerateArray()).GetProperty("alerts").EnumerateArray().ToList();
+        Assert.Equal(
+            new[] { metric, "High CPU" }.Order(StringComparer.Ordinal),
+            alerts.Select(a => a.GetProperty("metric").GetString()!).Order(StringComparer.Ordinal));
+        var custom = Assert.Single(alerts, a => a.GetProperty("metric").GetString() == metric);
+        Assert.Contains("High CPU", custom.GetProperty("display_name").GetString(), StringComparison.Ordinal);
     }
 
     private sealed class Deliverer(bool fails) : IAlertDeliverer
@@ -211,6 +294,12 @@ VALUES ($1, $2, $3, $4, 1, 1, FALSE, 'digest', NULL, FALSE, FALSE, NULL, NULL)")
             command.Parameters.AddWithValue(ServerId);
             command.Parameters.AddWithValue(ServerName);
             command.Parameters.AddWithValue(metric);
+            await command.ExecuteNonQueryAsync(Ct);
+        }
+
+        public async Task ExecAsync(string sql)
+        {
+            await using var command = Postgres.CreateCommand(sql);
             await command.ExecuteNonQueryAsync(Ct);
         }
 
