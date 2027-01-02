@@ -529,10 +529,12 @@ ORDER BY collection_time DESC";
                 /* #10519: every collector the section names must have run past the window end. Once the grace is over, a section
                    freezes on its own collector (the first) alone and names the collectors that did not run (collectors_not_run), so a
                    disabled one reads as unavailable rather than as "nothing found". With the own collector missing the section is
-                   not_collected, as an empty frozen section would read as an all-clear (#3553). */
+                   not_collected, as an empty frozen section would read as an all-clear (#3553). Either blocking collector can
+                   raise the alert, so for the two blocking sections one of them is enough. */
                 var collectors = SectionCollectors[section];
                 var notRun = collectors.Where(collector => !ran.Contains(collector)).ToList();
-                if (notRun.Count == 0 || (over && ran.Contains(collectors[0])))
+                var enoughRan = section is "blocking_chains" or "head_blocker" ? notRun.Count < collectors.Count : ran.Contains(collectors[0]);
+                if (notRun.Count == 0 || (over && enoughRan))
                 {
                     var rows = await ReadSectionAsync(section, request, from, to, notRun, readToken);
                     var scrubbed = ScrubRows(rows.Rows, readToken);
@@ -834,13 +836,16 @@ ORDER BY collection_time DESC";
     /// A document the filter only cut values out of is not that marker.</summary>
     private static bool IsWithheldWhole(string? filtered) => SensitiveStatements.IsWithheldPlan(filtered);
 
-    /// <summary>The window's waits that alert: the blocked-process reports, or the DMV snapshots when there is no report.</summary>
+    /// <summary>The window's waits that alert: every blocked-process report, and each DMV snapshot wait no report covers. A report
+    /// that covers a snapshot takes its wait when that is longer.</summary>
     private async Task<List<BlockedReport>> ReadBlockedReportsAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken)
     {
         var reports = await ReadBlockedRowsAsync(BlockedReportsSql, BlockedReportSource, serverId, from, to, cancellationToken).ConfigureAwait(false);
-        return reports.Count > 0
-            ? reports
-            : await ReadBlockedRowsAsync(BlockingSnapshotsSql, DmvSnapshotSource, serverId, from, to, cancellationToken).ConfigureAwait(false);
+        var snapshots = await ReadBlockedRowsAsync(BlockingSnapshotsSql, DmvSnapshotSource, serverId, from, to, cancellationToken).ConfigureAwait(false);
+        return BlockedProcessReportMerge.AddUncoveredSnapshots(
+            reports, snapshots,
+            r => BlockedProcessReportMerge.PairInMinute(r.Scope, r.BlockedSpid, r.BlockingSpid, r.EventTime),
+            (report, snapshot) => report with { WaitMs = Math.Max(report.WaitMs, snapshot.WaitMs) });
     }
 
     /* The plan acts on the snapshot view only: the report read looks back before the window for first copies, over its own view. */
@@ -873,7 +878,8 @@ ORDER BY collection_time DESC";
         var blockedBy = BlockedBy(reports);
         var chains = reports
             .GroupBy(r => (r.Blocked, r.Blocking))
-            .Select(g => g.OrderByDescending(r => r.WaitMs).ThenByDescending(r => r.EventTime).First())
+            .Select(g => g.OrderByDescending(r => r.IsReport).ThenByDescending(r => r.WaitMs).ThenByDescending(r => r.EventTime).First()
+                with { WaitMs = g.Max(r => r.WaitMs) })
             .OrderByDescending(r => r.WaitMs).ThenBy(r => r.BlockedSpid).ThenBy(r => r.BlockingSpid).ThenBy(r => r.Scope, StringComparer.Ordinal)
             .ToList();
         var pairs = chains.Count;
@@ -909,7 +915,7 @@ ORDER BY collection_time DESC";
         var blockedBy = BlockedBy(reports);
         var ranked = reports
             .GroupBy(r => HeadOf(r.Blocked, blockedBy))
-            .Select(g => (Newest: reports.Where(r => r.Blocking == g.Key).OrderByDescending(r => r.EventTime).FirstOrDefault(),
+            .Select(g => (Newest: reports.Where(r => r.Blocking == g.Key).OrderByDescending(r => r.IsReport).ThenByDescending(r => r.EventTime).FirstOrDefault(),
                           Blocked: g.Count(),
                           MaxWait: g.Max(r => r.WaitMs)))
             .Where(h => h.Newest is not null && h.Newest.BlockingSpid != 0)
@@ -1148,6 +1154,8 @@ ORDER BY collection_time DESC";
         string? BlockedLogin, string? BlockingLogin, string? BlockedHost, string? BlockingHost, string? BlockingApp,
         string? BlockingStatus, string? ReportXml, string Scope, string Source)
     {
+        public bool IsReport => Source == BlockedReportSource;
+
         public (string Scope, int Spid) Blocked => (Scope, BlockedSpid);
 
         public (string Scope, int Spid) Blocking => (Scope, BlockingSpid);

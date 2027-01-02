@@ -167,6 +167,36 @@ SELECT
 FROM w
 ORDER BY event_time DESC";
 
+    /// <summary>What makes a report and a DMV snapshot the same wait: the session scope, both session ids and the minute of the event.</summary>
+    public static (string Scope, int BlockedSpid, int BlockingSpid, long Minute) PairInMinute(
+        string scope, int blockedSpid, int blockingSpid, DateTime? eventTime) =>
+        (scope, blockedSpid, blockingSpid, (eventTime?.Ticks ?? 0) / TimeSpan.TicksPerMinute);
+
+    /// <summary>All <paramref name="reports"/>, then each snapshot whose key no report has. A report that has a snapshot's key is
+    /// replaced by <paramref name="cover"/> of the two.</summary>
+    public static List<T> AddUncoveredSnapshots<T>(
+        IReadOnlyList<T> reports, IReadOnlyList<T> snapshots,
+        Func<T, (string Scope, int BlockedSpid, int BlockingSpid, long Minute)> keyOf, Func<T, T, T> cover)
+    {
+        ArgumentNullException.ThrowIfNull(reports);
+        ArgumentNullException.ThrowIfNull(snapshots);
+        ArgumentNullException.ThrowIfNull(keyOf);
+        ArgumentNullException.ThrowIfNull(cover);
+
+        var merged = new List<T>(reports);
+        var reportsByKey = Enumerable.Range(0, reports.Count).ToLookup(i => keyOf(reports[i]));
+        foreach (var snapshot in snapshots)
+        {
+            var key = keyOf(snapshot);
+            if (!reportsByKey.Contains(key))
+                merged.Add(snapshot);
+            foreach (var i in reportsByKey[key])
+                merged[i] = cover(merged[i], snapshot);
+        }
+
+        return merged;
+    }
+
     public static void AppendDmvFallbackRows<TRow>(List<TRow> items, List<TRow> dmvItems, int cap = DefaultCap)
         where TRow : BlockedProcessAlertRow
     {
@@ -181,7 +211,7 @@ ORDER BY event_time DESC";
         foreach (var b in items)
             if (b.EventTime.HasValue)
             {
-                var reportKey = (b.SessionScope, b.BlockedSpid, b.BlockingSpid, b.EventTime.Value.Ticks / TimeSpan.TicksPerMinute);
+                var reportKey = PairInMinute(b.SessionScope, b.BlockedSpid, b.BlockingSpid, b.EventTime);
                 seen.Add(reportKey);
                 if (!reportRows.TryGetValue(reportKey, out var sameKey))
                     reportRows[reportKey] = sameKey = new List<TRow>();
@@ -190,7 +220,7 @@ ORDER BY event_time DESC";
 
         foreach (var d in dmvItems)
         {
-            var key = (d.SessionScope, d.BlockedSpid, d.BlockingSpid, (d.EventTime?.Ticks ?? 0) / TimeSpan.TicksPerMinute);
+            var key = PairInMinute(d.SessionScope, d.BlockedSpid, d.BlockingSpid, d.EventTime);
             if (seen.Add(key))
                 items.Add(d);
             else if (reportRows.TryGetValue(key, out var covering))

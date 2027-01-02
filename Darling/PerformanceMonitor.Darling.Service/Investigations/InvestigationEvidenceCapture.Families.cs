@@ -12,6 +12,7 @@ using System.Xml;
 using System.Xml.Linq;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Common.Investigations;
 using PerformanceMonitor.Common;
@@ -363,18 +364,23 @@ LIMIT $6";
         string? BlockedLogin, string? BlockingLogin, string? BlockedHost, string? BlockingHost, string? BlockingApp,
         string? BlockingStatus, string? ReportXml, string Scope, string Source)
     {
+        public bool IsReport => Source == BlockedReportSource;
+
         public (string Scope, int Spid) Blocked => (Scope, BlockedSpid);
 
         public (string Scope, int Spid) Blocking => (Scope, BlockingSpid);
     }
 
-    /// <summary>The window's waits that alert: the blocked-process reports, or the DMV snapshots when there is no report.</summary>
+    /// <summary>The window's waits that alert: every blocked-process report, and each DMV snapshot wait no report covers. A report
+    /// that covers a snapshot takes its wait when that is longer.</summary>
     private async Task<List<BlockedReport>> ReadBlockedReportsAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken)
     {
         var reports = await ReadBlockedRowsAsync(BlockedReportsSql, BlockedReportSource, serverId, from, to, cancellationToken).ConfigureAwait(false);
-        return reports.Count > 0
-            ? reports
-            : await ReadBlockedRowsAsync(BlockingSnapshotsSql, DmvSnapshotSource, serverId, from, to, cancellationToken).ConfigureAwait(false);
+        var snapshots = await ReadBlockedRowsAsync(BlockingSnapshotsSql, DmvSnapshotSource, serverId, from, to, cancellationToken).ConfigureAwait(false);
+        return BlockedProcessReportMerge.AddUncoveredSnapshots(
+            reports, snapshots,
+            r => BlockedProcessReportMerge.PairInMinute(r.Scope, r.BlockedSpid, r.BlockingSpid, r.EventTime),
+            (report, snapshot) => report with { WaitMs = Math.Max(report.WaitMs, snapshot.WaitMs) });
     }
 
     private async Task<List<BlockedReport>> ReadBlockedRowsAsync(
@@ -411,8 +417,8 @@ LIMIT $6";
     }
 
     /// <summary>
-    /// <c>blocking_chains</c>: one row per blocked and blocking pair in the window (its longest wait), longest wait first, each with the head of
-    /// its chain. Each row's report XML is returned beside the rows, aligned, for <see cref="EvidenceSectionFit.FitReportXml"/> to fill in under the cap.
+    /// <c>blocking_chains</c>: one row per blocked and blocking pair in the window, longest wait first, each with the head of its chain. The row
+    /// is the pair's report when it has one, and its wait is the longest of both sources. Each row's report XML is returned beside the rows, aligned, for <see cref="EvidenceSectionFit.FitReportXml"/> to fill in under the cap.
     /// </summary>
     private async Task<SectionRead> ReadBlockingChainsAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken)
     {
@@ -420,7 +426,8 @@ LIMIT $6";
         var blockedBy = BlockedBy(reports);
         var chains = reports
             .GroupBy(r => (r.Blocked, r.Blocking))
-            .Select(g => g.OrderByDescending(r => r.WaitMs).ThenByDescending(r => r.EventTime).First())
+            .Select(g => g.OrderByDescending(r => r.IsReport).ThenByDescending(r => r.WaitMs).ThenByDescending(r => r.EventTime).First()
+                with { WaitMs = g.Max(r => r.WaitMs) })
             .OrderByDescending(r => r.WaitMs).ThenBy(r => r.BlockedSpid).ThenBy(r => r.BlockingSpid).ThenBy(r => r.Scope, StringComparer.Ordinal)
             .ToList();
         var pairs = chains.Count;
@@ -462,7 +469,7 @@ LIMIT $6";
 
     /// <summary>
     /// <c>head_blocker</c>: each chain head (a blocker no report shows blocked) in the window, most sessions blocked first, from its
-    /// newest report. The statement is looked up in <c>query_stats</c> by the top frame's sql handle and offsets
+    /// newest report, or its newest snapshot when no report shows it blocking. The statement is looked up in <c>query_stats</c> by the top frame's sql handle and offsets
     /// (<c>statement_source</c> <c>exact</c>). Reports carry no statement text and a sleeping blocker has no frame (#6002), so with no
     /// frame or no match the input buffer is kept as <c>inferred</c>.
     /// </summary>
@@ -476,7 +483,7 @@ LIMIT $6";
            blocker is 0) has none to read a statement from and is left out. */
         var ranked = reports
             .GroupBy(r => HeadOf(r.Blocked, blockedBy))
-            .Select(g => (Newest: reports.Where(r => r.Blocking == g.Key).OrderByDescending(r => r.EventTime).FirstOrDefault(),
+            .Select(g => (Newest: reports.Where(r => r.Blocking == g.Key).OrderByDescending(r => r.IsReport).ThenByDescending(r => r.EventTime).FirstOrDefault(),
                           Blocked: g.Count(),
                           MaxWait: g.Max(r => r.WaitMs)))
             .Where(h => h.Newest is not null && h.Newest.BlockingSpid != 0)

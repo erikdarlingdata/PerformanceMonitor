@@ -25,8 +25,8 @@ namespace PerformanceMonitor.Darling.Service.Investigations;
 /// <para>A section is <c>ready</c> once every collector feeding it (<see cref="SectionCollectors"/>) has completed a run at or after the
 /// window end, even with no rows. A ready section is never rewritten. Until then it is <c>pending</c>. Once its grace
 /// (<see cref="GraceFor"/>) is over, it freezes
-/// on its first collector alone and names the others (<c>collectors_not_run</c>, #10519), or is <c>not_collected</c> if that one never ran
-/// (#3553).
+/// on its first collector alone (the two blocking sections on either of theirs) and names the others (<c>collectors_not_run</c>, #10519),
+/// or is <c>not_collected</c> if that one never ran (#3553).
 /// A PostgreSQL target has none of these collectors, so its sections are <c>not_collected</c> at once.</para>
 ///
 /// <para>A slow section (grace above <see cref="PendingGrace"/>) does not hold back <c>evidence_ready</c>, which is journaled once per
@@ -442,10 +442,12 @@ LIMIT 10";
                 /* #10519: every collector the section names must have run past the window end. Once the grace is over, a section
                    freezes on its own collector (the first) alone and names the collectors that did not run (collectors_not_run), so a
                    disabled one reads as unavailable rather than as "nothing found". With the own collector missing the section is
-                   not_collected, as an empty frozen section would read as an all-clear (#3553). */
+                   not_collected, as an empty frozen section would read as an all-clear (#3553). Either blocking collector can
+                   raise the alert, so for the two blocking sections one of them is enough. */
                 var collectors = SectionCollectors[section];
                 var notRun = collectors.Where(collector => !ran.Contains(collector)).ToList();
-                if (notRun.Count == 0 || (over && ran.Contains(collectors[0])))
+                var enoughRan = section is "blocking_chains" or "head_blocker" ? notRun.Count < collectors.Count : ran.Contains(collectors[0]);
+                if (notRun.Count == 0 || (over && enoughRan))
                 {
                     var rows = await ReadSectionAsync(section, request, from, to, notRun, readToken).ConfigureAwait(false);
                     var scrubbed = ScrubRows(rows.Rows, readToken);
