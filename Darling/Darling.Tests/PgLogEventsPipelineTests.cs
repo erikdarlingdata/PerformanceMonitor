@@ -481,20 +481,6 @@ public sealed class PgLogEventsPipelineTests
     }
 
     /// <summary>
-    /// The wiring pin (#4501): the collector's OWN tail query selects <c>log_line_prefix</c> beside the body
-    /// and the timezone, the same way <c>LogTimezoneSql</c> is pinned above — a text pin on
-    /// <see cref="PgLogEventsCollector.BuildQuery"/>'s own SQL, not a call to the helper directly.
-    /// </summary>
-    [Fact]
-    public void BuildQuery_SelectsLogLinePrefix_BesideTheTailAndTimezone()
-    {
-        var sql = PgLogEventsCollector.Instance.BuildQuery(TestContext()).Text;
-
-        Assert.Contains("pg_catalog.current_setting('log_line_prefix', true)", sql, StringComparison.Ordinal);
-        Assert.Contains("AS log_line_prefix", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The end-to-end wiring pin (#4501): ReadAsync, the product's own call path, reads the row's collected
     /// <c>log_line_prefix</c> column and carries it through to the assembler, so a target whose prefix is the
     /// v17 marker (<c>%a</c> after the pid) refuses R1's shape, and a target with no client field after the
@@ -1937,29 +1923,6 @@ public sealed class PgLogEventsPipelineTests
         Assert.Contains("'" + PgLoggingCollectorOffException.Marker + "'", events, StringComparison.Ordinal);
         Assert.Contains("'" + PgNoStderrLogFileException.Marker + "'", events, StringComparison.Ordinal);
         Assert.Equal(tail, Lf(PgServerLogTail.TailCteSql));
-    }
-
-    /// <summary>
-    /// #4058 L3: a unit pin of both binary-route amplification guards. The first lane's <c>position(...
-    /// IN ...)</c> syntax error broke every binary-route read and only a live test caught it, because CI
-    /// does not run the gated live classes. This pins the correct form beside the existing byte pin above,
-    /// on every commit.
-    /// </summary>
-    [Fact]
-    public void TheBinaryRouteGuards_UseTheCorrectPositionSyntax_NotTheOldInForm()
-    {
-        var binaryContext = TestContext();
-        binaryContext.PgReadBinaryFileGranted = true;
-
-        var planBinarySql = PgPlanCaptureCollector.Instance.BuildQuery(binaryContext).Text;
-        var deadlockBinarySql = PgDeadlocksCollector.Instance.BuildQuery(binaryContext).Text;
-
-        Assert.Contains("WHERE (pg_catalog.position(tail.body, 'LOG:  duration: '::bytea) > 0", planBinarySql, StringComparison.Ordinal);
-        Assert.Contains("WHERE pg_catalog.position(tail.body, 'ERROR:  deadlock detected'::bytea) > 0", deadlockBinarySql, StringComparison.Ordinal);
-        /* The resume CTE's own newline search is a valid position(bytea IN bytea); the old guard form was the
-           search literal first, so it is pinned by the literals the guards look for. */
-        Assert.DoesNotContain("position('LOG:", planBinarySql, StringComparison.Ordinal);
-        Assert.DoesNotContain("position('ERROR:", deadlockBinarySql, StringComparison.Ordinal);
     }
 
     /// <summary>

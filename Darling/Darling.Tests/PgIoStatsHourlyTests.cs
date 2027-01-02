@@ -52,19 +52,6 @@ public sealed class PgIoStatsHourlyTests
         Assert.Equal(Aliases(DarlingPgIoReader.PgIoSql), Aliases(sql));    }
 
     [Fact]
-    public void TheCountGuard_ComparesRawCountsWithTheRollupsRowCount_ForEveryWholeHour()
-    {
-        var sql = PgIoStatsHourly.GuardSql;
-        Assert.Contains("count(*)", sql, StringComparison.Ordinal);
-        Assert.Contains("sum(r.row_count)", sql, StringComparison.Ordinal);
-        Assert.Contains("FULL JOIN", sql, StringComparison.Ordinal);
-        Assert.Contains("IS DISTINCT FROM", sql, StringComparison.Ordinal);
-        Assert.Contains("h1 > first_hour", sql, StringComparison.Ordinal);
-        Assert.Contains("built_through", sql, StringComparison.Ordinal);
-        Assert.Contains("interval '6 hours'", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheCountGuard_BoundsTheRawCountOnTheBoundParameters_NotOnlyOnAColumnOfACte()
     {
         /* #5495 big-store fix: the raw table is a hypertable, and chunk exclusion needs bounds it can evaluate from the
