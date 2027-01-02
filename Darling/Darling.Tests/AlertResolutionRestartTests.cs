@@ -276,6 +276,138 @@ public sealed class AlertResolutionRestartTests
             firstCloseStatus == 200 ? "sent" : $"failed: {NotificationRouter.GenericChannel}", store.Records[^1].ResolutionOutcome);
     }
 
+    /// <summary>One query running in two databases has one dedup key. Both databases were paged, so a rule for the second one
+    /// leaves the clear, also when the service restarted in between.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARuleForTheSecondDatabaseOfOneQuery_LeavesTheClearOfTheFirst(bool restart)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string metric = "Long-Running Query";
+        var pagerDuty = new List<string>();
+        var config = new DarlingConfig();
+        config.Webhooks.PagerDutyRoutingKey = "rk-test";
+        config.Webhooks.PagerDutyAutoResolve = true;
+        config.Alerts.DeliveryMode = AlertNotificationMode.PerEvent;
+        MuteRule? rule = null;
+        int Sent(string action) => pagerDuty.Count(p => JsonDocument.Parse(p).RootElement.GetProperty("event_action").GetString() == action);
+        bool Muted(AlertMuteContext context) => rule?.MatchesAt(context, FiredAt) == true;
+        var store = new HistoryBackedStore();
+        var deliverer = Build(config, store, Muted, pagerDuty);
+        foreach (var database in new[] { "Sales", "Payroll" })
+        {
+            /* The channel's cooldown runs on the real clock, so the second page goes out past it. */
+            var context = new AlertContext
+            {
+                EscalationBypassesCooldown = true,
+                Incidents = AlertContextBuilders.LongRunningQueryIncidents(Server, new[]
+                {
+                    new LongRunningQueryInfo { DatabaseName = database, QueryHash = "0x00000000000000AB", QueryText = "SELECT 1" },
+                }).ToList(),
+            };
+            await deliverer.DeliverAsync(new AlertOutcome(
+                ServerKey, Server, metric, "60m", "30m", context, DetailText: null,
+                NumericCurrentValue: 60, NumericThresholdValue: 30, Muted: false, Severity: null), ct);
+            store.Now = store.Now.AddHours(1);
+        }
+
+        Assert.Equal(2, Sent("trigger"));
+        rule = new MuteRule { ServerName = Server, MetricName = metric, DatabasePattern = "Payroll" };
+        var clearing = restart ? Build(config, store, Muted, pagerDuty) : deliverer;
+        await clearing.DeliverResolutionAsync(
+            new AlertResolution(ServerKey, Server, metric, "Long-Running Queries Cleared", "below the threshold"), cancellationToken: ct);
+
+        Assert.Equal(1, Sent("resolve"));
+        Assert.Equal("sent", store.Records[^1].ResolutionOutcome);
+    }
+
+    /// <summary>#14637: two deadlock reports were paged on their own. A rule for the statement of the last one leaves the clear of
+    /// the first, also when the service restarted in between.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARuleForTheLastDeadlocksVictim_LeavesTheClearOfTheFirst(bool restart)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string metric = "Deadlocks Detected";
+        var pagerDuty = new List<string>();
+        var config = new DarlingConfig();
+        config.Webhooks.PagerDutyRoutingKey = "rk-test";
+        config.Webhooks.PagerDutyAutoResolve = true;
+        config.Alerts.DeliveryMode = AlertNotificationMode.PerEvent;
+        MuteRule? rule = null;
+        List<string> Keys(string action) => pagerDuty.Select(p => JsonDocument.Parse(p).RootElement)
+            .Where(e => e.GetProperty("event_action").GetString() == action)
+            .Select(e => e.GetProperty("dedup_key").GetString()!).ToList();
+        bool Muted(AlertMuteContext context) => rule?.MatchesAt(context, FiredAt) == true;
+        var store = new HistoryBackedStore();
+        var deliverer = Build(config, store, Muted, pagerDuty);
+        var context = new AlertContext
+        {
+            Incidents = new[] { ("H1", "UPDATE stock SET qty = ?"), ("H2", "UPDATE orders SET qty = ?") }
+                .Select(r => DarlingWorker.BuildPgDeadlockIncident(new(FiredAt, 3101, 2, r.Item1, null, null, r.Item2, 1))).ToList(),
+        };
+        await deliverer.DeliverAsync(new AlertOutcome(
+            ServerKey, Server, metric, "2", "1", context, DetailText: null,
+            NumericCurrentValue: 2, NumericThresholdValue: 1, Muted: false, Severity: null), ct);
+        store.Now = store.Now.AddHours(1);
+
+        Assert.Equal(2, Keys("trigger").Count);
+        rule = new MuteRule { ServerName = Server, MetricName = metric, QueryTextPattern = "UPDATE orders SET qty = ?" };
+        var clearing = restart ? Build(config, store, Muted, pagerDuty) : deliverer;
+        await clearing.DeliverResolutionAsync(
+            new AlertResolution(ServerKey, Server, metric, "Deadlocks Cleared", "no new deadlocks"), cancellationToken: ct);
+
+        Assert.Equal(Keys("trigger").Order(), Keys("resolve").Order());
+        Assert.Equal("sent", store.Records[^1].ResolutionOutcome);
+    }
+
+    /// <summary>Per-event mode pages each database on its own and one clear closes them all. A rule switched on after the fire stops
+    /// that clear only when it covers every database that was paged, also when the service restarted in between.</summary>
+    [Theory]
+    [InlineData("Payroll", false, false)]
+    [InlineData("Payroll", true, false)]
+    [InlineData(null, false, true)]
+    [InlineData(null, true, true)]
+    public async Task ARuleForOnePagedDatabase_LeavesTheClearOfTheOthers(string? ruleDatabase, bool restart, bool muted)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string metric = "Version Store (PVS)";
+        var pagerDuty = new List<string>();
+        var config = new DarlingConfig();
+        config.Webhooks.PagerDutyRoutingKey = "rk-test";
+        config.Webhooks.PagerDutyAutoResolve = true;
+        config.Alerts.DeliveryMode = AlertNotificationMode.PerEvent;
+        MuteRule? rule = null;
+        List<string> Keys(string action) => pagerDuty.Select(p => JsonDocument.Parse(p).RootElement)
+            .Where(e => e.GetProperty("event_action").GetString() == action)
+            .Select(e => e.GetProperty("dedup_key").GetString()!).ToList();
+        bool Muted(AlertMuteContext context) => rule?.MatchesAt(context, FiredAt) == true;
+        var store = new HistoryBackedStore();
+        var deliverer = Build(config, store, Muted, pagerDuty);
+        var context = new AlertContext
+        {
+            Incidents = AlertContextBuilders.PvsPressureIncidents(Server, new[]
+            {
+                new PvsPressureInfo { DatabaseName = "Sales" }, new PvsPressureInfo { DatabaseName = "Payroll" },
+            }).ToList(),
+        };
+        await deliverer.DeliverAsync(new AlertOutcome(
+            ServerKey, Server, metric, "60%", "40%", context, DetailText: null,
+            NumericCurrentValue: 60, NumericThresholdValue: 40, Muted: false, Severity: null), ct);
+        Assert.Equal(2, Keys("trigger").Distinct().Count());
+
+        rule = new MuteRule { ServerName = Server, MetricName = metric, DatabasePattern = ruleDatabase };
+        store.Now = FiredAt.AddMinutes(1);
+        var clearing = restart ? Build(config, store, Muted, pagerDuty) : deliverer;
+        await clearing.DeliverResolutionAsync(
+            new AlertResolution(ServerKey, Server, metric, "Version Store (PVS) Cleared", "below the threshold"), cancellationToken: ct);
+
+        Assert.Equal(muted ? 0 : 2, Keys("resolve").Count);
+        Assert.Equal(muted ? "muted" : "sent", store.Records[^1].ResolutionOutcome);
+    }
+
     /// <summary>#13586: the fires before and after a restart went to two routes. Each gets one clear. Its time and duration come
     /// from the fire since the restart, because the earlier one can belong to an episode that ended while the service was down.</summary>
     [Fact]
@@ -360,6 +492,118 @@ public sealed class AlertResolutionRestartTests
         Assert.Equal(2, generic.Bodies.Count);
         Assert.Equal(
             $"{NotificationRouter.SlackChannel},{NotificationRouter.GenericChannel}", store.Records[^1].ResolutionChannels);
+    }
+
+    private static BlockedProcessAlertRow Wait(int blocked, int blocker, string blockingSql, string database = "Sales") => new()
+    {
+        EventTime = FiredAt.AddMinutes(-5),
+        DatabaseName = database,
+        BlockedSpid = blocked,
+        BlockingSpid = blocker,
+        WaitTimeMs = 20000,
+        LockMode = "X",
+        BlockedSqlText = "SELECT 1",
+        BlockingSqlText = blockingSql,
+        ContentiousObject = database + ".dbo.Orders",
+        Source = BlockedProcessAlertRow.XeReportSource,
+    };
+
+    private static DeadlockAlertRow Deadlock(string victimSql, bool withObjects = true)
+    {
+        var row = AlertEngineTests.DeadlockRow("Sales");
+        row.VictimSqlText = victimSql;
+        if (!withObjects)
+        {
+            row.DeadlockGraphXml = "";
+        }
+
+        return row;
+    }
+
+    /// <summary>#14663: a query rule added after the page stops the clear only when it covers every wait or deadlock that the
+    /// alert was judged on. A card that shows one sample of several does not prove that, so the clear is sent.</summary>
+    [Theory]
+    [InlineData("one wait", true)]
+    [InlineData("two waits", false)]
+    [InlineData("two waits, rule on the metric", true)]
+    [InlineData("two waits, rule on the database", true)]
+    [InlineData("two incidents, rule on one database", false)]
+    [InlineData("two incidents, one with two waits", false)]
+    [InlineData("one wait, two blockers", false)]
+    [InlineData("one deadlock", true)]
+    [InlineData("two deadlocks", false)]
+    [InlineData("four deadlocks without objects", false)]
+    public async Task AQueryRuleAddedAfterThePage_StopsTheClearOnlyWhenItCoversEveryEvent(string alert, bool muted)
+    {
+        const string shown = "ALTER INDEX ALL REBUILD";
+        const string other = "DELETE Orders";
+        BlockedProcessAlertRow[] waits = alert switch
+        {
+            "one wait" => [Wait(50, 60, shown)],
+            "two waits" or "two waits, rule on the metric" => [Wait(50, 60, shown), Wait(51, 61, other)],
+            "two waits, rule on the database" => [Wait(50, 60, shown), Wait(51, 61, other)],
+            "two incidents, one with two waits" or "two incidents, rule on one database" => [Wait(50, 60, shown), Wait(51, 61, other), Wait(52, 62, shown, "Payroll")],
+            "one wait, two blockers" => [Wait(50, 60, shown), Wait(50, 61, other)],
+            _ => [],
+        };
+        DeadlockAlertRow[] deadlocks = alert switch
+        {
+            "one deadlock" => [Deadlock(shown)],
+            "two deadlocks" => [Deadlock(shown), Deadlock(other)],
+            "four deadlocks without objects" => [Deadlock(shown, false), Deadlock(shown, false), Deadlock(shown, false), Deadlock(other, false)],
+            _ => [],
+        };
+        var metric = waits.Length > 0 ? "Blocking Detected" : "Deadlocks Detected";
+        var rule = new MuteRule
+        {
+            ServerName = Server,
+            MetricName = metric,
+            QueryTextPattern = alert.Contains("rule on", StringComparison.Ordinal) ? null : shown,
+            DatabasePattern = alert.EndsWith("database", StringComparison.Ordinal) ? "Sales" : null,
+        };
+        var judged = new AlertMuteContext
+        {
+            ServerName = Server,
+            MetricName = metric,
+            Events = waits.Length > 0
+                ? AlertContextBuilders.BlockingMuteEvents(waits, [])
+                : AlertContextBuilders.DeadlockMuteEvents(deadlocks, []),
+        };
+        Assert.Equal(muted, rule.MatchesAt(judged, FiredAt));
+
+        foreach (var mode in new[] { AlertNotificationMode.Summary, AlertNotificationMode.PerEvent })
+        foreach (var restart in new[] { false, true })
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var pagerDuty = new List<string>();
+            var config = new DarlingConfig();
+            config.Webhooks.PagerDutyRoutingKey = "rk-test";
+            config.Webhooks.PagerDutyAutoResolve = true;
+            config.Alerts.DeliveryMode = mode;
+            var ruleOn = false;
+            bool Muted(AlertMuteContext c) => ruleOn && rule.MatchesAt(c, FiredAt);
+            var store = new HistoryBackedStore();
+            var deliverer = Build(config, store, Muted, pagerDuty);
+            var context = waits.Length > 0
+                ? AlertContextBuilders.BuildBlockingContext(Server, waits, [])
+                : AlertContextBuilders.BuildDeadlockContext(Server, deadlocks, []);
+            var detailText = AlertContextBuilders.ContextToDetailText(context);
+            Assert.Contains(shown, detailText, StringComparison.Ordinal);
+            Assert.DoesNotContain(other, detailText, StringComparison.Ordinal);
+            await deliverer.DeliverAsync(new AlertOutcome(
+                ServerKey, Server, metric, "2", "1", context, detailText,
+                NumericCurrentValue: 2, NumericThresholdValue: 1, Muted: false, Severity: null), ct);
+            Assert.NotEmpty(pagerDuty);
+
+            ruleOn = true;
+            pagerDuty.Clear();
+            store.Now = FiredAt.AddMinutes(1);
+            await (restart ? Build(config, store, Muted, pagerDuty) : deliverer).DeliverResolutionAsync(
+                new AlertResolution(ServerKey, Server, metric, metric + " Cleared", "below the threshold"), cancellationToken: ct);
+
+            Assert.Equal(muted, pagerDuty.Count == 0);
+            Assert.Equal(muted ? "muted" : "sent", store.Records[^1].ResolutionOutcome);
+        }
     }
 
     private static DarlingAlertDeliverer Build(

@@ -133,7 +133,7 @@ VALUES ($1, $2, $3, $4, $5, 'active', 'IPC', 'BufferIo', 333)",
             var none = await adapter.GetPoisonWaitDetailAsync(ServerId, "IPC", "ParallelFinish", McpDataDetail.Full, ct);
             Assert.Empty(none.Statements);
             Assert.Contains("none recorded in the window",
-                PostgresAlertEvaluator.BuildPoisonWaitDetailText(none, "IPC:ParallelFinish"), StringComparison.Ordinal);
+                PostgresAlertEvaluator.BuildPoisonWaitDetailText(none, "IPC:ParallelFinish", "short"), StringComparison.Ordinal);
 
             bodySucceeded = true;
         }

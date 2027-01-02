@@ -102,7 +102,7 @@ public sealed class PgAlertNoise7082Tests
                 new PostgresPoisonWaitStatement(222, null, 12, "pg_session_states"),
             });
 
-        var text = PostgresAlertEvaluator.BuildPoisonWaitDetailText(detail, "IPC:BtreePage")!;
+        var text = PostgresAlertEvaluator.BuildPoisonWaitDetailText(detail, "IPC:BtreePage", "short");
 
         Assert.Contains("IPC:BtreePage  2.4", text, StringComparison.Ordinal);
         Assert.Contains("IPC:BufferIo  1.2", text, StringComparison.Ordinal);
@@ -119,15 +119,19 @@ public sealed class PgAlertNoise7082Tests
             new[] { new PostgresPoisonWaitTopEvent("IPC", "BufferIo", 1.5) },
             Array.Empty<PostgresPoisonWaitStatement>());
 
-        var text = PostgresAlertEvaluator.BuildPoisonWaitDetailText(detail, "IPC:BufferIo")!;
+        var text = PostgresAlertEvaluator.BuildPoisonWaitDetailText(detail, "IPC:BufferIo", "short");
 
         Assert.Contains("IPC:BufferIo: none recorded", text, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void ThePoisonWaitDetail_IsAbsent_WhenTheDetailReadFailed()
+    public void ThePoisonWaitDetail_ClaimsNoQuietWindow_WhenTheDetailReadFailed()
     {
-        Assert.Null(PostgresAlertEvaluator.BuildPoisonWaitDetailText(null, "IPC:BufferIo"));
+        var text = PostgresAlertEvaluator.BuildPoisonWaitDetailText(null, "IPC:BufferIo", "2.4 backends waiting");
+
+        Assert.Contains("IPC:BufferIo", text, StringComparison.Ordinal);
+        Assert.Contains("2.4 backends waiting", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("none recorded", text, StringComparison.Ordinal);
     }
 
     [Theory]

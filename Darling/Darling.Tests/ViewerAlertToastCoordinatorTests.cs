@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Notifications;
 using Xunit;
@@ -98,6 +99,124 @@ public sealed class ViewerAlertToastCoordinatorTests
         var toasts = coordinator.SelectToasts(new[] { muted }, T0, Cooldown);
 
         Assert.Empty(toasts);
+    }
+
+    /// <summary>#14648: nobody is paged for a held row, so it shows no toast and leaves the cooldown to the row that pages.</summary>
+    [Fact]
+    public void SelectToasts_HeldRowBesideAPagingRowOfTheSameCondition_ToastsOnlyTheOneThatPages()
+    {
+        var coordinator = new AlertToastCoordinator(Retention);
+        var held = new ViewerAlertRow
+        {
+            AlertTime = T0,
+            ServerId = 1,
+            ServerName = "Server1",
+            MetricName = "Failed Agent Job",
+            CurrentValue = 1,
+            ThresholdValue = 1,
+            AlertSent = false,
+            NotificationType = PerformanceMonitor.Notifications.AlertDelivery.ChannelDigest,
+            Muted = false,
+        };
+        var paging = Row(T0.AddSeconds(1), 1, "Failed Agent Job");
+
+        Assert.Same(paging, Assert.Single(coordinator.SelectToasts(new[] { held, paging }, T0.AddSeconds(2), Cooldown)));
+    }
+
+    /// <summary>#14648: nobody was told of a condition whose rows were all held, so its clear shows no toast. The clear of one that
+    /// paged at least once does, in either order, and a held row from before the Viewer opened counts too.</summary>
+    [Theory]
+    [InlineData("held", false, false)]
+    [InlineData("held", true, false)]
+    [InlineData("held,paged", false, true)]
+    [InlineData("paged,held", false, true)]
+    [InlineData("paged,held", true, true)]
+    public void SelectToasts_TheClearOfAConditionThatWasOnlyHeld_ShowsNoToast(string rows, bool beforeStart, bool toasts)
+    {
+        var fires = rows.Split(',').Select((kind, i) => new ViewerAlertRow
+        {
+            AlertTime = T0.AddSeconds(i),
+            ServerId = 1,
+            ServerName = "Server1",
+            MetricName = "Long-Running Job",
+            CurrentValue = 45,
+            ThresholdValue = 30,
+            Muted = false,
+            AlertSent = kind == "paged",
+            NotificationType = kind == "paged" ? "tray" : AlertDelivery.ChannelDigest,
+        }).ToArray();
+        var coordinator = new AlertToastCoordinator(Retention);
+        if (beforeStart)
+        {
+            coordinator.Prime(fires.Reverse());
+        }
+        else
+        {
+            coordinator.SelectToasts(fires, T0.AddSeconds(5), Cooldown);
+        }
+
+        /* Long enough after the fires that their rows left the poll window. */
+        ViewerAlertRow Clear(TimeSpan after) => new()
+        {
+            AlertTime = T0 + after,
+            ServerId = 1,
+            ServerName = "Server1",
+            MetricName = "Long-Running Jobs Cleared",
+            CurrentValue = 0,
+            ThresholdValue = 0,
+            Muted = false,
+            AlertSent = false,
+            NotificationType = AlertDelivery.ChannelNotApplicable,
+            ContextJson = AlertResolutionRecords.ResolutionContextJson(null, "Long-Running Job"),
+        };
+        var selected = coordinator.SelectToasts(new[] { Clear(TimeSpan.FromHours(2)) }, T0.AddHours(2), Cooldown);
+        Assert.Equal(toasts ? 1 : 0, selected.Count);
+
+        /* The condition is closed, so a later clear with no held row before it is ordinary again. */
+        Assert.Single(coordinator.SelectToasts(new[] { Clear(TimeSpan.FromHours(3)) }, T0.AddHours(3), Cooldown));
+    }
+
+    /// <summary>#14648: each subject of a metric is its own condition. A clear follows the rows of the subject it names, and one that
+    /// names none follows them all. A held row without a subject, from an older service, counts for every subject.</summary>
+    [Theory]
+    [InlineData("page A;clear A;held B;clear B", "page A;clear A")]
+    [InlineData("page A;held B;clear B;clear A", "page A;clear A")]
+    [InlineData("page A;held B;clear", "page A;clear")]
+    [InlineData("held A;held B;clear;clear A", "clear A")]
+    [InlineData("held;clear A;clear B", "")]
+    public void SelectToasts_AClearOfOneSubject_FollowsThatSubjectsOwnRows(string steps, string toasted)
+    {
+        var coordinator = new AlertToastCoordinator(Retention);
+        var shown = new List<string>();
+        var at = T0;
+        foreach (var step in steps.Split(';'))
+        {
+            at = at.AddHours(1);
+            var words = step.Split(' ');
+            var subject = words.Length > 1 ? words[1] : null;
+            var clear = words[0] == "clear";
+            var row = new ViewerAlertRow
+            {
+                AlertTime = at,
+                ServerId = 1,
+                ServerName = "Server1",
+                MetricName = clear ? "Database State Resolved" : DatabaseStateTokens.MetricName,
+                CurrentValue = 0,
+                ThresholdValue = 0,
+                Muted = false,
+                AlertSent = words[0] == "page",
+                NotificationType = clear ? AlertDelivery.ChannelNotApplicable
+                    : words[0] == "page" ? "tray" : AlertDelivery.ChannelDigest,
+                ContextJson = clear ? AlertResolutionRecords.ResolutionContextJson(null, DatabaseStateTokens.MetricName, subject)
+                    : subject is null ? null : AlertResolutionRecords.FireContextJson(null, subject),
+            };
+            if (coordinator.SelectToasts(new[] { row }, at, Cooldown).Count > 0)
+            {
+                shown.Add(step);
+            }
+        }
+
+        Assert.Equal(toasted, string.Join(';', shown));
     }
 
     [Fact]

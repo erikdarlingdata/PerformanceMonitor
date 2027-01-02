@@ -311,8 +311,12 @@ public static class PostgresAlertEvaluator
         double? NumericThresholdValue,
         string? Database = null)
     {
-        /// <summary>The alert's detail text: the short message, and the database on the line a mute form reads it from (#14626).</summary>
-        public string DetailText => string.IsNullOrEmpty(Database) ? ShortMessage : ShortMessage + "\n  Database: " + Database;
+        /// <summary>The alert's detail text: the short message, and the line a mute form reads the database (#14626), or the slot, holder
+        /// or job of an alert without one (#14637), from.</summary>
+        public string DetailText =>
+            !string.IsNullOrEmpty(Database) ? ShortMessage + "\n  Database: " + Database
+            : MetricName is SlotRetentionMetric or XminHorizonMetric or CronJobFailedMetric ? ShortMessage + "\n  Subject: " + Subject
+            : ShortMessage;
     }
 
     /// <summary>
@@ -1299,19 +1303,21 @@ public static class PostgresAlertEvaluator
         $"{wait.WaitType}:{wait.WaitEvent}";
 
     /// <summary>
-    /// The Poison Wait detail text (#7082): the top three wait events by average waiting backends, then the top three statements on
-    /// the alerting event. Null when the read failed, since an empty section would claim a quiet window.
+    /// The Poison Wait detail text (#7082): the wait type on the line a mute form reads it from, the top three wait events by average
+    /// waiting backends, then the top three statements on the alerting event. Without a detail read the short message stands in for
+    /// both lists, since an empty section would claim a quiet window.
     /// <para>Statement text arrives at the <c>mcp.dataDetail</c> level and is cut with
     /// <see cref="AlertContextBuilders.TruncateStatement"/>.</para>
     /// </summary>
-    public static string? BuildPoisonWaitDetailText(PostgresPoisonWaitDetail? detail, string subject)
+    public static string BuildPoisonWaitDetailText(PostgresPoisonWaitDetail? detail, string subject, string shortMessage)
     {
+        var sb = new System.Text.StringBuilder();
+        sb.Append("  Wait Type: ").Append(subject).Append('\n');
         if (detail is null)
         {
-            return null;
+            return sb.Append(shortMessage).ToString();
         }
 
-        var sb = new System.Text.StringBuilder();
         sb.Append(CultureInfo.InvariantCulture,
             $"  Top wait events, average backends waiting over {PoisonWaitWindowMinutes}m:\n");
         if (detail.TopEvents.Count == 0)

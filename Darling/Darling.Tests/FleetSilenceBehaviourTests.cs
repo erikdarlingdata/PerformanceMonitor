@@ -168,4 +168,13 @@ public sealed class FleetSilenceBehaviourTests
         Assert.False(r.GetProperty("disabled").GetBoolean());
         Assert.Contains("did not answer", Labels(r, "notice").Single());
     }
+
+    /// <summary>#14632: a planned window silences nothing yet, so the click deletes only the silence in force and names no other rule.</summary>
+    [Fact]
+    public void Unsilence_KeepsPlannedWindows()
+    {
+        if (!TryRun("unsilencePlanned", out var r)) return;
+        Assert.Equal(new[] { "DELETE /api/mute-rules/own-1" }, Labels(r, "writes"));
+        Assert.Contains("Unsilenced", Labels(r, "notice").Single(), StringComparison.Ordinal);
+    }
 }

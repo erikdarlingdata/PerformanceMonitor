@@ -24,16 +24,19 @@ internal sealed class AlertSweepRunner
 {
     private readonly Func<ServerSummaryItem, Task> _check;
     private readonly Action? _beginSweep;
+    private readonly Func<Task>? _prepareSweep;
     private readonly object _gate = new();
     private bool _running;
     private IReadOnlyList<ServerSummaryItem>? _pending;
 
     /// <param name="check">One server's whole alert check.</param>
     /// <param name="beginSweep">Runs before the checks of each sweep start. It must not throw.</param>
-    internal AlertSweepRunner(Func<ServerSummaryItem, Task> check, Action? beginSweep = null)
+    /// <param name="prepareSweep">Awaited before the checks of each sweep start. It must not throw.</param>
+    internal AlertSweepRunner(Func<ServerSummaryItem, Task> check, Action? beginSweep = null, Func<Task>? prepareSweep = null)
     {
         _check = check;
         _beginSweep = beginSweep;
+        _prepareSweep = prepareSweep;
     }
 
     /// <summary>
@@ -76,6 +79,11 @@ internal sealed class AlertSweepRunner
         ReadScope.Clear();
         while (true)
         {
+            if (_prepareSweep != null)
+            {
+                await _prepareSweep();
+            }
+
             _beginSweep?.Invoke();
             await Task.WhenAll(batch.Select(CheckOneAsync));
 

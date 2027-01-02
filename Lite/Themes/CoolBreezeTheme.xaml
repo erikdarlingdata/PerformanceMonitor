@@ -13,7 +13,7 @@
     <!-- Brand Colors -->
     <Color x:Key="AccentColor">#1E6FA8</Color>
     <!-- #3577: was #2B87C8, on which no ink passes AA (white 3.89:1, the page text 3.76:1), and it sits under
-         text on a selected+hovered tab, a highlighted combo item and a hovered accent button. Pulled one step
+         text on a highlighted combo item and a hovered accent button. Pulled one step
          toward the accent so white clears 4.56:1; still a lighter hover than the #1E6FA8 rest state. -->
     <Color x:Key="AccentHoverColor">#267BB8</Color>
     <Color x:Key="AccentPressedColor">#155A8A</Color>

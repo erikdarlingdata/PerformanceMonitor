@@ -16,6 +16,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
@@ -229,6 +230,41 @@ public sealed class McpSweepAnalyzeResponseBudgetLiveTests
         var severities = findings.EnumerateArray().Select(f => f.GetProperty("severity").GetDouble()).ToList();
         for (var i = 1; i < severities.Count; i++)
             Assert.True(severities[i] <= severities[i - 1], $"finding {i} ({severities[i]}) is more severe than finding {i - 1} ({severities[i - 1]}); the cut must keep the most severe");
+    }
+
+    /// <summary>#14640: no finding repeats the other findings' headlines. Each stored finding's headline is in
+    /// <c>findings</c> or in <c>findings_left_out</c>.</summary>
+    [Fact]
+    public async Task AnalyzeServer_AWindowOfManyFindings_NamesEachHeadlineOnce_NotOnEveryFinding()
+    {
+        var cs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live analyze_server headline test.");
+        var ct = Ct;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(WithSearchPath(scratch));
+        const string serverName = "analyze-headlines-once";
+        await SeedManyFindingsAsync(postgres, serverName, ct);
+
+        var service = new DarlingAnalysisService(postgres).WithNoStageBudgets();
+        var json = await DarlingMcpTools.AnalyzeServer(service, postgres, serverName, 4);
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+
+        var findings = root.GetProperty("findings").EnumerateArray().ToList();
+        Assert.True(findings.Count > 1, "the window must answer with several findings");
+        Assert.DoesNotContain(findings, f => f.TryGetProperty("co_fired", out _));
+
+        var named = findings
+            .Select(f => f.TryGetProperty("advice", out var advice) && advice.ValueKind == JsonValueKind.Object
+                ? advice.GetProperty("headline").GetString()!
+                : f.GetProperty("root_fact").GetProperty("key").GetString()!)
+            .ToList();
+        if (root.TryGetProperty("findings_left_out", out var leftOut))
+            named.AddRange(leftOut.EnumerateArray().Select(f => f.GetProperty("headline").GetString()!));
+        var fired = (await service.GetLatestFindingsAsync(ServerIdHelper.GetDeterministicHashCode(serverName)))
+            .Select(f => FactAdvice.GetForFinding(f)?.Headline ?? f.RootFactKey);
+        Assert.Equal(fired.Order(StringComparer.Ordinal), named.Order(StringComparer.Ordinal));
     }
 
     /// <summary>The same window anchored with as_of: nothing is persisted on an anchored run, so the findings the

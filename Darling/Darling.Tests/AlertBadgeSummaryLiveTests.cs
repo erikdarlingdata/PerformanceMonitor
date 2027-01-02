@@ -48,14 +48,14 @@ public sealed class AlertBadgeSummaryLiveTests
         return connectionString!;
     }
 
-    private static Task InsertAsync(NpgsqlConnection connection, int serverId, DateTime at, string metric, bool muted, bool dismissed, string? contextJson, CancellationToken ct) =>
+    private static Task InsertAsync(NpgsqlConnection connection, int serverId, DateTime at, string metric, bool muted, bool dismissed, string? contextJson, CancellationToken ct, string channel = "email") =>
         DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO config_alert_log
     (alert_time, server_id, server_name, metric_name, current_value, threshold_value,
      alert_sent, notification_type, send_error, muted, dismissed, detail_text, context_json)
-VALUES ($1, $2, $3, $4, 45, 30, $5, 'email', NULL, $6, $7, $8, $9)",
+VALUES ($1, $2, $3, $4, 45, 30, $5, $10, NULL, $6, $7, $8, $9)",
             DarlingMcpTestData.Naive(at), serverId, "badge-" + serverId, metric, !muted, muted, dismissed,
-            new string('d', 1500), contextJson);
+            new string('d', 1500), contextJson, channel);
 
     private static string FiredAt(AlertSeverityLevel level) =>
         AlertContextSerializer.Serialize(new AlertContext { SeverityOverride = level });
@@ -81,6 +81,7 @@ VALUES ($1, $2, $3, $4, 45, 30, $5, 'email', NULL, $6, $7, $8, $9)",
         await InsertAsync(connection, ServerB, now.AddHours(-1), "Blocking Detected", true, false, null, ct);               // muted
         await InsertAsync(connection, ServerB, now.AddMinutes(-30), "Blocking Detected", false, true, null, ct);           // dismissed
         await InsertAsync(connection, ServerB, now.AddMinutes(-20), "Server Restored", false, false, null, ct);             // a resolution by name
+        await InsertAsync(connection, ServerB, now.AddMinutes(-10), "Blocking Detected", false, false, null, ct, AlertDelivery.ChannelDigest); // held
         await InsertAsync(connection, ServerB, now.AddHours(-30), "Blocking Detected", false, false, null, ct);             // outside the 24 hours
     }
 
@@ -147,7 +148,8 @@ VALUES ($1, $2, $3, $4, 45, 30, $5, 'email', NULL, $6, $7, $8, $9)",
         var history = JsonDocument.Parse(await DarlingMcpAlertTools.GetAlertHistory(source, null, 24, 1000, as_of: null, include_dismissed: false, metric_name: null, family: null, include_streak: false, maskSetting: null, full_text: true, responseByteBudget: null, logger: null, cancellationToken: ct)).RootElement;
         Assert.False(history.GetProperty("truncated").GetBoolean());
         var expected = history.GetProperty("alerts").EnumerateArray()
-            .Where(a => !a.GetProperty("muted").GetBoolean() && a.GetProperty("severity").GetString() != "resolution" && !a.GetProperty("dismissed").GetBoolean())
+            .Where(a => !a.GetProperty("muted").GetBoolean() && a.GetProperty("severity").GetString() != "resolution" && !a.GetProperty("dismissed").GetBoolean()
+                && a.GetProperty("notification_type").GetString() != AlertDelivery.ChannelDigest)
             .GroupBy(a => a.GetProperty("server_id").GetInt32())
             .ToDictionary(g => g.Key, g => (
                 Count: (long)g.Count(),
@@ -163,7 +165,7 @@ VALUES ($1, $2, $3, $4, 45, 30, $5, 'email', NULL, $6, $7, $8, $9)",
         }
 
         /* Server B's four actionable rows: Blocking, Deadlocks (critical by name), Poison Wait (fired Warning, so not critical by name) and Low Disk
-           Space (fired Critical). The muted, dismissed, restored and 30-hour-old rows are none of them. */
+           Space (fired Critical). The muted, dismissed, restored, held and 30-hour-old rows are none of them. */
         Assert.Equal(4, actual[ServerB].Count);
         Assert.True(actual[ServerB].Critical);
     }

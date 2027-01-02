@@ -115,7 +115,7 @@ public sealed class MuteRuleServerIdStoreTests : IDisposable
 
         var args = updated.RootElement.GetProperty("undo").GetProperty("arguments");
         await McpAlertTools.UpdateMuteRuleAsync(service, Archive, "r", args.GetProperty("changes_json").GetString()!, Registered);
-        Assert.Equal(("old-name", (int?)ServerA), await StoredServerAsync(store));
+        Assert.Equal((SharedName, (int?)ServerA), await StoredServerAsync(store));
     }
 
     [Fact]
@@ -316,6 +316,38 @@ public sealed class MuteRuleServerIdStoreTests : IDisposable
         Assert.Equal(ServerA, (await CreateAsync(ServerA)).GetProperty("mute_rule").GetProperty("server_id").GetInt32());
         Assert.Equal((SharedName, (int?)ServerA), await StoredServerAsync(store));
         Assert.Equal((true, false), Muted(service));
+    }
+
+    [Fact]
+    public async Task ARuleWithAnId_NeverHoldsAnotherServersName()
+    {
+        using var initializer = new DuckDbInitializer(_dbPath);
+        await initializer.InitializeFromTemplateAsync();
+        var store = new DuckDbMuteRuleStore(initializer);
+        var service = NewService(store);
+
+        static string StatusOf(string json)
+        {
+            using var answer = JsonDocument.Parse(json);
+            return answer.RootElement.GetProperty("status").GetString()!;
+        }
+
+        Task<string> CreateAsync(string name) => McpAlertTools.CreateMuteRuleAsync(service, Archive, name, Metric, null, null, null, null, null, null, null,
+            server_id: ServerA, serverNames: Registered);
+
+        Assert.Equal("invalid", StatusOf(await CreateAsync("Other")));
+        Assert.Empty(await store.LoadAllAsync());
+        Assert.Equal("created", StatusOf(await CreateAsync("my label")));
+        Assert.Equal((SharedName, (int?)ServerA), await StoredServerAsync(store));
+
+        var id = Assert.Single(await store.LoadAllAsync()).Id;
+        Task<string> UpdateAsync(string changes) => McpAlertTools.UpdateMuteRuleAsync(service, Archive, id, changes, Registered);
+        Assert.Equal("invalid", StatusOf(await UpdateAsync($"{{\"server_id\":{ServerA},\"server_name\":\"Other\"}}")));
+
+        using var moved = JsonDocument.Parse(await UpdateAsync($"{{\"server_id\":{ServerC}}}"));
+        Assert.Equal(("Other", (int?)ServerC), await StoredServerAsync(store));
+        await UpdateAsync(moved.RootElement.GetProperty("undo").GetProperty("arguments").GetProperty("changes_json").GetString()!);
+        Assert.Equal((SharedName, (int?)ServerA), await StoredServerAsync(store));
     }
 
     private const int ServerC = 303;

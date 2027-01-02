@@ -14,6 +14,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
@@ -101,6 +102,34 @@ public sealed class McpAnalyzeServerResponseBudgetTests : IClassFixture<SharedDu
         var severities = findings.EnumerateArray().Select(f => f.GetProperty("severity").GetDouble()).ToList();
         for (var i = 1; i < severities.Count; i++)
             Assert.True(severities[i] <= severities[i - 1], $"finding {i} ({severities[i]}) is more severe than finding {i - 1} ({severities[i - 1]}); the cut must keep the most severe");
+    }
+
+    /// <summary>#14640: no finding repeats the other findings' headlines. Each stored finding's headline is in
+    /// <c>findings</c> or in <c>findings_left_out</c>.</summary>
+    [Fact]
+    public async Task AWindowOfManyFindings_NamesEachHeadlineOnce_NotOnEveryFinding()
+    {
+        await SeedManyFindingsAsync();
+
+        var service = CreateTestService();
+        var json = await McpAnalysisTools.AnalyzeServer(service, _serverManager);
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+
+        var findings = root.GetProperty("findings").EnumerateArray().ToList();
+        Assert.True(findings.Count > 1, "the window must answer with several findings");
+        Assert.DoesNotContain(findings, f => f.TryGetProperty("co_fired", out _));
+
+        var named = findings
+            .Select(f => f.TryGetProperty("advice", out var advice) && advice.ValueKind == JsonValueKind.Object
+                ? advice.GetProperty("headline").GetString()!
+                : f.GetProperty("root_fact").GetProperty("key").GetString()!)
+            .ToList();
+        if (root.TryGetProperty("findings_left_out", out var leftOut))
+            named.AddRange(leftOut.EnumerateArray().Select(f => f.GetProperty("headline").GetString()!));
+        var fired = (await service.GetLatestFindingsAsync(_serverId))
+            .Select(f => FactAdvice.GetForFinding(f)?.Headline ?? f.RootFactKey);
+        Assert.Equal(fired.Order(StringComparer.Ordinal), named.Order(StringComparer.Ordinal));
     }
 
     [Fact]
