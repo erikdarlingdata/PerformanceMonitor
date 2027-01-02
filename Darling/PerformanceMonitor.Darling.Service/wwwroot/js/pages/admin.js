@@ -1896,7 +1896,7 @@ const NOTES_NOTE_EDITING = "Only approved notes that have not expired are sent t
 const NOTES_NOTE_LISTED = NOTES_NOTE_EDITING;
 const NOTES_NOTE_READ_ONLY = NOTES_NOTE_EDITING + " This sign-in is read-only.";
 const NOTES_NOTE_UNCONFIRMED = NOTES_NOTE_EDITING + " Could not check whether this sign-in can decide them. Reload the page.";
-const NOTE_NOT_PENDING = "That note is not pending: it was already decided, or it is gone.";
+const NOTE_NOT_PENDING = "That note is not pending: it was already decided, it expired, or it is gone.";
 const NOTE_PAST = { approve: "approved", reject: "rejected" };
 
 const shortId = (v) => (typeof v === "string" && v.length > 8 ? v.slice(0, 8) : v || null);

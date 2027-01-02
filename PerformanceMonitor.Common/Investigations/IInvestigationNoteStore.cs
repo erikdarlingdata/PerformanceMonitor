@@ -26,8 +26,8 @@ public interface IInvestigationNoteStore
     /// an expired pending note is not listed (#5903).</summary>
     Task<IReadOnlyList<PendingInvestigationNote>> ListPendingNotesAsync(int limit = 200, CancellationToken cancellationToken = default);
 
-    /// <summary>Approves a pending note and stamps <paramref name="decidedBy"/> and the time. False when the note is gone or
-    /// already decided, in which case nothing changes. Throws <see cref="ArgumentException"/> when <paramref name="decidedBy"/>
+    /// <summary>Approves a pending note and stamps <paramref name="decidedBy"/> and the time. False when the note is gone,
+    /// expired or already decided, in which case nothing changes. Throws <see cref="ArgumentException"/> when <paramref name="decidedBy"/>
     /// fails <see cref="InvestigationNoteRules.ValidateDecidedBy"/>.</summary>
     Task<bool> ApproveNoteAsync(long noteId, string decidedBy, CancellationToken cancellationToken = default);
 

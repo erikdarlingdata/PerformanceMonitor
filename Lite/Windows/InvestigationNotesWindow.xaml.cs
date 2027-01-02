@@ -116,7 +116,7 @@ public partial class InvestigationNotesWindow : Window
                 : await _store.RejectNoteAsync(selected.NoteId, Decider());
             if (!decided)
             {
-                ShowMessage("This note was already decided or no longer exists.");
+                ShowMessage("This note was not changed: it was already decided, it expired, or it is gone.");
             }
         }
         catch (Exception ex)

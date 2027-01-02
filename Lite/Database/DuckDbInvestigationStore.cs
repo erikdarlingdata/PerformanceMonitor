@@ -292,12 +292,12 @@ WHERE n.state = 'pending' AND n.expires_at > $2
 ORDER BY n.created_at, n.note_id
 LIMIT $1";
 
-    /* #5903: a decision lands only on a pending note, so a second click changes nothing. $1 note, $2 the new state, $3 who,
-       $4 when (bound naive UTC, as the rest of the store binds it). */
+    /* #5903: a decision lands only on a pending note, so a second click changes nothing. An expired note is never approved:
+       no brief would carry it. $1 note, $2 the new state, $3 who, $4 when (bound naive UTC, as the rest of the store binds it). */
     internal const string DecideNoteSql = @"
 UPDATE investigation_notes
 SET state = $2, decided_by = $3, decided_at = $4
-WHERE note_id = $1 AND state = 'pending'
+WHERE note_id = $1 AND state = 'pending' AND ($2 <> 'approved' OR expires_at > $4)
 RETURNING source_request_id, server_id";
 
     internal const string ReportsRequestsSql = @"
