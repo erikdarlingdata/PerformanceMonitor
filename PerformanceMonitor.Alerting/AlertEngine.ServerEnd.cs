@@ -48,8 +48,9 @@ public sealed partial class AlertEngine
 
     /// <summary>
     /// Ends a server that leaves monitoring: sends the clears it owes, closes each open alert that reached somebody, and drops
-    /// the server's alert state. Waits for a running sweep of the server. Marks of events that were already told (failed jobs,
-    /// restarts, dumps, severe errors) stay, so that adding the server again does not repeat them.
+    /// the server's alert state. With alerts off the clears only go to the history. Waits for a running sweep of the server.
+    /// Marks of events that were already told (failed jobs, restarts, dumps, severe errors) stay, so that adding the server again
+    /// does not repeat them.
     /// </summary>
     public async Task EndServerAsync(string serverKey, string serverName, CancellationToken cancellationToken = default)
     {
@@ -58,16 +59,28 @@ public sealed partial class AlertEngine
         try
         {
             await SeedOwedClearsAsync(serverKey, cancellationToken);
-            await SendOwedClearsAsync(serverKey, cancellationToken);
+            var recordOnly = !_settings.AlertsEnabled;
+            await SendOwedClearsAsync(serverKey, cancellationToken, recordOnly);
 
             foreach (var (metric, title) in ClosingTitles)
             {
                 foreach (var subject in await OpenSubjectsAsync(serverKey, metric, title, cancellationToken))
                 {
-                    await ClearTakenOverAsync(new AlertResolution(
+                    await ClearAsync(new AlertResolution(
                         serverKey, serverName, metric, title,
                         $"{serverName}: this server is no longer monitored, so its open alert is closed",
-                        Subject: subject), suppressed: false, _utcNow(), cancellationToken);
+                        Subject: subject)
+                    {
+                        ServerRemoved = true,
+                        ReachedNobody = recordOnly,
+                        EndedLongAgo = recordOnly,
+                    }, suppressed: false, _utcNow(), cancellationToken);
+
+                    /* After a restart the history can know a database whose saved state no check has loaded. */
+                    if (metric == DatabaseStateTokens.MetricName && subject is not null)
+                    {
+                        await SaveEndAsync(serverKey, () => _stateStore.ClearDatabaseStateAlertedAsync(serverKey, subject));
+                    }
                 }
             }
 
@@ -102,11 +115,6 @@ public sealed partial class AlertEngine
                 continue;
             }
 
-            if (open.FireAtUtc < _engineStartUtc)
-            {
-                NoteIfOld(key, metric, open, _utcNow(), subject);
-            }
-
             _reachedSomebody[(key, metric, subject)] = true;
         }
 
@@ -133,18 +141,21 @@ public sealed partial class AlertEngine
             _lastAttentionAlert, _lastAttentionRunTime, _activeAttentionAlert, _attentionStandingRate, _lastAttentionEvaluation,
             _attentionBaselines, _lastAttentionMutedAlert, _lastAttentionMutedRunTime, _lastPoisonWaitCollectionTime,
             _lastLongRunningQueryAlert, _lastTempDbSpaceAlert, _lastTempDbLogSpaceAlert, _lastTempDbGrowthFitAlert, _lastLowDiskAlert,
-            _lastLongRunningJobAlert, _cpuPersistence, _tempDbPersistence, _tempDbLogPersistence, _tempDbGrowthFitPersistence,
+            _cpuPersistence, _tempDbPersistence, _tempDbLogPersistence, _tempDbGrowthFitPersistence,
             _blockingWaitPersistence, _activeBlockingAlert, _activeDeadlockAlert, _lastBlockingWaitBreach, _activePoisonWaitAlert,
             _openLongRunningQueryAlert, _toldLongRunningQueryAlert, _endedLongRunningQueryCapture, _activeLowDiskAlert,
             _activeLongRunningJobAlert, _lastAlertedLowDisk, _lastPvsAlert, _activePvsAlert, _lastFileGrowthAlert, _activeFileGrowthAlert,
             _lastAlertedFileGrowthObservation, _breachedFileGrowthDatabases, _lastAlertedPvsPercent, _openPvsDatabases,
             _lastAlertedBlockingCount, _pagedBlockingLongWait, _pagedBlockingCountWait, _lastAlertedDeadlockCount,
-            _activeDatabaseStateAlerts, _activeForcePlanAlerts, _lastForcePlanAlert, _forcePlanFirstFailure,
+            _activeDatabaseStateAlerts, _activeForcePlanAlerts,
         })
         {
             state.Remove(key);
         }
 
+        Drop(_lastLongRunningJobAlert, k => k.StartsWith(key + ":", StringComparison.Ordinal));
+        Drop(_lastForcePlanAlert, k => k.StartsWith(key + "|", StringComparison.Ordinal));
+        Drop(_forcePlanFirstFailure, k => k.StartsWith(key + "|", StringComparison.Ordinal));
         Drop(_reportedTempDbCollections, k => k.Key == key);
         Drop(_openEventSources, k => k.Key == key);
         Drop(_eventClearDueSince, k => k.Key == key);

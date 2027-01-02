@@ -153,7 +153,7 @@ public class ServerManager
     /// <summary>The mute rules that follow a server when an edit gives it a new id. Null where no mute service runs.</summary>
     public PerformanceMonitor.Notifications.MuteRuleService? MuteRules { get; set; }
 
-    /// <summary>Ends the alerts of an id (with its server's name) that an edit left behind. Null where no alert engine runs.</summary>
+    /// <summary>Ends the alerts of an id (with its server's name) that an edit left behind or turned off. Null where no alert engine runs.</summary>
     public Action<int, string>? EndServerAlerts { get; set; }
 
     /// <summary>

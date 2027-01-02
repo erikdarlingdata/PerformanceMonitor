@@ -2932,7 +2932,13 @@ public partial class MainWindow : Window
             await _collectorService.DropLongQueryTraceOfRemovedServerAsync(server, sessionDrop.Token);
         }
 
-        await EndServerAlertsAsync(removedServerId, server.DisplayName);
+        if (!DisabledServerGate.HasEnabledEntry(_serverManager.GetAllServers().Where(s => s.Id != server.Id), removedServerId))
+        {
+            /* The id can come off the list here: nothing is awaited from this point to the delete, so no sweep gets in between. */
+            _leavingServerIds.Add(removedServerId);
+            await EndServerAlertsAsync(removedServerId, server.DisplayName);
+            _leavingServerIds.Remove(removedServerId);
+        }
 
         /* #4795: from the first drop to the delete nothing is awaited, so this runs on the UI thread without a
            timer tick in between. The state used to be dropped, then the tag clear awaited, then the registry entry
@@ -2965,6 +2971,9 @@ public partial class MainWindow : Window
 
         return statusIsClean;
     }
+
+    /// <summary>The servers whose removal is closing their alerts. Only the UI thread touches it.</summary>
+    private readonly HashSet<int> _leavingServerIds = new();
 
     /// <summary>Ends a server's alerts. A failure or the timeout is logged and never stops the removal or the edit.</summary>
     private async Task EndServerAlertsAsync(int serverId, string serverName)

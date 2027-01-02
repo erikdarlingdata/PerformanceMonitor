@@ -37,6 +37,14 @@ internal static class DisabledServerGate
             })
             .ToList();
 
+    /// <summary>True when a sweep may still judge this server's alerts: an enabled entry has the id, and no removal of it is under way.</summary>
+    internal static bool MayJudge(IEnumerable<ServerConnection> servers, IReadOnlySet<int> leavingIds, int serverId) =>
+        !leavingIds.Contains(serverId) && HasEnabledEntry(servers, serverId);
+
+    /// <summary>Whether the sweeps still cover this id. Two entries for one host share an id.</summary>
+    internal static bool HasEnabledEntry(IEnumerable<ServerConnection> servers, int serverId) =>
+        servers.Any(s => s.IsEnabled && RemoteCollectorService.GetServerId(s) == serverId);
+
     /// <summary>
     /// True when a live msdb read for the alert sweep may go to this server: collection is on, the last connection check found it
     /// online, it is not an Azure SQL Database (no SQL Agent) and the login can read msdb.

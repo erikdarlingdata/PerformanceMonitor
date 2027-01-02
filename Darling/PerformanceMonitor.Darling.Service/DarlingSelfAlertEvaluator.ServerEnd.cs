@@ -27,7 +27,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <summary>
     /// Closes the alerts about a server that left monitoring. The history says which are open and reached somebody, because
     /// <see cref="Forget"/> has dropped the state by then. An alert sent after <paramref name="leftAtUtc"/> belongs to a server that was
-    /// added again, and stays open.
+    /// added again, and stays open. While its alerts are off the close only goes to the history.
     /// </summary>
     internal async Task EndServerAsync(int serverId, string serverName, DateTime leftAtUtc, CancellationToken cancellationToken)
     {
@@ -43,9 +43,15 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     continue;
                 }
 
+                var recordOnly = !_settings.AlertsEnabled || (metric == ServerUnreachableMetric && !_notifyConnectionChanges());
                 await RecordResolutionAsync(new AlertResolution(
                     key, serverName, metric, titles[0],
-                    $"{serverName}: this server is no longer monitored, so its open alert is closed"), cancellationToken);
+                    $"{serverName}: this server is no longer monitored, so its open alert is closed")
+                {
+                    ServerRemoved = true,
+                    ReachedNobody = recordOnly,
+                    EndedLongAgo = recordOnly,
+                }, cancellationToken);
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {

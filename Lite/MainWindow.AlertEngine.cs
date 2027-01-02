@@ -186,6 +186,12 @@ public partial class MainWindow : Window
            never answers. Read into a local so the catch below judges the same token the engine was given. */
         var stopping = _backgroundCts.Token;
 
+        /* The server can be removed or turned off while the samples are read. Nothing is awaited between this and the engine. */
+        if (!DisabledServerGate.MayJudge(_serverManager.GetAllServers(), _leavingServerIds, summary.ServerId))
+        {
+            return;
+        }
+
         AlertSweepResult sweep;
         try
         {
@@ -423,14 +429,14 @@ public partial class MainWindow : Window
     /// The tray half of the engine's resolution callback (wired through <see cref="LiteAlertResolutionRecorder.Callback"/>,
     /// which writes the resolution history row first, #6010 part 2). The engine supplies the title and message, once per incident
     /// and never while the server is silenced. An alert that
-    /// ended without a re-check is an Info toast, every other resolution a Success toast (#13826).
+    /// ended without a re-check or with its server's removal is an Info toast, every other resolution a Success toast (#13826).
     /// </summary>
     private Task ShowAlertResolutionToastAsync(AlertResolution resolution, CancellationToken cancellationToken)
     {
         var tray = _trayService;
         if (tray != null)
         {
-            var severity = resolution.NotRechecked ? ToastSeverity.Info : ToastSeverity.Success;
+            var severity = resolution.NotRechecked || resolution.ServerRemoved ? ToastSeverity.Info : ToastSeverity.Success;
             if (Dispatcher.CheckAccess())
             {
                 tray.ShowStyledNotification(resolution.Headline, resolution.Message, severity);

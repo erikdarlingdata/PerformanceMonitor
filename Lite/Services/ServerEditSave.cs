@@ -36,6 +36,7 @@ internal static class ServerEditSave
         /* Read first: the update puts the saved settings on opened. */
         var oldId = RemoteCollectorService.GetServerId(opened);
         var oldName = opened.DisplayName;
+        var wasEnabled = opened.IsEnabled;
 
         /* Before the first write: the old host is still the confirmed one, with its own password stored (#14258). */
         var leftHost = manager.KeepConnectionToLeftHost(server);
@@ -61,7 +62,8 @@ internal static class ServerEditSave
             }
 
             manager.ConfirmHost(server);
-            if (LeavesId(manager, oldId, RemoteCollectorService.GetServerId(server)))
+            if ((oldId != RemoteCollectorService.GetServerId(server) || (wasEnabled && !server.IsEnabled))
+                && !DisabledServerGate.HasEnabledEntry(manager.GetAllServers(), oldId))
             {
                 manager.EndServerAlerts?.Invoke(oldId, oldName);
             }

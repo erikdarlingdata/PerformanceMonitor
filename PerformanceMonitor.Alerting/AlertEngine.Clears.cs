@@ -76,7 +76,7 @@ public sealed partial class AlertEngine
         var reached = await TakeReachedSomebodyAsync(resolution, ct);
         if (!suppressed)
         {
-            await NotifyResolutionAsync(resolution with { ReachedNobody = !reached }, ct);
+            await NotifyResolutionAsync(resolution with { ReachedNobody = resolution.ReachedNobody || !reached }, ct);
             return;
         }
 
@@ -101,7 +101,7 @@ public sealed partial class AlertEngine
             }
         }, ct);
 
-    private async Task SendOwedClearsAsync(string key, CancellationToken ct)
+    private async Task SendOwedClearsAsync(string key, CancellationToken ct, bool recordOnly = false)
     {
         if (!_owedClears.TryRemove(key, out var owed) || owed.Count == 0)
         {
@@ -117,6 +117,8 @@ public sealed partial class AlertEngine
                 Message = string.Create(CultureInfo.InvariantCulture,
                     $"{resolution.Message} (ended at {resolution.EndedUtc:yyyy-MM-dd HH:mm} UTC, while this server was silenced)"),
                 SentTogether = owed.Count > 1 ? owed : null,
+                ReachedNobody = recordOnly,
+                EndedLongAgo = recordOnly,
             }, ct);
         }
 
