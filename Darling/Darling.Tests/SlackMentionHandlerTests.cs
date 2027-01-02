@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
@@ -602,12 +601,13 @@ public sealed class SlackMentionHandlerTests
     {
         var store = new FakeChatStore();
         var posts = new RecordingPosts();
-        var clock = Stopwatch.StartNew();
-        var handler = new SlackMentionHandler(store, posts, () => Routes(), NullLogger.Instance, () => Now + clock.Elapsed);
+        var now = Now;
+        var handler = new SlackMentionHandler(store, posts, () => Routes(), NullLogger.Instance, () => now);
         store.Threads[Channel + "|" + ThreadTs] = Thread();
         posts.Refusals.Enqueue(new SlackPostResult(false, null, null, "HTTP 429", RateLimited: true, RetryAfter: TimeSpan.FromMilliseconds(200)));
 
         await handler.HandleEventAsync(Event(SlackMentionHandler.AppMention, "<@U0BOT> why", ts: "1700000000.000211"), CancellationToken.None);
+        now = Now.AddSeconds(1);
 
         TestWait.WaitUntil(() => store.Journal.Count == 1, TimeSpan.FromSeconds(20));
         Assert.Equal((Channel, SlackChatAnswers.NoGrant, ThreadTs), Assert.Single(posts.Posts));
