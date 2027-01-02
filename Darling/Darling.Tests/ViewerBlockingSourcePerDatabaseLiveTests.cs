@@ -40,18 +40,19 @@ public sealed class ViewerBlockingSourcePerDatabaseLiveTests
         Assert.Equal(BlockingCountsPerDatabaseLiveTests.ExpectedStats(edition), stats.Select(p =>
             $"{(p.Time - minute).TotalMinutes:0}|{p.EventCount}|{p.TotalDurationMs}|{p.MaxDurationMs}|{p.AvgDurationMs:0.##}|{p.Source}"));
 
-        /* minute | rows | seconds | blockers | blocked | databases. A row that names no database is a scope, not a database. */
+        /* minute | rows | seconds | blockers | blocked | databases | from snapshots. A row that names no database is a scope, not a database. */
         var slicer = await viewer.GetBlockingSlicerDataAsync(Charts, start, end, cancellationToken: ct);
         Assert.Equal(
-            edition == 5 ? ["0|2|8|2|2|1", "1|3|24|2|2|2", "2|1|6|1|1|1"] : new[] { "1|2|12|1|1|1", "2|1|6|1|1|1" },
-            slicer.Select(b => $"{(b.BucketTime - minute).TotalMinutes:0}|{b.SessionCount}|{b.TotalCpu:0.##}|{b.TotalElapsed}|{b.TotalReads}|{b.TotalLogicalReads}"));
-        Assert.Equal(edition == 5, slicer.Exists(b => b.FromSnapshots));
+            edition == 5
+                ? ["0|2|8|2|2|1|True", "1|3|24|2|2|2|True", "2|1|6|1|1|1|False", "3|1|9|1|1|1|True"]
+                : new[] { "0|1|4|1|1|1|True", "1|2|12|1|1|1|False", "2|1|6|1|1|1|False", "3|1|9|1|1|1|True" },
+            slicer.Select(b => $"{(b.BucketTime - minute).TotalMinutes:0}|{b.SessionCount}|{b.TotalCpu:0.##}|{b.TotalElapsed}|{b.TotalReads}|{b.TotalLogicalReads}|{b.FromSnapshots}"));
 
         /* Snapshot minutes beside report minutes: the wording claims neither alone. */
         var sources = trend.Select(p => p.Source).ToList();
         Assert.Equal("rows", BlockingTrendLabels.UnitFor(sources));
         Assert.Contains("DMV", BlockingSourceLabel.For("", sources), System.StringComparison.Ordinal);
-        Assert.Equal(edition == 5, ViewerServerTab.BlockingSourceNote(stats.Select(p => p.Source)).Contains("DMV", System.StringComparison.Ordinal));
+        Assert.Contains("DMV", ViewerServerTab.BlockingSourceNote(stats.Select(p => p.Source)), System.StringComparison.Ordinal);
         Assert.Contains("report", ViewerServerTab.BlockingSourceNote(sources), System.StringComparison.Ordinal);
     });
 

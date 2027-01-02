@@ -1173,7 +1173,7 @@ LIMIT 5000");
     }
 
     /// <summary>
-    /// Gets bucketed metrics from blocked process reports for the time-range slicer, at the width <see cref="SlicerBuckets"/> picks for
+    /// Gets bucketed metrics from blocked process reports and the DMV snapshots for the time-range slicer, at the width <see cref="SlicerBuckets"/> picks for
     /// the window: a minute over a short window, an hour over a day.
     /// </summary>
     public async Task<List<TimeSliceBucket>> GetBlockingSlicerDataAsync(
@@ -1188,37 +1188,44 @@ LIMIT 5000");
         /* $4 is the bucket width in minutes, on the grid every width of SlicerBuckets divides. */
         static string BucketOf(string column) => $"time_bucket(to_minutes(CAST($4 AS INTEGER)), {column}, {TrendBuckets.OriginSql})";
 
-        /* DMV snapshot rows count only for a scope with no report in the window (#13667), so nothing double-counts.
-           A session counts once in each snapshot, however many blockers it has. */
+        /* DMV snapshot rows count only in a minute where their scope has no report (#13667, #14539), so nothing double-counts.
+           The distinct counts run over the chosen rows of the whole bucket: one blocker seen in two minutes is one blocker. */
         command.CommandText = ApplySessionScope(@"
-WITH bpr AS (
+WITH bpr AS MATERIALIZED (
     SELECT
+        DATE_TRUNC('minute', event_time) AS event_minute,
         " + BucketOf("event_time") + @" AS bucket,
         /*SCOPE:*/ AS session_scope,
-        COUNT(*) AS event_count,
-        COALESCE(SUM(wait_time_ms), 0) / 1000.0 AS total_wait_sec,
-        COUNT(DISTINCT blocking_spid) AS distinct_blockers,
-        COUNT(DISTINCT blocked_spid) AS distinct_blocked,
-        COUNT(DISTINCT database_name) AS distinct_databases
+        wait_time_ms, blocking_spid, blocked_spid, database_name
     FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time > $2 AND event_time <= $3 AND " + BlockingWaits.NotSelfWaitSql + dbClause) + @" AS ev
-    GROUP BY 1, 2
 ),
 dmv AS (
     SELECT
+        DATE_TRUNC('minute', collection_time) AS event_minute,
         " + BucketOf("collection_time") + @" AS bucket,
-        session_scope,
+        /*SCOPE:*/ AS session_scope,
+        wait_time_ms, blocking_spid, blocked_spid, database_name,
+        " + BlockingWaits.SnapshotSessionRowSql("collection_time", "/*SCOPE:*/") + @" AS session_row
+    FROM v_dmv_blocking_snapshots
+    WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3 AND " + BlockingWaits.NotSelfWaitSql + dbClause + @"
+),
+chosen AS (
+    SELECT bucket, session_scope, wait_time_ms, blocking_spid, blocked_spid, database_name, 1 AS session_row, false AS from_snapshots FROM bpr
+    UNION ALL
+    SELECT bucket, session_scope, wait_time_ms, blocking_spid, blocked_spid, database_name, session_row, true AS from_snapshots FROM dmv
+    WHERE NOT EXISTS (SELECT 1 FROM bpr WHERE bpr.event_minute = dmv.event_minute AND bpr.session_scope = dmv.session_scope)
+),
+scopes AS (
+    SELECT
+        bucket,
         COUNT(*) FILTER (WHERE session_row = 1) AS event_count,
         COALESCE(SUM(wait_time_ms) FILTER (WHERE session_row = 1), 0) / 1000.0 AS total_wait_sec,
         COUNT(DISTINCT blocking_spid) AS distinct_blockers,
         COUNT(DISTINCT blocked_spid) AS distinct_blocked,
-        COUNT(DISTINCT database_name) AS distinct_databases
-    FROM (
-        SELECT collection_time, wait_time_ms, blocking_spid, blocked_spid, database_name, /*SCOPE:*/ AS session_scope,
-            " + BlockingWaits.SnapshotSessionRowSql("collection_time", "/*SCOPE:*/") + @" AS session_row
-        FROM v_dmv_blocking_snapshots
-        WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3 AND " + BlockingWaits.NotSelfWaitSql + dbClause + @"
-    ) AS session_rows
-    GROUP BY 1, 2
+        COUNT(DISTINCT database_name) AS distinct_databases,
+        BOOL_OR(from_snapshots) AS from_snapshots
+    FROM chosen
+    GROUP BY bucket, session_scope
 )
 SELECT
     bucket,
@@ -1228,12 +1235,7 @@ SELECT
     CAST(SUM(distinct_blocked) AS BIGINT) AS distinct_blocked,
     CAST(SUM(distinct_databases) AS BIGINT) AS distinct_databases,
     BOOL_OR(from_snapshots) AS from_snapshots
-FROM (
-    SELECT bucket, event_count, total_wait_sec, distinct_blockers, distinct_blocked, distinct_databases, false AS from_snapshots FROM bpr
-    UNION ALL
-    SELECT bucket, event_count, total_wait_sec, distinct_blockers, distinct_blocked, distinct_databases, true AS from_snapshots FROM dmv
-    WHERE session_scope NOT IN (SELECT session_scope FROM bpr)
-) AS arms
+FROM scopes
 GROUP BY bucket
 ORDER BY bucket", perDatabase);
 
@@ -1410,10 +1412,10 @@ SELECT
             () => GetBlockedProcessThresholdOnAsync(serverId, startUtc, endUtc));
 
     /// <summary>
-    /// Where the blocking trend's data starts: the earlier of the XE start and the DMV snapshots' first coverage, since the trend draws
-    /// the snapshots in every minute with no report (#14516).
+    /// Where the data of the blocking trend and the blocking duration charts starts: the earlier of the XE start and the DMV snapshots'
+    /// first coverage, since they draw the snapshots in every minute with no report (#14516, #14539).
     /// </summary>
-    public async Task<DateTime?> GetBlockingTrendDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null)
+    public async Task<DateTime?> GetBlockingDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null)
     {
         var reports = await GetBlockingXeDataStartAsync(serverId, startUtc, endUtc, databaseNames);
         var snapshots = await GetQueryWindowFloorAsync(QueryWindowRelation.DmvBlockingSnapshots, serverId, startUtc, endUtc, goodRunsOnly: true);

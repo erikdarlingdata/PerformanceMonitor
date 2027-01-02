@@ -283,6 +283,11 @@ public sealed class McpAgentPermissionTools
             return notCollected;
         }
 
+        if (markCount == 0)
+        {
+            StoreReadScope.NoteAnswersFromOwnRecords();
+        }
+
         var noMark = deleted is null ? "empty" : "unavailable";
         if (markCount == 0 && identityId is { } id)
         {

@@ -50,4 +50,48 @@ public class SqlBuilderTests
         Assert.All(statements, statement => Assert.Contains(statement, output.ToString()));
         Assert.Equal(statements.Contains(SqlBuilder.QueryStatsWindowSql), output.ToString().Contains(SqlBuilder.QueryStatsWindowSql));
     }
+
+    private static async Task<string> DryRunAsync(string origin, params string[] tables)
+    {
+        var from = new DateTime(2026, 9, 26, 8, 0, 0, DateTimeKind.Utc);
+        var options = new ExportOptions
+        {
+            Store = "s", FromUtc = from, ToUtc = from.AddHours(1), OutDir = "unused", Tables = tables, DimensionOrigin = origin, DryRun = true,
+        };
+        var output = new StringWriter();
+        Assert.Equal(0, await ExportRunner.RunAsync(options, output, TestContext.Current.CancellationToken));
+        return output.ToString();
+    }
+
+    private static int Count(string text, string part) => text.Split(part).Length - 1;
+
+    [Fact]
+    public async Task The_dry_run_prints_a_shared_window_read_once_under_the_first_table_that_needs_it()
+    {
+        var text = await DryRunAsync(DimensionOrigins.Both,
+            DimensionTables.PlanShape, SystemHealthTables.All[0], HourlyTables.QueryStatsHourly, QueryStoreTables.QueryStoreStats,
+            DimensionTables.QueryText, DimensionTables.ProcedurePlan, HourlyTables.ProcedureStatsHourly, SystemHealthTables.All[1]);
+
+        Assert.All(
+            [SqlBuilder.QueryStatsWindowSql, SqlBuilder.QueryStoreStatsRawSql, SqlBuilder.ProcedureStatsWindowSql, SystemHealthExporter.WindowSql],
+            window => Assert.Equal(1, Count(text, window)));
+        Assert.StartsWith($"-- {SystemHealthTables.All[0]}, {SystemHealthTables.All[1]}", text);
+        Assert.Equal(2, Count(text, "-- the query_stats window is not read again, the run shares the read printed under plan_shape"));
+        Assert.Equal(2, Count(text, "-- the query_store_stats window is not read again, the run shares the read printed under plan_shape"));
+        Assert.Equal(1, Count(text, "-- the procedure_stats window is not read again, the run shares the read printed under procedure_plan"));
+    }
+
+    [Theory]
+    [InlineData(DimensionTables.PlanShape)]
+    [InlineData(DimensionTables.QueryText)]
+    public async Task The_dry_run_prints_the_Query_Store_check_before_the_reads_that_depend_on_it(string table)
+    {
+        var text = await DryRunAsync(DimensionOrigins.Both, table);
+
+        var check = text.IndexOf("darling-export:capability.query_store_stats", StringComparison.Ordinal);
+        var condition = text.IndexOf("-- the Query Store reads, sent only when collect.query_store_stats exists:", StringComparison.Ordinal);
+        Assert.InRange(check, text.IndexOf(SqlBuilder.QueryStatsWindowSql, StringComparison.Ordinal), condition);
+        Assert.InRange(condition, check, text.IndexOf(SqlBuilder.QueryStoreStatsRawSql, StringComparison.Ordinal));
+        Assert.DoesNotContain("capability.query_store_stats", await DryRunAsync(DimensionOrigins.QueryStats, table));
+    }
 }

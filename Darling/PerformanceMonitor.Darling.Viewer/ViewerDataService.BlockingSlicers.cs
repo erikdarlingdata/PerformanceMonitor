@@ -20,7 +20,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// The Blocking-tab time-range slicer bucket reads, Lite's <c>GetBlockingSlicerDataAsync</c> and <c>GetDeadlockSlicerDataAsync</c>
 /// ported to Postgres. Both bucket into the shared <see cref="TimeSliceBucket"/>. Postgres <c>COUNT(*)</c> is <c>bigint</c> and
 /// <c>SUM(...)/1000.0</c> is <c>numeric</c>, so the reads go through <c>Convert.ToInt64</c>/<c>Convert.ToDouble</c>. The blocking
-/// read counts DMV snapshot rows only for a scope (<see cref="SnapshotSessionScope"/>) with no XE row in the window (#13667), so nothing double-counts.
+/// read counts DMV snapshot rows only in a minute where their scope (<see cref="SnapshotSessionScope"/>) has no XE row (#13667, #14539), so nothing double-counts.
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -30,45 +30,55 @@ public sealed partial class ViewerDataService
     /// <c>collection_time</c>.
     /// <para>A parallel query waiting on itself is not blocking (#6645, #6705): both arms carry
     /// <see cref="PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql"/>, so the bars agree with <see cref="BlockingTrendSql"/>.
-    /// A scope's DMV rows count when the FILTERED XE arm has none for it, so a window of only self-waits falls back to DMV snapshots.
+    /// The source is chosen for each minute and scope from the FILTERED XE arm, so a minute of only self-waits shows its DMV snapshots.
+    /// The distinct counts run over the chosen rows of a whole bucket, for each scope, because session ids are unique only in a scope.
     /// A session counts once in each snapshot, with its wait once (<see cref="BlockingWaits.SnapshotSessionRowSql"/>), and every blocker counts.</para>
     /// </summary>
     public static readonly string BlockingSlicerSql = $"""
         WITH bpr AS (
             SELECT
+                DATE_TRUNC('minute', event_time) AS minute,
                 date_bin(CAST($6 AS integer) * INTERVAL '1 minute', event_time, {TrendBucketSql.OriginSql}) AS bucket,
                 {SnapshotSessionScope.OfRowUnqualified} AS session_scope,
-                COUNT(*) AS event_count,
-                COALESCE(SUM(wait_time_ms), 0) / 1000.0 AS total_wait_sec,
-                COUNT(DISTINCT blocking_spid) AS distinct_blockers,
-                COUNT(DISTINCT blocked_spid) AS distinct_blocked,
-                COUNT(DISTINCT database_name) AS distinct_databases
+                wait_time_ms, blocking_spid, blocked_spid, database_name
             FROM v_blocked_process_reports
             WHERE server_id = $1 AND event_time > $2 AND event_time <= $3
             AND   collection_time >= $5
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
             AND   {PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql}
-            GROUP BY 1, 2
+        ),
+        report_minutes AS (
+            SELECT DISTINCT minute, session_scope FROM bpr
         ),
         dmv AS (
             SELECT
+                DATE_TRUNC('minute', collection_time) AS minute,
                 date_bin(CAST($6 AS integer) * INTERVAL '1 minute', collection_time, {TrendBucketSql.OriginSql}) AS bucket,
-                session_scope,
+                {SnapshotSessionScope.OfRowUnqualified} AS session_scope,
+                wait_time_ms, blocking_spid, blocked_spid, database_name,
+                {BlockingWaits.SnapshotSessionRowSql("collection_time", SnapshotSessionScope.OfRowUnqualified)} AS session_row
+            FROM v_dmv_blocking_snapshots
+            WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3
+            AND   ($4::text[] IS NULL OR database_name = ANY($4))
+            AND   {PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql}
+        ),
+        chosen AS (
+            SELECT bucket, session_scope, wait_time_ms, blocking_spid, blocked_spid, database_name, 1 AS session_row, false AS from_snapshots FROM bpr
+            UNION ALL
+            SELECT bucket, session_scope, wait_time_ms, blocking_spid, blocked_spid, database_name, session_row, true AS from_snapshots FROM dmv
+            WHERE NOT EXISTS (SELECT 1 FROM report_minutes AS r WHERE r.minute = dmv.minute AND r.session_scope = dmv.session_scope)
+        ),
+        scopes AS (
+            SELECT
+                bucket,
                 COUNT(*) FILTER (WHERE session_row = 1) AS event_count,
                 COALESCE(SUM(wait_time_ms) FILTER (WHERE session_row = 1), 0) / 1000.0 AS total_wait_sec,
                 COUNT(DISTINCT blocking_spid) AS distinct_blockers,
                 COUNT(DISTINCT blocked_spid) AS distinct_blocked,
-                COUNT(DISTINCT database_name) AS distinct_databases
-            FROM (
-                SELECT collection_time, wait_time_ms, blocking_spid, blocked_spid, database_name, {SnapshotSessionScope.OfRowUnqualified} AS session_scope,
-                    {BlockingWaits.SnapshotSessionRowSql("collection_time", SnapshotSessionScope.OfRowUnqualified)} AS session_row
-                FROM v_dmv_blocking_snapshots
-                WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3
-                AND   ($4::text[] IS NULL OR database_name = ANY($4))
-                AND   {PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql}
-                AND   (NOT EXISTS (SELECT 1 FROM bpr) OR {SnapshotSessionScope.IsPerDatabaseServer})
-            ) AS session_rows
-            GROUP BY 1, 2
+                COUNT(DISTINCT database_name) AS distinct_databases,
+                BOOL_OR(from_snapshots) AS from_snapshots
+            FROM chosen
+            GROUP BY bucket, session_scope
         )
         SELECT
             bucket,
@@ -78,12 +88,7 @@ public sealed partial class ViewerDataService
             SUM(distinct_blocked) AS distinct_blocked,
             SUM(distinct_databases) AS distinct_databases,
             BOOL_OR(from_snapshots) AS from_snapshots
-        FROM (
-            SELECT bucket, event_count, total_wait_sec, distinct_blockers, distinct_blocked, distinct_databases, false AS from_snapshots FROM bpr
-            UNION ALL
-            SELECT bucket, event_count, total_wait_sec, distinct_blockers, distinct_blocked, distinct_databases, true AS from_snapshots FROM dmv
-            WHERE session_scope NOT IN (SELECT session_scope FROM bpr)
-        ) AS arms
+        FROM scopes
         GROUP BY bucket
         ORDER BY bucket
         """;
