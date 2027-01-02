@@ -15,12 +15,16 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The one definition of "an expired mute rule" and of the delete that removes it (#6399), so the Viewer's Purge Expired button and the Darling MCP
-/// <c>purge_expired_mute_rules</c> tool agree: both pick with <see cref="SelectExpired"/> and delete with <see cref="DeleteByIdSql"/> (also used by <c>PgMuteRuleStore</c>).
+/// <c>purge_expired_mute_rules</c> tool agree: both pick with <see cref="SelectExpired"/> and delete with <see cref="DeleteExpiredByIdSql"/>.
 /// </summary>
 public static class MuteRulePurge
 {
     /// <summary>The statement that deletes one mute rule by id ($1).</summary>
     public const string DeleteByIdSql = "DELETE FROM config_mute_rules WHERE id = $1";
+
+    /// <summary>Deletes one mute rule by id ($1) if it is still expired at $2 (UTC, without a time zone), so a rule that was extended
+    /// after the purge picked it stays (#14649).</summary>
+    public const string DeleteExpiredByIdSql = "DELETE FROM config_mute_rules WHERE id = $1 AND expires_at_utc <= $2";
 
     /// <summary>
     /// The rules that are expired at <paramref name="nowUtc"/>: <see cref="MuteRule.IsExpiredAt"/> (an end time at or before now).

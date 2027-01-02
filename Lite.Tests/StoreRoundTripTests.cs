@@ -399,7 +399,7 @@ public class StoreRoundTripTests : IClassFixture<SharedDuckDbFixture>, IDisposab
         await store.DeleteAsync("rule-1");
         Assert.Empty(await store.LoadAllAsync());
 
-        /* DeleteExpired removes only the given ids. */
+        /* DeleteExpired keeps a given rule that is not expired in the store: it was extended since it was picked (#14649). */
         var expired = new MuteRule
         {
             Id = "exp-1",
@@ -407,10 +407,10 @@ public class StoreRoundTripTests : IClassFixture<SharedDuckDbFixture>, IDisposab
             CreatedAtUtc = DateTime.UtcNow.AddDays(-2),
             ExpiresAtUtc = DateTime.UtcNow.AddDays(-1)
         };
-        var live = new MuteRule { Id = "live-1", Enabled = true, CreatedAtUtc = DateTime.UtcNow };
+        var live = new MuteRule { Id = "live-1", Enabled = true, CreatedAtUtc = DateTime.UtcNow, ExpiresAtUtc = DateTime.UtcNow.AddHours(1) };
         await store.InsertAsync(expired);
         await store.InsertAsync(live);
-        await store.DeleteExpiredAsync(new List<string> { "exp-1" });
+        await store.DeleteExpiredAsync(new List<string> { "exp-1", "live-1" });
         loaded = await store.LoadAllAsync();
         Assert.Single(loaded);
         Assert.Equal("live-1", loaded[0].Id);
