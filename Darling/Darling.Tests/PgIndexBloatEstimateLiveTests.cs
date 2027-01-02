@@ -56,7 +56,7 @@ public sealed class PgIndexBloatEstimateLiveTests
 
         CREATE TABLE never_analyzed (id bigint) WITH (autovacuum_enabled = false);
         INSERT INTO never_analyzed SELECT g FROM generate_series(1, 1000) AS g;
-        CREATE TABLE unseen AS SELECT g::bigint AS id FROM generate_series(1, 1000) AS g;
+        CREATE TABLE unseen WITH (autovacuum_enabled = false) AS SELECT g::bigint AS id FROM generate_series(1, 1000) AS g;
         CREATE INDEX no_widths ON unseen (id);
         """;
 
