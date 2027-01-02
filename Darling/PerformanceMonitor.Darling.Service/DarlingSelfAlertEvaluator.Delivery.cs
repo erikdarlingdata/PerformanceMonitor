@@ -81,19 +81,23 @@ internal sealed partial class DarlingSelfAlertEvaluator
         /* #7083: a mute rule wins; else a digest rule's open window holds the fire for the daily digest, unless the caller already
            holds it for its own reason. A window hold stamps as a mute does, so the log line and the caller's state read it as silenced. */
         bool isMuted;
+        AlertMuteContext? heldFor = null;
         if (muted is bool callerMuted)
         {
             isMuted = callerMuted;
         }
         else
         {
-            var judgment = MuteJudgment.Judge(_isAlertMuted, _digestWindowReason, new AlertMuteContext
+            var muteContext = new AlertMuteContext
             {
                 ServerName = serverName,
                 ServerId = AlertHistoryServerIdentity.MuteServerId(serverKey),
                 MetricName = metricName
-            });
+            };
+            /* #14646: a scheduled report is what carries the held alerts, so a digest rule never holds it. */
+            var judgment = MuteJudgment.Judge(_isAlertMuted, scheduledReport ? null : _digestWindowReason, muteContext);
             isMuted = judgment.Muted;
+            heldFor = hold is null && judgment.Hold is not null ? muteContext : null;
             hold ??= judgment.Hold;
         }
 
@@ -132,12 +136,15 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
         }
 
-        return await _deliverer.DeliverAndReportAsync(new AlertOutcome(
+        var delivery = await _deliverer.DeliverAndReportAsync(new AlertOutcome(
             serverKey, serverName, metricName, currentValue, thresholdValue,
             Context: context, DetailText: detail,
             NumericCurrentValue: numericCurrentValue, NumericThresholdValue: numericThresholdValue,
             Muted: isMuted, Severity: severity, ShortMessage: shortMessage, DisplayName: displayName,
             Hold: hold) { Subject = subject }, cancellationToken);
+        return heldFor is not null && delivery is { Channel: AlertDelivery.ChannelDigest }
+            ? delivery with { HeldFor = heldFor }
+            : delivery;
     }
 
     private async Task RecordResolutionAsync(AlertResolution resolution, CancellationToken cancellationToken)
@@ -288,10 +295,23 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// The retry rule of <see cref="AfterSelfFire"/> for connection and availability group sends (#4795), recorded in
     /// <paramref name="tracker"/>. Returns true when every channel failed, so an arm that advanced an "already reported"
     /// marker before sending puts it back.
+    /// <para>A send that a digest rule's window held is noted in <see cref="_heldAlerts"/>. <paramref name="toldBefore"/> says
+    /// that this occurrence had an alert before this send.</para>
     /// </summary>
     private bool NoteRetrySend(
-        FailedSendRetryTracker tracker, string retryKey, string metric, AlertDelivery? delivery)
+        FailedSendRetryTracker tracker, string retryKey, string metric, AlertDelivery? delivery, bool toldBefore = false)
     {
+        if (delivery?.HeldFor is { } heldFor)
+        {
+            /* A send that was the retry of a failed one is still owed, whatever went out before it. */
+            _heldAlerts[(tracker, retryKey)] = new HeldAlert(
+                heldFor, toldBefore, Owed: !toldBefore || tracker.StampedDueUtc(retryKey) is not null);
+        }
+        else
+        {
+            _heldAlerts.TryRemove((tracker, retryKey), out _);
+        }
+
         var failed = tracker.Record(retryKey, delivery, _utcNow(), SharedCooldown, out var delay, out var failures);
         if (failed)
         {
@@ -301,6 +321,57 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         return failed;
+    }
+
+    /// <summary>An alert about a lasting condition whose last send a digest rule's window held (#14646).</summary>
+    /// <param name="Context">What the window is asked about.</param>
+    /// <param name="ToldBefore">This occurrence had an alert before the held one, so its end is news.</param>
+    /// <param name="Owed">The alert pages on the first look after the window, whatever the re-fire setting says.</param>
+    private sealed record HeldAlert(AlertMuteContext Context, bool ToldBefore, bool Owed);
+
+    /// <summary>The held alerts, by the tracker and key their failed sends are counted under. In memory only.</summary>
+    private readonly ConcurrentDictionary<(FailedSendRetryTracker Tracker, string RetryKey), HeldAlert> _heldAlerts = new();
+
+    private enum HoldLook
+    {
+        /// <summary>No window holds the alert, and its own policy decides.</summary>
+        None,
+
+        /// <summary>The window is still open: this look sends and records nothing.</summary>
+        Held,
+
+        /// <summary>The window is over and nobody was told: the alert pages as a first one.</summary>
+        Due,
+    }
+
+    /// <summary>Asks, while the condition stands, whether the window that held its alert is still open. It writes no row.</summary>
+    private HoldLook LookAtHold(FailedSendRetryTracker tracker, string retryKey)
+    {
+        if (!_heldAlerts.TryGetValue((tracker, retryKey), out var held))
+        {
+            return HoldLook.None;
+        }
+
+        if (MuteJudgment.Judge(_isAlertMuted, _digestWindowReason, held.Context).Hold is not null)
+        {
+            return HoldLook.Held;
+        }
+
+        if (held.Owed)
+        {
+            return HoldLook.Due;
+        }
+
+        _heldAlerts.TryRemove((tracker, retryKey), out _);
+        return HoldLook.None;
+    }
+
+    /// <summary>The condition ended or its server is gone: nothing is left to send again. Returns true when its alert was only ever
+    /// held, so nobody knows of it and its end is no news.</summary>
+    private bool EndRetries(FailedSendRetryTracker tracker, string retryKey)
+    {
+        tracker.Clear(retryKey);
+        return _heldAlerts.TryRemove((tracker, retryKey), out var held) && !held.ToldBefore;
     }
 
     internal const string CaptureDownMetric = "Capture Down";
@@ -336,6 +407,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <summary>The part of <see cref="_stateSeverityRank"/> that a send delivered. A rank whose send failed is still owed.</summary>
     private readonly ConcurrentDictionary<string, int> _stateDeliveredRank = new();
 
+    /// <summary>The stamp and severity rank a state alert had before the send that <see cref="DecideStateAlert"/> just allowed, by
+    /// <see cref="StateRetryKey"/>. <see cref="NoteStateSend"/> puts them back when a window held that send.</summary>
+    private readonly ConcurrentDictionary<string, (ConcurrentDictionary<string, DateTime> Stamps, string Key, DateTime SentUtc, int Rank)>
+        _stateBeforeSend = new();
+
     /// <summary>
     /// #5493: the decision for a lasting-state self-alert. <paramref name="stamps"/> holds when it was last sent, and no stamp means the
     /// first check that sees the condition (also after a restart) sends ONE alert. It repeats only when <c>connection_refire_minutes</c> is
@@ -348,8 +424,16 @@ internal sealed partial class DarlingSelfAlertEvaluator
     {
         /* #12342: the distributed AG disconnect alert repeats on the AG disconnect re-fire setting, not the connection one. */
         refireMinutes = refireMinutesOverride ?? _connectionRefireMinutes();
-        var known = LastFiredStamp.TryGet(stamps, key, now, out var last);
         var rankKey = StateRetryKey(metric, grainKey);
+        var hold = LookAtHold(_stateRetries, rankKey);
+        if (hold == HoldLook.Held)
+        {
+            return ConnectionAlertDecision.None;
+        }
+
+        var known = LastFiredStamp.TryGet(stamps, key, now, out var last) && hold != HoldLook.Due;
+        (ConcurrentDictionary<string, DateTime>, string, DateTime, int)? before =
+            known ? (stamps, key, last, _stateSeverityRank.GetValueOrDefault(rankKey)) : null;
         if (!known)
         {
             /* A new occurrence, also of a server that was removed and added again: nothing of it was delivered yet. */
@@ -380,6 +464,15 @@ internal sealed partial class DarlingSelfAlertEvaluator
             _stateSeverityRank[rankKey] = Math.Max(severityRank, _stateDeliveredRank.GetValueOrDefault(rankKey));
         }
 
+        if (before is { } sent && decision != ConnectionAlertDecision.None)
+        {
+            _stateBeforeSend[rankKey] = sent;
+        }
+        else
+        {
+            _stateBeforeSend.TryRemove(rankKey, out _);
+        }
+
         return decision;
     }
 
@@ -402,7 +495,20 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private bool NoteStateSend(string metric, string grainKey, AlertDelivery? delivery)
     {
         var rankKey = StateRetryKey(metric, grainKey);
-        var failed = NoteRetrySend(_stateRetries, rankKey, metric, delivery);
+        var toldBefore = _stateBeforeSend.TryRemove(rankKey, out var before);
+        var failed = NoteRetrySend(_stateRetries, rankKey, metric, delivery, toldBefore);
+        if (delivery?.HeldFor is not null)
+        {
+            if (toldBefore)
+            {
+                /* The re-fire clock and the severity reported count from the alert that went out, not from the held one. */
+                before.Stamps[before.Key] = before.SentUtc;
+                _stateSeverityRank[rankKey] = before.Rank;
+            }
+
+            return false;
+        }
+
         if (!failed && _stateSeverityRank.TryGetValue(rankKey, out var rank))
         {
             _stateDeliveredRank[rankKey] = rank;
@@ -416,7 +522,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         ConcurrentDictionary<string, DateTime> stamps, string key, string metric, string grainKey)
     {
         stamps.TryRemove(key, out _);
-        _stateRetries.Clear(StateRetryKey(metric, grainKey));
+        EndRetries(_stateRetries, StateRetryKey(metric, grainKey));
         _stateSeverityRank.TryRemove(StateRetryKey(metric, grainKey), out _);
         _stateDeliveredRank.TryRemove(StateRetryKey(metric, grainKey), out _);
     }

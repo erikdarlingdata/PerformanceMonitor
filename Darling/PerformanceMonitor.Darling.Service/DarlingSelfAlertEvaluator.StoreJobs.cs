@@ -1572,7 +1572,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                why we are here at all — and a resolution under the wrong metric name resolves nothing and
                leaves the real alert row open. */
             var band = PolicyJobBand.For(was.Family);
-            _stateRetries.Clear(StateRetryKey(band.Metric, key));
+            EndRetries(_stateRetries, StateRetryKey(band.Metric, key));
             if (was.State == PolicyJobHealth.AwaitingSchedulerRetry)
             {
                 /* #3591: the scheduler's own retry cleared it and nothing was paged, so there is nothing to
@@ -1831,16 +1831,16 @@ internal sealed partial class DarlingSelfAlertEvaluator
         _lastIdentityCapacityAlert.TryRemove(key, out _);
         ForgetReportFailures(key);
         ForgetAgentAlertFired(key);
-        _stateRetries.Clear(StateRetryKey(IdentityCapacityMetric, key));
-        _stateRetries.Clear(StateRetryKey(CaptureDownMetric, key));
-        _stateRetries.Clear(StateRetryKey(AgentDownMetric, key));
-        _stateRetries.Clear(StateRetryKey(AgentAlertSetupMetric, key));
+        EndRetries(_stateRetries, StateRetryKey(IdentityCapacityMetric, key));
+        EndRetries(_stateRetries, StateRetryKey(CaptureDownMetric, key));
+        EndRetries(_stateRetries, StateRetryKey(AgentDownMetric, key));
+        EndRetries(_stateRetries, StateRetryKey(AgentAlertSetupMetric, key));
         foreach (var protectionMetric in new[] { BackupOverdueMetric, LogBackupOverdueMetric, CheckDbOverdueMetric })
         {
             var protectionKey = StateRetryKey(protectionMetric, key);
             _activeDatabaseProtection.TryRemove(protectionKey, out _);
             _lastDatabaseProtectionAlert.TryRemove(protectionKey, out _);
-            _stateRetries.Clear(protectionKey);
+            EndRetries(_stateRetries, protectionKey);
         }
         _connectionState.TryRemove(key, out _);
         _hasBeenOnline.TryRemove(key, out _);
@@ -1849,8 +1849,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         /* #4795: the pending retry of a "Server Unreachable" that no channel delivered belongs to the connection
            state dropped above. Left behind, a re-add that is still down would pass its silent first pass and then
            be paged on the second, as "the previous alert reached no channel", for an outage the removed server had. */
-        _connectionRetries.Clear(key);
-        _collectionStoppedRetries.Clear(key);
+        EndRetries(_connectionRetries, key);
+        EndRetries(_collectionStoppedRetries, key);
 
         /* #4795: and so does its re-fire clock, the stamp of the last down alert delivered. Left behind, a re-add
            that is still down would find a down alert on record for an outage the removed server had, and the clock
@@ -2047,7 +2047,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
             _staleRollupState.TryRemove(key, out _);
             _lastStaleRollupAlert.TryRemove(key, out _);
-            _stateRetries.Clear(StateRetryKey(DailyRollupStaleMetric, key));
+            EndRetries(_stateRetries, StateRetryKey(DailyRollupStaleMetric, key));
             await RecordResolutionAsync(new AlertResolution(
                 StoreKey(RollupStaleKeyPrefix + key), _storeLabel, DailyRollupStaleMetric,
                 DailyRollupRecoveredMetric,

@@ -229,9 +229,15 @@ internal sealed partial class DarlingSelfAlertEvaluator
                connection_refire_minutes, or to send again an alert that reached no channel (#4795). */
             var wasStopped = _activeCollectionStopped.TryGetValue(key, out var standing) && standing;
             _activeCollectionStopped[key] = true;
+            var hold = LookAtHold(_collectionStoppedRetries, key);
+            if (hold == HoldLook.Held)
+            {
+                return;
+            }
+
             var refire = _connectionRefireMinutes();
             var decision = ConnectionAlertPolicy.Decide(
-                previousOnline: !wasStopped,
+                previousOnline: !wasStopped || hold == HoldLook.Due,
                 online: false,
                 alertWhenAlreadyDownAtFirstSight: false,
                 refireInterval: refire > 0 ? TimeSpan.FromMinutes(refire) : null,
@@ -268,14 +274,20 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
                 /* #4795: every channel failed -> due again after the failed-send back-off (a minute, doubling,
                    never more than the shared cooldown), with re-fire off too. Any other answer clears it. */
-                NoteRetrySend(_collectionStoppedRetries, key, "Collection Stopped", delivery);
+                var toldBefore = decision == ConnectionAlertDecision.StillDown && lastStopped != default;
+                NoteRetrySend(_collectionStoppedRetries, key, "Collection Stopped", delivery, toldBefore);
+                if (toldBefore && delivery?.HeldFor is not null)
+                {
+                    /* The re-fire clock counts from the alert that went out, not from the held one. */
+                    _lastCollectionStoppedAlert[key] = lastStopped;
+                }
             }
         }
         else if (_activeCollectionStopped.TryRemove(key, out var was) && was)
         {
             /* #5489: the outage is over; the next one is a new entry with its own alert. */
             _lastCollectionStoppedAlert.TryRemove(key, out _);
-            _collectionStoppedRetries.Clear(key);
+            EndRetries(_collectionStoppedRetries, key);
             await RecordResolutionAsync(new AlertResolution(
                 key, serverName, "Collection Stopped",
                 "Collection Resumed", $"{serverName}: Data collection is running again"), cancellationToken);
@@ -1368,6 +1380,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         /* Record that collection is now possible for this server this run — arms the consecutive-failure arm
            of the collection-stopped check (tracked regardless of the alerts switch, so re-enabling has a
            correct baseline). The staleness arm needs no arming: see JudgeCollectionStopped. */
+        var endedUntold = false;
         if (online)
         {
             _hasBeenOnline[key] = true;
@@ -1375,7 +1388,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             /* #4795: an online observation ends the outage, and with it any retry still pending for a down alert
                that no channel delivered. Cleared here rather than inside the delivery gate below so a restore
                seen while alerts were off cannot leave the old outage's due time to fire a StillDown in the next. */
-            _connectionRetries.Clear(key);
+            endedUntold = EndRetries(_connectionRetries, key);
         }
         else
         {
@@ -1424,6 +1437,25 @@ internal sealed partial class DarlingSelfAlertEvaluator
            Cancellation still propagates. */
         try
         {
+            /* #14646: a down alert that a digest rule's window held stays quiet while the window is open, then pages as a first one. */
+            var hold = online ? HoldLook.None : LookAtHold(_connectionRetries, key);
+            if (hold == HoldLook.Held)
+            {
+                return;
+            }
+
+            if (hold == HoldLook.Due)
+            {
+                decision = ConnectionAlertDecision.Lost;
+            }
+
+            if (endedUntold)
+            {
+                _lastConnectionDownAlertUtc.TryRemove(key, out _);
+                _logger?.LogInformation("{Server} is reachable again. Its down alert was only held for the digest, so no recovery is sent", serverName);
+                return;
+            }
+
             var leftOpen = online && decision != ConnectionAlertDecision.Restored && !IsStaleSweep(serverId, generation)
                 ? await ReadFireLeftOpenAsync(key, ServerUnreachableMetric, key, cancellationToken, (serverId, generation))
                 : null;
@@ -1496,8 +1528,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     return;
                 }
 
-                _lastConnectionDownAlertUtc[key] = _utcNow();
-                NoteRetrySend(_connectionRetries, key, ServerUnreachableMetric, delivery);
+                NoteRetrySend(
+                    _connectionRetries, key, ServerUnreachableMetric, delivery,
+                    toldBefore: decision == ConnectionAlertDecision.StillDown && _lastConnectionDownAlertUtc.ContainsKey(key));
+                if (delivery?.HeldFor is null)
+                {
+                    _lastConnectionDownAlertUtc[key] = _utcNow();
+                }
             }
             /* None → steady state or silent baseline. */
         }
@@ -1682,6 +1719,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     LastFiredStamp.TryGet(_lastAgDisconnectAlert, key, nowUtc, out var lastDown) ? lastDown : (DateTime?)null,
                     nowUtc,
                     _agRetries.DueUtc(disconnectRetryKey, nowUtc));
+                if (connection != AgConnectionDecision.Reconnected && LookAtHold(_agRetries, disconnectRetryKey) is var hold and not HoldLook.None
+                    && string.Equals(replica.ConnectedStateDesc, "DISCONNECTED", StringComparison.OrdinalIgnoreCase))
+                {
+                    connection = hold == HoldLook.Due ? AgConnectionDecision.Disconnected : AgConnectionDecision.None;
+                }
+
                 _agReplicaConnectedState[key] = replica.ConnectedStateDesc;
 
                 bool stillDisconnected = connection == AgConnectionDecision.StillDisconnected;
@@ -1726,23 +1769,37 @@ internal sealed partial class DarlingSelfAlertEvaluator
                            same per-replica key the firing's trigger opened. Trailing optional, so every other
                            FireAsync call site (and the tests that pin them) stays untouched. */
                         context: incident);
-                    _openAlertServers.Fired(AgReplicaDisconnectedMetric, key, serverId, serverName);
+                    if (disconnectDelivery?.HeldFor is null)
+                    {
+                        _openAlertServers.Fired(AgReplicaDisconnectedMetric, key, serverId, serverName);
+                    }
 
                     /* Stamped on DELIVERY, never on the decision: an alert suppressed by the master switch
                        must not consume the re-fire window (the #1659 discipline). #4795: nor one no channel
                        delivered — that alert is due again after the failed-send delay (the tracker, which also
                        holds it back until then), and the window opens on the send that gets through. */
-                    if (!NoteRetrySend(_agRetries, disconnectRetryKey, AgReplicaDisconnectedMetric, disconnectDelivery))
+                    if (!NoteRetrySend(
+                            _agRetries, disconnectRetryKey, AgReplicaDisconnectedMetric, disconnectDelivery,
+                            toldBefore: stillDisconnected && sentUnder is not null)
+                        && disconnectDelivery?.HeldFor is null)
                     {
                         _lastAgDisconnectAlert[key] = _utcNow();
                     }
                 }
                 else if (connection == AgConnectionDecision.Reconnected)
                 {
+                    /* #4795: the notice is not retried, and the outage it closes has nothing left to retry. */
+                    var endedUntold = EndRetries(_agRetries, disconnectRetryKey);
+
                     /* Severity null → the shared AlertSeverity map renders the reconnect green/RESOLVED, the same
                        treatment "Server Restored" gets on the connect edge. */
                     foreach (var (firedId, firedName) in _openAlertServers.Take(AgReplicaDisconnectedMetric, key, serverId, serverName))
                     {
+                        if (endedUntold)
+                        {
+                            continue;
+                        }
+
                         await FireAsync(
                             Key(firedId), firedName, AgReplicaReconnectedMetric, replica.ConnectedStateDesc, "CONNECTED",
                             detail: $"Availability Group '{replica.AgName}': replica {replica.ReplicaServerName} is connected " +
@@ -1759,9 +1816,6 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
                     _agOpenDisconnectIdentity.TryRemove(key, out _);
                     _lastAgDisconnectAlert.TryRemove(key, out _);
-
-                    /* #4795: the notice is not retried, and the outage it closes has nothing left to retry. */
-                    _agRetries.Clear(disconnectRetryKey);
                 }
             }
         }
@@ -1878,6 +1932,17 @@ internal sealed partial class DarlingSelfAlertEvaluator
                    before the send; when every channel failed it goes back to the prior value, and until the
                    failed-send delay is up it is left alone and the edge held back. */
                 var suspendedRetryKey = AgRetryKey(AgDatabaseSuspendedMetric, key);
+                if (!suspended)
+                {
+                    EndRetries(_agRetries, suspendedRetryKey);
+                }
+                else if (LookAtHold(_agRetries, suspendedRetryKey) == HoldLook.Due)
+                {
+                    /* The window that held the alert is over, so this look is the edge, also for the marker a failed send puts back. */
+                    wasSuspended = false;
+                    suspension = AgSuspensionDecision.Suspended;
+                }
+
                 bool suspensionHeld = suspension == AgSuspensionDecision.Suspended
                     && _agRetries.RetryPending(suspendedRetryKey, now);
                 if (!suspensionHeld)
@@ -2455,8 +2520,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
             active[to] = true;
         }
 
-        /* The stamp of an alert that reached nobody stays behind with its retry, so the alert is sent under the new key. */
-        if (stamps.TryGetValue(from, out var sent) && _stateRetries.StampedDueUtc(StateRetryKey(metric, from)) is null)
+        /* The stamp of an alert that reached nobody stays behind with its retry or hold, so the alert is sent under the new key. */
+        if (stamps.TryGetValue(from, out var sent) && _stateRetries.StampedDueUtc(StateRetryKey(metric, from)) is null
+            && !(_heldAlerts.TryGetValue((_stateRetries, StateRetryKey(metric, from)), out var held) && held.Owed))
         {
             stamps.TryAdd(to, sent);
         }

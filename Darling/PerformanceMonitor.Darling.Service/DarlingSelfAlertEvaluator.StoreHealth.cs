@@ -1119,7 +1119,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 if (newRules.Count > 0)
                 {
                     _lastCustomRuleHealthAlert.TryRemove(CustomRuleHealthKey, out _);
-                    _stateRetries.Clear(StateRetryKey(CustomRuleHealthMetric, CustomRuleHealthKey));
+                    EndRetries(_stateRetries, StateRetryKey(CustomRuleHealthMetric, CustomRuleHealthKey));
                 }
             }
 
