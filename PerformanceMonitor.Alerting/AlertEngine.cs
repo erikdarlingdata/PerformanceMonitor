@@ -686,6 +686,12 @@ public sealed partial class AlertEngine
 
         await EnsureWatermarksSeededAsync(key, ct);
         await SeedOwedClearsAsync(key, ct);
+        if (!IsSeeded(key, OwedClearsSeedStep))
+        {
+            /* A check that runs first can take over or fire the alert that an owed clear then resolves. The seed step gives up after a few failed reads. */
+            return AlertSweepResult.NotEvaluated;
+        }
+
         if (!suppressed)
         {
             /* Before every check, so an old incident closes before a new one of the same alert opens. */

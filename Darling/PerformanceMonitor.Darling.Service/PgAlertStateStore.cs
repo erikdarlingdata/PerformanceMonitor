@@ -361,44 +361,36 @@ AND   database_name = $2", connection) { CommandTimeout = DarlingAlertReadAdapte
 
     /// <summary>
     /// #2216: loads the per-fingerprint occurrence accounting for one server/metric from the V61 <c>config.incident_occurrences</c> table.
-    /// <para>Returns an EMPTY map on any failure, not the rows it managed to read. A partial map is worse: fingerprints that made it keep accumulating while
-    /// the others silently restart their totals mid-incident. Empty is uniform: every fingerprint reads as new and totals equal the window counts.</para>
+    /// <para>A failed read throws and the caller decides, as in <see cref="LoadEdgeTriggerWatermarkAsync"/>: an empty map would say that
+    /// nothing is saved, and a partial one would restart some totals mid-incident.</para>
     /// </summary>
     public async Task<IReadOnlyDictionary<string, IncidentOccurrenceState>> LoadIncidentOccurrencesAsync(
         string serverKey, string metricName)
     {
         var states = new Dictionary<string, IncidentOccurrenceState>(StringComparer.Ordinal);
 
-        try
-        {
-            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
-            using var command = new NpgsqlCommand(@"
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
+        using var command = new NpgsqlCommand(@"
 SELECT dedup_key, total_occurrences, observed_window_count, incident_started_at, last_observed_at
 FROM config.incident_occurrences
 WHERE server_id = $1
 AND   metric_name = $2", connection) { CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds };
-            command.Parameters.AddWithValue(ParseServerKey(serverKey));
-            command.Parameters.AddWithValue(metricName);
+        command.Parameters.AddWithValue(ParseServerKey(serverKey));
+        command.Parameters.AddWithValue(metricName);
 
-            await using var reader = await command.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
-            {
-                /* The two timestamps come back Kind=Unspecified from a `timestamp` column, and they are
-                   naive UTC by the store-wide convention. Deliberately NOT coerced to Kind=Utc: the
-                   accumulator only ever subtracts them from its own UTC clock, which is plain arithmetic
-                   on both Kinds, and a ToUniversalTime() "fix" here would shift every value by the host's
-                   offset and make live incidents look stale. */
-                states[reader.GetString(0)] = new IncidentOccurrenceState(
-                    reader.GetInt64(1),
-                    reader.GetInt32(2),
-                    reader.GetDateTime(3),
-                    reader.GetDateTime(4));
-            }
-        }
-        catch (Exception ex)
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
         {
-            _logger?.LogError(ex, "Could not load incident occurrences ({Metric}): {Message}", metricName, ex.Message);
-            return new Dictionary<string, IncidentOccurrenceState>(StringComparer.Ordinal);
+            /* The two timestamps come back Kind=Unspecified from a `timestamp` column, and they are
+               naive UTC by the store-wide convention. Deliberately NOT coerced to Kind=Utc: the
+               accumulator only ever subtracts them from its own UTC clock, which is plain arithmetic
+               on both Kinds, and a ToUniversalTime() "fix" here would shift every value by the host's
+               offset and make live incidents look stale. */
+            states[reader.GetString(0)] = new IncidentOccurrenceState(
+                reader.GetInt64(1),
+                reader.GetInt32(2),
+                reader.GetDateTime(3),
+                reader.GetDateTime(4));
         }
 
         return states;

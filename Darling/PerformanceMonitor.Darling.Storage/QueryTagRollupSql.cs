@@ -334,12 +334,12 @@ public static class QueryTagRollupSql
         "COALESCE(r.blocking_client_app, '') || chr(31) || COALESCE(r.blocking_login_name, '') || chr(31) || COALESCE(r.blocking_host_name, '') || chr(31) || COALESCE(r.database_name, '')";
 
     /// <summary>
-    /// The two arms over one relation <c>r</c>: a row lands on the blocked side's tag (blocked) and on the blocking side's tag
+    /// The two arms, each over its relation <c>r</c>: a row lands on the blocked side's tag (blocked) and on the blocking side's tag
     /// (caused). <paramref name="with"/> is empty or a WITH list ending in a comma-free CTE. <paramref name="armWhere"/> is the extra
     /// predicate on <c>r</c>, empty when the CTE already applied the window. The blocked side keeps the rows where
     /// <paramref name="blockedRow"/> is 1, the caused side keeps every row.
     /// </summary>
-    private static string BlockingSql(string with, string source, string armWhere, string blockedRow, string blockedCount, string causedCount) => $"""
+    private static string BlockingSql(string with, string blockedSource, string causedSource, string armWhere, string blockedRow, string blockedCount, string causedCount) => $"""
         {with}SELECT s.server_id, s.tag_id,
                CAST(SUM(s.blocked_ms) AS double precision) AS blocked_ms, CAST(SUM(s.caused_ms) AS double precision) AS caused_ms,
                CAST(SUM(s.blocked_n) AS double precision) AS {blockedCount}, CAST(SUM(s.caused_n) AS double precision) AS {causedCount}
@@ -347,7 +347,7 @@ public static class QueryTagRollupSql
             SELECT b.server_id, b.tag_id, b.wait_ms AS blocked_ms, 0 AS caused_ms, 1 AS blocked_n, 0 AS caused_n
             FROM (
                 SELECT r.server_id, m.tag_id, COALESCE(r.wait_time_ms, 0) AS wait_ms, {blockedRow} AS blocked_row
-                FROM {source} AS r
+                FROM {blockedSource} AS r
                 LEFT JOIN config.query_tag_map AS m
                        ON m.server_id = r.server_id AND m.key_kind = 'caller' AND m.key = {BlockedKey}
                 WHERE r.server_id = ANY($1){armWhere}
@@ -355,7 +355,7 @@ public static class QueryTagRollupSql
             WHERE b.blocked_row = 1
             UNION ALL
             SELECT r.server_id, m.tag_id, 0, COALESCE(r.wait_time_ms, 0), 0, 1
-            FROM {source} AS r
+            FROM {causedSource} AS r
             LEFT JOIN config.query_tag_map AS m
                    ON m.server_id = r.server_id AND m.key_kind = 'caller' AND m.key = {BlockingKey}
             WHERE r.server_id = ANY($1){armWhere}
@@ -365,26 +365,29 @@ public static class QueryTagRollupSql
 
     /// <summary>
     /// Blocked-process reports (#7163): the wait lands on the blocked and blocking sides' tags. Reports are collapsed to
-    /// waits first (<see cref="BlockingWaits.WaitsCteSql"/>), as SQL Server repeats each wait every threshold interval.
+    /// waits first (<see cref="BlockingWaits.WaitsCteSql"/>), as SQL Server repeats each wait every threshold interval:
+    /// per session for the blocked side, so a wait whose blocker changed counts once, and per blocker for the caused side.
     /// Self-waits are excluded (<see cref="BlockingWaits.NotSelfWaitSql"/>). <see cref="EventFloorPlaceholder"/> puts the
     /// floor inside the CTE so chunks are excluded first (#7204).
     /// </summary>
     public static readonly string BlockingReportsSql = BlockingSql(
-        "WITH " + BlockingWaits.WaitsCteSql(
-            BlockingWaits.SqlDialect.Postgres, "rw",
-            $"""
+        $"""
+            WITH reports AS (
             SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms, database_name, {SnapshotSessionScope.OfRow("r.")} AS session_scope,
                    blocked_client_app, blocked_login_name, blocked_host_name, blocking_client_app, blocking_login_name, blocking_host_name
             FROM collect.blocked_process_reports AS r
             WHERE server_id = ANY($1) AND event_time > $2 AND event_time <= $3
-            """ + EventFloorPlaceholder,
-            ["server_id", "session_scope"], grouping: BlockingWaits.WaitGrouping.PerBlocker) + "\n",
-        "rw", string.Empty, "1", "blocked_reports", "caused_reports");
+            """ + EventFloorPlaceholder + "\n),"
+        + BlockingWaits.WaitsCteSql(
+            BlockingWaits.SqlDialect.Postgres, "sw", "SELECT * FROM reports", ["server_id", "session_scope"], grouping: BlockingWaits.WaitGrouping.PerSession) + ","
+        + BlockingWaits.WaitsCteSql(
+            BlockingWaits.SqlDialect.Postgres, "rw", "SELECT * FROM reports", ["server_id", "session_scope"], grouping: BlockingWaits.WaitGrouping.PerBlocker) + "\n",
+        "sw", "rw", string.Empty, "1", "blocked_reports", "caused_reports");
 
     /// <summary>Blocking, DMV snapshots: the same two sides over the always-on DMV sample. The blocked side counts a session once per sample, at its
     /// longest wait, and the caused side counts every blocker's row (a still-open wait repeats in each sample). A parallel query's self-wait rows are left out.</summary>
     public static readonly string BlockingSnapshotsSql = BlockingSql(
-        string.Empty, "collect.dmv_blocking_snapshots",
+        string.Empty, "collect.dmv_blocking_snapshots", "collect.dmv_blocking_snapshots",
         " AND r.collection_time > $2 AND r.collection_time <= $3 AND " + BlockingWaits.NotSelfWaitSql,
         BlockingWaits.SnapshotSessionRowSql("r.server_id, r.collection_time", SnapshotSessionScope.OfRow("r.")), "blocked_snapshots", "caused_snapshots");
 

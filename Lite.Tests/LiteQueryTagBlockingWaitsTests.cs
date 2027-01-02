@@ -125,6 +125,26 @@ public sealed class LiteQueryTagBlockingWaitsTests : IDisposable
         Assert.Equal(1, snapshots.GetProperty("caused_snapshots").GetDouble());
     }
 
+    /// <summary>The blocker of one wait changes from session 60 to 61. The blocked side gets the wait once at its longest time, and the
+    /// caused side gets it once per blocker.</summary>
+    [Fact]
+    public async Task AWaitReportedUnderTwoBlockers_CountsOnceOnTheBlockedSide_AndOncePerBlockerOnTheCausedSide()
+    {
+        var start = DateTime.UtcNow.AddMinutes(-30);
+        for (var k = 1; k <= 4; k++)
+        {
+            await ReportAsync(k, start.AddSeconds(5 * k), 5_000L * k, 70, k <= 2 ? 60 : 61);
+        }
+
+        var json = await McpQueryTagUsageTools.GetResourceUseByTag(_service, _serverManager, ServerName, 24);
+        using var doc = JsonDocument.Parse(json);
+        var total = doc.RootElement.GetProperty("sections").EnumerateArray().Single(s => s.GetProperty("section").GetString() == "blocking_reports").GetProperty("total");
+        Assert.Equal(20_000, total.GetProperty("blocked_ms").GetDouble());
+        Assert.Equal(1, total.GetProperty("blocked_reports").GetDouble());
+        Assert.Equal(30_000, total.GetProperty("caused_ms").GetDouble());
+        Assert.Equal(2, total.GetProperty("caused_reports").GetDouble());
+    }
+
     /// <summary>A session that waits for three holders has three rows in a DMV snapshot. The blocked side gets its wait once per
     /// snapshot, the caused side once per holder, and a second snapshot of the same wait counts again.</summary>
     [Fact]

@@ -64,7 +64,7 @@ public interface IAlertStateStore
     /// <summary>
     /// Loads the per-fingerprint occurrence accounting for one server/metric (#2216, keyed by #1140 dedup
     /// fingerprint), empty when none. A host that cannot persist may return empty and no-op the save: the total then
-    /// equals the window count.
+    /// equals the window count. A failed read throws, never an empty or partial map.
     /// </summary>
     Task<IReadOnlyDictionary<string, IncidentOccurrenceState>> LoadIncidentOccurrencesAsync(
         string serverKey, string metricName);

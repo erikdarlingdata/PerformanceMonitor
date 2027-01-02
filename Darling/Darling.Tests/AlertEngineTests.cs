@@ -586,11 +586,22 @@ public sealed class AlertEngineTests
         public Dictionary<(string Key, string Metric), Dictionary<string, IncidentOccurrenceState>> Occurrences { get; } = new();
         public List<(string Key, string Metric, int Count)> SavedOccurrences { get; } = new();
 
-        public Task<IReadOnlyDictionary<string, IncidentOccurrenceState>> LoadIncidentOccurrencesAsync(string serverKey, string metricName) =>
-            Task.FromResult<IReadOnlyDictionary<string, IncidentOccurrenceState>>(
+        /* How many of the next owed-clears loads throw, as a store that cannot be read does. */
+        public int FailOwedClearsLoads { get; set; }
+
+        public Task<IReadOnlyDictionary<string, IncidentOccurrenceState>> LoadIncidentOccurrencesAsync(string serverKey, string metricName)
+        {
+            if (metricName == AlertEngine.OwedClearsMetric && FailOwedClearsLoads > 0)
+            {
+                FailOwedClearsLoads--;
+                throw new InvalidOperationException("owed clears store read failed");
+            }
+
+            return Task.FromResult<IReadOnlyDictionary<string, IncidentOccurrenceState>>(
                 Occurrences.TryGetValue((serverKey, metricName), out var states)
                     ? states
                     : new Dictionary<string, IncidentOccurrenceState>(StringComparer.Ordinal));
+        }
 
 
         /* #3282: REAL persistence, not a no-op — the gate's whole point is that it survives a restart, and
@@ -6411,6 +6422,39 @@ public sealed class AlertEngineTests
         Assert.Equal("Heartbeat running 65m (limit 60m)", fired.ShortMessage);
         Assert.Equal(65d, fired.NumericCurrentValue);
         Assert.Equal(60d, fired.NumericThresholdValue);
+    }
+
+    /* ---------------- owed clears ---------------- */
+
+    [Fact]
+    public async Task OwedClears_AFailedReadOnTheFirstCheck_IsTriedAgain_AndTheClearGoesOutBeforeANewAlertOfItsKind()
+    {
+        var h = new Harness();
+        var ended = h.Now.AddMinutes(-10);
+        var owed = new AlertResolution(Key, "SQL01", "Long-Running Job", "Long-Running Jobs Cleared", "SQL01: no job runs long") { EndedUtc = ended };
+        h.StateStore.Occurrences[(Key, AlertEngine.OwedClearsMetric)] = new Dictionary<string, IncidentOccurrenceState>(StringComparer.Ordinal)
+        {
+            [System.Text.Json.JsonSerializer.Serialize(owed)] = new IncidentOccurrenceState(1, 1, ended, ended),
+        };
+        h.StateStore.FailOwedClearsLoads = 1;
+        h.Settings.LongRunningJobEnabled = true;
+        h.Adapter.AnomalousJobs.Add(new AnomalousJobInfo
+        {
+            JobName = "Nightly ETL", JobId = "job-2", StartTime = h.Now.AddHours(-1),
+            CurrentDurationSeconds = 3600, AvgDurationSeconds = 900, PercentOfAverage = 400
+        });
+        var engine = h.Build();
+
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Empty(h.Resolutions);
+        Assert.Empty(h.Deliverer.Outcomes);
+
+        h.Now = h.Now.AddMinutes(1);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        var sent = Assert.Single(h.Resolutions);
+        Assert.Equal("Long-Running Job", sent.MetricName);
+        Assert.Equal(ended, sent.EndedUtc);
+        Assert.Equal("Long-Running Job", Assert.Single(h.Deliverer.Outcomes).MetricName);
     }
 
     /* ---------------- failed jobs ---------------- */

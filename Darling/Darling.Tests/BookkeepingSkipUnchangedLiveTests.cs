@@ -285,6 +285,26 @@ ON CONFLICT (server_id, collection_time, database_name) DO UPDATE SET
     private static Task<Dictionary<string, string>> WatermarkRowsAsync(NpgsqlDataSource source, CancellationToken ct) =>
         SnapshotAsync(source, WatermarkRowsSql, ct, int.Parse(AlertServerKey, CultureInfo.InvariantCulture));
 
+    /// <summary>An empty answer means the store has no row. A store that cannot be read throws, so the caller can try again.</summary>
+    [Fact]
+    public async Task IncidentOccurrences_AFailedRead_Throws_AndTheNextReadReturnsTheSavedRow()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live bookkeeping test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var store = new PgAlertStateStore(source);
+        var at = new DateTime(2026, 7, 1, 6, 0, 0);
+        await store.SaveIncidentOccurrencesAsync(AlertServerKey, "Owed Clears",
+            new Dictionary<string, IncidentOccurrenceState>(StringComparer.Ordinal) { ["clear"] = new(1, 1, at, at) });
+
+        await ExecAsync(source, "ALTER TABLE config.incident_occurrences RENAME TO incident_occurrences_away", ct);
+        await Assert.ThrowsAsync<PostgresException>(() => store.LoadIncidentOccurrencesAsync(AlertServerKey, "Owed Clears"));
+
+        await ExecAsync(source, "ALTER TABLE config.incident_occurrences_away RENAME TO incident_occurrences", ct);
+        Assert.Equal("clear", Assert.Single(await store.LoadIncidentOccurrencesAsync(AlertServerKey, "Owed Clears")).Key);
+    }
+
     [Fact]
     public async Task UnannouncedPairs_RepeatedSet_KeepsRowVersions_OneStatementForTheSet_StaleStampWrites()
     {
