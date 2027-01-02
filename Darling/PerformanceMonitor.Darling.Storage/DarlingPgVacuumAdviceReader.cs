@@ -26,9 +26,9 @@ public static class DarlingPgVacuumAdviceReader
         long InsertsSinceVacuum, long InsertVacuumThreshold, int Samples, int BehindSamples, bool AutovacuumDisabled,
         DateTime? BehindSinceUtc);
 
-    /// <summary>A database's longest open transaction that held an xid or xmin at its newest sample.</summary>
+    /// <summary>A database's longest open transaction that held an xid or xmin at the newest capture of the sessions.</summary>
     public sealed record OpenTransactionRow(
-        string DatabaseName, string? ApplicationName, string? UserName, string? State, long DurationMs, DateTime StartedAtUtc);
+        string DatabaseName, int Pid, string? ApplicationName, string? UserName, string? State, long DurationMs, DateTime StartedAtUtc);
 
     /// <summary>One table's vacuum progress samples, and how many were in an index phase.</summary>
     public sealed record IndexPhaseRow(string? DatabaseName, string? Relation, int Samples, int IndexPhaseSamples);
@@ -93,31 +93,43 @@ public static class DarlingPgVacuumAdviceReader
         """;
 
     /// <summary>
-    /// Per database, the longest open transaction that held an xid or xmin (<c>horizon_age &gt;= 0</c>), from each backend's newest sample in the last
-    /// 600 seconds of the window. One sample dates the whole transaction, and a backend's newest sample is its current transaction, so two
-    /// transactions are never joined. Every state counts: a long SELECT keeps rows too.
+    /// Per database, the longest open transaction that held an xid or xmin (<c>horizon_age &gt;= 0</c>), from the newest capture in the last
+    /// 600 seconds of the window. One sample dates the whole transaction, so two transactions are never joined. Every state counts: a long SELECT
+    /// keeps rows too. A capture stores only sessions worth a row, and a later run without one leaves only its zero-row SUCCESS in
+    /// <c>collection_log</c>: then every sampled transaction has ended.
     /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC, start exclusive).
     /// </summary>
     public const string OpenTransactionsSql = """
         WITH newest AS (
-            SELECT DISTINCT ON (pid)
-                   pid, database_name, application_name, username, state, xact_duration_ms, horizon_age, collection_time
+            SELECT max(collection_time) AS latest_capture
             FROM pg_session_states
             WHERE server_id = $1
             AND   collection_time > $2
             AND   collection_time >= $3::timestamp - interval '600 seconds'
             AND   collection_time <= $3
-            AND   state_is_redacted IS NOT TRUE
-            ORDER BY pid, collection_time DESC
         )
-        SELECT DISTINCT ON (database_name)
-               database_name, application_name, username, state, xact_duration_ms,
-               collection_time - xact_duration_ms * interval '1 millisecond' AS xact_started_at
-        FROM newest
-        WHERE horizon_age >= 0
-        AND   xact_duration_ms >= 0
-        AND   database_name IS NOT NULL
-        ORDER BY database_name, xact_started_at, pid
+        SELECT DISTINCT ON (s.database_name)
+               s.database_name, s.application_name, s.username, s.state, s.xact_duration_ms,
+               s.collection_time - s.xact_duration_ms * interval '1 millisecond' AS xact_started_at, s.pid
+        FROM newest AS n
+        JOIN pg_session_states AS s
+          ON  s.server_id = $1
+          AND s.collection_time = n.latest_capture
+        WHERE s.horizon_age >= 0
+        AND   s.xact_duration_ms >= 0
+        AND   s.database_name IS NOT NULL
+        AND   s.pid IS NOT NULL
+        AND   s.state_is_redacted IS NOT TRUE
+        AND   NOT EXISTS (
+            SELECT 1
+            FROM collection_log AS l
+            WHERE l.server_id = $1
+            AND   l.collector_name = 'pg_session_states'
+            AND   l.status = 'SUCCESS'
+            AND   l.rows_collected = 0
+            AND   l.collection_time > n.latest_capture
+            AND   l.collection_time <= $3)
+        ORDER BY s.database_name, xact_started_at, s.pid
         """;
 
     private static NpgsqlCommand Command(NpgsqlDataSource postgres, string sql, int serverId, DateTime startUtc, DateTime endUtc)
@@ -175,6 +187,7 @@ public static class DarlingPgVacuumAdviceReader
         {
             rows.Add(new OpenTransactionRow(
                 reader.GetString(0),
+                reader.GetInt32(6),
                 reader.IsDBNull(1) ? null : reader.GetString(1),
                 reader.IsDBNull(2) ? null : reader.GetString(2),
                 reader.IsDBNull(3) ? null : reader.GetString(3),

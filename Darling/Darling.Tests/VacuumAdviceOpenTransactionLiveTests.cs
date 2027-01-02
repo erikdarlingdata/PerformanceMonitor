@@ -79,6 +79,38 @@ public sealed class VacuumAdviceOpenTransactionLiveTests
         Assert.NotNull(item.Sql);
     }
 
+    /// <summary>The holder was sampled 8 minutes before the end and is gone from the newer run, which stored other sessions or none.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATransactionMissingFromTheNewestRun_ChangesNothing(bool newestRunHasRows)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live open transaction test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await SeedTableAsync(connection, "appdb", ct);
+        await SeedSessionAsync(connection, 8, pid: 101, openMinutes: 60, horizonAge: 3, ct);
+        if (newestRunHasRows)
+        {
+            await SeedSessionAsync(connection, 6, pid: 202, openMinutes: 2, horizonAge: 3, ct);
+        }
+        else
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1, $2, $3, 'pg_session_states', $4, 5, 'SUCCESS', 0)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, End.AddMinutes(-6));
+        }
+
+        var item = Assert.Single(await ReadAsync(scratch.ConnectionString, ct));
+
+        Assert.Equal("per_table_trigger", item.Kind);
+        Assert.NotNull(item.Sql);
+    }
+
     /// <summary>A table that autovacuum brings back under its line is past it again for two samples only, so a short transaction open now does not explain it.</summary>
     [Fact]
     public async Task ATransactionOlderThanARunOfTwoSamples_ChangesNothing()

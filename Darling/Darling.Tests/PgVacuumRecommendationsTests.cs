@@ -55,7 +55,7 @@ public sealed class PgVacuumRecommendationsTests
     private static readonly DateTime BehindSince = new(2026, 12, 1, 10, 0, 0, DateTimeKind.Unspecified);
 
     private static PgVacuumRecommendations.OpenTransactionBasis OpenSince(DateTime start) =>
-        new("billing", "app_user", "active", (long)(BehindSince.AddHours(2) - start).TotalMilliseconds, start);
+        new(101, "billing", "app_user", "active", (long)(BehindSince.AddHours(2) - start).TotalMilliseconds, start);
 
     /// <summary>#14569: dead rows an older open transaction can keep get no trigger change, also where the log runs alone would raise it.</summary>
     [Fact]
