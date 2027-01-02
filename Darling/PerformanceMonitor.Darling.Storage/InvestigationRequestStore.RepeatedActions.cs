@@ -34,7 +34,7 @@ public sealed record RepeatedServerAction(string Kind, string? Database, string?
 public sealed partial class InvestigationRequestStore
 {
     /* #14548: bounded by ix_investigation_journal_time, then the called row by its key. Only action_done means the server changed. An eviction
-       counts once for each query hash its plan held, and its record names no database. $1 server, $2 since. */
+       counts once for each query hash its plan held, and its record names no database. $1 server, $2 the oldest start, $3 every start. */
     internal const string RepeatedActionsSql = @"
 WITH runs AS (
     SELECT c.journal_id, d.event_time AS run_at, c.detail->>'kind' AS kind, c.detail->'before' AS b
@@ -88,10 +88,13 @@ WITH runs AS (
     FROM kills
 )
 SELECT kind, (array_agg(db ORDER BY run_at DESC))[1], (array_agg(item ORDER BY run_at DESC))[1], (array_agg(guide ORDER BY run_at DESC))[1],
-       login, program, count(*)::int, max(run_at) AS last_at
+       login, program, count(*)::int, max(run_at) AS last_at, s.start_no
 FROM targets
-GROUP BY kind, lower(db), lower(item), login, program
+JOIN unnest($3) WITH ORDINALITY AS s(since_at, start_no) ON run_at >= s.since_at
+GROUP BY s.start_no, kind, lower(db), lower(item), login, program
 ORDER BY last_at DESC, kind, lower(db), lower(item), login, program";
+
+    internal const string RunsNotReadText = "The earlier runs on this server could not be read.";
 
     /* The query hashes of a pending eviction's plan, from the same rows and the same 24 hours the eviction's own record is built from. */
     private const string PlanQueryHashesSql = @"
@@ -101,15 +104,24 @@ WHERE server_id = $1 AND upper(plan_handle) = upper($2) AND collection_time >= $
 
     /// <summary>Every action and target that ran on a server since <paramref name="sinceUtc"/> (#14548), newest first. A run by an agent and a
     /// run a person approved both count, and so does one undone later. A run whose record names no target is left out.</summary>
-    public async Task<IReadOnlyList<RepeatedServerAction>> RepeatedActionsAsync(int serverId, DateTime sinceUtc, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<RepeatedServerAction>> RepeatedActionsAsync(int serverId, DateTime sinceUtc, CancellationToken cancellationToken = default) =>
+        (await RepeatedActionsAsync(serverId, [sinceUtc], cancellationToken))[0];
+
+    /// <summary>One read of a server for several starts: element i holds what ran since <paramref name="startsUtc"/>[i].</summary>
+    private async Task<List<RepeatedServerAction>[]> RepeatedActionsAsync(int serverId, DateTime[] startsUtc, CancellationToken cancellationToken)
     {
-        var rows = new List<RepeatedServerAction>();
+        var rows = Array.ConvertAll(startsUtc, _ => new List<RepeatedServerAction>());
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
-        await using var command = Command(connection, null, RepeatedActionsSql, P(serverId), P(sinceUtc));
+        await using var command = Command(connection, null, RepeatedActionsSql, P(serverId), P(startsUtc.Min()),
+            new NpgsqlParameter<DateTime[]>
+            {
+                TypedValue = Array.ConvertAll(startsUtc, s => DateTime.SpecifyKind(s, DateTimeKind.Utc)),
+                NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.TimestampTz,
+            });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         string? Value(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
         while (await reader.ReadAsync(cancellationToken))
-            rows.Add(new RepeatedServerAction(reader.GetString(0), Value(1), Value(2), Value(3), Value(4), Value(5), reader.GetInt32(6),
+            rows[reader.GetInt64(8) - 1].Add(new RepeatedServerAction(reader.GetString(0), Value(1), Value(2), Value(3), Value(4), Value(5), reader.GetInt32(6),
                 DateTime.SpecifyKind(reader.GetDateTime(7), DateTimeKind.Utc)));
         return rows;
     }
@@ -121,11 +133,55 @@ WHERE server_id = $1 AND upper(plan_handle) = upper($2) AND collection_time >= $
     public async Task<string?> RepeatedRunLineAsync(ActionProposalRow proposal, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(proposal);
-        if (proposal.State != ProposalStates.Pending)
-            return null;
+        return proposal.State == ProposalStates.Pending
+            ? (await ServerRunLinesAsync(proposal.ServerId, [proposal], cancellationToken))[proposal.ProposalId]
+            : null;
+    }
+
+    /// <summary>
+    /// The lines of <see cref="RepeatedRunLineAsync"/> for a list, by proposal id, with one read of the earlier runs for each server. When a
+    /// server's read fails, <paramref name="onServerFailed"/> gets the error and its pending proposals get <see cref="RunsNotReadText"/>.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<Guid, string?>> RepeatedRunLinesAsync(IEnumerable<ActionProposalRow> proposals,
+        Action<int, Exception> onServerFailed, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(proposals);
+        ArgumentNullException.ThrowIfNull(onServerFailed);
+        var lines = new Dictionary<Guid, string?>();
+        foreach (var server in proposals.Where(p => p.State == ProposalStates.Pending).GroupBy(p => p.ServerId))
+        {
+            try
+            {
+                foreach (var (id, line) in await ServerRunLinesAsync(server.Key, [.. server], cancellationToken))
+                    lines[id] = line;
+            }
+            catch (NpgsqlException ex)
+            {
+                onServerFailed(server.Key, ex);
+                foreach (var proposal in server)
+                    lines[proposal.ProposalId] = RunsNotReadText;
+            }
+        }
+
+        return lines;
+    }
+
+    /// <summary>Each proposal counts from its own start, so two proposals for one target can have different lines.</summary>
+    private async Task<Dictionary<Guid, string?>> ServerRunLinesAsync(int serverId, IReadOnlyList<ActionProposalRow> proposals, CancellationToken cancellationToken)
+    {
+        static DateTime Start(ActionProposalRow proposal) => proposal.ProposedAt.AddDays(-InvestigationRepeatedAction.Days);
+        var starts = proposals.Select(Start).Distinct().ToArray();
+        var runs = await RepeatedActionsAsync(serverId, starts, cancellationToken);
+        var lines = new Dictionary<Guid, string?>();
+        foreach (var proposal in proposals)
+            lines[proposal.ProposalId] = await RunLineAsync(proposal, runs[Array.IndexOf(starts, Start(proposal))], cancellationToken);
+        return lines;
+    }
+
+    private async Task<string?> RunLineAsync(ActionProposalRow proposal, List<RepeatedServerAction> serverRuns, CancellationToken cancellationToken)
+    {
         var kind = ChangeKindForTool(proposal.Tool);
-        var runs = (await RepeatedActionsAsync(proposal.ServerId, proposal.ProposedAt.AddDays(-InvestigationRepeatedAction.Days), cancellationToken))
-            .Where(r => r.Kind == kind).ToList();
+        var runs = serverRuns.Where(r => r.Kind == kind).ToList();
         if (runs.Count == 0)
             return null;
 
