@@ -24,7 +24,8 @@ namespace Darling.Tests;
    [Collection("live-postgres")] deliberately. */
 public sealed class ComposePanelRowsLiveTests
 {
-    private const string Alpha = "pm14673-alpha";
+    /* The quotes here and in the fixture names below break the statement if a value ever lands in its text. */
+    private const string Alpha = "pm14673-al'pha";
     private const string Beta = "pm14673-beta";
     private const string Gamma = "pm14673-gamma";
     private static readonly DateTime Start = new(2026, 7, 18, 0, 0, 0, DateTimeKind.Utc);
@@ -57,15 +58,15 @@ public sealed class ComposePanelRowsLiveTests
         Task Add(string database, string name, long elapsedUs, long executions) =>
             store.AddAsync("procedure_stats", Alpha, 70, ("database_name", database), ("object_name", name), ("delta_elapsed_time", elapsedUs), ("delta_execution_count", executions), ("sample_interval_seconds", 60));
         await Add("Sales", "usp_PaymentAdd", 4_000, 1);
-        await Add("HR", "usp_PaymentList", 10_000, 4);
+        await Add("O'Brien", "usp_Payment'List", 10_000, 4);
         await Add("Other", "usp_Report", 46_000, 1);
 
         static string Sum(string filter) =>
             $$"""{"source":"procedure_stats","measure":"proc_elapsed_us","aggregate":"sum","timeBucket":"hour","viz":"line","filters":[{{filter}}]}""";
         Assert.Equal(["1|60"], await store.RunAsync(Sum("")));
-        Assert.Equal(["1|14"], await store.RunAsync(Sum("""{"dimension":"database_name","op":"eq","value":["Sales","HR"]}""")));
-        Assert.Equal(["1|4"], await store.RunAsync(Sum("""{"dimension":"database_name","op":"eq","value":"$db"}"""), variable: ("db", "Sales")));
-        Assert.Equal(["1|14"], await store.RunAsync(Sum("""{"dimension":"object_name","op":"like","value":"usp_Payment%"}""")));
+        Assert.Equal(["1|14"], await store.RunAsync(Sum("""{"dimension":"database_name","op":"eq","value":["Sales","O'Brien"]}""")));
+        Assert.Equal(["1|10"], await store.RunAsync(Sum("""{"dimension":"database_name","op":"eq","value":"$db"}"""), variable: ("db", "O'Brien")));
+        Assert.Equal(["1|10"], await store.RunAsync(Sum("""{"dimension":"object_name","op":"like","value":"usp_Payment'%"}""")));
         Assert.Equal(["1|10"], await store.RunAsync("""{"source":"procedure_stats","ratio":"proc_avg_elapsed_us","timeBucket":"hour","viz":"line"}"""));
     }
 
@@ -162,7 +163,7 @@ public sealed class ComposePanelRowsLiveTests
         /* 360 minutes of 30 wait types is 10,800 rows, 800 over the cap: the first 26 minutes drop out. */
         await store.ExecuteAsync($"""
             INSERT INTO collect.wait_stats (collection_id, collection_time, server_id, server_name, wait_type, delta_wait_time_ms, sample_interval_seconds)
-            SELECT m, TIMESTAMP '2026-07-18 00:00:30' + m * INTERVAL '1 minute', {Store.IdOf(Alpha)}, '{Alpha}', 'W' || w, 1, 60
+            SELECT m, TIMESTAMP '2026-07-18 00:00:30' + m * INTERVAL '1 minute', {Store.IdOf(Beta)}, '{Beta}', 'W' || w, 1, 60
             FROM generate_series(0, 359) AS m CROSS JOIN generate_series(1, 30) AS w
             """);
 

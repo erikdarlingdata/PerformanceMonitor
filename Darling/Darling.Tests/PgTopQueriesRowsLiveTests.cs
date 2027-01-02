@@ -56,7 +56,9 @@ public sealed class PgTopQueriesRowsLiveTests
         await Add(OtherServerId, 4, 15, 3, 900, 9_000, 999, 9_999);
 
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
-        var rows = await DarlingPgStatementReader.GetPgTopQueriesAsync(postgres, ServerId, Start, End, ct);
+        var page = await DarlingPgStatementReader.GetPgTopQueriesPageAsync(postgres, ServerId, Start, End, 50, ct);
+        Assert.Equal(3_000L, page.WindowTotalExecTimeMs);
+        var rows = page.Rows;
 
         Assert.Equal(new long[] { 2, 1 }, rows.Select(r => r.QueryId));
         var measured = rows[1];
