@@ -9239,6 +9239,239 @@ public sealed class AlertEngineTests
         Assert.Equal(3, h.Deliverer.Outcomes.Count);
     }
 
+    /// <summary>A delivery that the channel's 15 minute cooldown holds. The times of the delivered sends go into <paramref name="sent"/>.</summary>
+    private static Func<AlertOutcome, AlertDelivery> HoldingChannel(Harness h, List<DateTime> sent) => _ =>
+    {
+        if (sent.Count > 0 && h.Now - sent[^1] < TimeSpan.FromMinutes(15))
+        {
+            return AlertDelivery.FromFanout(
+                new EmailFanoutResult(AlertChannelOutcome.Throttled, null, AlertChannelOutcome.Throttled, null, AnyChannelConfigured: true),
+                muted: false, trayChannelPresent: false);
+        }
+
+        sent.Add(h.Now);
+        return DeliveredByWebhook();
+    };
+
+    /// <summary>#14601: a worse level whose page the channel's cooldown held is paged once that cooldown is over, and only once.</summary>
+    [Theory]
+    [InlineData("volume")]
+    [InlineData("pvs")]
+    public async Task WorseLevel_HeldByTheNotificationCooldown_IsSentOnceWhenTheCooldownEnds(string alert)
+    {
+        var h = new Harness();
+        h.Settings.LowDiskEnabled = alert == "volume";
+        h.Settings.PvsEnabled = alert == "pvs";
+        h.Settings.CooldownMinutes = 5;
+        var sent = new List<DateTime>();
+        h.Deliverer.Report = HoldingChannel(h, sent);
+        var volume = new VolumeFreeSpaceInfo { MountPoint = "D:\\", TotalMb = 102400, FreeMb = 9216 };
+        var pvs = new PvsPressureInfo { DatabaseName = "shop", PvsSizeMb = 5120, DatabaseDataSizeMb = 10240 };
+        h.Adapter.Volumes.Add(volume);
+        h.Adapter.PvsDatabases.Add(pvs);
+        var engine = h.Build();
+        var start = h.Now;
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(start, Assert.Single(sent));
+
+        volume.FreeMb = 5120;
+        pvs.PvsSizeMb = 9216;
+        h.Now = start.AddMinutes(8);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Single(sent);
+
+        for (var minute = 9; minute <= 60; minute++)
+        {
+            h.Now = start.AddMinutes(minute);
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+        }
+
+        Assert.Equal(2, sent.Count);
+        Assert.InRange(sent[1], start.AddMinutes(15), start.AddMinutes(20));
+    }
+
+    /// <summary>Sets what one alert reads: its condition stands (true), a usable reading without it (false), or no reading (null).</summary>
+    private static void SetReading(Harness h, string metric, bool? stands)
+    {
+        var at = h.Now.AddSeconds(-10);
+        var runs = Enumerable.Range(0, 12).Select(i => at.AddMinutes(-i)).ToList();
+        var a = h.Adapter;
+        switch (metric)
+        {
+            case "Long-Running Job":
+                h.Settings.LongRunningJobEnabled = true;
+                a.AnomalousJobs.Clear();
+                if (stands == true)
+                {
+                    a.AnomalousJobs.Add(new AnomalousJobInfo
+                    {
+                        JobName = "Nightly ETL", JobId = "job-1", StartTime = new DateTime(2026, 7, 1, 11, 0, 0),
+                        CurrentDurationSeconds = 3600, AvgDurationSeconds = 900, PercentOfAverage = 400, NewestSampleUtc = at
+                    });
+                }
+
+                break;
+            case DatabaseStateTokens.MetricName:
+                h.Settings.DatabaseStateEnabled = true;
+                a.DatabaseStates.Clear();
+                if (stands == true)
+                {
+                    a.DatabaseStates.Add(new DatabaseStateInfo
+                    {
+                        DatabaseName = "Archive", StateDesc = "OFFLINE", ExpectedState = "ONLINE",
+                        LastAlertedState = h.StateStore.DatabaseStateAlerted.Count > 0 ? "OFFLINE" : ""
+                    });
+                }
+
+                break;
+            case "Long-Running Query":
+                h.Settings.LongRunningQueryEnabled = true;
+                a.LongRunning.Clear();
+                if (stands == true)
+                {
+                    a.LongRunning.Add(new LongRunningQueryInfo
+                    {
+                        SessionId = 71, DatabaseName = "Db", QueryText = "SELECT 1", ElapsedSeconds = 2159, CpuTimeMs = 1000,
+                        QueryHash = "0x9AAF0129E4E9AD07", NewestSampleUtc = at
+                    });
+                }
+
+                break;
+            case "Volume Free Space":
+                h.Settings.LowDiskEnabled = true;
+                a.Volumes.Clear();
+                a.Volumes.Add(new VolumeFreeSpaceInfo { MountPoint = "D:\\", TotalMb = 102400, FreeMb = stands == true ? 5120 : 51200 });
+                break;
+            case "Version Store (PVS)":
+                h.Settings.PvsEnabled = true;
+                a.PvsDatabases.Clear();
+                a.PvsDatabases.Add(new PvsPressureInfo { DatabaseName = "shop", PvsSizeMb = stands == true ? 6144 : 100, DatabaseDataSizeMb = 10240 });
+                break;
+            case "Database File Growth":
+                h.Settings.FileGrowthEnabled = true;
+                a.Files.Clear();
+                if (stands is { } growing)
+                {
+                    a.Files.Add(new DatabaseFileGrowthInfo
+                    {
+                        DatabaseName = "tempdb", FileName = "tempdev", PhysicalName = @"D:\data\tempdev.mdf", FileTypeDesc = "ROWS",
+                        TotalSizeMb = 90_000, GrowthMb = growing ? 20_480 : 0, GrowthWindowMinutes = 60,
+                        VolumeMountPoint = @"D:\", VolumeTotalMb = 4_000_000, VolumeFreeMb = 3_000_000, ObservedAtUtc = at
+                    });
+                }
+
+                break;
+            case "Poison Wait":
+                h.Settings.PoisonWaitEnabled = true;
+                a.PoisonWaits.Clear();
+                if (stands is { } waiting)
+                {
+                    a.PoisonWaits.Add(Poison(waiting ? 600_000 : 0, waits: waiting ? 300_000 : 0, collected: at));
+                }
+
+                break;
+            case RunnableQueueEvaluator.MetricName:
+                h.Settings.RunnableQueueEnabled = true;
+                a.RunnableQueue.Clear();
+                if (stands is { } queued)
+                {
+                    a.RunnableQueue.AddRange(runs.Take(5).Select(r => new RunnableQueueSample(r, queued ? 20 : 1, queued ? 80 : 4, 4)));
+                }
+
+                break;
+            case WaitPileupEvaluator.MetricName:
+                h.Settings.WaitPileupEnabled = true;
+                a.WaitPileup = stands is not { } piled
+                    ? WaitPileupWindow.Empty
+                    : new WaitPileupWindow(runs, piled ? runs.ConvertAll(r => new WaitPileupCount(r, "LCK_M_X", "Db", 50)) : []);
+                break;
+            case AttentionEvaluator.MetricName:
+                h.Settings.ClientTimeoutsEnabled = true;
+                a.Attention = stands is not { } timingOut
+                    ? AttentionWindow.Empty
+                    : timingOut ? AttentionAlertTests.StormWindow(h.Now, 600) : AttentionAlertTests.Window(runs);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(metric), metric, null);
+        }
+    }
+
+    /// <summary>A second engine over a history that holds this alert's page, <paramref name="age"/> old and still open. Its first
+    /// check has no reading where the alert can have none.</summary>
+    private static async Task<(Harness H, AlertEngine Engine)> RestartOverAnOpenPageAsync(string metric, TimeSpan age)
+    {
+        var h = new Harness();
+        SetReading(h, metric, stands: true);
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+        var page = Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal(metric, page.MetricName);
+        h.Deliverer.Outcomes.Clear();
+
+        var fire = new AlertHistoryFire(h.Now - age, page.NumericCurrentValue ?? 0, page.Context is null ? null : AlertContextSerializer.Serialize(page.Context));
+        h.OpenFireReader = (q, _) => Task.FromResult(q.MetricName == metric ? AlertHistoryStanding.Of(fire) : AlertHistoryStanding.Empty);
+        var engine = h.Build();
+        if (metric is "Database File Growth" or "Poison Wait" or RunnableQueueEvaluator.MetricName or WaitPileupEvaluator.MetricName or AttentionEvaluator.MetricName)
+        {
+            await SweepAsync(h, engine, metric, stands: null);
+        }
+
+        return (h, engine);
+    }
+
+    private static async Task SweepAsync(Harness h, AlertEngine engine, string metric, bool? stands)
+    {
+        h.Now = h.Now.AddMinutes(1);
+        SetReading(h, metric, stands);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+    }
+
+    public static TheoryData<string> TakenOverAlerts => new()
+    {
+        "Long-Running Job", DatabaseStateTokens.MetricName, "Long-Running Query", "Volume Free Space", "Version Store (PVS)",
+        "Database File Growth", "Poison Wait", RunnableQueueEvaluator.MetricName, WaitPileupEvaluator.MetricName, AttentionEvaluator.MetricName,
+    };
+
+    /// <summary>#14601: after a start, an alert whose condition is gone sends its clear, but not when its page is over 7 days old.</summary>
+    [Theory]
+    [MemberData(nameof(TakenOverAlerts))]
+    public async Task OpenPageFromBeforeTheStart_ConditionGone_ClearsOnlyWhenRecent(string metric)
+    {
+        foreach (var (age, clears) in new[] { (TimeSpan.FromHours(1), 1), (TimeSpan.FromDays(8), 0) })
+        {
+            var (h, engine) = await RestartOverAnOpenPageAsync(metric, age);
+            for (var i = 0; i < 3; i++)
+            {
+                await SweepAsync(h, engine, metric, stands: false);
+            }
+
+            Assert.Empty(h.Deliverer.Outcomes);
+            Assert.True(clears == h.Resolutions.Count, $"{metric}, page {age.TotalHours} hours old: {h.Resolutions.Count} clears");
+        }
+    }
+
+    /// <summary>#14601: an old page whose condition still stands at the first look is taken over, and its later clear is sent.</summary>
+    [Theory]
+    [MemberData(nameof(TakenOverAlerts))]
+    public async Task OldOpenPageFromBeforeTheStart_ConditionStands_SendsItsLaterClear(string metric)
+    {
+        var (h, engine) = await RestartOverAnOpenPageAsync(metric, TimeSpan.FromDays(8));
+        await SweepAsync(h, engine, metric, stands: true);
+        Assert.Empty(h.Resolutions);
+        /* The other alerts repeat a standing condition after their cooldown, which an 8 day old page is past. */
+        if (metric is "Volume Free Space" or "Version Store (PVS)" or DatabaseStateTokens.MetricName)
+        {
+            Assert.Empty(h.Deliverer.Outcomes);
+        }
+
+        for (var i = 0; i < 3; i++)
+        {
+            await SweepAsync(h, engine, metric, stands: false);
+        }
+
+        Assert.Equal(metric, Assert.Single(h.Resolutions).MetricName);
+    }
+
     [Fact]
     public async Task Deadlock_EveryChannelFailed_KeepsTheWatermarkAtItsPreFireValue_AndTheRetryFiresAtTheSameCount()
     {
