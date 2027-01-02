@@ -159,6 +159,28 @@ public sealed class ViewerServerSilenceTests
         Assert.Equal(replaced, created.Any(c => c.ExpiresAtUtc == removed.ExpiresAtUtc));
     }
 
+    /// <summary>#14648: two rules without an id give the other server one replacement, and an enabled rule outranks a disabled one.</summary>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public void PlanUnsilence_TwoLegacyRulesOneDisabled_GiveOneReplacement(bool firstEnabled, bool secondEnabled)
+    {
+        var first = Legacy("host1");
+        first.Id = "first";
+        first.Enabled = firstEnabled;
+        var second = Legacy("host1");
+        second.Enabled = secondEnabled;
+
+        var plan = ViewerDataService.PlanUnsilence(new[] { first, second }, 7, "host1", TwoSameNamed,
+            new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+
+        Assert.Equal(2, plan.DeleteRuleIds.Count);
+        var created = Assert.Single(plan.CreateRules);
+        Assert.Equal(8, created.ServerId);
+        Assert.Equal(firstEnabled || secondEnabled, created.Enabled);
+    }
+
     [Fact]
     public void PlanUnsilence_ServerListWithoutThisServer_KeepsTheLegacyRule_SoNoOtherServerIsUnsilenced()
     {

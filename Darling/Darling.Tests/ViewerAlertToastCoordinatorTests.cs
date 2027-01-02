@@ -176,6 +176,49 @@ public sealed class ViewerAlertToastCoordinatorTests
         Assert.Single(coordinator.SelectToasts(new[] { Clear(TimeSpan.FromHours(3)) }, T0.AddHours(3), Cooldown));
     }
 
+    /// <summary>#14648: each subject of a metric is its own condition. A clear follows the rows of the subject it names, and one that
+    /// names none follows them all. A held row without a subject, from an older service, counts for every subject.</summary>
+    [Theory]
+    [InlineData("page A;clear A;held B;clear B", "page A;clear A")]
+    [InlineData("page A;held B;clear B;clear A", "page A;clear A")]
+    [InlineData("page A;held B;clear", "page A;clear")]
+    [InlineData("held A;held B;clear;clear A", "clear A")]
+    [InlineData("held;clear A;clear B", "")]
+    public void SelectToasts_AClearOfOneSubject_FollowsThatSubjectsOwnRows(string steps, string toasted)
+    {
+        var coordinator = new AlertToastCoordinator(Retention);
+        var shown = new List<string>();
+        var at = T0;
+        foreach (var step in steps.Split(';'))
+        {
+            at = at.AddHours(1);
+            var words = step.Split(' ');
+            var subject = words.Length > 1 ? words[1] : null;
+            var clear = words[0] == "clear";
+            var row = new ViewerAlertRow
+            {
+                AlertTime = at,
+                ServerId = 1,
+                ServerName = "Server1",
+                MetricName = clear ? "Database State Resolved" : DatabaseStateTokens.MetricName,
+                CurrentValue = 0,
+                ThresholdValue = 0,
+                Muted = false,
+                AlertSent = words[0] == "page",
+                NotificationType = clear ? AlertDelivery.ChannelNotApplicable
+                    : words[0] == "page" ? "tray" : AlertDelivery.ChannelDigest,
+                ContextJson = clear ? AlertResolutionRecords.ResolutionContextJson(null, DatabaseStateTokens.MetricName, subject)
+                    : subject is null ? null : AlertResolutionRecords.FireContextJson(null, subject),
+            };
+            if (coordinator.SelectToasts(new[] { row }, at, Cooldown).Count > 0)
+            {
+                shown.Add(step);
+            }
+        }
+
+        Assert.Equal(toasted, string.Join(';', shown));
+    }
+
     [Fact]
     public void SelectToasts_MutedRow_IsMarkedSeen_SoAnUnmuteInTheStoreDoesNotReplay()
     {
