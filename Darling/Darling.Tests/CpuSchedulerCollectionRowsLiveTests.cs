@@ -19,6 +19,8 @@ using Xunit;
 
 namespace Darling.Tests;
 
+/* #1776 own-store: every fact mints its own scratch database through ScratchPostgres and never touches another test's rows,
+   so the class is deliberately NOT [Collection("live-postgres")]. */
 /// <summary>The per-collection combine of cpu_scheduler_stats returns what one stored row holds (#14673).</summary>
 public sealed class CpuSchedulerCollectionRowsLiveTests
 {
