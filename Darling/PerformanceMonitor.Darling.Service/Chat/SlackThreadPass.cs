@@ -240,7 +240,9 @@ public sealed class SlackThreadPass
                 : [];
             var repeatLine = string.Equals(row.Event, ProposalEvents.Created, StringComparison.Ordinal)
                 && Guid.TryParse(Text(ParseObject(row.DetailJson)?["proposal_id"]), out var createdId)
-                    ? await _rows.ProposalRepeatLineAsync(createdId, cancellationToken)
+                    ? await _rows.ProposalRepeatLineAsync(createdId,
+                        ex => _logger.LogWarning("The earlier runs for the Slack post of proposal {ProposalId} could not be read: {Message}", createdId, ex.Message),
+                        cancellationToken)
                     : null;
             var content = Content(row, changes, _dataDetail, _baseUrl() ?? "", _buttons(), repeatLine);
             var outcome = await _poster.PostAsync(target, row.PostKey, content, cancellationToken);

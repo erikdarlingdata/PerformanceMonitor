@@ -1069,6 +1069,12 @@ public partial class AddServerDialog : Window
                 var muteRulesMove = ServerEditSave.Persist(_serverManager, edited, _opened!, useProfile, username, password);
                 IsEnabled = false;
                 var muteRulesMoved = await muteRulesMove;
+                /* The title bar's X closes the window while it is disabled. The edit is already saved. */
+                if (_closed)
+                {
+                    return;
+                }
+
                 IsEnabled = true;
                 if (!muteRulesMoved)
                 {

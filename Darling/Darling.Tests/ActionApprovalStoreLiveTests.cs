@@ -253,7 +253,7 @@ SELECT $1, $2, $3, $6, 'agent:agent-a', jsonb_build_object('called_id', journal_
     {
         var made = await store.CreateProposalAsync(new ActionProposalDraft(request, 1, "agent-a", tool, 7,
             JsonNode.Parse(target)!.AsObject(), JsonNode.Parse(binding)!.AsObject(), "why"), ct);
-        return await store.ProposalRepeatLineAsync(made.ProposalId, ct);
+        return await store.ProposalRepeatLineAsync(made.ProposalId, ex => Assert.Fail(ex.Message), ct);
     }
 
     private static string Force(string database, int query, int plan) => $$"""{"database":"{{database}}","query_id":{{query}},"plan_id":{{plan}}}""";

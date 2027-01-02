@@ -252,7 +252,9 @@ public sealed class InvestigationEventDelivery
                 (connection, _, token) => Mcp.DarlingAgentActionGate.LoadRoutesAsync(connection, _logger, token), cancellationToken);
             var nobody = approval is { } state
                 && await _store.NobodyCanApproveAsync(candidate.ServerId, InvestigationRequestStore.ServerActionForTool(candidate.Tool), state.SinglePerson, cancellationToken);
-            var repeatLine = await _store.ProposalRepeatLineAsync(candidate.ProposalId, cancellationToken);
+            var repeatLine = await _store.ProposalRepeatLineAsync(candidate.ProposalId,
+                ex => _logger.LogWarning("The earlier runs for the notice of proposal {ProposalId} could not be read: {Message}", candidate.ProposalId, ex.Message),
+                cancellationToken);
             if (!await _store.MarkProposalNoticeAsync(candidate, "sent", cancellationToken))
             {
                 continue;

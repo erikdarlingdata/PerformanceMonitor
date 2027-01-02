@@ -406,9 +406,13 @@ ORDER BY server_name";
             var planFetchPending = asked is null or QueryStoreWideReadGuard.QueryStoreRawCollector
                 ? await DarlingDataReader.ReadCollectionHealthPlanFetchPendingAsync(postgres, resolved.ServerId, windowStartUtc, cancellationToken)
                 : null;
-            /* #14511: a collector with nothing to report is a name only. A plan fetch backlog is something to report. */
+            /* #6254: the Query Store collector's newest read source, when it has one. Empty with the replica setting off. Read after the
+               memo like the run times above: it is a fact about the newest run. */
+            var readSources = await DarlingDataReader.ReadCollectionHealthReadSourcesAsync(postgres, resolved.ServerId, windowStartUtc, cancellationToken);
+            /* #14511: a collector with nothing to report is a name only. A plan fetch backlog or a read source is something to report. */
             bool IsNameOnly(CollectorHealth r) =>
                 (IsCollectionHealthCompactEligible(r) || IsCollectionHealthExplainedZero(r))
+                && string.IsNullOrWhiteSpace(readSources.GetValueOrDefault(r.CollectorName))
                 && !(planFetchPending?.Pending > 0 && string.Equals(r.CollectorName, QueryStoreWideReadGuard.QueryStoreRawCollector, StringComparison.Ordinal));
             var healthyNames = shownRows.Where(r => IsNameOnly(r) && r.RowsStored > 0).Select(r => r.CollectorName).ToList();
             var healthyZeroNames = shownRows.Where(r => IsNameOnly(r) && r.RowsStored == 0).Select(r => r.CollectorName).ToList();
@@ -476,7 +480,6 @@ ORDER BY server_name";
                     }, McpHelpers.JsonOptions));
                 }
 
-                var sources = await DarlingDataReader.ReadCollectionHealthReadSourcesAsync(postgres, resolved.ServerId, windowStartUtc, cancellationToken);
                 return WithUnread(DarlingDataReader.WithPlanFetchPending(McpHelpers.WithCollectorReadSource(JsonSerializer.Serialize(new
                 {
                     server = resolved.DisplayName,
@@ -484,7 +487,7 @@ ORDER BY server_name";
                     service,
                     collectors = new[] { oneRow },
                     collection_health_age_seconds = collectionHealthAgeSeconds,
-                }, McpHelpers.JsonOptions), sources), planFetchPending));
+                }, McpHelpers.JsonOptions), readSources), planFetchPending));
             }
 
             static object FullCollectionHealthRow(CollectorHealth r, CollectorRunTimeReading? runTime) => new
@@ -743,9 +746,6 @@ ORDER BY server_name";
                 : CollectorEngineCapability.GroupNotCollected(notCollected.Select(McpHelpers.NotCollectedFactsOf))
                     .Select(g => ((object)new { reason = g.Reason, collectors = g.Collectors }, g.Collectors, McpResponseBudget.CutAppended)));
             var collectorsTotal = shownRows.Count + noRunRows.Count + notCollected.Count;
-            /* #6254: the Query Store collector's newest read source, when it has one. Empty with the replica setting off, and then the
-               reply is the one it was before. Read after the memo like the run times above: it is a fact about the newest run. */
-            var readSources = await DarlingDataReader.ReadCollectionHealthReadSourcesAsync(postgres, resolved.ServerId, windowStartUtc, cancellationToken);
             /* #7590: the server-level answer. Null (and so absent from the reply) while the last connect succeeded. */
             var serverConnection = await ReadServerConnectionAsync(postgres, resolved.ServerId, nowUtc, logger, cancellationToken);
             Func<IReadOnlyList<(object Row, IReadOnlyList<string> Names, int Rank)>, IReadOnlyList<(object Row, IReadOnlyList<string> Names, int Rank)>, string> healthReply = (keptEntries, leftOffEntries) => WithUnread(DarlingDataReader.WithPlanFetchPending(McpHelpers.WithCollectorReadSource(DarlingCollectionCaveatReader.AttachToJson(JsonSerializer.Serialize(CollectionCaveatLedger.Shared.Attach(McpResponseBudget.WithNamesAfter(McpHelpers.WithoutNullKeys(new

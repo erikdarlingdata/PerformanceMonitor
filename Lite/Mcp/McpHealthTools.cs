@@ -458,8 +458,9 @@ public sealed class McpHealthTools
                reading as off. A FAILING one keeps its row. The sweep figures below keep every row, as Darling's do. */
             var (shownRows, alwaysOnNotCollected) = McpEngineCapability.SplitCollectionHealthByAlwaysOn(alwaysOnOff, rows);
 
-            /* #14511: a collector with nothing to report is a name only. */
-            static bool IsNameOnly(CollectorHealthRow r) => IsCollectionHealthCompactEligible(r) || IsCollectionHealthExplainedZero(r);
+            /* #14511: a collector with nothing to report is a name only. A read source is something to report. */
+            static bool IsNameOnly(CollectorHealthRow r) =>
+                (IsCollectionHealthCompactEligible(r) || IsCollectionHealthExplainedZero(r)) && string.IsNullOrWhiteSpace(r.ReadSource);
             var healthyNames = shownRows.Where(r => IsNameOnly(r) && r.RowsStored > 0).Select(r => r.CollectorName).ToList();
             var healthyZeroNames = shownRows.Where(r => IsNameOnly(r) && r.RowsStored == 0).Select(r => r.CollectorName).ToList();
             var listedRows = full_detail ? shownRows : shownRows.Where(r => !IsNameOnly(r)).ToList();

@@ -221,8 +221,20 @@ WHERE server_id = $1 AND upper(plan_handle) = upper($2) AND collection_time >= $
     }
 
     /// <inheritdoc cref="ISlackThreadRowSource.ProposalRepeatLineAsync"/>
-    public async Task<string?> ProposalRepeatLineAsync(Guid proposalId, CancellationToken cancellationToken = default) =>
-        await GetProposalAsync(proposalId, cancellationToken) is { } proposal ? await RepeatedRunLineAsync(proposal, cancellationToken) : null;
+    public async Task<string?> ProposalRepeatLineAsync(Guid proposalId, Action<Exception> onReadFailed, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(onReadFailed);
+        try
+        {
+            return await GetProposalAsync(proposalId, cancellationToken) is { } proposal ? await RepeatedRunLineAsync(proposal, cancellationToken) : null;
+        }
+        catch (NpgsqlException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            /* Npgsql reports a command timeout as an NpgsqlException too. */
+            onReadFailed(ex);
+            return RunsNotReadText;
+        }
+    }
 
     private static string LastText(RepeatedServerAction run) =>
         ", last on " + run.LastUtc.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC.";

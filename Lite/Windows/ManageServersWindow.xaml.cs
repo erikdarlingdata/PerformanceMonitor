@@ -94,12 +94,11 @@ public partial class ManageServersWindow : Window
             return;
         }
 
+        /* Refreshed whatever the dialog returned: a window closed while its mute rules move has already saved the edit. */
         var dialog = new AddServerDialog(_serverManager, _profileManager, selected) { Owner = this };
-        if (dialog.ShowDialog() == true)
-        {
-            ServersChanged = true;
-            RefreshGrid();
-        }
+        dialog.ShowDialog();
+        ServersChanged = true;
+        RefreshGrid();
     }
 
     private void CredentialProfiles_Click(object sender, RoutedEventArgs e)
