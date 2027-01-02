@@ -102,8 +102,7 @@ public sealed class ViewerServiceConfigSqlTests
     [Fact]
     public void ReloadSignalSql_TouchesConfigService_ToBumpTheBeacon_WithoutChangingAFlag()
     {
-        /* F16: config_mute_rules has no bump trigger, so a viewer mute write must touch config_service to fire
-           the self-bump (config_version++) and make the service re-LoadAsync() its mute cache next sweep. */
+        /* F16: the touch fires config_service's self-bump (config_version++), and the service reloads on a new version. */
         var sql = ViewerDataService.ConfigReloadSignalSql;
         Assert.Contains("UPDATE config_service SET updated_at = (now() AT TIME ZONE 'UTC') WHERE id = 1", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("paused", sql, StringComparison.Ordinal);

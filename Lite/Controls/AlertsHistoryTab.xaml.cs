@@ -722,13 +722,16 @@ public partial class AlertsHistoryTab : UserControl
     /// <summary>What "Mute this alert" opens the dialog with.</summary>
     internal static AlertMuteContext MuteContextFor(AlertHistoryRow item)
     {
+        var metricName = item.MuteMetricName;
         var context = new AlertMuteContext
         {
             ServerName = string.IsNullOrEmpty(item.StoredServerName) ? item.ServerName : item.StoredServerName,
             ServerId = item.ServerId == 0 ? null : item.ServerId,
-            MetricName = item.MetricName
+            MetricName = metricName
         };
-        context.PopulateFromDetailText(item.DetailText);
+        context.PopulateFromDetailText(item.DetailText, metricName);
+        /* #14614: an ended alert's detail text can lack the database, and a rule without one mutes every database. */
+        context.DatabaseName ??= PerformanceMonitor.Alerting.AlertResolutionRecords.ReadResolvedDatabase(item.ContextJson);
         return context;
     }
 
@@ -741,7 +744,7 @@ public partial class AlertsHistoryTab : UserControl
 
         var context = new AlertMuteContext
         {
-            MetricName = item.MetricName
+            MetricName = item.MuteMetricName
         };
 
         await CreateMuteRuleAsync(context);

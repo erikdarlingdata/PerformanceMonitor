@@ -7,6 +7,7 @@
  */
 
 using System;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Notifications;
 using Xunit;
@@ -34,7 +35,7 @@ public sealed class ViewerTraySnoozeTests
 {
     private static readonly DateTime T0 = new(2026, 9, 18, 7, 22, 53, DateTimeKind.Utc);
 
-    private static ViewerAlertRow Row(string serverName, string metric, string? detail = null, bool muted = false) => new()
+    private static ViewerAlertRow Row(string serverName, string metric, string? detail = null, bool muted = false, string? contextJson = null) => new()
     {
         AlertTime = T0,
         ServerId = 7,
@@ -46,6 +47,7 @@ public sealed class ViewerTraySnoozeTests
         NotificationType = AlertDelivery.ChannelNoneConfigured,
         Muted = muted,
         DetailText = detail,
+        ContextJson = contextJson,
     };
 
     /* ---------------- the rule the Snooze writes ---------------- */
@@ -221,6 +223,39 @@ public sealed class ViewerTraySnoozeTests
             NotificationType = AlertDelivery.ChannelNoneConfigured,
         };
         Assert.Null(fleet.ToMuteContext().ServerId);
+    }
+
+    /// <summary>#14614: a mute made from an ended alert's row covers the alert itself, and a mute on the alert covers the row of its end.</summary>
+    [Fact]
+    public void ToMuteContext_OfAnEndedAlertsRow_NamesTheAlertItEnds()
+    {
+        var ended = Row("SQL01", "Blocking Cleared", contextJson: "{\"Resolves\":\"Blocking Detected\"}").ToMuteContext();
+        var made = new MuteRule { ServerName = ended.ServerName, ServerId = ended.ServerId, MetricName = ended.MetricName };
+        var alert = new AlertMuteContext { ServerName = "SQL01", ServerId = 7, MetricName = "Blocking Detected" };
+
+        Assert.True(made.MatchesAt(alert, T0));
+        Assert.True(new MuteRule { MetricName = "Blocking Detected" }.MatchesAt(ended, T0));
+    }
+
+    /// <summary>#14614: the row of an ended per-database alert names its database only in the context JSON.</summary>
+    [Theory]
+    [InlineData("Database State", "Sales", "Sales")]
+    [InlineData("PostgreSQL Idle In Transaction", "Sales", "Sales")]
+    [InlineData("Forced Plan Failing", "forceplan:Sales:2026:41:7", "Sales:2026")]
+    [InlineData("Forced Plan Failing", "forceplan:Sales:7", null)]
+    public void ToMuteContext_OfAnEndedAlertsRow_KeepsTheDatabaseOfTheAlert(string metric, string subject, string? database)
+    {
+        var stored = AlertResolutionRecords.BuildResolutionRecord(
+            new AlertResolution("7", "SQL01", metric, metric + " Resolved", "SQL01: back to normal", subject));
+        var ended = Row("SQL01", stored.MetricName, stored.DetailText, contextJson: stored.ContextJson).ToMuteContext();
+        Assert.Equal(database, ended.DatabaseName);
+        if (database is null) return;
+
+        var made = new MuteRule { ServerName = ended.ServerName, ServerId = ended.ServerId, MetricName = ended.MetricName, DatabasePattern = ended.DatabaseName };
+        AlertMuteContext Fire(string name) => new() { ServerName = "SQL01", ServerId = 7, MetricName = metric, DatabaseName = name };
+        Assert.True(made.MatchesAt(Fire(database), T0));
+        Assert.False(made.MatchesAt(Fire("Other"), T0));
+        Assert.True(made.MatchesAt(ended, T0));
     }
 
     [Fact]

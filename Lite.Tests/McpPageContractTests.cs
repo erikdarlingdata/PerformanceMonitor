@@ -538,7 +538,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
             {
                 "alert_time", "server_id", "server_name", "metric_name",
                 /* #5654: Darling's external-alert source for the row; always null in Lite. */
-                "external_source", "current_value", "threshold_value",
+                "external_source",
+                /* #14614: the alert an ended alert's row ends, and its database; null on every other row. */
+                "resolves_metric_name", "resolves_database", "current_value", "threshold_value",
                 /* #7646: true when the alert reports a state, not a measurement, so its stored 0 is not a reading; Darling's twin field. */
                 "state_only", "alert_sent",
                 "notification_type", "send_error", "muted", "dismissed", "severity", "severity_source", "route", "routing",

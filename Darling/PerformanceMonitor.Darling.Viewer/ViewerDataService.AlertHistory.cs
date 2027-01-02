@@ -49,6 +49,9 @@ public sealed class ViewerAlertRow
 
     public required string MetricName { get; init; }
 
+    /// <summary>The name a mute rule for this row needs: the alert it ends on an ended alert's row, whose own title no alert has, else <see cref="MetricName"/>.</summary>
+    public string MuteMetricName => AlertResolutionRecords.ReadResolves(ContextJson) ?? MetricName;
+
     public required double CurrentValue { get; init; }
 
     public required double ThresholdValue { get; init; }
@@ -166,8 +169,9 @@ public sealed class ViewerAlertRow
         AlertDetailText.SampleAgeLine(NewestSample, at => FormatSameZone(DateTime.SpecifyKind(at, DateTimeKind.Unspecified), "HH:mm:ss")) ?? "";
 
     /// <summary>
-    /// This row as the <see cref="AlertMuteContext"/> a <see cref="MuteRule"/> is judged against: the row's own server and
-    /// metric names, plus dimensions parsed from <see cref="DetailText"/>.
+    /// This row as the <see cref="AlertMuteContext"/> a <see cref="MuteRule"/> is judged against: the row's own server name
+    /// and its <see cref="MuteMetricName"/>, plus dimensions parsed from <see cref="DetailText"/>
+    /// and, on an ended alert's row, the database its context names.
     /// <para>The ONE viewer-side definition (#3570), used by "Mute This Alert" and the toast filter in
     /// <see cref="AlertToastCoordinator"/>, so a rule authored from a row also suppresses its toast.</para>
     /// <para>The metric name goes to the parse so a <c>"Custom:&lt;id&gt;"</c> alert skips it (#3309): its user-authored detail
@@ -175,16 +179,19 @@ public sealed class ViewerAlertRow
     /// </summary>
     public AlertMuteContext ToMuteContext()
     {
+        var metricName = MuteMetricName;
         var context = new AlertMuteContext
         {
             /* Ids are signed hashes: only 0 means "no id". */
             ServerId = ServerId != 0 ? ServerId : null,
             ServerName = StoredServerName.Length > 0 ? StoredServerName : ServerName,
-            MetricName = MetricName,
+            MetricName = metricName,
             /* An external alert's source rides its metric name (#5654), so a rule that names a source covers the toast too. */
-            ExternalSource = AlertMuteContext.ExternalSourceOf(MetricName),
+            ExternalSource = AlertMuteContext.ExternalSourceOf(metricName),
         };
-        context.PopulateFromDetailText(DetailText, MetricName);
+        context.PopulateFromDetailText(DetailText, metricName);
+        /* #14614: an ended alert's detail text can lack the database, and a rule without one mutes every database. */
+        context.DatabaseName ??= AlertResolutionRecords.ReadResolvedDatabase(ContextJson);
         return context;
     }
 }

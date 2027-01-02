@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using PerformanceMonitor.Notifications;
 
 namespace PerformanceMonitor.Alerting;
@@ -62,4 +63,20 @@ public static class ForcePlanTokens
     /// </summary>
     public static string PlanKey(string databaseName, long queryId, long planId) =>
         $"{KeyPrefix}{databaseName}:{queryId}:{planId}";
+
+    /// <summary>The database a <see cref="PlanKey"/> names; null when the text is not such a key. The ids are cut from
+    /// the end, because a database name can hold a colon.</summary>
+    public static string? DatabaseOfPlanKey(string? planKey)
+    {
+        if (planKey is null || !planKey.StartsWith(KeyPrefix, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var parts = planKey[KeyPrefix.Length..].Split(':');
+        return parts.Length >= 3 && long.TryParse(parts[^1], out _) && long.TryParse(parts[^2], out _)
+            && string.Join(':', parts[..^2]) is { Length: > 0 } database
+                ? database
+                : null;
+    }
 }

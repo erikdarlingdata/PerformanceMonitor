@@ -239,6 +239,19 @@ public sealed class MuteRulesBehaviourTests
     }
 
     [Fact]
+    public async Task MuteThisAlert_OnAnEndedAlertsRow_MatchesTheAlertItEnds()
+    {
+        if (!TryRun("bodies", out var r)) return;
+        var rule = await CreateFrom(r.GetProperty("ended"), 7);
+
+        Assert.True(rule.MatchesAt(new AlertMuteContext { ServerName = "stored-host", ServerId = 7, MetricName = "Long-Running Query", DatabaseName = "Sales" }, DateTime.UtcNow));
+
+        var ofDatabase = await CreateFrom(r.GetProperty("endedDatabase"), 7);
+        Assert.True(ofDatabase.MatchesAt(new AlertMuteContext { ServerName = "stored-host", ServerId = 7, MetricName = "Database State", DatabaseName = "Sales" }, DateTime.UtcNow));
+        Assert.False(ofDatabase.MatchesAt(new AlertMuteContext { ServerName = "stored-host", ServerId = 7, MetricName = "Database State", DatabaseName = "Other" }, DateTime.UtcNow));
+    }
+
+    [Fact]
     public async Task MuteThisAlert_OnASelfAlertRow_MatchesItsStoredLabel_AndNotAnotherServer()
     {
         if (!TryRun("bodies", out var r)) return;

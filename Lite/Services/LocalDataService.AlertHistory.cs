@@ -721,6 +721,9 @@ public class AlertHistoryRow
     public string Source { get; set; } = "live";
     public string? ContextJson { get; set; }
 
+    /// <summary>The name a mute rule for this row needs: the alert it ends on an ended alert's row, whose own title no alert has, else <see cref="MetricName"/>.</summary>
+    public string MuteMetricName => AlertResolutionRecords.ReadResolves(ContextJson) ?? MetricName;
+
     /// <summary>The operator's Viewer acknowledgement (#3541 A3): a row hidden from the Alerts History tab.
     /// Always false on the default read, which excludes those rows; carried so a read that INCLUDES them can
     /// label each one.</summary>
