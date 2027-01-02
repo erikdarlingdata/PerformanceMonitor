@@ -21,13 +21,7 @@ namespace Darling.Tests;
 /// </summary>
 public class DarlingPgTableBloatReaderTests
 {
-    private static string Sql => DarlingPgTableBloatReader.PgTableBloatSql;
-
-    /// <summary>
-    /// The shipped SQL aligns its join columns, so a fragment typed with single spaces will not be found in
-    /// it. Assertions about STRUCTURE run against this; assertions about exact rendering keep using
-    /// <see cref="Sql"/>.
-    /// </summary>
+    /// <summary>The SQL with its alignment runs collapsed, for assertions about structure.</summary>
     private static string Squeezed =>
         System.Text.RegularExpressions.Regex.Replace(DarlingPgTableBloatReader.PgTableBloatSql, @"\s+", " ");
 
