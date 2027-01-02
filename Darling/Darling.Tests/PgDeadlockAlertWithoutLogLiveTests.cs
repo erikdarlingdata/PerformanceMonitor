@@ -275,14 +275,20 @@ public sealed class PgDeadlockAlertWithoutLogLiveTests
     });
 
     /// <summary>The first sample in the hour already counts the deadlock of the other database, so only an earlier sample shows its rise.</summary>
-    [Fact]
-    public Task ADatabaseRule_DoesNotMuteAReportOfAnotherDatabaseFromTheStartOfTheHour() => RunAsync(async life =>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task ADatabaseRule_DoesNotMuteAReportOfAnotherDatabaseFromTheStartOfTheHour(bool sampledBefore) => RunAsync(async life =>
     {
         life.MuteWith(new MuteRule
         {
             ServerName = ServerName, MetricName = OpenEngineAlerts.DeadlocksDetectedMetric, DatabasePattern = "appdb",
         });
-        await life.SampleAsync(64, ("appdb", 7), ("otherdb", 3));
+        if (sampledBefore)
+        {
+            await life.SampleAsync(64, ("appdb", 7), ("otherdb", 3));
+        }
+
         await life.SampleAsync(50, ("appdb", 7), ("otherdb", 4));
         await life.SampleAsync(6, ("appdb", 8), ("otherdb", 4));
         await life.ReportAsync(55, "FIRSTREPORT", "update a set x = 1");
