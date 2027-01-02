@@ -6,7 +6,7 @@
         WindowStartupLocation="CenterOwner"
         Icon="EDD.ico"
         ResizeMode="CanResizeWithGrip"
-        Background="{DynamicResource BackgroundLightBrush}"
+        Background="{DynamicResource BackgroundBrush}"
         Foreground="{DynamicResource ForegroundBrush}">
     <!-- #5916: a threshold held for one server (or one database on it) that differs from the global value. Mirrors
          NotificationRoutesWindow's shape (grid + buttons, straight to Postgres via ViewerDataService); the table is on the
@@ -67,7 +67,7 @@
             <TextBox x:Name="DatabaseBox" Width="120" Margin="0,0,12,0" ToolTip="Only pvs.* and file_growth.rise_mb / file_growth.volume_percent take a database. Blank is the whole server."/>
             <TextBlock Text="Value" VerticalAlignment="Center" Margin="0,0,6,0"/>
             <TextBox x:Name="ValueBox" Width="70" Margin="0,0,12,0"/>
-            <Button Content="_Save" Width="80" Height="28" Margin="0,0,8,0" Click="Save_Click"/>
+            <Button Content="_Save" Width="80" Height="28" Margin="0,0,8,0" Click="Save_Click" Style="{DynamicResource AccentButton}"/>
             <Button Content="_Remove" Width="80" Height="28" Margin="0,0,8,0" Click="Remove_Click"/>
         </StackPanel>
 

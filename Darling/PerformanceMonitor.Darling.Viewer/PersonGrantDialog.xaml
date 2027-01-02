@@ -7,7 +7,7 @@
         Icon="EDD.ico"
         ResizeMode="NoResize"
         ShowInTaskbar="False"
-        Background="{DynamicResource BackgroundLightBrush}"
+        Background="{DynamicResource BackgroundBrush}"
         Foreground="{DynamicResource ForegroundBrush}">
     <!-- #7107: one grant. A capability, the server action kinds it covers (only Level 3 requests and approvals take kinds), and a scope picked as the route editor picks one. -->
     <Window.Resources>
@@ -32,7 +32,7 @@
         <TextBlock x:Name="ScopeNote" Foreground="{DynamicResource ForegroundMutedBrush}" TextWrapping="Wrap"/>
         <TextBlock x:Name="ErrorText" Foreground="{DynamicResource WarningTextBrush}" TextWrapping="Wrap" Margin="0,10,0,0" Visibility="Collapsed"/>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
-            <Button x:Name="SaveButton" Content="_Add" Width="80" Height="28" Margin="0,0,8,0" IsDefault="True" Click="Ok_Click"/>
+            <Button x:Name="SaveButton" Content="_Add" Width="80" Height="28" Margin="0,0,8,0" IsDefault="True" Click="Ok_Click" Style="{DynamicResource AccentButton}"/>
             <Button Content="_Cancel" Width="80" Height="28" IsCancel="True"/>
         </StackPanel>
     </StackPanel>

@@ -6,7 +6,7 @@
         WindowStartupLocation="CenterOwner"
         Icon="EDD.ico"
         ResizeMode="CanResizeWithGrip"
-        Background="{DynamicResource BackgroundLightBrush}"
+        Background="{DynamicResource BackgroundBrush}"
         Foreground="{DynamicResource ForegroundBrush}">
     <!-- #7107: the people the agents' approvals and requests will know: who they are, the identities they sign in with, and what they may do.
          NotificationRoutesWindow's shape. Every change goes to the service as a command; the lists are read from the store. -->
@@ -58,7 +58,7 @@
                                TextWrapping="Wrap" TextAlignment="Center" MaxWidth="320" Visibility="Collapsed"/>
                 </Grid>
                 <StackPanel x:Name="PersonButtons" Grid.Row="1" Orientation="Horizontal" Margin="0,10,0,0">
-                    <Button Content="_Add person..." Width="110" Height="28" Margin="0,0,8,0" Click="AddPerson_Click"/>
+                    <Button Content="_Add person..." Width="110" Height="28" Margin="0,0,8,0" Click="AddPerson_Click" Style="{DynamicResource AccentButton}"/>
                     <Button Content="_Rename..." Width="90" Height="28" Margin="0,0,8,0" Click="RenamePerson_Click"/>
                     <Button x:Name="ToggleButton" Content="_Disable" Width="90" Height="28" Click="TogglePerson_Click"/>
                     <Button x:Name="DeleteButton" Content="De_lete" Width="90" Height="28" Margin="8,0,0,0" Visibility="Collapsed" Click="DeletePerson_Click"/>

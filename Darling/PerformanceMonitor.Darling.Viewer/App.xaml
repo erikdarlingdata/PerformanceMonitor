@@ -5,8 +5,8 @@
     <!-- The shared Dark theme is merged app-wide so copied Lite XAML resolves its {DynamicResource}
          theme keys (ForegroundBrush, BackgroundDarkBrush, SubTabItemStyle, ColumnFilterButtonStyle,
          NumericCell, …). OnStartup re-applies it through ThemeManager so ThemeManager owns the merged
-         dictionary at runtime (Dark is fixed for v1 — no theme picker). The two write-back windows
-         keep their own ViewerDarkTheme.xaml, which wins as the closer dictionary. -->
+         dictionary at runtime. The secondary windows add ViewerDarkTheme.xaml for their grids
+         and take every other control style from here. -->
     <Application.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
