@@ -76,6 +76,8 @@ const scenarios = {
     const params = c.mutePrefillParams(alertRow({ metric_name, detail_text: "Alert\n  Database: Sales\n  Wait Type: LCK_M_X\n  Job Name: Nightly\n  Client Application: App\n  Query: SELECT 1" }));
     return [metric_name, Object.keys(params).filter((k) => k.endsWith("_pattern") && params[k] !== null)];
   })),
+  /* #14637: the database "Mute this alert" fills for each given row. */
+  rowDatabases: () => JSON.parse(process.env.MUTE_ROWS).map((row) => c.mutePrefillParams(alertRow(row)).database_pattern),
   /* #6286: a link fills only the fields the app's own links send; reason, external source, start and expiry are ignored. */
   linkPrefill: () => {
     const query = "?server_id=7&server_name=stored-host&metric_name=High%20CPU&database_pattern=Sales&wait_type_pattern=LCK_M_X"

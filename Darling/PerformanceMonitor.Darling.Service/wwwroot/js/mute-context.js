@@ -43,6 +43,9 @@ export function withheldDisplayText(text) {
   return isWithheldMarker(text) ? WITHHELD_STATEMENT_WORDS : text;
 }
 
+/* #14637: the alerts whose mute check holds their slot, holder or job as the database. */
+const SUBJECT_IS_DATABASE = ["PostgreSQL Replication Slot Retention", "PostgreSQL Vacuum Horizon Blocked", "PostgreSQL pg_cron Job Failed"];
+
 /** Parses an alert's detail text into the mute-context dimensions. Mirrors AlertMuteContext.PopulateFromDetailText:
  *  indented "Label: value" lines, a multi-line query value, and no parse at all for a custom alert. */
 export function parseDetailContext(detailText, metricName) {
@@ -72,6 +75,9 @@ export function parseDetailContext(detailText, metricName) {
     if (ctx.database === null && trimmed.startsWith("Database: ")) {
       flush();
       ctx.database = trimmed.substring("Database: ".length).trim();
+    } else if (ctx.database === null && SUBJECT_IS_DATABASE.includes(metricName) && trimmed.startsWith("Subject: ")) {
+      flush();
+      ctx.database = trimmed.substring("Subject: ".length).trim();
     } else if (ctx.waitType === null && trimmed.startsWith("Wait Type: ")) {
       flush();
       ctx.waitType = trimmed.substring("Wait Type: ".length).trim();
