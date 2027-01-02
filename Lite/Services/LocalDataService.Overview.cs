@@ -403,12 +403,19 @@ AND   {CollectionRunSql.SuccessfulCollectorRun}";
         {
             using var connection = await OpenConnectionAsync();
             using var command = connection.CreateCommand();
+            /* Materialized, so DuckDB tests the run notes of these collectors only and not of every row of the log. */
             command.CommandText = $@"
+WITH runs AS MATERIALIZED
+(
+    SELECT collector_name, collection_time, status, rows_collected, error_message
+    FROM {relation}
+    WHERE server_id = $1
+    AND   collector_name IN ({string.Join(", ", names.Select((_, i) => $"${i + 2}"))})
+    AND   status = 'SUCCESS'
+)
 SELECT collector_name, MAX(collection_time)
-FROM {relation}
-WHERE server_id = $1
-AND   collector_name IN ({string.Join(", ", names.Select((_, i) => $"${i + 2}"))})
-AND   {CollectorWatchRules.GoodRunPredicateSql}
+FROM runs
+WHERE {CollectorWatchRules.GoodRunPredicateSql}
 GROUP BY collector_name";
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             foreach (var name in names)
