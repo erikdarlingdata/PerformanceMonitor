@@ -620,16 +620,21 @@ public sealed partial class DarlingMcpAlertTools
     }
 
     /// <summary>Gives each field the statement filter withheld from the browser its stored value, so it compares as equal:
-    /// nobody saw the text, and the page does not send a field that was not edited.</summary>
+    /// nobody saw the text, and the page does not send a field that was not edited. A stored text that the filter lets
+    /// through is not the one that was withheld, so that field stays different.</summary>
     private static void TakeWithheldFields(JsonObject opened, JsonObject stored)
     {
         foreach (var field in s_settingFields)
         {
-            if (opened[field]?.ToJsonString().Contains(SensitiveStatements.PlaceholderText, StringComparison.Ordinal) == true)
+            if (IsWithheld(opened[field]) && stored[field] is JsonValue value && value.TryGetValue(out string? text)
+                && SensitiveStatements.Text(text) == SensitiveStatements.PlaceholderText)
             {
-                opened[field] = stored[field]?.DeepClone();
+                opened[field] = value.DeepClone();
             }
         }
+
+        static bool IsWithheld(JsonNode? shown) =>
+            shown is JsonValue value && value.TryGetValue(out string? text) && text == SensitiveStatements.PlaceholderText;
     }
 
     /// <summary>The settings in a rule's wire shape, read by the update's own parser. A blank or missing field is an unset one.</summary>

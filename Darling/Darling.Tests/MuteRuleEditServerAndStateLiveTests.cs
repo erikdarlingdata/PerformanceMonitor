@@ -196,9 +196,11 @@ public sealed class MuteRuleEditServerAndStateLiveTests
             return Assert.Single(list["mute_rules"]!.AsArray())!;
         }
 
-        async Task<HttpStatusCode> SaveReasonAsync(JsonNode opened, string reason)
+        Task<HttpStatusCode> SaveReasonAsync(JsonNode opened, string reason) => SaveAsync(opened, "reason", reason);
+
+        async Task<HttpStatusCode> SaveAsync(JsonNode opened, string field, string text)
         {
-            var body = new JsonObject { ["reason"] = reason, ["opened"] = opened.DeepClone() };
+            var body = new JsonObject { [field] = text, ["opened"] = opened.DeepClone() };
             using var content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
             using var response = await client.PatchAsync("/api/mute-rules/r", content, ct);
             return response.StatusCode;
@@ -227,6 +229,11 @@ public sealed class MuteRuleEditServerAndStateLiveTests
         await store.UpdateAsync(rule);
         Assert.Equal(HttpStatusCode.Conflict, await SaveReasonAsync(opened, "third"));
         Assert.Equal(("someone else's", otherPattern), await StoredAsync());
+
+        opened = await OpenAsync();
+        Assert.Equal(HttpStatusCode.OK, await SaveAsync(opened, "query_text_pattern", "dbo.Orders"));
+        Assert.Equal(HttpStatusCode.Conflict, await SaveAsync(opened, "query_text_pattern", "dbo.Customers"));
+        Assert.Equal(("someone else's", "dbo.Orders"), await StoredAsync());
     }
 
     /// <summary>Server 9 is named Shared today, and so is server 10. The rule holds an earlier name of server 9.
