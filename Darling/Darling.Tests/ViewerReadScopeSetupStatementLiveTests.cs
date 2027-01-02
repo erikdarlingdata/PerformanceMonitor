@@ -26,7 +26,7 @@ namespace Darling.Tests;
 /// #14563: a Query Store read sends short statements (<c>SET TRANSACTION</c>, <c>SET LOCAL</c>) before its main one. A pick of another
 /// tab ends the read while the store is silent on one of those, as it does on the main statement.
 /// </summary>
-/* Own store: not in "live-postgres", because the test works only inside the database ScratchPostgres creates. */
+/* #1776 own-store: deliberately NOT [Collection("live-postgres")]. The test works only inside the database ScratchPostgres creates. */
 public sealed class ViewerReadScopeSetupStatementLiveTests
 {
     private const int ServerId = -1456301;
