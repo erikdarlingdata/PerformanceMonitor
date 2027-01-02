@@ -150,11 +150,13 @@ function carries(metricName, field) {
 export function mutePrefillParams(a) {
   const stored = a.stored_server_name || a.server_name;
   const id = Number(a.server_id);
-  const d = parseDetailContext(a.detail_text, a.metric_name);
+  /* #14614: an ended alert's row is stored under its closing title, which no alert has. */
+  const metric = a.resolves_metric_name || a.metric_name;
+  const d = parseDetailContext(a.detail_text, metric);
   const params = {
     server_id: Number.isInteger(id) && id !== 0 ? id : null,
     server_name: stored,
-    metric_name: a.metric_name,
+    metric_name: metric,
     database_pattern: d.database,
     wait_type_pattern: d.waitType,
     query_text_pattern: isWithheldMarker(d.queryText) ? null
@@ -163,7 +165,7 @@ export function mutePrefillParams(a) {
     client_app_pattern: d.clientApp,
   };
   for (const field of [DB, QUERY, WAIT, JOB, APP]) {
-    if (!carries(a.metric_name, field)) params[field] = null;
+    if (!carries(metric, field)) params[field] = null;
   }
   return params;
 }

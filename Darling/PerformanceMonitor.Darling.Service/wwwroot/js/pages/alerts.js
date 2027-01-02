@@ -138,7 +138,7 @@ function muteCell(a) {
   return el("span", {}, [
     link("Mute this alert", mutePrefillParams(a)),
     ", ",
-    link("Mute similar", { metric_name: a.metric_name }),
+    link("Mute similar", { metric_name: a.resolves_metric_name || a.metric_name }),
   ]);
 }
 

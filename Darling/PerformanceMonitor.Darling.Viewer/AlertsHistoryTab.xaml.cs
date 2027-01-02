@@ -672,7 +672,7 @@ public partial class AlertsHistoryTab : UserControl
         /* Metric-only mute: suppress every alert of this type, on any server. */
         var context = new AlertMuteContext
         {
-            MetricName = item.MetricName
+            MetricName = item.MuteMetricName
         };
 
         await CreateMuteRuleAsync(context);

@@ -900,7 +900,7 @@ public partial class MainWindow : Window
         /* The stored spelling, as ToMuteContext uses, so the rule matches the producer's own context. */
         var serverName = row.StoredServerName.Length > 0 ? row.StoredServerName : row.ServerName;
         var serverId = row.ServerId;
-        var metricName = row.MetricName;
+        var metricName = row.MuteMetricName;
         _trayService.ShowSnoozableNotification(
             row.MetricName, body, icon, duration => SnoozeAlertAsync(serverName, serverId, metricName, duration));
     }

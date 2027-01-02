@@ -356,7 +356,7 @@ WHERE id = $1";
         AddNullableText(command, MuteRuleActions.Normalize(rule.Action));
 
         await ExecuteWriteAsync(command, cancellationToken);
-        await SignalConfigReloadAsync(cancellationToken);
+        await SignalMuteRulesSavedAsync(cancellationToken);
     }
 
     /// <summary>Updates an existing mute rule (the Edit dialog's Save). <paramref name="opened"/> is the rule as the dialog opened it: a stored
@@ -403,7 +403,7 @@ WHERE id = $1";
             await transaction.CommitAsync(cancellationToken);
         }
 
-        await SignalConfigReloadAsync(cancellationToken);
+        await SignalMuteRulesSavedAsync(cancellationToken);
     }
 
     /// <summary>Refuses an edit of a rule that was changed or removed after it was opened. The row stays locked until the write commits.</summary>
@@ -463,14 +463,14 @@ WHERE id = $1";
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = ruleId });
         command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = enabled });
         await ExecuteWriteAsync(command, cancellationToken);
-        await SignalConfigReloadAsync(cancellationToken);
+        await SignalMuteRulesSavedAsync(cancellationToken);
     }
 
     /// <summary>Deletes a mute rule by id (the Delete action).</summary>
     public async Task DeleteMuteRuleAsync(string ruleId, CancellationToken cancellationToken = default)
     {
         await DeleteMuteRuleRawAsync(ruleId, cancellationToken);
-        await SignalConfigReloadAsync(cancellationToken);
+        await SignalMuteRulesSavedAsync(cancellationToken);
     }
 
     /// <summary>The bare delete without the reload signal — shared by the single delete and the purge so the
@@ -500,10 +500,24 @@ WHERE id = $1";
 
         if (removed > 0)
         {
-            await SignalConfigReloadAsync(cancellationToken);
+            await SignalMuteRulesSavedAsync(cancellationToken);
         }
 
         return removed;
+    }
+
+    /// <summary>Signals the reload after a committed write. A failure is logged, not thrown: the rule is stored, and the table's own
+    /// trigger (V117) has bumped the version the service polls.</summary>
+    private async Task SignalMuteRulesSavedAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await SignalConfigReloadAsync(cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            ViewerLogger.Warn("MuteRules", $"The mute rule change is saved, but the reload signal to the service failed: {ex.Message}");
+        }
     }
 
     /// <summary>Npgsql 6+ rejects Kind=Utc against `timestamp`; the values are UTC by contract.</summary>
