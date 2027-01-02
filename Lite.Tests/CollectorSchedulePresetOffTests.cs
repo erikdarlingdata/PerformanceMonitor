@@ -137,6 +137,35 @@ public sealed class CollectorSchedulePresetOffTests : IDisposable
         Assert.True(upgraded.GetScheduleForServer("on", "query_store_forced_plans")!.Enabled);
     }
 
+    /// <summary>#14610: a collector that a new build adds runs at the interval of the list's preset, so the list stays on that preset.</summary>
+    [Fact]
+    public void A_collector_that_a_new_build_adds_gets_the_interval_of_the_saved_preset()
+    {
+        const string added = "query_store_forced_plans";
+        var manager = new ScheduleManager(_configDir);
+
+        var lowImpact = ScheduleManager.GetDefaultSchedules();
+        ScheduleManager.ApplyPreset(lowImpact, "Low-Impact");
+        lowImpact.RemoveAll(s => s.Name == added);
+        manager.SetScheduleForServer("low", lowImpact);
+
+        var custom = ScheduleManager.GetDefaultSchedules();
+        custom.RemoveAll(s => s.Name == added);
+        custom.Single(s => s.Name == "wait_stats").FrequencyMinutes = 7;
+        manager.SetScheduleForServer("custom", custom);
+
+        /* One row at an interval that Aggressive and Balanced share. */
+        manager.SetScheduleForServer("short", ScheduleManager.GetDefaultSchedules().Where(s => s.Name == "wait_stats").ToList());
+
+        var upgraded = new ScheduleManager(_configDir);
+
+        Assert.Equal(30, upgraded.GetScheduleForServer("low", added)!.FrequencyMinutes);
+        Assert.Equal("Low-Impact", ScheduleManager.DetectPreset(upgraded.GetSchedulesForServer("low").ToList()));
+        Assert.Equal(5, upgraded.GetScheduleForServer("custom", added)!.FrequencyMinutes);
+        Assert.Equal(5, upgraded.GetScheduleForServer("short", added)!.FrequencyMinutes);
+        Assert.Equal(5, upgraded.GetScheduleForServer("short", "query_store")!.FrequencyMinutes);
+    }
+
     [Fact]
     public void An_empty_list_is_never_Off()
     {

@@ -99,9 +99,9 @@ public static class CollectorSchedulePresets
                 ["default_trace_events"] = 2, ["job_history"] = 2, ["agent_status"] = 2,
                 ["ag_replica_states"] = 1, ["ag_database_replica_states"] = 1,
                 ["dag_link_states"] = 1, ["dag_link_db_states"] = 1,
-                /* plan_correction tracks query_store across the presets: same per-database enumeration
+                /* plan_correction and query_store_forced_plans track query_store across the presets: same per-database enumeration
                    shape, same default tier, so an operator backing one off wants the other to follow. */
-                ["plan_correction"] = 2,
+                ["plan_correction"] = 2, ["query_store_forced_plans"] = 2,
                 ["database_states"] = 1,
             },
             ["Balanced"] = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
@@ -121,7 +121,7 @@ public static class CollectorSchedulePresets
                 ["default_trace_events"] = 5, ["job_history"] = 5, ["agent_status"] = 5,
                 ["ag_replica_states"] = 1, ["ag_database_replica_states"] = 1,
                 ["dag_link_states"] = 1, ["dag_link_db_states"] = 1,
-                ["plan_correction"] = 5,
+                ["plan_correction"] = 5, ["query_store_forced_plans"] = 5,
                 ["database_states"] = 1,
             },
             ["Low-Impact"] = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
@@ -140,7 +140,7 @@ public static class CollectorSchedulePresets
                 ["default_trace_events"] = 15, ["job_history"] = 15, ["agent_status"] = 15,
                 ["ag_replica_states"] = 5, ["ag_database_replica_states"] = 5,
                 ["dag_link_states"] = 5, ["dag_link_db_states"] = 5,
-                ["plan_correction"] = 30,
+                ["plan_correction"] = 30, ["query_store_forced_plans"] = 30,
                 ["database_states"] = 5,
             },
         };

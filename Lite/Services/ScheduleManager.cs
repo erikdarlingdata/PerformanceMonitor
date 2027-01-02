@@ -54,9 +54,9 @@ public class ScheduleManager
             ["default_trace_events"] = 2, ["job_history"] = 2, ["agent_status"] = 2,
             ["ag_replica_states"] = 1, ["ag_database_replica_states"] = 1,
             ["dag_link_states"] = 1, ["dag_link_db_states"] = 1,
-            /* plan_correction tracks query_store across the presets: same per-database enumeration
+            /* plan_correction and query_store_forced_plans track query_store across the presets: same per-database enumeration
                shape, same default tier, so an operator backing one off wants the other to follow. */
-            ["plan_correction"] = 2,
+            ["plan_correction"] = 2, ["query_store_forced_plans"] = 2,
             ["database_states"] = 1
         },
         ["Balanced"] = new(StringComparer.OrdinalIgnoreCase)
@@ -76,7 +76,7 @@ public class ScheduleManager
             ["default_trace_events"] = 5, ["job_history"] = 5, ["agent_status"] = 5,
             ["ag_replica_states"] = 1, ["ag_database_replica_states"] = 1,
             ["dag_link_states"] = 1, ["dag_link_db_states"] = 1,
-            ["plan_correction"] = 5,
+            ["plan_correction"] = 5, ["query_store_forced_plans"] = 5,
             ["database_states"] = 1
         },
         ["Low-Impact"] = new(StringComparer.OrdinalIgnoreCase)
@@ -95,7 +95,7 @@ public class ScheduleManager
             ["default_trace_events"] = 15, ["job_history"] = 15, ["agent_status"] = 15,
             ["ag_replica_states"] = 5, ["ag_database_replica_states"] = 5,
             ["dag_link_states"] = 5, ["dag_link_db_states"] = 5,
-            ["plan_correction"] = 30,
+            ["plan_correction"] = 30, ["query_store_forced_plans"] = 30,
             ["database_states"] = 5
         }
     };
@@ -1304,7 +1304,8 @@ public class ScheduleManager
     }
 
     /// <summary>
-    /// Merges new defaults into a collector list. Removes obsolete, adds missing. A list with every collector off stays Off (#9569).
+    /// Merges new defaults into a collector list. Removes obsolete, adds missing. A list with every collector off stays Off (#9569),
+    /// and a list on a named preset stays on it (#14610).
     /// Returns true if any changes were made.
     /// </summary>
     private bool MergeIntoList(List<CollectorSchedule> list, List<CollectorSchedule> defaults, HashSet<string> defaultNames)
@@ -1322,12 +1323,19 @@ public class ScheduleManager
 
         /* Add missing collectors */
         var allOff = AllCollectorsOff(list);
+        /* A short list can match several presets. Balanced holds the default intervals, so it wins. */
+        var presetIntervals = MatchesPreset(list, s_presets["Balanced"]) ? null : s_presets.GetValueOrDefault(DetectPreset(list));
         foreach (var defaultSchedule in defaults)
         {
             if (!loadedNames.Contains(defaultSchedule.Name))
             {
                 var added = CloneSchedule(defaultSchedule);
                 added.Enabled &= !allOff;
+                if (presetIntervals is not null && presetIntervals.TryGetValue(added.Name, out var minutes))
+                {
+                    added.FrequencyMinutes = minutes;
+                }
+
                 list.Add(added);
                 _logger?.LogInformation("Added missing collector '{Name}' from defaults", defaultSchedule.Name);
                 changed = true;
@@ -1453,21 +1461,14 @@ public class ScheduleManager
 
         foreach (var (presetName, intervals) in s_presets)
         {
-            bool matches = true;
-            foreach (var (collector, freq) in intervals)
-            {
-                var schedule = schedules.FirstOrDefault(s =>
-                    s.Name.Equals(collector, StringComparison.OrdinalIgnoreCase));
-                if (schedule != null && schedule.FrequencyMinutes != freq)
-                {
-                    matches = false;
-                    break;
-                }
-            }
-            if (matches) return presetName;
+            if (MatchesPreset(schedules, intervals)) return presetName;
         }
         return "Custom";
     }
+
+    /// <summary>True when no collector of the list has another interval than the preset gives it. A collector the list lacks is not compared.</summary>
+    private static bool MatchesPreset(List<CollectorSchedule> schedules, Dictionary<string, int> intervals) =>
+        intervals.All(p => schedules.FirstOrDefault(s => s.Name.Equals(p.Key, StringComparison.OrdinalIgnoreCase)) is not { } row || row.FrequencyMinutes == p.Value);
 
     /// <summary>
     /// Applies a preset in place. "Off" only clears Enabled (#9569). A named preset sets intervals and, if every row was off,
