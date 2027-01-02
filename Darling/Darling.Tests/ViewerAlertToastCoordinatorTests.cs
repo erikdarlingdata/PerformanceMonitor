@@ -139,6 +139,9 @@ public sealed class ViewerAlertToastCoordinatorTests
             ServerId = 1,
             ServerName = "Server1",
             MetricName = "Long-Running Job",
+            CurrentValue = 45,
+            ThresholdValue = 30,
+            Muted = false,
             AlertSent = kind == "paged",
             NotificationType = kind == "paged" ? "tray" : AlertDelivery.ChannelDigest,
         }).ToArray();
@@ -159,6 +162,10 @@ public sealed class ViewerAlertToastCoordinatorTests
             ServerId = 1,
             ServerName = "Server1",
             MetricName = "Long-Running Jobs Cleared",
+            CurrentValue = 0,
+            ThresholdValue = 0,
+            Muted = false,
+            AlertSent = false,
             NotificationType = AlertDelivery.ChannelNotApplicable,
             ContextJson = AlertResolutionRecords.ResolutionContextJson(null, "Long-Running Job"),
         };
