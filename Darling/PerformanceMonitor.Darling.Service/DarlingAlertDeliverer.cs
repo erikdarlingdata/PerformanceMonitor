@@ -51,6 +51,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
     private readonly Func<string, AlertNotificationMode?> _resolveServerOverride;
     private readonly InvestigationDispatcher? _investigations;
     private readonly Func<AlertMuteContext, bool>? _isAlertMuted;
+    private readonly Func<AlertMuteContext, string?>? _digestWindowReason;
     private readonly Func<DateTime> _utcNow;
 
     /// <summary>When this deliverer was built, at the precision history stores: every fire since is in memory.</summary>
@@ -70,8 +71,10 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
     /// #5632: called once per history row, before the channels post (#5821), so an agent-routed alert opens or joins an
     /// investigation the webhook can carry. Null dispatches nothing.
     /// </param>
-    /// <param name="isAlertMuted">#5825: the mute check before a resolution is sent. Null mutes none.</param>
+    /// <param name="isAlertMuted">The mute check for each message of a Per-event split (#14641) and before a resolution is sent
+    /// (#5825). Null mutes none.</param>
     /// <param name="utcNow">#5825: the clock for fire and clear times. Null is the system clock.</param>
+    /// <param name="digestWindowReason">#14641: the digest rules' check for each message of a Per-event split. Null holds none.</param>
     public DarlingAlertDeliverer(
         DarlingAlertSettings settings,
         IAlertHistoryStore historyStore,
@@ -80,9 +83,11 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
         Func<string, AlertNotificationMode?>? resolveServerOverride = null,
         InvestigationDispatcher? investigationDispatcher = null,
         Func<AlertMuteContext, bool>? isAlertMuted = null,
-        Func<DateTime>? utcNow = null)
+        Func<DateTime>? utcNow = null,
+        Func<AlertMuteContext, string?>? digestWindowReason = null)
     {
         _isAlertMuted = isAlertMuted;
+        _digestWindowReason = digestWindowReason;
         _utcNow = utcNow ?? (() => DateTime.UtcNow);
         _startedAtUtc = AlertHistoryEscalationSeed.TruncateToMicroseconds(_utcNow());
         _investigations = investigationDispatcher;
@@ -139,13 +144,15 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
                 var deliveries = new List<AlertDelivery?>();
                 foreach (var message in PerEventNotification.Split(outcome.Context, _settings.PerEventMax))
                 {
+                    var messageText = PerEventNotification.DetailText(outcome.Context, outcome.DetailText, message);
+                    var judged = outcome.Muted ? outcome : JudgeMessage(outcome, messageText);
+
                     /* Per-incident card: message.CurrentValue is the incident's occurrence count. The row's numeric is the alert's
                        measurement (#8246): the engine reads the newest open row's value back as the level it last announced, so the history
                        shows the value the threshold was judged against. message.NumericValue, the incident's count, is the row's numeric only
                        for an alert with no measurement of its own (#1830: the overflow "+N more" text is unparseable and recorded 0). */
                     deliveries.Add(await SendAndRecordAsync(
-                        outcome, message.CurrentValue, message.Context,
-                        PerEventNotification.DetailText(outcome.Context, outcome.DetailText, message),
+                        judged, message.CurrentValue, message.Context, messageText,
                         numericCurrentValue: outcome.NumericCurrentValue ?? message.NumericValue, numericThresholdValue: outcome.NumericThresholdValue,
                         deliveryMode: mode, cancellationToken: cancellationToken));
                 }
@@ -169,6 +176,26 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
             _logger.LogError(ex, "Alert delivery failed for {Metric} on {Server}: {Message}",
                 outcome.MetricName, outcome.ServerName, ex.Message);
             return AlertDelivery.DelivererFailed(ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// #14641: one message of a Per-event split, judged by the mute and digest rules on its own text. The engine judged the
+    /// whole alert, where a scoped rule must match every incident. A check that throws mutes nothing.
+    /// </summary>
+    private AlertOutcome JudgeMessage(AlertOutcome outcome, string? messageText)
+    {
+        try
+        {
+            var judgment = MuteJudgment.Judge(_isAlertMuted ?? (_ => false), _digestWindowReason, MuteJudgment.ContextFor(
+                outcome.ServerName, outcome.ServerKey, outcome.MetricName, messageText, outcome.Context?.External?.Source));
+            return outcome with { Muted = judgment.Muted, Hold = judgment.Hold };
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("Mute check for one event of {Metric} on {Server} failed: {Message}",
+                outcome.MetricName, outcome.ServerName, ex.Message);
+            return outcome;
         }
     }
 
@@ -1059,18 +1086,11 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
         try
         {
             /* The fire's scope as the viewer reads an alert row (ViewerAlertRow.ToMuteContext): the Database, Wait Type,
-               Job and Query lines of the fire's detail text, parsed against the FIRING metric name. That text lists the
+               Job and Query lines of the fire's detail text, parsed against the FIRING metric name. A Summary text lists the
                first incidents only, and a "+N more" line matches no scoped rule, so such a clear is sent. A clear goes only
                where a delivered fire went, so a muted fire never has one to send (#12626). */
-            var context = new AlertMuteContext
-            {
-                ServerName = resolution.ServerName,
-                ServerId = AlertHistoryServerIdentity.MuteServerId(resolution.ServerKey),
-                ExternalSource = options.ExternalSource,
-                MetricName = resolution.MetricName,
-            };
-            context.PopulateFromDetailText(fireDetailText, resolution.MetricName);
-            return _isAlertMuted(context);
+            return _isAlertMuted(MuteJudgment.ContextFor(
+                resolution.ServerName, resolution.ServerKey, resolution.MetricName, fireDetailText, options.ExternalSource));
         }
         catch (Exception ex)
         {

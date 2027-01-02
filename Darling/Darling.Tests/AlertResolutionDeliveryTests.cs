@@ -718,6 +718,104 @@ public sealed class AlertResolutionDeliveryTests
         Assert.Empty(warningEndpoint.Bodies);
     }
 
+    /// <summary>#14641: with one alert per event, a rule for one database mutes that event only. The clear follows the event
+    /// that went out, and the rule does not stop it.</summary>
+    [Fact]
+    public async Task PerEvent_ARuleForOneDatabase_MutesThatEventOnly_AndTheClearFollowsTheOther()
+    {
+        using var slack = new CapturingWebhookEndpoint();
+        var rule = new MuteRule { DatabasePattern = "SalesA" };
+        var rig = Rig.Build(TwoEventConfig(slack, AlertNotificationMode.PerEvent), isMuted: rule.Matches);
+
+        await rig.Deliverer.DeliverAsync(TwoDatabases(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, rig.History.Records.Count);
+        var muted = Assert.Single(rig.History.Records, r => r.Muted);
+        Assert.Equal(AlertDelivery.ChannelMuted, muted.NotificationType);
+        Assert.Contains("SalesA", muted.DetailText, StringComparison.Ordinal);
+        var page = Assert.Single(slack.Bodies);
+        Assert.Contains("SalesB", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("SalesA", page, StringComparison.Ordinal);
+
+        await rig.Deliverer.DeliverResolutionAsync(
+            new AlertResolution(ServerKey, Server, QueryMetric, "Long-Running Queries Cleared", $"{Server}: no long-running queries"),
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, slack.Bodies.Count);
+        Assert.False(rig.History.Records[^1].Muted);
+    }
+
+    [Fact]
+    public async Task PerEvent_ARuleForEachDatabase_SendsNothing_AndRecordsTwoMutedRows()
+    {
+        using var slack = new CapturingWebhookEndpoint();
+        var rules = new[] { new MuteRule { DatabasePattern = "SalesA" }, new MuteRule { DatabasePattern = "SalesB" } };
+        var rig = Rig.Build(
+            TwoEventConfig(slack, AlertNotificationMode.PerEvent), isMuted: context => rules.Any(r => r.Matches(context)));
+
+        var report = await rig.Deliverer.DeliverAndReportAsync(TwoDatabases(), TestContext.Current.CancellationToken);
+
+        Assert.Empty(slack.Bodies);
+        Assert.Equal(2, rig.History.Records.Count);
+        Assert.All(rig.History.Records, r => Assert.True(r.Muted));
+        Assert.Null(report);
+    }
+
+    [Fact]
+    public async Task PerEvent_ADigestRuleForOneDatabase_HoldsThatEventOnly()
+    {
+        using var slack = new CapturingWebhookEndpoint();
+        var rule = new MuteRule { Action = MuteRuleActions.Digest, DatabasePattern = "SalesA" };
+        var rig = Rig.Build(
+            TwoEventConfig(slack, AlertNotificationMode.PerEvent), isMuted: rule.Matches,
+            digestReason: context => rule.MatchesDigestAt(context, FiredAt) ? rule.DigestHoldReason() : null);
+
+        await rig.Deliverer.DeliverAsync(TwoDatabases(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, rig.History.Records.Count);
+        var held = Assert.Single(rig.History.Records, r => r.NotificationType == AlertDelivery.ChannelDigest);
+        Assert.Contains("SalesA", held.DetailText, StringComparison.Ordinal);
+        Assert.False(held.Muted);
+        Assert.Contains("SalesB", Assert.Single(slack.Bodies), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Summary_ARuleForOneDatabase_StillSendsOneMessageWithBoth()
+    {
+        using var slack = new CapturingWebhookEndpoint();
+        var rule = new MuteRule { DatabasePattern = "SalesA" };
+        var rig = Rig.Build(TwoEventConfig(slack, AlertNotificationMode.Summary), isMuted: rule.Matches);
+
+        await rig.Deliverer.DeliverAsync(TwoDatabases(), TestContext.Current.CancellationToken);
+
+        var page = Assert.Single(slack.Bodies);
+        Assert.Contains("SalesA", page, StringComparison.Ordinal);
+        Assert.Contains("SalesB", page, StringComparison.Ordinal);
+        Assert.False(Assert.Single(rig.History.Records).Muted);
+    }
+
+    private const string QueryMetric = "Long-Running Query";
+
+    private static DarlingConfig TwoEventConfig(CapturingWebhookEndpoint slack, AlertNotificationMode mode)
+    {
+        var config = new DarlingConfig();
+        config.Alerts.DeliveryMode = mode;
+        config.Webhooks.SlackUrl = slack.Url;
+        config.Webhooks.SlackSendResolutions = true;
+        return config;
+    }
+
+    private static AlertOutcome TwoDatabases()
+    {
+        var context = AlertContextBuilders.BuildLongRunningQueryContext(Server, new List<LongRunningQueryInfo>
+        {
+            new() { SessionId = 71, DatabaseName = "SalesA", QueryText = "SELECT 1", ElapsedSeconds = 2700, QueryHash = "0x1111111111111111" },
+            new() { SessionId = 72, DatabaseName = "SalesB", QueryText = "SELECT 2", ElapsedSeconds = 2400, QueryHash = "0x2222222222222222" },
+        })!;
+        return new(ServerKey, Server, QueryMetric, "2 queries, longest 45m", "30m", context, AlertContextBuilders.ContextToDetailText(context),
+            NumericCurrentValue: 45, NumericThresholdValue: 30, Muted: false, Severity: null);
+    }
+
     private static AlertOutcome Fire() =>
         new(ServerKey, Server, Metric, "97%", "90%", Context: null, DetailText: null,
             NumericCurrentValue: 97, NumericThresholdValue: 90, Muted: false, Severity: null);
@@ -741,7 +839,8 @@ public sealed class AlertResolutionDeliveryTests
 
         public Task FireAsync() => Deliverer.DeliverAsync(Fire(), TestContext.Current.CancellationToken);
 
-        public static Rig Build(DarlingConfig config, List<string>? pagerDuty = null, Func<AlertMuteContext, bool>? isMuted = null)
+        public static Rig Build(DarlingConfig config, List<string>? pagerDuty = null, Func<AlertMuteContext, bool>? isMuted = null,
+            Func<AlertMuteContext, string?>? digestReason = null)
         {
             var settings = new DarlingAlertSettings(config);
             var history = new CapturingHistoryStore();
@@ -754,7 +853,8 @@ public sealed class AlertResolutionDeliveryTests
             };
             Rig? rig = null;
             var deliverer = new DarlingAlertDeliverer(
-                settings, history, webhooks, NullLogger.Instance, isAlertMuted: isMuted, utcNow: () => rig?.Now ?? FiredAt);
+                settings, history, webhooks, NullLogger.Instance, isAlertMuted: isMuted, utcNow: () => rig?.Now ?? FiredAt,
+                digestWindowReason: digestReason);
             rig = new Rig { Deliverer = deliverer, History = history };
             return rig;
         }

@@ -18,6 +18,22 @@ public readonly record struct MuteJudgment(bool Muted, AlertHold? Hold)
     /// <summary>The fire sends nothing, for either reason. State that a mute stamps, a window hold stamps too.</summary>
     public bool Silenced => Muted || Hold is not null;
 
+    /// <summary>What the rules are asked about one message: its server and metric, and the Database, Wait Type, Job and Query
+    /// lines of its detail text, as the viewer reads an alert row.</summary>
+    public static AlertMuteContext ContextFor(
+        string serverName, string serverKey, string metricName, string? detailText, string? externalSource)
+    {
+        var context = new AlertMuteContext
+        {
+            ServerName = serverName,
+            ServerId = AlertHistoryServerIdentity.MuteServerId(serverKey),
+            ExternalSource = externalSource,
+            MetricName = metricName,
+        };
+        context.PopulateFromDetailText(detailText, metricName);
+        return context;
+    }
+
     /// <summary>Asks <paramref name="isAlertMuted"/> first, then <paramref name="digestWindowReason"/> (null for a host with no digest
     /// rules, such as Lite). A muted fire is never also held.</summary>
     public static MuteJudgment Judge(
