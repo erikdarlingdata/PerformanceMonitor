@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Notifications;
 using Xunit;
@@ -120,6 +121,52 @@ public sealed class ViewerAlertToastCoordinatorTests
         var paging = Row(T0.AddSeconds(1), 1, "Failed Agent Job");
 
         Assert.Same(paging, Assert.Single(coordinator.SelectToasts(new[] { held, paging }, T0.AddSeconds(2), Cooldown)));
+    }
+
+    /// <summary>#14648: nobody was told of a condition whose rows were all held, so its clear shows no toast. The clear of one that
+    /// paged at least once does, in either order, and a held row from before the Viewer opened counts too.</summary>
+    [Theory]
+    [InlineData("held", false, false)]
+    [InlineData("held", true, false)]
+    [InlineData("held,paged", false, true)]
+    [InlineData("paged,held", false, true)]
+    [InlineData("paged,held", true, true)]
+    public void SelectToasts_TheClearOfAConditionThatWasOnlyHeld_ShowsNoToast(string rows, bool beforeStart, bool toasts)
+    {
+        var fires = rows.Split(',').Select((kind, i) => new ViewerAlertRow
+        {
+            AlertTime = T0.AddSeconds(i),
+            ServerId = 1,
+            ServerName = "Server1",
+            MetricName = "Long-Running Job",
+            AlertSent = kind == "paged",
+            NotificationType = kind == "paged" ? "tray" : AlertDelivery.ChannelDigest,
+        }).ToArray();
+        var coordinator = new AlertToastCoordinator(Retention);
+        if (beforeStart)
+        {
+            coordinator.Prime(fires.Reverse());
+        }
+        else
+        {
+            coordinator.SelectToasts(fires, T0.AddSeconds(5), Cooldown);
+        }
+
+        /* Long enough after the fires that their rows left the poll window. */
+        ViewerAlertRow Clear(TimeSpan after) => new()
+        {
+            AlertTime = T0 + after,
+            ServerId = 1,
+            ServerName = "Server1",
+            MetricName = "Long-Running Jobs Cleared",
+            NotificationType = AlertDelivery.ChannelNotApplicable,
+            ContextJson = AlertResolutionRecords.ResolutionContextJson(null, "Long-Running Job"),
+        };
+        var selected = coordinator.SelectToasts(new[] { Clear(TimeSpan.FromHours(2)) }, T0.AddHours(2), Cooldown);
+        Assert.Equal(toasts ? 1 : 0, selected.Count);
+
+        /* The condition is closed, so a later clear with no held row before it is ordinary again. */
+        Assert.Single(coordinator.SelectToasts(new[] { Clear(TimeSpan.FromHours(3)) }, T0.AddHours(3), Cooldown));
     }
 
     [Fact]

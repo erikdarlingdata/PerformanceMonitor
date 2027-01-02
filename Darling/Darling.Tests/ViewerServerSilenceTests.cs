@@ -153,7 +153,10 @@ public sealed class ViewerServerSilenceTests
             new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc));
 
         Assert.Contains("legacy", plan.DeleteRuleIds);
-        Assert.Equal(replaced, plan.CreateRules.Any(c => c.ServerId == 8 && c.ExpiresAtUtc == removed.ExpiresAtUtc));
+        /* One replacement for the other server at most, and it is the longer of two legacy rules. */
+        var created = plan.CreateRules.Where(c => c.ServerId == 8).ToList();
+        Assert.Equal(replaced || !ownId ? 1 : 0, created.Count);
+        Assert.Equal(replaced, created.Any(c => c.ExpiresAtUtc == removed.ExpiresAtUtc));
     }
 
     [Fact]

@@ -41,6 +41,10 @@ public sealed class AlertToastCoordinator
     /// waiting out the tray cooldown. Kept in step with <see cref="_lastToast"/>.</summary>
     private readonly HashSet<string> _lastToastWasCritical = new(StringComparer.Ordinal);
 
+    /// <summary>Each open condition (server_id|firing metric): false while every row of it was held for the digest. Nobody was
+    /// told that such a condition started, so its clear shows no toast (#14648). At most one entry per server and metric.</summary>
+    private readonly Dictionary<string, bool> _openConditionPaged = new(StringComparer.Ordinal);
+
     /// <param name="seenRetention">
     /// How long to remember a row so the overlapping poll window doesn't re-toast it. Pass at least the
     /// poll fetch window (the MainWindow passes fetch-window + a margin).
@@ -72,10 +76,38 @@ public sealed class AlertToastCoordinator
     {
         ArgumentNullException.ThrowIfNull(existingRows);
 
-        foreach (var row in existingRows)
+        foreach (var row in existingRows.OrderBy(r => r.AlertTime))
         {
             _seen[RowKey(row)] = row.AlertTime;
+            NoteCondition(row);
         }
+    }
+
+    /// <summary>Follows whether an open condition ever paged. Returns false for the clear of one that was only ever held.</summary>
+    private bool NoteCondition(ViewerAlertRow row)
+    {
+        var key = string.Concat(row.ServerId.ToString(System.Globalization.CultureInfo.InvariantCulture), "|", row.MuteMetricName);
+        if (row.IsResolved)
+        {
+            var onlyHeld = _openConditionPaged.TryGetValue(key, out var paged) && !paged;
+            if (AlertResolutionRecords.ReadResolvesSubject(row.ContextJson) is null)
+            {
+                _openConditionPaged.Remove(key); /* a clear that names one subject leaves the others open */
+            }
+
+            return !onlyHeld;
+        }
+
+        if (row.IsHeldForDigest)
+        {
+            _openConditionPaged.TryAdd(key, false);
+        }
+        else if (!row.Muted)
+        {
+            _openConditionPaged[key] = true;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -108,6 +140,11 @@ public sealed class AlertToastCoordinator
             }
 
             _seen[rowKey] = row.AlertTime; /* processed exactly once, whatever we decide below */
+
+            if (!NoteCondition(row))
+            {
+                continue;
+            }
 
             if (row.Muted)
             {
