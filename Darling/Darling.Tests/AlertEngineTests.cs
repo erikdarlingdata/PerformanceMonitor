@@ -9291,6 +9291,31 @@ public sealed class AlertEngineTests
         Assert.InRange(sent[1], start.AddMinutes(15), start.AddMinutes(20));
     }
 
+    /// <summary>#14601: a Critical that rises from a Warning the channel's cooldown held still passes both cooldowns.</summary>
+    [Fact]
+    public async Task VolumeCritical_AfterAHeldWarning_IsSentAtOnce()
+    {
+        var h = new Harness();
+        h.Settings.LowDiskEnabled = true;
+        h.Settings.CooldownMinutes = 5;
+        var sent = new List<DateTime>();
+        h.Deliverer.Report = HoldingChannel(h, sent);
+        var volume = new VolumeFreeSpaceInfo { MountPoint = "D:\\", TotalMb = 102400, FreeMb = 9216 };
+        h.Adapter.Volumes.Add(volume);
+        var engine = h.Build();
+        var start = h.Now;
+        foreach (var (minute, freeMb) in new[] { (0, 9216), (3, 51200), (6, 9216), (8, 1024) })
+        {
+            h.Now = start.AddMinutes(minute);
+            volume.FreeMb = freeMb;
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+        }
+
+        Assert.Equal(start, Assert.Single(sent));
+        Assert.Equal(3, h.Deliverer.Outcomes.Count);
+        Assert.True(h.Deliverer.Outcomes[2].Context!.EscalationBypassesCooldown);
+    }
+
     /// <summary>Sets what one alert reads: its condition stands (true), a usable reading without it (false), or no reading (null).</summary>
     private static void SetReading(Harness h, string metric, bool? stands)
     {
@@ -9399,7 +9424,8 @@ public sealed class AlertEngineTests
 
     /// <summary>A second engine over a history that holds this alert's page, <paramref name="age"/> old and still open. Its first
     /// check has no reading where the alert can have none.</summary>
-    private static async Task<(Harness H, AlertEngine Engine)> RestartOverAnOpenPageAsync(string metric, TimeSpan age)
+    private static async Task<(Harness H, AlertEngine Engine)> RestartOverAnOpenPageAsync(
+        string metric, TimeSpan age, Func<bool>? readFails = null)
     {
         var h = new Harness();
         SetReading(h, metric, stands: true);
@@ -9411,7 +9437,9 @@ public sealed class AlertEngineTests
         var context = page.Context is null ? null : AlertContextSerializer.Serialize(page.Context);
         var fire = new AlertHistoryFire(
             h.Now - age, page.NumericCurrentValue ?? 0, page.Subject is null ? context : AlertResolutionRecords.FireContextJson(context, page.Subject));
-        h.OpenFireReader = (q, _) => Task.FromResult(q.MetricName == metric ? AlertHistoryStanding.Of(fire) : AlertHistoryStanding.Empty);
+        h.OpenFireReader = (q, _) => readFails?.Invoke() == true
+            ? throw new TimeoutException("history read")
+            : Task.FromResult(q.MetricName == metric ? AlertHistoryStanding.Of(fire) : AlertHistoryStanding.Empty);
         var engine = h.Build();
         if (metric is "Database File Growth" or "Poison Wait" or RunnableQueueEvaluator.MetricName or WaitPileupEvaluator.MetricName or AttentionEvaluator.MetricName)
         {
@@ -9466,6 +9494,25 @@ public sealed class AlertEngineTests
             Assert.Empty(h.Deliverer.Outcomes);
         }
 
+        for (var i = 0; i < 3; i++)
+        {
+            await SweepAsync(h, engine, metric, stands: false);
+        }
+
+        Assert.Equal(metric, Assert.Single(h.Resolutions).MetricName);
+    }
+
+    /// <summary>#14601: a history read that first works after this process sent its own page does not make that page an old one.</summary>
+    [Theory]
+    [MemberData(nameof(TakenOverAlerts))]
+    public async Task OldOpenPage_ReadOnlyAfterANewPage_TheNewPageStillGetsItsClear(string metric)
+    {
+        var failing = true;
+        var (h, engine) = await RestartOverAnOpenPageAsync(metric, TimeSpan.FromDays(8), () => failing);
+        await SweepAsync(h, engine, metric, stands: true);
+        Assert.Equal(metric, Assert.Single(h.Deliverer.Outcomes).MetricName);
+
+        failing = false;
         for (var i = 0; i < 3; i++)
         {
             await SweepAsync(h, engine, metric, stands: false);

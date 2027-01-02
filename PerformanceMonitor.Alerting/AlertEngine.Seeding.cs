@@ -48,7 +48,7 @@ public sealed partial class AlertEngine
     /// <summary>An open fire older than this, whose condition is gone at the first look, ended long ago: its clear is not sent.</summary>
     private static readonly TimeSpan OldOpenFireAge = TimeSpan.FromDays(7);
 
-    /* Alerts taken over from an old fire whose condition no check of this process has seen yet. */
+    /* True: taken over from an old fire, and no check of this process has seen the condition. False: one has, also before a late history read. */
     private readonly ConcurrentDictionary<(string Key, string Metric, string? Subject), bool> _oldUnconfirmed = new();
 
     /// <summary>Call for every fire taken over from the history. The checks call <see cref="ConfirmStanding"/> when the condition
@@ -57,18 +57,18 @@ public sealed partial class AlertEngine
     {
         if (fire is not null && now - fire.FireAtUtc > OldOpenFireAge)
         {
-            _oldUnconfirmed[(key, metric, subject)] = true;
+            _oldUnconfirmed.TryAdd((key, metric, subject), true);
         }
     }
 
     private void ConfirmStanding(string key, string metric, string? subject = null) =>
-        _oldUnconfirmed.TryRemove((key, metric, subject), out _);
+        _oldUnconfirmed[(key, metric, subject)] = false;
 
     /// <summary><see cref="ClearAsync"/>, but silent for an old alert whose condition never stood in this process.</summary>
     private async Task ClearTakenOverAsync(AlertResolution resolution, bool suppressed, DateTime now, CancellationToken ct)
     {
         var id = (resolution.ServerKey, resolution.MetricName, resolution.Subject);
-        if (_oldUnconfirmed.TryRemove(id, out _))
+        if (_oldUnconfirmed.TryUpdate(id, false, true))
         {
             /* The old fire must not answer for a later alert that reached nobody. */
             _clearedSinceStart[id] = true;

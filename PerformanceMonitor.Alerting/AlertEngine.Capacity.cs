@@ -921,6 +921,11 @@ public sealed partial class AlertEngine
                     if (EveryChannelFailed(delivery) || FailedSendBackoff.HeldByCooldown(delivery))
                     {
                         _lastAlertedLowDisk[key] = lastLevels;
+                    }
+
+                    /* A held Warning keeps its tier, so a Critical that rises from it passes that cooldown. */
+                    if (EveryChannelFailed(delivery))
+                    {
                         _lowDiskEscalation.Restore(key, priorTier);
                     }
                     readClock.Restart();
