@@ -49,6 +49,31 @@ public class PostgresAlertEvaluatorTests
             XidOverLineSinceUtc: Newest.AddMinutes(-4 * PostgresAlertEvaluator.WraparoundWarningSustainedMinutes),
             MultiXactOverLineSinceUtc: Newest.AddMinutes(-4 * PostgresAlertEvaluator.WraparoundWarningSustainedMinutes));
 
+    /// <summary>#14626: a mute made from the alert's row takes its database from the detail text, and must cover that database only.</summary>
+    [Fact]
+    public void AnAlertOfOneDatabase_NamesItInItsDetail_SoAMuteFromItsRowLeavesTheOthersOn()
+    {
+        List<PostgresAlertEvaluator.Finding> Findings(string database) =>
+        [
+            PostgresAlertEvaluator.EvaluateWraparound(Wrap(400_000_000) with { DatabaseName = database })!,
+            PostgresAlertEvaluator.EvaluateSequence(new PostgresSequenceAlertInfo(database, "public", "orders_id_seq", "orders", "id", PostgresAlertEvaluator.SequenceCriticalBand, 97, 4, "sequence"))!,
+            .. PostgresAlertEvaluator.EvaluateIdleInTransaction(new PostgresIdleInTransactionRead(
+                PostgresReadStatus.Ok, Newest, [new PostgresIdleInTransactionHolder(database, 4242, "app", "billing", 20, 5, 1)])),
+        ];
+
+        foreach (var (muted, other) in Findings("sales").Zip(Findings("billing_db")))
+        {
+            var row = new AlertMuteContext { ServerName = "pg1", ServerId = 7, MetricName = muted.MetricName };
+            row.PopulateFromDetailText(muted.DetailText, muted.MetricName);
+            var rule = new MuteRule { ServerName = row.ServerName, ServerId = row.ServerId, MetricName = row.MetricName, DatabasePattern = row.DatabaseName };
+            AlertMuteContext Fire(PostgresAlertEvaluator.Finding f) => new() { ServerName = "pg1", ServerId = 7, MetricName = f.MetricName, DatabaseName = f.Subject };
+
+            Assert.Equal("sales", row.DatabaseName);
+            Assert.True(rule.MatchesAt(Fire(muted), Newest), muted.MetricName);
+            Assert.False(rule.MatchesAt(Fire(other), Newest), muted.MetricName);
+        }
+    }
+
     /// <summary>
     /// Thresholds scale to the SERVER's own autovacuum_freeze_max_age, not to a constant. A cluster tuned to
     /// 1.5 billion is in a different place at 400 million than a stock one, and a fixed threshold would

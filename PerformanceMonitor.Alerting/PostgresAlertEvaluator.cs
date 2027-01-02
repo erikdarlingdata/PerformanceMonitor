@@ -296,10 +296,10 @@ public static class PostgresAlertEvaluator
     /// <param name="Subject">The database / holder / slot, for the dedup fingerprint.</param>
     /// <param name="CurrentValue">Human-readable current value.</param>
     /// <param name="ThresholdValue">Human-readable threshold breached.</param>
-    /// <param name="ShortMessage">One-line body without the server-name prefix, matching the engine's contract. Darling also sends it
-    /// as the alert's detail text.</param>
+    /// <param name="ShortMessage">One-line body without the server-name prefix, matching the engine's contract.</param>
     /// <param name="NumericCurrentValue">For history charting.</param>
     /// <param name="NumericThresholdValue">Numeric twin.</param>
+    /// <param name="Database">The one database the finding is about, null when it is about none.</param>
     public sealed record Finding(
         string MetricName,
         AlertSeverityLevel Severity,
@@ -308,7 +308,12 @@ public static class PostgresAlertEvaluator
         string ThresholdValue,
         string ShortMessage,
         double? NumericCurrentValue,
-        double? NumericThresholdValue);
+        double? NumericThresholdValue,
+        string? Database = null)
+    {
+        /// <summary>The alert's detail text: the short message, and the database on the line a mute form reads it from (#14626).</summary>
+        public string DetailText => string.IsNullOrEmpty(Database) ? ShortMessage : ShortMessage + "\n  Database: " + Database;
+    }
 
     /// <summary>
     /// Evaluates every predictor. Returns findings worst-first so a host that caps delivery keeps the ones
@@ -489,7 +494,8 @@ public static class PostgresAlertEvaluator
                 string.Create(CultureInfo.InvariantCulture, $"{IdleInTransactionMinutes} min"),
                 body,
                 holder.IdleMinutes,
-                IdleInTransactionMinutes));
+                IdleInTransactionMinutes,
+                holder.Database));
         }
 
         return findings;
@@ -810,7 +816,8 @@ public static class PostgresAlertEvaluator
             string.Create(CultureInfo.InvariantCulture,
                 $"Sequence [{subject}] ({owner}) is {sequence.PercentUsed:N1}% used, {days}. {limit}"),
             sequence.PercentUsed,
-            PgSequenceCriticalPercent);
+            PgSequenceCriticalPercent,
+            sequence.DatabaseName);
     }
 
     public const double PgSequenceCriticalPercent = 95;
@@ -931,7 +938,8 @@ public static class PostgresAlertEvaluator
             thresholdValue,
             shortMessage,
             age,
-            breached);
+            breached,
+            db.DatabaseName);
     }
 
     /// <summary>

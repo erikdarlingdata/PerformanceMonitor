@@ -601,9 +601,8 @@ public sealed partial class DarlingWorker
                     ServerName = snapshot.ServerName,
                     ServerId = snapshot.ServerId,
                     MetricName = finding.MetricName,
-                    /* The subject is the database for wraparound and the slot/holder for the others, which is
-                       what a DatabaseName mute rule is written against. */
-                    DatabaseName = finding.Subject,
+                    /* The database of a finding that has one. Otherwise its slot, holder or job, which a database rule is written against. */
+                    DatabaseName = finding.Database ?? finding.Subject,
                 });
 
                 var delivery = await _alertDeliverer.DeliverAndReportAsync(
@@ -633,7 +632,7 @@ public sealed partial class DarlingWorker
                                the horizon finding comes from the one winning row. */
                             "collection",
                             Tier0NewestSample(finding, wraparound, xmin, slots, sequences, archiver, cronFailures), now),
-                        DetailText: finding.ShortMessage,
+                        DetailText: finding.DetailText,
                         finding.NumericCurrentValue,
                         finding.NumericThresholdValue,
                         Muted: mute.Muted,
