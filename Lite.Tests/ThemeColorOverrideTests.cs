@@ -586,7 +586,7 @@ public sealed class ThemeColorOverrideTests
     [MemberData(nameof(EveryThemeFile))]
     public void RegeneratingATheme_MovesEveryBrushTheXamlDerivesFromAnOverriddenColor(string[] relativePath)
     {
-        var xaml = ReadRepoFile(relativePath);
+        var xaml = ColorsOnly(ReadRepoFile(relativePath));
         var dependencies = ThemeXamlRewriter.BrushDependencies(xaml);
         Assert.NotEmpty(dependencies);
 
@@ -677,7 +677,7 @@ public sealed class ThemeColorOverrideTests
     [Fact]
     public void RegeneratingWithNoOverrides_ReproducesTheStockPalette()
     {
-        var xaml = ReadRepoFile(ThemeFiles[0]);
+        var xaml = ColorsOnly(ReadRepoFile(ThemeFiles[0]));
         var stock = ThemeXamlRewriter.DeclaredColors(xaml);
 
         var dictionary = StaTestThread.Run(() => ThemeManager.TryParseRegenerated("Dark", xaml, new Dictionary<string, Color>()));
@@ -865,6 +865,10 @@ public sealed class ThemeColorOverrideTests
         Assert.True(property is not null, $"SystemColors has no property {m.Groups["name"].Value}.");
         return property!.GetValue(null)!;
     }
+
+    /// <summary>The theme text without its merged control styles, which hold no color and live in an assembly this project does not reference.</summary>
+    private static string ColorsOnly(string xaml) =>
+        Regex.Replace(xaml, @"<ResourceDictionary\.MergedDictionaries>.*?</ResourceDictionary\.MergedDictionaries>", "", RegexOptions.Singleline);
 
     private static string ReadRepoFile(string[] relativePath) =>
         File.ReadAllText(Path.Combine(new[] { RepoRoot() }.Concat(relativePath).ToArray()));

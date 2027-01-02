@@ -225,7 +225,7 @@ public sealed class ThemeChromeLeftoversRenderTests
                 var border = (Border)popup.Child;
                 var block = (TextBlock)typeof(CorrelatedCrosshairManager).GetField("_tooltipText", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(manager)!;
                 var tooltipStyle = (Style)app.FindResource(typeof(ToolTip));
-                Color Setter(DependencyProperty property) => ColorOf(tooltipStyle.Setters.OfType<Setter>().First(s => s.Property == property).Value as Brush);
+                Color Setter(DependencyProperty property) => ColorOf((Brush)app.FindResource(((DynamicResourceExtension)tooltipStyle.Setters.OfType<Setter>().First(s => s.Property == property).Value).ResourceKey));
                 return (ColorOf(border.Background), ColorOf(block.Foreground), Setter(Control.BackgroundProperty), Setter(Control.ForegroundProperty));
             }
             finally

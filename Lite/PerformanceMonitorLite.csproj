@@ -103,10 +103,9 @@
     <!-- #3577: the three theme dictionaries a SECOND time, as plain text, under Themes/{Name}Theme.xaml.
          The compiled BAML (the default Page item for the same files) stays the load path for a theme
          with no color overrides. A theme WITH overrides is regenerated from this text: ThemeManager
-         rewrites the overridden <Color> declarations and parses the result, so every brush and every
-         style setter inside the dictionary - all declared with {StaticResource} and resolved at load,
-         which is why a merged override dictionary cannot reach them - takes the operator's value.
-         See ThemeXamlRewriter's header for the full reasoning. ~150 KB of text in a 277 MB tree. -->
+         rewrites the overridden <Color> declarations and parses the result, so every brush in the
+         file - declared with {StaticResource} and resolved at load, which is why a merged override
+         dictionary cannot reach it - takes the operator's value. See ThemeXamlRewriter's header. -->
     <EmbeddedResource Include="Themes\*.xaml" LogicalName="Themes/%(Filename).xaml" />
   </ItemGroup>
 
