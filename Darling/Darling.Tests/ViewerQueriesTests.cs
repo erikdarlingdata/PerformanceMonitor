@@ -136,6 +136,11 @@ public sealed class ViewerQueriesDisplayTests
 /// </summary>
 public sealed class ViewerQueryStoreRegressionsTests
 {
+    /// <summary>The bound on collection_time leaves the rows as they are: it keeps the read out of the chunks before the baseline (#4217).</summary>
+    [Fact]
+    public void RegressionsSql_SplitsBaselineBeforeWindow_RecentInWindow_OverTheBaseTable() =>
+        Assert.Contains("collection_time >= $5", ViewerDataService.QueryStoreRegressionsSql, StringComparison.Ordinal);
+
     [Fact]
     public void RegressionRow_LastExecutionLocal_ConvertsStoredNaiveUtc_EmptyForNull()
     {
