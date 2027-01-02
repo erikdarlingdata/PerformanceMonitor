@@ -950,6 +950,135 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         Assert.Throws<OperationCanceledException>(() => InvestigationEvidenceCapture.ScrubRows(rows, cancelled.Token));
     }
 
+    private static async Task<Guid> OpenDeadlocksAndCaptureAsync(Setup setup, CancellationToken ct)
+    {
+        var requestId = (await setup.Requests.OpenOrJoinAsync(
+            Alert(InvestigationFamily.Blocking, AlertEngine.DeadlockWatermarkMetric, AlertAt), ct)).RequestId!.Value;
+        await PlantRunAsync(setup.Connection, ct, "deadlocks", WindowEnd.AddSeconds(5));
+        await setup.Capture.CaptureOnceAsync(ct);
+        return requestId;
+    }
+
+    private static JsonNode Content(IReadOnlyList<InvestigationEvidenceRow> evidence, string section) =>
+        JsonNode.Parse(Assert.Single(evidence, r => r.Section == section).ContentJson!)!;
+
+    private static string WindowStartText(DateTime at) => at.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+
+    [Fact]
+    public async Task TheDeadlockSection_HoldsWhatWasCollectedInTheAlertsHour()
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            await PlantDeadlockAsync(setup.Connection, ct, AlertAt.AddMinutes(-40), "dbo.InTheHour", "ix", AlertAt.AddMinutes(-39));
+            await PlantDeadlockAsync(setup.Connection, ct, AlertAt.AddMinutes(-70), "dbo.CollectedLate", "ix", AlertAt.AddMinutes(-5));
+            await PlantDeadlockAsync(setup.Connection, ct, AlertAt.AddMinutes(-65), "dbo.BeforeTheHour", "ix", AlertAt.AddMinutes(-64));
+            var evidence = await setup.Requests.ReadEvidenceAsync(await OpenDeadlocksAndCaptureAsync(setup, ct), ct);
+
+            Assert.Equal(new[] { "dbo.InTheHour", "dbo.CollectedLate" },
+                Rows(evidence, "deadlocks").Select(r => r["objects"]![0]!["object_name"]!.GetValue<string>()).ToArray());
+            Assert.Equal(WindowStartText(AlertAt.AddHours(-1)), Content(evidence, "deadlocks")["window_start"]!.GetValue<string>());
+        });
+    }
+
+    [Fact]
+    public async Task TheBlockingSections_HoldWhatWasCollectedInTheAlertsHour()
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            var report = BlockedProcessReport(blockingFrame: null);
+            await PlantBlockedReportAsync(setup.Connection, ct, AlertAt.AddMinutes(-40), report, 70, 55, collectedAt: AlertAt.AddMinutes(-39));
+            await PlantBlockedReportAsync(setup.Connection, ct, AlertAt.AddMinutes(-70), report, 71, 56, collectedAt: AlertAt.AddMinutes(-5));
+            await PlantBlockedReportAsync(setup.Connection, ct, AlertAt.AddMinutes(-65), report, 72, 57, collectedAt: AlertAt.AddMinutes(-64));
+            var evidence = await setup.Requests.ReadEvidenceAsync(await OpenBlockingAndCaptureAsync(setup, ct), ct);
+
+            Assert.Equal(new[] { 70, 71 }, Rows(evidence, "blocking_chains").Select(r => r["blocked_spid"]!.GetValue<int>()).ToArray());
+            Assert.Equal(new[] { 55, 56 }, Rows(evidence, "head_blocker").Select(r => r["spid"]!.GetValue<int>()).ToArray());
+            Assert.Equal(WindowStartText(AlertAt.AddHours(-1)), Content(evidence, "blocking_chains")["window_start"]!.GetValue<string>());
+        });
+    }
+
+    /// <summary>A report between two of the monitor's own sessions does not alert, so it does not hide the snapshots either.</summary>
+    [Fact]
+    public async Task TheBlockingSections_ReadTheSnapshots_WhenTheHourHasNoReportThatAlerts()
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            await PlantBlockedReportAsync(setup.Connection, ct, AlertAt.AddMinutes(-3), BlockedProcessReport(blockingFrame: null), 90, 91,
+                clientApp: MonitorApplicationNames.Darling);
+            await PlantBlockingSnapshotAsync(setup.Connection, ct, AlertAt.AddMinutes(-31), 70, 55, 9000);
+            await PlantBlockingSnapshotAsync(setup.Connection, ct, AlertAt.AddMinutes(-30), 70, 55, 69000);
+            await PlantBlockingSnapshotAsync(setup.Connection, ct, AlertAt.AddMinutes(-30), 71, 71, 99000);
+            var evidence = await setup.Requests.ReadEvidenceAsync(await OpenBlockingAndCaptureAsync(setup, ct), ct);
+
+            var chain = Assert.Single(Rows(evidence, "blocking_chains"));
+            Assert.Equal((70, 55, 55, 69000L), (chain["blocked_spid"]!.GetValue<int>(), chain["blocking_spid"]!.GetValue<int>(),
+                chain["head_blocker_spid"]!.GetValue<int>(), chain["wait_time_ms"]!.GetValue<long>()));
+            Assert.Equal("dmv_snapshot", chain["source"]!.GetValue<string>());
+            var head = Assert.Single(Rows(evidence, "head_blocker"));
+            Assert.Equal(55, head["spid"]!.GetValue<int>());
+            Assert.Equal("app_login", head["login_name"]!.GetValue<string>());
+            Assert.Equal("UPDATE dbo.Orders SET x = 1", head["statement_text"]!.GetValue<string>());
+            Assert.Equal("dmv_snapshot", head["source"]!.GetValue<string>());
+        });
+    }
+
+    [Fact]
+    public async Task TheBlockingSections_KeepToTheReports_AndNameASnapshotCollectorThatDidNotRun()
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            await PlantBlockedReportAsync(setup.Connection, ct, AlertAt.AddMinutes(-3), BlockedProcessReport(blockingFrame: null), 70, 55);
+            await PlantBlockingSnapshotAsync(setup.Connection, ct, AlertAt.AddMinutes(-2), 80, 65, 99000);
+            var requestId = (await setup.Requests.OpenOrJoinAsync(
+                Alert(InvestigationFamily.Blocking, AlertEngine.BlockingWatermarkMetric, AlertAt), ct)).RequestId!.Value;
+            await PlantRunAsync(setup.Connection, ct, "blocked_process_report", WindowEnd.AddSeconds(5));
+            await setup.Capture.CaptureOnceAsync(ct);
+            Assert.All(await setup.Requests.ReadEvidenceAsync(requestId, ct), r => Assert.Equal("pending", r.State));
+
+            setup.Clock.Advance(TimeSpan.FromMinutes(30));
+            await setup.Capture.CaptureOnceAsync(ct);
+            var evidence = await setup.Requests.ReadEvidenceAsync(requestId, ct);
+            Assert.Equal(70, Assert.Single(Rows(evidence, "blocking_chains"))["blocked_spid"]!.GetValue<int>());
+            Assert.Equal(55, Assert.Single(Rows(evidence, "head_blocker"))["spid"]!.GetValue<int>());
+            foreach (var section in new[] { "blocking_chains", "head_blocker" })
+            {
+                Assert.Equal("blocked_process_report", Rows(evidence, section)[0]["source"]!.GetValue<string>());
+                Assert.Equal("dmv_blocking_snapshot", Assert.Single(Content(evidence, section)["collectors_not_run"]!.AsArray())!.GetValue<string>());
+            }
+        });
+    }
+
+    [Fact]
+    public async Task TheDeadlockSection_CountsTheDeadlocksItsRowLimitLeavesOut()
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            for (var i = 1; i <= 12; i++)
+                await PlantDeadlockAsync(setup.Connection, ct, AlertAt.AddMinutes(-i), "dbo.T" + i, "ix");
+            var evidence = await setup.Requests.ReadEvidenceAsync(await OpenDeadlocksAndCaptureAsync(setup, ct), ct);
+
+            Assert.Equal(10, Rows(evidence, "deadlocks").Count);
+            Assert.Equal(2, Content(evidence, "deadlocks")["rows_dropped"]?.GetValue<int>());
+        });
+    }
+
+    [Fact]
+    public async Task TheBlockingSections_CountThePairsAndHeadsTheirRowLimitLeavesOut()
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            for (var i = 1; i <= 12; i++)
+                await PlantBlockedReportAsync(setup.Connection, ct, AlertAt.AddMinutes(-i), BlockedProcessReport(blockingFrame: null), 100 + i, 200 + i);
+            var evidence = await setup.Requests.ReadEvidenceAsync(await OpenBlockingAndCaptureAsync(setup, ct), ct);
+
+            foreach (var section in new[] { "blocking_chains", "head_blocker" })
+            {
+                Assert.Equal(10, Rows(evidence, section).Count);
+                Assert.Equal(2, Content(evidence, section)["rows_dropped"]?.GetValue<int>());
+            }
+        });
+    }
+
     private static List<JsonNode> Rows(IReadOnlyList<InvestigationEvidenceRow> evidence, string section)
     {
         var row = Assert.Single(evidence, r => r.Section == section);
@@ -962,6 +1091,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         var requestId = (await setup.Requests.OpenOrJoinAsync(
             Alert(InvestigationFamily.Blocking, AlertEngine.BlockingWatermarkMetric, AlertAt), ct)).RequestId!.Value;
         await PlantRunAsync(setup.Connection, ct, "blocked_process_report", WindowEnd.AddSeconds(5));
+        await PlantRunAsync(setup.Connection, ct, "dmv_blocking_snapshot", WindowEnd.AddSeconds(5));
         await setup.Capture.CaptureOnceAsync(ct);
         return requestId;
     }
@@ -986,14 +1116,25 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         + "</blocked-process-report>";
 
     private static Task PlantBlockedReportAsync(
-        NpgsqlConnection connection, CancellationToken ct, DateTime at, string reportXml, int blockedSpid = 61, int blockingSpid = 62, string? database = null) =>
+        NpgsqlConnection connection, CancellationToken ct, DateTime at, string reportXml, int blockedSpid = 61, int blockingSpid = 62, string? database = null,
+        DateTime? collectedAt = null, string? clientApp = null) =>
         DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO blocked_process_reports
     (blocked_report_id, collection_time, server_id, server_name, event_time, wait_time_ms, blocking_spid, blocked_spid,
-     blocked_ecid, blocking_ecid, blocking_status, database_name, blocked_sql_text, blocking_sql_text, blocked_process_report_xml)
-VALUES ($1, $2, $3, $4, $5, 12000, $8, $9, 0, 0, NULL, $6, 'SELECT * FROM dbo.Orders WHERE id = 1', 'EXEC dbo.UpdateOrders @id = 1', $7)",
-            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at.AddSeconds(5)), ServerId, ServerName, DarlingMcpTestData.Naive(at), database ?? Db, reportXml,
-            blockingSpid, blockedSpid);
+     blocked_ecid, blocking_ecid, blocking_status, database_name, blocked_sql_text, blocking_sql_text, blocked_process_report_xml,
+     blocked_client_app, blocking_client_app)
+VALUES ($1, $2, $3, $4, $5, 12000, $8, $9, 0, 0, NULL, $6, 'SELECT * FROM dbo.Orders WHERE id = 1', 'EXEC dbo.UpdateOrders @id = 1', $7, $10, $10)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(collectedAt ?? at.AddSeconds(5)), ServerId, ServerName, DarlingMcpTestData.Naive(at), database ?? Db, reportXml,
+            blockingSpid, blockedSpid, clientApp ?? "App");
+
+    private static Task PlantBlockingSnapshotAsync(
+        NpgsqlConnection connection, CancellationToken ct, DateTime at, int blockedSpid, int blockingSpid, int waitMs) =>
+        DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO dmv_blocking_snapshots
+    (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms,
+     blocking_status, blocking_sql_text, blocking_login_name)
+VALUES ($1, $2, $3, $4, $2, $5, $6, $7, $8, 'sleeping', 'UPDATE dbo.Orders SET x = 1', 'app_login')",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, Db, blockedSpid, blockingSpid, waitMs);
 
     private static Task PlantCachedStatementAsync(
         NpgsqlConnection connection, CancellationToken ct, DateTime at, string sqlHandle, int start, int end, string text) =>
@@ -1036,11 +1177,11 @@ INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, dat
 VALUES ($1, $2, $3, $4, 'tempdb', $5, 'process1', NULL, $6)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at.AddSeconds(5)), ServerId, ServerName, DarlingMcpTestData.Naive(at), graph);
 
-    private static Task PlantDeadlockAsync(NpgsqlConnection connection, CancellationToken ct, DateTime at, string objectName, string indexName) =>
+    private static Task PlantDeadlockAsync(NpgsqlConnection connection, CancellationToken ct, DateTime at, string objectName, string indexName, DateTime? collectedAt = null) =>
         DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, database_name, deadlock_time, victim_process_id, victim_sql_text, deadlock_graph_xml)
 VALUES ($1, $2, $3, $4, 'tempdb', $5, 'process1', 'UPDATE t SET x = 1', $6)",
-            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at.AddSeconds(5)), ServerId, ServerName, DarlingMcpTestData.Naive(at),
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(collectedAt ?? at.AddSeconds(5)), ServerId, ServerName, DarlingMcpTestData.Naive(at),
             DeadlockGraph(objectName, indexName));
 
     private static Task PlantQueryStoreAsync(

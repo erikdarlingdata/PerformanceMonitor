@@ -112,9 +112,9 @@ public sealed class LiteInvestigationEvidenceTests : IDisposable
 
     private int _deadlockId;
 
-    private void DeadlockRow(DateTime at, string firstStatement = "UPDATE a SET x = 1") =>
+    private void DeadlockRow(DateTime at, string firstStatement = "UPDATE a SET x = 1", DateTime? collectedAt = null) =>
         Exec($@"INSERT INTO deadlocks (deadlock_id, collection_time, deadlock_time, server_id, server_name, database_name, victim_process_id, deadlock_graph_xml)
-VALUES ({++_deadlockId}, '{Ts(at)}', '{Ts(at)}', {Server}, 'srv', 'AppDb', 'p1',
+VALUES ({++_deadlockId}, '{Ts(collectedAt ?? at)}', '{Ts(at)}', {Server}, 'srv', 'AppDb', 'p1',
 '<deadlock><victim-list><victimProcess id=""p1""/></victim-list><process-list><process id=""p1"" spid=""55"" currentdbname=""AppDb""><inputbuf>{firstStatement}</inputbuf></process><process id=""p2"" spid=""56"" currentdbname=""AppDb""><inputbuf>UPDATE b SET x = 1</inputbuf></process></process-list><resource-list><keylock objectname=""AppDb.dbo.Orders"" indexname=""PK_Orders"" mode=""X""/></resource-list></deadlock>')");
 
     [Fact]
@@ -210,7 +210,7 @@ VALUES ({++_deadlockId}, '{Ts(at)}', '{Ts(at)}', {Server}, 'srv', 'AppDb', 'p1',
         // #9873
         var opened = await Open("Blocking Detected", "blocking");
         BlockedReportRow(T0.AddSeconds(-20), T0);
-        CollectorRan("blocked_process_report", T0.AddMinutes(2));
+        BlockingCollectorsRan();
         _now = T0.AddMinutes(3);
         await Capture(SpentBudget).CaptureOnceAsync(Ct);
 
@@ -313,7 +313,7 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', 7, {plan}, 'Regular', '{Ts
         var opened = await Open("Blocking Detected", "blocking");
         Exec($@"INSERT INTO blocked_process_reports (blocked_report_id, collection_time, event_time, server_id, server_name, database_name, blocked_spid, blocking_spid, wait_time_ms, blocked_process_report_xml)
 VALUES (1, '{Ts(T0)}', '{Ts(T0.AddSeconds(-20))}', {Server}, 'srv', 'AppDb', 60, 55, 9000, '<blocked-process-report><blocked-process><process spid=""60""/></blocked-process><blocking-process><process status=""sleeping"" spid=""55""><inputbuf>BEGIN TRAN</inputbuf></process></blocking-process></blocked-process-report>')");
-        CollectorRan("blocked_process_report", T0.AddMinutes(2));
+        BlockingCollectorsRan();
         _now = T0.AddMinutes(3);
         await Capture().CaptureOnceAsync(Ct);
 
@@ -334,9 +334,135 @@ VALUES (1, '{Ts(T0)}', '{Ts(T0.AddSeconds(-20))}', {Server}, 'srv', 'AppDb', 60,
 
     private int _reportId;
 
-    private void BlockedReportRow(DateTime eventAt, DateTime collectedAt, int blockedSpid = 60, int blockingSpid = 55, string database = "AppDb") =>
-        Exec($@"INSERT INTO blocked_process_reports (blocked_report_id, collection_time, event_time, server_id, server_name, database_name, blocked_spid, blocking_spid, wait_time_ms, blocked_process_report_xml)
-VALUES ({++_reportId}, '{Ts(collectedAt)}', '{Ts(eventAt)}', {Server}, 'srv', '{database}', {blockedSpid}, {blockingSpid}, 9000, '{BlockedReportXml}')");
+    private void BlockedReportRow(DateTime eventAt, DateTime collectedAt, int blockedSpid = 60, int blockingSpid = 55, string database = "AppDb", string clientApp = "App") =>
+        Exec($@"INSERT INTO blocked_process_reports (blocked_report_id, collection_time, event_time, server_id, server_name, database_name, blocked_spid, blocking_spid, wait_time_ms, blocked_process_report_xml, blocked_client_app, blocking_client_app)
+VALUES ({++_reportId}, '{Ts(collectedAt)}', '{Ts(eventAt)}', {Server}, 'srv', '{database}', {blockedSpid}, {blockingSpid}, 9000, '{BlockedReportXml}', '{clientApp}', '{clientApp}')");
+
+    private int _snapshotId;
+
+    private void BlockingSnapshotRow(DateTime at, int blockedSpid, int blockingSpid, int waitMs) =>
+        Exec($@"INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, event_time, server_id, server_name, monitor_loop, database_name, blocked_spid, blocking_spid, wait_time_ms, blocking_status, blocking_sql_text, blocking_login_name)
+VALUES ({++_snapshotId}, '{Ts(at)}', '{Ts(at)}', {Server}, 'srv', 1, 'AppDb', {blockedSpid}, {blockingSpid}, {waitMs}, 'sleeping', 'UPDATE dbo.Orders SET x = 1', 'app_login')");
+
+    private void BlockingCollectorsRan()
+    {
+        CollectorRan("blocked_process_report", T0.AddMinutes(2));
+        CollectorRan("dmv_blocking_snapshot", T0.AddMinutes(2));
+    }
+
+    /// <summary>Opens a request on <paramref name="metric"/>, captures it once and returns its ready sections.</summary>
+    private async Task<Dictionary<string, JsonNode>> CapturedSectionsAsync(string metric)
+    {
+        var opened = await Open(metric, "blocking");
+        CollectorRan("deadlocks", T0.AddMinutes(2));
+        BlockingCollectorsRan();
+        _now = T0.AddMinutes(3);
+        await Capture().CaptureOnceAsync(Ct);
+        return (await _store.ReadEvidenceAsync(opened.RequestId, Ct)).ToDictionary(r => r.Section, r => JsonNode.Parse(r.ContentJson!)!);
+    }
+
+    private static int[] Spids(JsonNode section, string column) =>
+        section["rows"]!.AsArray().Select(r => r![column]!.GetValue<int>()).ToArray();
+
+    private static string WindowStartText(DateTime at) => at.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+
+    [Fact]
+    public async Task DeadlockSection_HoldsWhatWasCollectedInTheAlertsHour()
+    {
+        DeadlockRow(T0.AddMinutes(-40), "UPDATE inthehour SET x = 1", T0.AddMinutes(-39));
+        DeadlockRow(T0.AddMinutes(-70), "UPDATE collectedlate SET x = 1", T0.AddMinutes(-5));
+        DeadlockRow(T0.AddMinutes(-65), "UPDATE beforethehour SET x = 1", T0.AddMinutes(-64));
+        var section = (await CapturedSectionsAsync("Deadlocks Detected"))["deadlocks"];
+
+        var rows = section["rows"]!.AsArray();
+        Assert.Equal(2, rows.Count);
+        Assert.Contains("inthehour", rows[0]!.ToJsonString(), StringComparison.Ordinal);
+        Assert.Contains("collectedlate", rows[1]!.ToJsonString(), StringComparison.Ordinal);
+        Assert.Equal(WindowStartText(T0.AddHours(-1)), section["window_start"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task BlockingSections_HoldWhatWasCollectedInTheAlertsHour()
+    {
+        BlockedReportRow(T0.AddMinutes(-40), T0.AddMinutes(-39), 70, 55);
+        BlockedReportRow(T0.AddMinutes(-70), T0.AddMinutes(-5), 71, 56);
+        BlockedReportRow(T0.AddMinutes(-65), T0.AddMinutes(-64), 72, 57);
+        var sections = await CapturedSectionsAsync("Blocking Detected");
+
+        Assert.Equal(new[] { 70, 71 }, Spids(sections["blocking_chains"], "blocked_spid"));
+        Assert.Equal(new[] { 55, 56 }, Spids(sections["head_blocker"], "spid"));
+        Assert.Equal(WindowStartText(T0.AddHours(-1)), sections["blocking_chains"]["window_start"]!.GetValue<string>());
+    }
+
+    /// <summary>A report between two of the monitor's own sessions does not alert, so it does not hide the snapshots either.</summary>
+    [Fact]
+    public async Task BlockingSections_ReadTheSnapshots_WhenTheHourHasNoReportThatAlerts()
+    {
+        BlockedReportRow(T0.AddMinutes(-3), T0.AddMinutes(-2), 90, 91, clientApp: PerformanceMonitor.Common.MonitorApplicationNames.Lite);
+        BlockingSnapshotRow(T0.AddMinutes(-31), 70, 55, 9000);
+        BlockingSnapshotRow(T0.AddMinutes(-30), 70, 55, 69000);
+        BlockingSnapshotRow(T0.AddMinutes(-30), 71, 71, 99000);
+        var sections = await CapturedSectionsAsync("Blocking Detected");
+
+        var chain = OnlyRow(sections["blocking_chains"]);
+        Assert.Equal((70, 55, 55, 69000L), (chain["blocked_spid"]!.GetValue<int>(), chain["blocking_spid"]!.GetValue<int>(),
+            chain["head_blocker_spid"]!.GetValue<int>(), chain["wait_time_ms"]!.GetValue<long>()));
+        Assert.Equal("dmv_snapshot", chain["source"]!.GetValue<string>());
+        var head = OnlyRow(sections["head_blocker"]);
+        Assert.Equal(55, head["spid"]!.GetValue<int>());
+        Assert.Equal("app_login", head["login_name"]!.GetValue<string>());
+        Assert.Equal("UPDATE dbo.Orders SET x = 1", head["statement_text"]!.GetValue<string>());
+        Assert.Equal("dmv_snapshot", head["source"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task BlockingSections_KeepToTheReports_AndNameASnapshotCollectorThatDidNotRun()
+    {
+        var opened = await Open("Blocking Detected", "blocking");
+        BlockedReportRow(T0.AddMinutes(-3), T0.AddMinutes(-2), 70, 55);
+        BlockingSnapshotRow(T0.AddMinutes(-2), 80, 65, 99000);
+        CollectorRan("blocked_process_report", T0.AddMinutes(2));
+        _now = T0.AddMinutes(3);
+        await Capture().CaptureOnceAsync(Ct);
+        Assert.All(await _store.ReadEvidenceAsync(opened.RequestId, Ct), r => Assert.Equal("pending", r.State));
+
+        _now = T0.AddMinutes(30);
+        await Capture().CaptureOnceAsync(Ct);
+        var sections = (await _store.ReadEvidenceAsync(opened.RequestId, Ct)).ToDictionary(r => r.Section, r => JsonNode.Parse(r.ContentJson!)!);
+        Assert.Equal(70, OnlyRow(sections["blocking_chains"])["blocked_spid"]!.GetValue<int>());
+        Assert.Equal(55, OnlyRow(sections["head_blocker"])["spid"]!.GetValue<int>());
+        Assert.All(sections.Values, section =>
+        {
+            Assert.Equal("blocked_process_report", OnlyRow(section)["source"]!.GetValue<string>());
+            Assert.Equal("dmv_blocking_snapshot", Assert.Single(section["collectors_not_run"]!.AsArray())!.GetValue<string>());
+        });
+    }
+
+    [Fact]
+    public async Task DeadlockSection_CountsTheDeadlocksItsRowLimitLeavesOut()
+    {
+        for (var i = 1; i <= 12; i++)
+            DeadlockRow(T0.AddMinutes(-i));
+        var section = (await CapturedSectionsAsync("Deadlocks Detected"))["deadlocks"];
+
+        Assert.Equal(10, section["rows"]!.AsArray().Count);
+        Assert.Equal(2, section["rows_dropped"]?.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task BlockingSections_CountThePairsAndHeadsTheirRowLimitLeavesOut()
+    {
+        for (var i = 1; i <= 12; i++)
+            BlockedReportRow(T0.AddMinutes(-i), T0.AddMinutes(-i), 100 + i, 200 + i);
+        var sections = await CapturedSectionsAsync("Blocking Detected");
+
+        Assert.Equal(2, sections.Count);
+        Assert.All(sections.Values, section =>
+        {
+            Assert.Equal(10, section["rows"]!.AsArray().Count);
+            Assert.Equal(2, section["rows_dropped"]?.GetValue<int>());
+        });
+    }
 
     /// <summary>A parallel query's thread waiting on its own session (blocked spid = blocking spid) is not blocking
     /// (BlockingWaits.NotSelfWaitSql): a newer self-wait report for the blocked session must not make it its own head.</summary>
@@ -346,7 +472,7 @@ VALUES ({++_reportId}, '{Ts(collectedAt)}', '{Ts(eventAt)}', {Server}, 'srv', '{
         var opened = await Open("Blocking Detected", "blocking");
         BlockedReportRow(T0.AddSeconds(-20), T0);
         BlockedReportRow(T0.AddSeconds(-5), T0, blockedSpid: 60, blockingSpid: 60);
-        CollectorRan("blocked_process_report", T0.AddMinutes(2));
+        BlockingCollectorsRan();
         _now = T0.AddMinutes(3);
         await Capture().CaptureOnceAsync(Ct);
 
@@ -375,7 +501,7 @@ VALUES ({++_reportId}, '{Ts(collectedAt)}', '{Ts(eventAt)}', {Server}, 'srv', '{
         BlockedReportRow(T0.AddSeconds(-30), T0, blockedSpid: 60, blockingSpid: 50, database: "d1");
         BlockedReportRow(T0.AddSeconds(-20), T0, blockedSpid: 60, blockingSpid: 50, database: "d2");
         BlockedReportRow(T0.AddSeconds(-10), T0, blockedSpid: 50, blockingSpid: 70, database: "d2");
-        CollectorRan("blocked_process_report", T0.AddMinutes(2));
+        BlockingCollectorsRan();
         _now = T0.AddMinutes(3);
         await Capture().CaptureOnceAsync(Ct);
 
@@ -410,7 +536,7 @@ VALUES ({++_reportId}, '{Ts(collectedAt)}', '{Ts(eventAt)}', {Server}, 'srv', '{
         var eventAt = T0.AddSeconds(-20);
         BlockedReportRow(eventAt, T0);
         BlockedReportRow(eventAt, T0.AddMinutes(1));
-        CollectorRan("blocked_process_report", T0.AddMinutes(2));
+        BlockingCollectorsRan();
         _now = T0.AddMinutes(3);
         await Capture().CaptureOnceAsync(Ct);
 
