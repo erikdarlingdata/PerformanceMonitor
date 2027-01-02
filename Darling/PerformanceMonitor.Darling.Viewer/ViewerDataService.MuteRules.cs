@@ -152,20 +152,20 @@ WHERE id = $1";
     /// <summary>
     /// Plans "Unsilence" for one server: every whole-server silence for it is deleted. A legacy name-keyed rule also silenced
     /// every other server with the same display name, so for each such server one id-keyed silence is created, copying Reason,
-    /// Enabled and expiry.
+    /// Enabled and expiry. A planned window, whose start is still ahead, silences nothing yet and is kept.
     /// </summary>
     public static UnsilencePlan PlanUnsilence(IReadOnlyList<MuteRule> rules, int serverId, string displayName,
         IReadOnlyList<(int ServerId, string DisplayName)> servers, DateTime? nowUtc = null)
     {
-        /* Only an enabled, unexpired id-keyed silence stands in for a replacement: a disabled or expired one mutes
-           nothing, so skipping the replacement for it would unsilence that server when the legacy rule goes. */
+        /* Only an id-keyed silence in effect stands in for a replacement: a disabled, expired or planned one mutes
+           nothing now, so skipping the replacement for it would unsilence that server when the legacy rule goes. */
         var now = nowUtc ?? DateTime.UtcNow;
         var delete = new List<string>();
         var create = new List<MuteRule>();
         var incomplete = false;
         foreach (var rule in rules)
         {
-            if (!IsWholeServerSilence(rule, serverId, displayName))
+            if (!IsWholeServerSilence(rule, serverId, displayName) || rule.IsUpcomingAt(now))
             {
                 continue;
             }
@@ -194,7 +194,7 @@ WHERE id = $1";
                    deleted last): skip a server that already has its own id-keyed silence, here or planned. */
                 if (other.ServerId != serverId
                     && !rules.Any(r => r.ServerId == other.ServerId && IsWholeServerSilence(r, other.ServerId, other.DisplayName)
-                                       && r.Enabled && !r.IsExpiredAt(now))
+                                       && r.Enabled && !r.IsExpiredAt(now) && !r.IsUpcomingAt(now))
                     && !create.Any(c => c.ServerId == other.ServerId)
                     && string.Equals(other.DisplayName, rule.ServerName, StringComparison.OrdinalIgnoreCase))
                 {

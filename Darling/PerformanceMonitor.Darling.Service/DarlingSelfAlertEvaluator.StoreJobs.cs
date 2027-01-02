@@ -816,7 +816,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 _activeToastSlack[key] = true;
                 await SeedStandingStateAsync(
                     _lastToastSlackAlert, key, key, StoreKey(ToastSlackKeyPrefix + key), ToastSlackMetric, cancellationToken);
-                if (!LastFiredStamp.TryGet(_lastToastSlackAlert, key, now, out var last) || now - last >= ToastSlackRefire)
+                if (DailyAlertDue(ToastSlackMetric, _lastToastSlackAlert, key, now, ToastSlackRefire))
                 {
                     _lastToastSlackAlert[key] = now;
                     var live = facts.ToastLiveBytes ?? 0;
@@ -900,7 +900,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             _activePlanContent[PlanContentDefaultKey] = true;
             await SeedStandingStateAsync(
                 _lastPlanContentDefaultAlert, PlanContentDefaultKey, PlanContentDefaultKey, StoreKey(PlanContentDefaultKey), PlanContentDefaultRowsMetric, cancellationToken);
-            if (!LastFiredStamp.TryGet(_lastPlanContentDefaultAlert, PlanContentDefaultKey, now, out var last) || now - last >= PlanContentRefire)
+            if (DailyAlertDue(PlanContentDefaultRowsMetric, _lastPlanContentDefaultAlert, PlanContentDefaultKey, now, PlanContentRefire))
             {
                 _lastPlanContentDefaultAlert[PlanContentDefaultKey] = now;
                 var delivery = await FireAsync(
@@ -949,7 +949,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             _activePlanContent[PlanContentExpiryKey] = true;
             await SeedStandingStateAsync(
                 _lastPlanContentExpiryAlert, PlanContentExpiryKey, PlanContentExpiryKey, StoreKey(PlanContentExpiryKey), PlanContentExpiryHeldMetric, cancellationToken);
-            if (!LastFiredStamp.TryGet(_lastPlanContentExpiryAlert, PlanContentExpiryKey, now, out var last) || now - last >= PlanContentRefire)
+            if (DailyAlertDue(PlanContentExpiryHeldMetric, _lastPlanContentExpiryAlert, PlanContentExpiryKey, now, PlanContentRefire))
             {
                 _lastPlanContentExpiryAlert[PlanContentExpiryKey] = now;
                 var delivery = await FireAsync(
@@ -985,7 +985,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <summary>
     /// Info when the daily sweep deleted dangling stamps, resolved by a sweep that finds none. Null (no sweep) is ignored.
     /// </summary>
-    /// <returns>True when the count was announced: a channel took the alert, or none is configured (#12628).</returns>
+    /// <returns>True when the count was announced: a channel took the alert, or none is configured (#12628). A held one was not.</returns>
     internal async Task<bool> ApplyPlanContentDanglingStampsAsync(int? deletedStamps, CancellationToken cancellationToken)
     {
         if (!_settings.AlertsEnabled || deletedStamps is not int deleted)
@@ -998,7 +998,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         {
             _activePlanContent[PlanContentDanglingKey] = true;
             /* No time is taken over from the history: the count is in memory only, so after a start it is always a new sweep's. */
-            if (!LastFiredStamp.TryGet(_lastPlanContentDanglingAlert, PlanContentDanglingKey, now, out var last) || now - last >= PlanContentRefire)
+            if (DailyAlertDue(PlanContentDanglingStampsMetric, _lastPlanContentDanglingAlert, PlanContentDanglingKey, now, PlanContentRefire))
             {
                 _lastPlanContentDanglingAlert[PlanContentDanglingKey] = now;
                 var delivery = await FireAsync(
@@ -1014,7 +1014,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     numericCurrentValue: deleted,
                     numericThresholdValue: 0,
                     cancellationToken);
-                return !AfterSelfFire(PlanContentDanglingStampsMetric, _lastPlanContentDanglingAlert, PlanContentDanglingKey, now, PlanContentRefire, delivery);
+                var failed = AfterSelfFire(PlanContentDanglingStampsMetric, _lastPlanContentDanglingAlert, PlanContentDanglingKey, now, PlanContentRefire, delivery);
+                /* A held count is kept too, so that the look after the window still has it to report. */
+                return !failed && delivery?.HeldFor is null;
             }
         }
         else if (await EpisodeEndedAsync(_activePlanContent, PlanContentDanglingKey, PlanContentDanglingStampsMetric, StoreKey(PlanContentDanglingKey), cancellationToken))
@@ -1572,7 +1574,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                why we are here at all — and a resolution under the wrong metric name resolves nothing and
                leaves the real alert row open. */
             var band = PolicyJobBand.For(was.Family);
-            _stateRetries.Clear(StateRetryKey(band.Metric, key));
+            EndRetries(_stateRetries, StateRetryKey(band.Metric, key));
             if (was.State == PolicyJobHealth.AwaitingSchedulerRetry)
             {
                 /* #3591: the scheduler's own retry cleared it and nothing was paged, so there is nothing to
@@ -1831,16 +1833,16 @@ internal sealed partial class DarlingSelfAlertEvaluator
         _lastIdentityCapacityAlert.TryRemove(key, out _);
         ForgetReportFailures(key);
         ForgetAgentAlertFired(key);
-        _stateRetries.Clear(StateRetryKey(IdentityCapacityMetric, key));
-        _stateRetries.Clear(StateRetryKey(CaptureDownMetric, key));
-        _stateRetries.Clear(StateRetryKey(AgentDownMetric, key));
-        _stateRetries.Clear(StateRetryKey(AgentAlertSetupMetric, key));
+        EndRetries(_stateRetries, StateRetryKey(IdentityCapacityMetric, key));
+        EndRetries(_stateRetries, StateRetryKey(CaptureDownMetric, key));
+        EndRetries(_stateRetries, StateRetryKey(AgentDownMetric, key));
+        EndRetries(_stateRetries, StateRetryKey(AgentAlertSetupMetric, key));
         foreach (var protectionMetric in new[] { BackupOverdueMetric, LogBackupOverdueMetric, CheckDbOverdueMetric })
         {
             var protectionKey = StateRetryKey(protectionMetric, key);
             _activeDatabaseProtection.TryRemove(protectionKey, out _);
             _lastDatabaseProtectionAlert.TryRemove(protectionKey, out _);
-            _stateRetries.Clear(protectionKey);
+            EndRetries(_stateRetries, protectionKey);
         }
         _connectionState.TryRemove(key, out _);
         _hasBeenOnline.TryRemove(key, out _);
@@ -1849,8 +1851,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         /* #4795: the pending retry of a "Server Unreachable" that no channel delivered belongs to the connection
            state dropped above. Left behind, a re-add that is still down would pass its silent first pass and then
            be paged on the second, as "the previous alert reached no channel", for an outage the removed server had. */
-        _connectionRetries.Clear(key);
-        _collectionStoppedRetries.Clear(key);
+        EndRetries(_connectionRetries, key);
+        EndRetries(_collectionStoppedRetries, key);
 
         /* #4795: and so does its re-fire clock, the stamp of the last down alert delivered. Left behind, a re-add
            that is still down would find a down alert on record for an outage the removed server had, and the clock
@@ -2047,7 +2049,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
             _staleRollupState.TryRemove(key, out _);
             _lastStaleRollupAlert.TryRemove(key, out _);
-            _stateRetries.Clear(StateRetryKey(DailyRollupStaleMetric, key));
+            EndRetries(_stateRetries, StateRetryKey(DailyRollupStaleMetric, key));
             await RecordResolutionAsync(new AlertResolution(
                 StoreKey(RollupStaleKeyPrefix + key), _storeLabel, DailyRollupStaleMetric,
                 DailyRollupRecoveredMetric,

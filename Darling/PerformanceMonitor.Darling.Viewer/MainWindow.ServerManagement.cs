@@ -631,7 +631,7 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// "Unsilence": removes every whole-server silence rule for this server (the counterpart of
+    /// "Unsilence": removes every whole-server silence rule for this server that is not a planned window (the counterpart of
     /// <see cref="ServerContextMenu_Silence_Click"/>). Only blanket silences match (<see cref="ViewerDataService.IsWholeServerSilence"/>),
     /// so a metric or query mute the operator authored is left alone. Reports when the server was not silenced.
     /// </summary>
