@@ -24,7 +24,8 @@ public sealed partial class PgTargetFactCollector
     /// autovacuum trigger line, worst first. <c>autovacuum_count</c> is cumulative, so the caller differences it and a
     /// negative difference is a stats reset. <c>tables_in_backlog</c> is computed before the LIMIT. $1 server, $2/$3
     /// window, $5 row limit. An insert-arm sample is past the line only when neither vacuum count changed since the
-    /// table's previous sample (#13335), and a table missing from its database's newest capture is left out (#13467). The <c>const</c> concatenation lets reflection read the finished SQL.
+    /// table's previous sample (#13335), and a table missing from its database's newest capture is left out (#13467). A capture
+    /// that read the table's database and holds no row for the table ends a run, a missed capture does not (#14612). The <c>const</c> concatenation lets reflection read the finished SQL.
     /// </summary>
     public const string PgTargetAutovacuumBacklogSql = BacklogRunsCte + BacklogProjection + @"
 WHERE l.trailing_samples_past_line >= $4
@@ -339,7 +340,8 @@ WITH samples AS (
         is_partitioned_parent,
         /* The collector stores no row for a table without pending work, so a table that the newest capture of its database does not hold has no backlog.
            A capture can hold only a partitioned parent, so parents count here and are left out after it. */
-        MAX(collection_time) OVER (PARTITION BY database_name) AS database_newest
+        MAX(collection_time) OVER (PARTITION BY database_name) AS database_newest,
+        DENSE_RANK() OVER (PARTITION BY database_name ORDER BY collection_time DESC) AS newest_capture
     FROM pg_autovacuum_stats
     WHERE server_id = $1
     AND   collection_time >= $2
@@ -351,17 +353,21 @@ marked AS (
         s.*,
         (dead_past_line OR insert_past_line) AS past_line,
         COUNT(*) OVER per_table AS samples_in_window,
-        MAX(CASE WHEN NOT (dead_past_line OR insert_past_line) THEN collection_time END) OVER per_table AS last_clear_time
+        ROW_NUMBER() OVER (PARTITION BY database_name, schema_name, table_name ORDER BY collection_time DESC) AS newest_sample,
+        GREATEST(
+            MAX(CASE WHEN NOT (dead_past_line OR insert_past_line) THEN collection_time END) OVER per_table,
+            " + PgCurrentCapture.AutovacuumLastEmptyRun + @") AS last_clear_time
     FROM samples AS s
     WHERE s.is_partitioned_parent IS NOT TRUE
     WINDOW per_table AS (PARTITION BY database_name, schema_name, table_name)
 ),
 runs AS (
+    /* The two numbers are equal only while the table is in every newer capture of its database. */
     SELECT
         m.*,
-        COUNT(*) FILTER (WHERE past_line AND (last_clear_time IS NULL OR collection_time > last_clear_time))
+        COUNT(*) FILTER (WHERE past_line AND newest_sample = newest_capture AND (last_clear_time IS NULL OR collection_time > last_clear_time))
             OVER per_table AS trailing_samples_past_line,
-        MIN(collection_time) FILTER (WHERE past_line AND (last_clear_time IS NULL OR collection_time > last_clear_time))
+        MIN(collection_time) FILTER (WHERE past_line AND newest_sample = newest_capture AND (last_clear_time IS NULL OR collection_time > last_clear_time))
             OVER per_table AS run_started_at
     FROM marked AS m
     WINDOW per_table AS (PARTITION BY database_name, schema_name, table_name)
