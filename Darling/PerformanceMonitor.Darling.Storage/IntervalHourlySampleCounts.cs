@@ -63,24 +63,6 @@ FROM collect.procedure_stats_interval_hourly
 GROUP BY server_id, server_name, time_bucket('1 hour', bucket)
 WITH NO DATA";
 
-    /// <summary>The query_stats child's refresh policy: its parent's window, cadence and end offset, started on <see cref="QueryStatsRefreshMinute"/>.</summary>
-    public static string AddQueryStatsRefreshPolicySql()
-        => TimescaleSupport.AddContinuousAggregatePolicySql(
-            QueryStatsView,
-            TimescaleSupport.HourlyRefreshStartOffset,
-            TimescaleSupport.HourlyRefreshScheduleInterval,
-            TimescaleSupport.HourlyRefreshScheduleInterval,
-            QueryStatsRefreshMinute);
-
-    /// <summary>The procedure_stats child's refresh policy: its parent's window, cadence and end offset, started on <see cref="ProcedureStatsRefreshMinute"/>.</summary>
-    public static string AddProcedureStatsRefreshPolicySql()
-        => TimescaleSupport.AddContinuousAggregatePolicySql(
-            ProcedureStatsView,
-            TimescaleSupport.HourlyRefreshStartOffset,
-            TimescaleSupport.HourlyRefreshScheduleInterval,
-            TimescaleSupport.HourlyRefreshScheduleInterval,
-            ProcedureStatsRefreshMinute);
-
     /// <summary>The child of <paramref name="parentView"/>, or null when the parent has none.</summary>
     public static string? ChildOf(string parentView) => parentView switch
     {

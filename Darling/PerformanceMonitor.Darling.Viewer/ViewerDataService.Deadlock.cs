@@ -59,12 +59,6 @@ public sealed class DeadlockProcessDetail : DeadlockProcessInfo
     public string VictimDisplay => IsVictim ? "Victim" : "";
     public string WaitTimeFormatted => WaitTime > 0 ? $"{WaitTime:N0} ms" : "";
 
-    /// <summary>The graph's <c>lasttranstarted</c> attribute, parsed from <c>deadlock_graph_xml</c> at read time. SQL Server
-    /// writes it in its own local clock, so it converts through <see cref="ViewerDataService.FormatServerClock"/>, the other
-    /// frame from <see cref="DeadlockTimeLocal"/>. No <c>CollectorColumn</c> declares it, so the clock-frame census cannot reach
-    /// this pair.</summary>
-    public string LastTranStartedLocal => ViewerDataService.FormatServerClock(LastTranStarted);
-
     /// <summary>
     /// Parses <see cref="ViewerDeadlockRow"/>s into per-process detail rows via <see cref="DeadlockGraphProcessParser"/>, threading
     /// each row's best-effort victim plan (#1368 / V7) onto every process it produces.

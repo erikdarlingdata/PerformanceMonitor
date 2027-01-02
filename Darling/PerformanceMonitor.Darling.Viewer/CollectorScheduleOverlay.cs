@@ -244,15 +244,6 @@ public static class CollectorScheduleOverlay
     }
 
     /// <summary>
-    /// #11009: the interval a typed run time is judged on. A frequency equal to the collector's shipped default is a row that
-    /// sets none, and resolves through <see cref="CollectorScheduleDefaults.ResolveFrequencyMinutes(string, int?, int?, bool)"/>
-    /// with the run time counted as set, so a <c>server_config</c> row left at the hourly default is daily at that time, as the
-    /// CLI, the MCP tool and the store read it. A frequency that differs from the default is judged as it is.
-    /// </summary>
-    public static int RunAtIntervalMinutes(string collector, int frequencyMinutes) =>
-        RunAtIntervalMinutes(collector, frequencyMinutes, fleetSetsFrequency: false);
-
-    /// <summary>
     /// #11037: the interval a run time is judged on, from the frequency the Save writes (<see cref="WritesNoFrequency"/>, the
     /// rule <see cref="FrequencyToWrite"/> writes by). A row that writes none resolves through the shipped default with the run
     /// time counted as set. A row that writes its frequency is judged on it, so a server's <c>server_config</c> row at 60 under

@@ -62,13 +62,9 @@ public interface ISlackEventHandlers
 public sealed class LoggingSlackEventHandlers(ILogger logger) : ISlackEventHandlers
 {
     private long _events;
-    private long _interactions;
 
     /// <summary>How many events reached this handler.</summary>
     public long Events => Interlocked.Read(ref _events);
-
-    /// <summary>How many interactive payloads reached this handler.</summary>
-    public long Interactions => Interlocked.Read(ref _interactions);
 
     /// <inheritdoc />
     public Task HandleEventAsync(SlackInboundEvent inbound, CancellationToken cancellationToken)
@@ -81,7 +77,6 @@ public sealed class LoggingSlackEventHandlers(ILogger logger) : ISlackEventHandl
     /// <inheritdoc />
     public Task HandleInteractiveAsync(SlackInboundInteraction inbound, CancellationToken cancellationToken)
     {
-        Interlocked.Increment(ref _interactions);
         logger.LogDebug("Slack listener received an interactive payload from a card of this store; no handler takes it yet, so it is dropped");
         return Task.CompletedTask;
     }

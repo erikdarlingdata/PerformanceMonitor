@@ -188,12 +188,8 @@ ORDER BY lower(database_name), database_name, capture_time DESC";
     /// <summary>
     /// #8982: the status of <paramref name="collectorName"/>'s newest <c>collection_log</c> run on this server, or null when it has none or the read fails.
     /// For a caller that must tell one named skip from another, which <see cref="StatusAsync(NpgsqlDataSource, int, string, string, CancellationToken)"/>'s composed answer does not expose.
+    /// Over a <paramref name="range"/> it is the newest run inside it when the range ends in the past, else the newest run of all (#13447).
     /// </summary>
-    public static Task<string?> LatestStatusAsync(
-        NpgsqlDataSource postgres, int serverId, string collectorName, CancellationToken cancellationToken = default) =>
-        LatestStatusAsync(postgres, serverId, collectorName, null, cancellationToken);
-
-    /// <summary>The same over a range: the newest run inside it when it ends in the past, else the newest run of all (#13447).</summary>
     public static async Task<string?> LatestStatusAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, (DateTime StartUtc, DateTime EndUtc)? range, CancellationToken cancellationToken = default)
     {
@@ -221,7 +217,7 @@ ORDER BY lower(database_name), database_name, capture_time DESC";
         LIMIT 1
         """;
 
-    /// <summary><see cref="LatestStatusAsync(NpgsqlDataSource, int, string, CancellationToken)"/> for the runs in (<paramref name="windowStartUtc"/>, <paramref name="windowEndUtc"/>].</summary>
+    /// <summary><see cref="LatestStatusAsync"/> for the runs in (<paramref name="windowStartUtc"/>, <paramref name="windowEndUtc"/>].</summary>
     public static async Task<string?> LatestStatusInWindowAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, DateTime windowStartUtc, DateTime windowEndUtc, CancellationToken cancellationToken = default)
     {

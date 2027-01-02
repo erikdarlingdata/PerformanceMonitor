@@ -142,7 +142,7 @@ public sealed class PgIndexCandidateSelection
     public static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(285);
 
     private readonly List<PgIndexCandidateRow> _rows = [];
-    private string? _loginReason;
+    private readonly string? _loginReason;
 
     /// <param name="ranked">The candidates in rank order.</param>
     /// <param name="loginReason">Why the check cannot run (no login), or null when it can. The button is disabled with this text.</param>
@@ -169,8 +169,6 @@ public sealed class PgIndexCandidateSelection
     public string? DisabledReason => _loginReason ?? (Checked.Count == 0 ? NothingCheckedText : null);
 
     public bool CanRun => DisabledReason is null;
-
-    internal void SetLoginReason(string? loginReason) => _loginReason = loginReason;
 
     /// <summary>Recomputes which unticked rows may still be ticked.</summary>
     public void Refresh()

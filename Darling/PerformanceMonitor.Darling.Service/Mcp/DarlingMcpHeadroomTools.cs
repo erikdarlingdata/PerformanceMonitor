@@ -666,15 +666,6 @@ public sealed class DarlingMcpHeadroomTools
         return McpResponseBudget.FitPrefix(left, Reply).Json;
     }
 
-    /// <summary><c>get_headroom_projection</c>'s answer, with the tenant read's deadline as an argument (#10528), for the database unit with
-    /// no include or exclude list.</summary>
-    internal static Task<string> ProjectAsync(
-        NpgsqlDataSource postgres, string? server_name, string? database_name, int lookback_days, int lookahead_days, double queries_multiplier,
-        string? level_shift, bool include_hours, string? as_of, int offset, int? tenants_to_add, string? tenant_template, TimeSpan tenantReadDeadline,
-        PerfCastGuardrailSetting? guardrailSetting, ILogger? logger, CancellationToken cancellationToken) =>
-        ProjectAsync(postgres, server_name, database_name, lookback_days, lookahead_days, queries_multiplier, level_shift, include_hours, as_of, offset,
-            tenants_to_add, tenant_template, null, null, null, tenantReadDeadline, guardrailSetting, logger, cancellationToken);
-
     /// <summary>The unit words <c>tenant_unit</c> takes (#10539).</summary>
     internal const string TenantUnitDatabase = "database";
     internal const string TenantUnitSchema = "schema";

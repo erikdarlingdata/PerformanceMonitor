@@ -516,13 +516,6 @@ AND   s.server_id <> 0";
     /// <summary>See <see cref="CollectionHealthRollupSupport.MissingHoursSql"/>.</summary>
     internal const string CollectionHealthMissingHoursSql = CollectionHealthRollupSupport.MissingHoursSql;
 
-    /// <summary>The raw read restricted to the partial head hour [$1, $2): <see cref="FleetCollectionHealthSql"/>
-    /// itself with one predicate inserted (<see cref="CollectionHealthRollupSupport.InsertHeadBound"/>), DERIVED
-    /// rather than restated, so the head slice can never drift from the raw read's eleven aggregates (a pin
-    /// holds the insertion to exactly one place).</summary>
-    internal static readonly string FleetCollectionHealthHeadSliceSql =
-        CollectionHealthRollupSupport.InsertHeadBound(FleetCollectionHealthSql);
-
     /// <summary>
     /// <see cref="FleetCollectionHealthSql"/> composed from <c>collect.collection_health_hourly</c>: whole hours from $2
     /// plus the raw head [$1, $2). The aggregate is real-time, so the result is current. Hole hours need a <c>$3</c> array

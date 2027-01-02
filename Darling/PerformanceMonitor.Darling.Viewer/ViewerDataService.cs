@@ -185,7 +185,7 @@ public sealed class DarlingServer : INotifyPropertyChanged
 
     /// <summary>
     /// <c>servers.created_date</c>: the first successful connect, or null (#3967). Tells a server whose history retention
-    /// has dropped (Offline) from one that has never collected, see <see cref="ServerSummaryItem.ClassifyFreshness(DateTime?, DateTime?, DateTime)"/>.
+    /// has dropped (Offline) from one that has never collected, see <see cref="ServerHealthClassifier.ClassifyFreshness"/>.
     /// </summary>
     public DateTime? RegisteredAt { get; }
 

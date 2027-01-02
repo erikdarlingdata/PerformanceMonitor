@@ -30,11 +30,4 @@ public static class ServerConnectionRule
     /// same text in the store's trigger and edit function.</summary>
     public const string RemediationKeptText =
         "This server has a remediation, hypothetical-index or PgBouncer login stored. Change how it is reached on the service host, in the configuration file or with --add-server.";
-
-    /// <summary>
-    /// "The server is at the same address": the host text is equal ordinally (a request's host is trimmed when it is
-    /// read; the text is compared exactly as stored, and case counts) and the port is equal.
-    /// </summary>
-    public static bool SameAddress(string host, int port, string otherHost, int otherPort) =>
-        string.Equals(host, otherHost, StringComparison.Ordinal) && port == otherPort;
 }

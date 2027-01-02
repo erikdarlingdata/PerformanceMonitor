@@ -126,9 +126,6 @@ WHERE capture_time >= $1";
         return BuildRankedSql(order);
     }
 
-    /// <summary>The ranked statements by time spent. <c>$1</c> window start, <c>$2</c> the role key or null, <c>$3</c> the fetch size.</summary>
-    public static readonly string RankedSql = RankedSqlFor(OrderByTime);
-
     private static string BuildRankedSql(string order) => $@"
 WITH h AS
 (

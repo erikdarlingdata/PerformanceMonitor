@@ -38,12 +38,6 @@ internal static class DarlingWebOidc
     /// without it); profile/email are what make the subject a NAME instead of an opaque GUID.</summary>
     internal const string DefaultScopes = "openid profile email";
 
-    /// <summary>The subject-claim fallback chain when <c>subjectClaim</c> is unset, in order. Chosen for
-    /// attribution: <c>updated_by</c> stamped with an opaque <c>sub</c> GUID answers "who changed this
-    /// dashboard" no better than the <c>web</c> constant did. The <c>email</c> step is additionally gated on
-    /// <c>email_verified</c> — see <see cref="ResolveSubject"/>.</summary>
-    internal static readonly string[] DefaultSubjectClaims = { "preferred_username", "email", "sub" };
-
     /// <summary>Clock-skew allowance on exp/nbf. IdP and host clocks genuinely drift; five minutes is the
     /// industry convention (it is Microsoft.IdentityModel's default too).</summary>
     internal static readonly TimeSpan ClockSkew = TimeSpan.FromMinutes(5);
@@ -353,7 +347,7 @@ internal static class DarlingWebOidc
 
     /// <summary>
     /// The seat's identity: <paramref name="subjectClaim"/> when set (required, else null and the caller refuses), else the first
-    /// usable of <see cref="DefaultSubjectClaims"/>.
+    /// usable of <c>preferred_username</c>, <c>email</c> and <c>sub</c>.
     /// <para>The default <c>email</c> step requires <c>email_verified</c> (#2730), or a self-asserted address could be stamped as a
     /// real operator in <c>updated_by</c> and the audit log. Setting <c>subjectClaim: "email"</c> opts out.</para>
     /// </summary>

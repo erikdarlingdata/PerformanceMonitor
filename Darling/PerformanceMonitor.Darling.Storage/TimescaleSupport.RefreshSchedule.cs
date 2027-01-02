@@ -1926,7 +1926,7 @@ WHERE j.job_id = $1::integer";
     /// The <c>retry_period</c> of every policy job this product creates (#8302). A crashed job's retry is timed from the
     /// scheduler's last job-list reload, which every <c>alter_job</c>, <c>add_job</c> or <c>delete_job</c> triggers, so a
     /// period of an hour or more is never reached under the hourly purge record.
-    /// <para>So nothing may call those more often than <see cref="PolicyJobListReloadFloorSpan"/>.</para>
+    /// <para>The scheduler re-runs a crashed job no sooner than five minutes after a reload, so nothing may call those more often than that.</para>
     /// </summary>
     public const string PolicyJobRetryPeriod = "15 minutes";
 
@@ -1951,7 +1951,7 @@ AND   j.retry_period IS DISTINCT FROM INTERVAL '{PolicyJobRetryPeriod}'";
 
     /// <summary>
     /// Puts every policy job this product creates on <see cref="PolicyJobRetryPeriod"/> (#8302). Alters only jobs that
-    /// differ (<see cref="PolicyJobListReloadFloorSpan"/>). Failure-isolated per job (#1775). Returns how many changed.
+    /// differ, because each alteration reloads the job list. Failure-isolated per job (#1775). Returns how many changed.
     /// </summary>
     public static async Task<int> ConvergePolicyJobRetryPeriodAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)

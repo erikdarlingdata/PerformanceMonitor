@@ -39,8 +39,6 @@ internal static class ProposalCommands
     /// <summary>The surface the press is journaled with.</summary>
     internal const string Surface = ServerActionSurfaces.Viewer;
 
-    internal static bool IsProposalCommand(string commandType) => commandType is ReadType or FirstPressType or ConfirmType;
-
     /// <summary>The press commands carry <c>{proposal_id}</c>.</summary>
     internal static bool TryParsePressArgs(string? json, out Guid proposalId)
     {

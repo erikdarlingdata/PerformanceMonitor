@@ -114,21 +114,6 @@ WHERE ($1::text IS NULL OR n.state = $1)
 ORDER BY (n.state = 'pending') DESC, n.created_at DESC, n.note_id DESC
 LIMIT 500";
 
-    /// <summary>Every environment profile: the fleet's (both scopes NULL), then per server, then per tag (#6264: the one copy is
-    /// <see cref="InvestigationProfiles.SelectSql"/>, which the web page shares).</summary>
-    public const string InvestigationProfilesSelectSql = InvestigationProfiles.SelectSql;
-
-    /// <summary>The journal row a person's action writes. $1 request (or NULL), $2 server, $3 event, $4 actor, $5 reason.</summary>
-    public const string InvestigationJournalInsertSql = @"
-INSERT INTO config.investigation_journal (request_id, server_id, event, actor, reason)
-VALUES ($1, $2, $3, $4, $5)";
-
-    /// <summary>Writes the one profile of a scope. $1 server, $2 tag (both NULL = fleet), $3 text, $4 actor.</summary>
-    public const string InvestigationProfileUpsertSql = InvestigationProfiles.UpsertSql;
-
-    /// <summary>Removes the profile of a scope (a profile saved blank). $1 server, $2 tag (both NULL = fleet).</summary>
-    public const string InvestigationProfileDeleteSql = InvestigationProfiles.DeleteSql;
-
     /// <summary>The journal actor for a person: <c>person:&lt;login&gt;</c>, as the V184 journal records people.</summary>
     public static string InvestigationPersonActor(string login) => InvestigationPersonWrites.PersonActor(login);
 
@@ -423,11 +408,6 @@ VALUES ($1, $2, $3, $4, $5)";
             throw new ViewerSchemaSkewException(ex);
         }
     }
-
-    /// <summary>The journal reason of a profile change, naming its scope: <c>fleet profile</c>, <c>server 7 profile</c> or
-    /// <c>tag 3 profile</c>.</summary>
-    public static string InvestigationProfileScopeReason(int? scopeServerId, int? scopeTagId) =>
-        InvestigationProfiles.ScopeReason(scopeServerId, scopeTagId);
 
     /// <summary>How many requests the feedback list shows at most (the web page's list holds the same number).</summary>
     public const int InvestigationFeedbackListLimit = 200;

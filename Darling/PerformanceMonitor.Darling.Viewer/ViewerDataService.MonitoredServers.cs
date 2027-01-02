@@ -175,9 +175,6 @@ AND   read_only_intent = $3
 AND   (lower(btrim(engine)) IN ('postgres', 'postgresql', 'pg', 'aurora-postgresql', 'aurora')) = $4
 AND   port = $5";
 
-    /// <summary>Row count — the migrate-in / reconcile "is the config-server set seeded yet?" guard.</summary>
-    public const string MonitoredServersCountSql = "SELECT COUNT(*) FROM config_monitored_servers";
-
     /// <summary>
     /// Whether the service has seeded the config store. <c>config_service</c> is written last in the seed, so its presence
     /// marks the seed complete. This tells an empty managed set (the user removed every server) from a store the service
@@ -591,15 +588,6 @@ GROUP BY s.server_id";
         return await reader.ReadAsync(cancellationToken) ? ReadMonitoredServerRowNoSecret(reader) : null;
     }
 
-    /// <summary>How many servers the config-server registry holds (the migrate-in / reconcile guard).</summary>
-    public async Task<long> GetMonitoredServerCountAsync(CancellationToken cancellationToken = default)
-    {
-        await using var command = _dataSource.CreateCommand(MonitoredServersCountSql);
-        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-        var result = await command.ExecuteScalarAsync(ViewerReadScope.Effective(cancellationToken));
-        return result is null or DBNull ? 0 : Convert.ToInt64(result, System.Globalization.CultureInfo.InvariantCulture);
-    }
-
     /// <summary>
     /// The Edit save upsert. An edit keeps its <c>server_id</c> when the address changes (#2158). Adds go through
     /// <see cref="AddMonitoredServerAsync"/> (#4789).
@@ -627,7 +615,7 @@ GROUP BY s.server_id";
         var claimant = await TakeIdentityLockAndFindClaimantAsync(connection, transaction, row, row.ServerId, cancellationToken);
         if (claimant is not null)
         {
-            throw new MonitoredServerAddressClaimedException(claimant);
+            throw new MonitoredServerAddressClaimedException();
         }
 
         await RefuseChangedSinceReadAsync(connection, transaction, row, cancellationToken);
@@ -1080,10 +1068,6 @@ WHERE server_id = $1";
         return stored?.ToList() ?? new List<string>();
     }
 
-    /// <summary>Rewrites a server's "Databases that get Extended Events sessions" list (#7639, V247). Empty means every database.</summary>
-    public Task SetMonitoredServerXeSessionDatabasesAsync(int serverId, IEnumerable<string> databases, CancellationToken cancellationToken = default) =>
-        SetMonitoredServerXeSessionDatabasesAsync(serverId, databases, read: null, cancellationToken);
-
     /// <summary>The editor's save: with <paramref name="read"/>, a stored list that is not the one read is refused with
     /// <see cref="MonitoredServerChangedException"/> (#12970).</summary>
     public async Task SetMonitoredServerXeSessionDatabasesAsync(
@@ -1439,14 +1423,10 @@ public sealed class MonitoredServerFieldRefusedException(string message) : Inval
 /// </summary>
 public sealed class MonitoredServerAddressClaimedException : InvalidOperationException
 {
-    public MonitoredServerAddressClaimedException(MonitoredServerRow claimant)
+    public MonitoredServerAddressClaimedException()
         : base(
             "Already monitored: another change to the server list claimed this address (host, database, read-only intent, " +
             "engine and port) while this one was saving, so nothing was changed.")
     {
-        Claimant = claimant;
     }
-
-    /// <summary>The secret-free row that holds the address.</summary>
-    public MonitoredServerRow Claimant { get; }
 }

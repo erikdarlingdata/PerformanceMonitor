@@ -176,20 +176,6 @@ internal static class DarlingMcpAppliedChangesSection
         };
     }
 
-    /// <summary>
-    /// Adds the applied keys to <paramref name="payload"/>, cut to <see cref="CapBytes"/>: whole entries are kept newest first and the rest
-    /// are left out, with <c>applied_changes_left_out</c>, <c>applied_next_offset</c> and <c>applied_budget_note</c> saying how to read them.
-    /// </summary>
-    internal static void AddTo(JsonObject payload, Read read, int offset)
-    {
-        ArgumentNullException.ThrowIfNull(payload);
-        ArgumentNullException.ThrowIfNull(read);
-        foreach (var (key, value) in Build(read, offset))
-        {
-            payload[key] = value;
-        }
-    }
-
     /// <summary>The applied keys, at most <see cref="CapBytes"/> when serialized.</summary>
     internal static JsonObject Build(Read read, int offset)
     {

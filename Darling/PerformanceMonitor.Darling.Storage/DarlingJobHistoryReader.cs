@@ -156,9 +156,6 @@ public static class DarlingJobHistoryReader
     /// <summary>The job-history statement's text: <see cref="BuildJobHistorySql"/> with no filter, fleet-wide.</summary>
     public static readonly string FleetSql = BuildJobHistorySql(scopedToServer: false);
 
-    /// <summary>The job-history statement's text scoped to one server.</summary>
-    public static readonly string ServerSql = BuildJobHistorySql(scopedToServer: true);
-
     /// <summary>
     /// The longest window (#10112) whose <c>job_stats</c> probes each (server, job) on its own: the compress age of
     /// <c>job_history</c>. An earlier window start reads compressed chunks, where a probe per job would decompress a

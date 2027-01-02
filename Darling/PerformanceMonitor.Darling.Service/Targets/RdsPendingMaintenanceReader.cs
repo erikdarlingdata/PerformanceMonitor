@@ -46,9 +46,6 @@ public static class RdsPendingMaintenanceReader
     private static readonly IReadOnlyList<string> s_requiredActions =
         RdsControlPlaneUnavailableException.Actions(DescribePendingMaintenanceActionsAction);
 
-    /// <summary>The IAM actions this read needs, for the sentence a refusal stores.</summary>
-    public static IReadOnlyList<string> RequiredActions => s_requiredActions;
-
     /// <param name="rds">A client for the target's region and role.</param>
     /// <param name="isCluster">True for an Aurora cluster identifier, false for an instance identifier.</param>
     /// <param name="sourceId">The instance or cluster identifier.</param>

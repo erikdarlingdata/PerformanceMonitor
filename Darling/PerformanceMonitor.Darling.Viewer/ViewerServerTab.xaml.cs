@@ -700,7 +700,7 @@ public partial class ViewerServerTab : UserControl
 
     /// <summary>
     /// The toolbar's freshness text (#6135): when the newest collection landed, plus <see cref="FleetRollup.OfflineNote"/> for a server
-    /// the Overview card calls Offline (the card's rule, <see cref="ServerSummaryItem.ClassifyFreshness(DateTime?, DateTime?, DateTime)"/>).
+    /// the Overview card calls Offline (the card's rule, <see cref="ServerHealthClassifier.ClassifyFreshness"/>).
     /// The time is written in <paramref name="zone"/>, the tab's own server clock, because another server's tab may have set the
     /// process-wide clock by the time the awaited read returns.
     /// </summary>

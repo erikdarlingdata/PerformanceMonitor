@@ -129,8 +129,6 @@ internal sealed class McpRequestTimingLog : IAsyncDisposable
     private readonly long _maxFileBytes;
     private readonly Task _writer;
     private long _queueDropped;
-    private long _queueDroppedTotal;
-    private long _sizeDroppedTotal;
     private int _failureReported;
     private string? _fileDay;
     private string _filePath = string.Empty;
@@ -159,12 +157,6 @@ internal sealed class McpRequestTimingLog : IAsyncDisposable
         });
         _writer = Task.Run(WriteLoopAsync);
     }
-
-    /// <summary>Lines dropped because the queue was full, since the log was built.</summary>
-    internal long DroppedForQueue => Interlocked.Read(ref _queueDroppedTotal);
-
-    /// <summary>Lines dropped because the day's file had reached its size cap, since the log was built.</summary>
-    internal long DroppedForSize => Interlocked.Read(ref _sizeDroppedTotal);
 
     /// <summary>
     /// The outermost MCP middleware: stamps the request the moment the service first sees it, notes when its response starts, and queues
@@ -408,7 +400,6 @@ internal sealed class McpRequestTimingLog : IAsyncDisposable
         if (!_channel.Writer.TryWrite(timing))
         {
             Interlocked.Increment(ref _queueDropped);
-            Interlocked.Increment(ref _queueDroppedTotal);
         }
     }
 
@@ -549,7 +540,6 @@ internal sealed class McpRequestTimingLog : IAsyncDisposable
                day-end and dispose flushes, so about 7,200 short lines a day. */
             if (lines > 0 && _fileBytes + size > _maxFileBytes)
             {
-                Interlocked.Add(ref _sizeDroppedTotal, lines);
                 if (!_capNoted)
                 {
                     _capNoted = true;

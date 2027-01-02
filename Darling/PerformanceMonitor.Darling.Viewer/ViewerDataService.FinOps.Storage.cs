@@ -24,7 +24,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// <para>#4245: the single-server latest-snapshot reads avoid a correlated <c>collection_time = (SELECT MAX(...))</c>, which
 /// plans one subplan per retained chunk on a hypertable. They use
 /// <see cref="DarlingFinOpsStorageGrowthReader.GetLatestDatabaseSizeSnapshotAsync"/> (result binds as a literal), and the 7- and
-/// 30-day points use <see cref="DarlingFinOpsStorageGrowthReader.GetDatabaseSizeSnapshotAtOrBeforeAsync"/> (bounded above). A
+/// 30-day points use <see cref="DarlingFinOpsStorageGrowthReader.GetDatabaseSizeSnapshotNearestAsync"/> (bounded on both sides). A
 /// latest read must not have an upper bound, or a collector clock ahead of the reader's hides a snapshot.</para>
 /// </summary>
 public sealed partial class ViewerDataService

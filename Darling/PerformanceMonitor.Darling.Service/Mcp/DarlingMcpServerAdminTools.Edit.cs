@@ -1431,10 +1431,6 @@ LIMIT 1";
         string.Equals(storeAuth, ServerStoreAuth.Sql, StringComparison.OrdinalIgnoreCase)
         || string.Equals(storeAuth, ServerStoreAuth.ServicePrincipal, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>The shared address rule (<see cref="ServerConnectionRule.SameAddress"/>), kept under this name for the edit core and its tests.</summary>
-    internal static bool SameAddress(string host, int port, string otherHost, int otherPort) =>
-        ServerConnectionRule.SameAddress(host, port, otherHost, otherPort);
-
     /// <summary>
     /// The merged definition (stored row plus request) checked as add checks an entry, and the columns that differ. A password is required when a SQL
     /// or service-principal row's connection changes or the row switches into one of those modes, and is never reused across modes. A switch out

@@ -63,9 +63,6 @@ public sealed partial class ViewerDataService
     /// <summary>Per-database aggregate read/write I/O + stall over the window (storage-tier optimization). $1 server_id, $2 cutoff (naive UTC).</summary>
     public const string RecommendationsStorageTierSql = DarlingFinOpsRecommendationsReader.StorageTierSql;
 
-    /// <summary>The oldest query-stats sample, and how many complete UTC days in [$2, $3) hold one (idle-database advice needs each of the last 7). $1 server_id, $2 the coverage start (D-7 00:00), $3 the coverage end (today 00:00, exclusive).</summary>
-    public const string RecommendationsIdleCoverageSql = DarlingFinOpsOptimizationReader.IdleCoverageSql;
-
     /// <summary>CPU utilization mean + standard deviation + sample count (reserved-capacity stability). $1 server_id, $2 cutoff (naive UTC).</summary>
     public const string RecommendationsReservedCapacitySql = DarlingFinOpsRecommendationsReader.ReservedCapacitySql;
 
@@ -160,10 +157,6 @@ public sealed partial class ViewerDataService
     /// </summary>
     public async Task<List<RecommendationRow>> GetRecommendationsAsync(int serverId, decimal monthlyCost, CancellationToken cancellationToken = default) =>
         (await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(_dataSource, serverId, monthlyCost, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken: cancellationToken)).Select(RecommendationRow.From).ToList();
-
-    /// <summary>The same checks with the databases in <paramref name="secondaryDatabases"/> (a secondary copy on this node) left to the primary's findings (#5558).</summary>
-    public async Task<List<RecommendationRow>> GetRecommendationsAsync(int serverId, decimal monthlyCost, IReadOnlyCollection<string>? secondaryDatabases, CancellationToken cancellationToken = default) =>
-        (await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(_dataSource, serverId, monthlyCost, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, secondaryDatabases: secondaryDatabases, cancellationToken: cancellationToken)).Select(RecommendationRow.From).ToList();
 
     /// <summary>
     /// The recommendations with databases this node holds only as an AG secondary copy left to the primary's findings (#5558), plus the
