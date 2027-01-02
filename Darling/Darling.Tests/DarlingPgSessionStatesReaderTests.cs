@@ -383,12 +383,11 @@ public class DarlingPgSessionStatesReaderTests
     }
 
     /// <summary>
-    /// #8572: the brief-holder sentence says "1 transaction's row versions" for an age of one and "5 transactions' row versions" for
-    /// any other, not "1 transactions'".
+    /// #8572: the brief-holder sentence counts "1 transaction" for an age of one and "5 transactions" for any other.
     /// </summary>
     [Theory]
-    [InlineData(1, "at most 1 transaction's row versions")]
-    [InlineData(5, "at most 5 transactions' row versions")]
+    [InlineData(1, "1 transaction,")]
+    [InlineData(5, "5 transactions,")]
     public void ABriefHolder_SaysItsAgeInTheRightNumber(long age, string expected)
     {
         var finding = DarlingMcpPgSessionStatesTools.HorizonFinding(

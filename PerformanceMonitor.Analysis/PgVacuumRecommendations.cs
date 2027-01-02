@@ -53,6 +53,8 @@ public static class PgVacuumRecommendations
 
     public const string TablesBasis = "statistics views only";
 
+    private const string OpenTransactionBasisText = "statistics views plus the sampled sessions";
+
     /// <summary>
     /// #12362 part B: autovacuum log runs of one table in the window at or above this count make it "vacuumed often". Unmeasured: a ruling, not a
     /// field figure. A table behind on its statistics that autovacuum nevertheless visited this often is not short of runs.
@@ -139,10 +141,17 @@ public static class PgVacuumRecommendations
     /// <param name="LogRuns">The table's runs from the server log in the window (#12362 part B), or null when none were read.</param>
     /// <param name="VacuumMaxThreshold">The server's <c>autovacuum_vacuum_max_threshold</c> (PostgreSQL 18, -1 is off), or null when not
     /// stored. A table's own option is not stored.</param>
+    /// <param name="BehindSinceUtc">First sample of the newest unbroken run of samples above the trigger point, or null when that run has fewer than <see cref="MinBehindSamples"/>.</param>
+    /// <param name="OpenTransaction">The oldest open transaction of the table's own database that can keep dead rows, or null when none was read (#14569).</param>
     public sealed record TableBasis(
         string? Database, string? Schema, string? Table, long LiveTuples, long DeadTuples, long VacuumThreshold,
         long InsertsSinceVacuum, long InsertVacuumThreshold, int Samples, int BehindSamples, bool AutovacuumDisabled = false,
-        IReadOnlyList<LogRun>? LogRuns = null, long? VacuumMaxThreshold = null);
+        IReadOnlyList<LogRun>? LogRuns = null, long? VacuumMaxThreshold = null,
+        DateTime? BehindSinceUtc = null, OpenTransactionBasis? OpenTransaction = null);
+
+    /// <summary>A transaction that held an xid or xmin when it was last sampled. The role stays out: the advice text is not masked for a token without login names.</summary>
+    /// <param name="DurationMs">How long it had been open at that sample.</param>
+    public sealed record OpenTransactionBasis(int Pid, string? Application, string? State, long DurationMs, DateTime StartedAtUtc);
 
     /// <param name="Relation">The relation the age belongs to. A TOAST table (relkind t) is advised through its owner.</param>
     /// <param name="XidAge">The relation's own <c>age(relfrozenxid)</c> from <c>pg_wraparound_tables</c>, not the database's age.</param>
@@ -170,7 +179,7 @@ public static class PgVacuumRecommendations
     /// <param name="IndexPhaseSamples">Of the samples that showed this table's vacuum, those in "vacuuming indexes" or "cleaning up indexes".</param>
     public sealed record IndexPhaseBasis(string? Database, string? Relation, int Samples, int IndexPhaseSamples);
 
-    /// <param name="Kind">per_table_trigger, per_table_trigger_raise, per_table_trigger_already_low, autovacuum_disabled, freeze_now, workers, cost_limit or index_phase.</param>
+    /// <param name="Kind">per_table_trigger, per_table_trigger_raise, per_table_trigger_already_low, per_table_open_transaction, autovacuum_disabled, freeze_now, workers, cost_limit or index_phase.</param>
     /// <param name="Sql">The statement to run, or null when the advice is a parameter-group change or a review.</param>
     /// <param name="Basis">Where the numbers came from.</param>
     /// <param name="Numbers">The figures the recommendation used.</param>
@@ -362,6 +371,31 @@ public static class PgVacuumRecommendations
 
         var behind = string.Create(CultureInfo.InvariantCulture,
             $"{qualified} had dead tuples above its own autovacuum trigger in {t.BehindSamples} of {t.Samples} samples ({t.LiveTuples:N0} live rows, {t.DeadTuples:N0} dead now). ");
+
+        /* #14569: no trigger size removes rows an open transaction keeps. Inserts are not dead rows, so an insert-heavy table keeps its sizing. */
+        if (!insertHeavy && t.OpenTransaction is { } open && t.BehindSinceUtc is { } behindSince && open.StartedAtUtc <= behindSince)
+        {
+            var duration = PgTargetAdvice.FormatDuration(open.DurationMs);
+            var started = open.StartedAtUtc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            var application = string.IsNullOrEmpty(open.Application) ? "an unnamed application" : open.Application;
+            var state = string.IsNullOrEmpty(open.State) ? string.Empty : $" (state {open.State})";
+            return new Recommendation("per_table_open_transaction", "table", t.Database, qualified,
+                behind
+                + $"The session with pid {open.Pid} of {application} in this database{state} had one transaction open for {duration} and held an xid or xmin when it was last sampled. That transaction began before the table's newest run of samples past its trigger. "
+                + "VACUUM cannot remove a row that died after that hold began, so an earlier trigger adds runs that do not remove those rows. The two are measured apart, so this can be what keeps them, not proof that it is. "
+                + $"First confirm on the server that the same transaction is still open: in pg_stat_activity, pid {open.Pid} must still have an xact_start of about {started} UTC and a backend_xid or backend_xmin that is not null. If it does not, it keeps no rows now, so end nothing. "
+                + "If it does, commit it or roll it back in the application, or run pg_terminate_backend on that pid, which rolls its work back. Look at this advice again after the next VACUUM of the table.",
+                null, OpenTransactionBasisText,
+                new Dictionary<string, double>(StringComparer.Ordinal)
+                {
+                    ["live_tuples"] = t.LiveTuples,
+                    ["dead_tuples"] = t.DeadTuples,
+                    ["samples"] = t.Samples,
+                    ["samples_past_trigger"] = t.BehindSamples,
+                    ["current_trigger_rows"] = current,
+                    ["open_transaction_ms"] = open.DurationMs,
+                });
+        }
 
         /* PostgreSQL 18, a dead row trigger that is not the server cap: the table's own cap is not stored, so scale factor advice names it. */
         var ownCapNote = !insertHeavy && t.VacuumMaxThreshold is { } serverCap && !PgTargetAdvice.LineIsTheCap(current, serverCap)
