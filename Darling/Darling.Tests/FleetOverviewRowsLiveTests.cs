@@ -90,9 +90,10 @@ public sealed class FleetOverviewRowsLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a PostgreSQL connection string to run this live read.");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, cCollation: true);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
 
         await AddServerAsync(connection, 1, "tagged", ct);
         await AddServerAsync(connection, 2, "other", ct);
