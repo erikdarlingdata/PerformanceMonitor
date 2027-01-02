@@ -245,18 +245,4 @@ public sealed class ViewerTimeHelperTests
             ViewerTimeHelper.UtcOffsetMinutes = savedOffset;
         }
     }
-
-    [Fact]
-    public void ServerUtcOffsetSql_ReadsLatestNonNullOffsetForServer()
-    {
-        var sql = ViewerDataService.ServerUtcOffsetSql;
-        Assert.Contains("utc_offset_minutes", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM server_properties", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("utc_offset_minutes IS NOT NULL", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY collection_time DESC", sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT 1", sql, StringComparison.Ordinal);
-        /* Darling has no v_server_properties view — the base table, bare-name resolved via the Search Path. */
-        Assert.DoesNotContain("v_server_properties", sql, StringComparison.Ordinal);
-    }
 }

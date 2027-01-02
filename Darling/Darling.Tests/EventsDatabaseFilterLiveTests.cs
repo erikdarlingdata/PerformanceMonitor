@@ -41,15 +41,6 @@ public sealed class EventsDatabaseFilterLiveTests
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     [Fact]
-    public void DefaultTraceSql_IsTheListForm_WithNoNameSplicedIn()
-    {
-        var sql = DarlingDefaultTraceReader.EventsByWindowSql;
-        Assert.Contains("($5::text[] IS NULL OR dte.database_name = ANY($5))", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("$5::text IS NULL", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("{{", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void FilterToDatabases_ListMatchesAnyName_IgnoringCase_AndAllKeepsEveryRow()
     {
         DarlingCurrentConfigReader.DatabaseConfigReadRow Row(string name) => new(

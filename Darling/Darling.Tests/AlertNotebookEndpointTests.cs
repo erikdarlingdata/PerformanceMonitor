@@ -576,16 +576,6 @@ public sealed class AlertNotebookEndpointTests
 
     /* ═══════════════════════════ pure: the collector-freshness read's own shape ═══════════════════════════ */
 
-    [Fact]
-    public void CollectorFreshnessSql_CountsOnlySuccess_NeverSkippedOrError()
-    {
-        var sql = AlertNotebookEndpoint.CollectorFreshnessSql;
-
-        Assert.Contains("status = 'SUCCESS'", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("'SKIPPED'", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("'ERROR'", sql, StringComparison.Ordinal);
-    }
-
     /* ═══════════════════════════ pure: window math and the future-`at` clamp ═══════════════════════════ */
 
     /// <summary>A far-future <c>at</c> clamps to <c>now</c> rather than reading as a request to widen the

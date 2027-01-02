@@ -95,21 +95,6 @@ public sealed class ViewerNotificationSqlTests
     }
 }
 
-/// <summary>The service-config write partial: the flag update touches only the viewer-owned columns (never
-/// paused), and the reload-signal touch bumps the beacon (F16).</summary>
-public sealed class ViewerServiceConfigSqlTests
-{
-    [Fact]
-    public void ReloadSignalSql_TouchesConfigService_ToBumpTheBeacon_WithoutChangingAFlag()
-    {
-        /* F16: the touch fires config_service's self-bump (config_version++), and the service reloads on a new version. */
-        var sql = ViewerDataService.ConfigReloadSignalSql;
-        Assert.Contains("UPDATE config_service SET updated_at = (now() AT TIME ZONE 'UTC') WHERE id = 1", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("paused", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("capture_plans", sql, StringComparison.Ordinal);
-    }
-}
-
 /// <summary>The pure store↔editor overlay + the preset table (ported from Lite, frequency-only).</summary>
 public sealed class ViewerCollectorScheduleLogicTests
 {

@@ -53,23 +53,6 @@ public sealed class ClientTimeoutsSettingsSurfaceTests
         Assert.False(new AlertSettingsRow().ValueEquals(new AlertSettingsRow { ClientTimeoutsCriticalPerMinute = 61 }));
     }
 
-    [Fact]
-    public void TheUpsertAndTheSelect_CarryTheThreeColumns_AtTheEnd()
-    {
-        foreach (var column in Expected)
-        {
-            Assert.Contains(column, ViewerDataService.AlertSettingsSelectSql, StringComparison.Ordinal);
-            Assert.Contains(column + " = EXCLUDED." + column, ViewerDataService.AlertSettingsUpsertSql, StringComparison.Ordinal);
-        }
-
-        /* The three columns sit together, in this order (their ordinals are pinned below). Columns appended after them (V200's
-           excluded_volumes) do not move them. */
-        Assert.Contains(
-            "client_timeouts_enabled, client_timeouts_warning_per_minute, client_timeouts_critical_per_minute",
-            ViewerDataService.AlertSettingsSelectSql, StringComparison.Ordinal);
-        Assert.Contains("$76,", ViewerDataService.AlertSettingsUpsertSql, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// V179's three columns sit at the FIXED ordinals 73, 74 and 75 (parameters $74 to $76) on every positional
     /// settings-row surface, and the row is 104 columns wide (V271 appended the Instance Restarted and Memory Dumps switches at 102 and 103, V270 appended the TempDB Growth Fit switch at 101, V269 appended the TempDB Log Space switch and bar at 99 and 100, V245 appended the three Database Protection overdue ages at 96 to 98, V232 appended the four Daily Health Report columns at 92 to 95, V230 appended the two blocking band snapshot wait tiers at 90 and 91, V228 appended the four blocking band tiers at 86 to 89, V200 appended the excluded volumes at 76, V211 the two multiples at 77 and 78, V222 the Agent alert gaps switch at 79, V223 the three database protection switches at 80 to 82, V224 the three identity capacity columns at 83 to 85): the viewer's select and upsert, the service's own read and

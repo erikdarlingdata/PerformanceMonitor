@@ -84,46 +84,129 @@ public sealed class PgDeadlockRemaskTests
     }
 
     /// <summary>
-    /// The page, the lookup and the write all carry the parser's raw-hash test. The write's is what makes the
-    /// pass safe to repeat and safe beside the collector: without it a rewrite could land on a row already in
-    /// #4005's form.
+    /// The raw-hash test on each statement: of the rows at one place, only the one whose hash is over its own graph is
+    /// rewritten, and only such a row's text leaves the store.
     /// </summary>
     [Fact]
-    public void EverySliceStatementCarriesTheParsersRawHashTest()
+    public async Task OnlyARowWhoseHashIsOverItsOwnGraph_IsReadAndRewritten()
     {
-        Assert.Contains(PgDeadlockLogParser.RawGraphHashSql("p.deadlock_hash", "p.graph_text"), PgDeadlockRemask.ReportPageSql, StringComparison.Ordinal);
-        Assert.Contains(PgDeadlockLogParser.RawGraphHashSql("d.deadlock_hash", "d.graph_text"), PgDeadlockRemask.ReportUpdateSql, StringComparison.Ordinal);
-        Assert.Contains(PgDeadlockLogParser.RawGraphHashSql("d.deadlock_hash", "d.graph_text"), PgDeadlockRemask.ReportUpdateOwnBatchSql, StringComparison.Ordinal);
-        Assert.Contains(PgDeadlockLogParser.RawGraphHashSql("a.deadlock_hash", "a.graph_text"), PgDeadlockRemask.ReportUpdateSql, StringComparison.Ordinal);
-        Assert.Contains(PgDeadlockLogParser.RawGraphHashSql("d.deadlock_hash", "d.graph_text"), PgDeadlockRemask.AlertPageSql, StringComparison.Ordinal);
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live deadlock re-mask test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = await OpenMigratedAsync(scratch.ConnectionString, ct);
+        var at = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Unspecified).AddDays(-2);
+        var rawHash = PgDeadlockLogParser.HashOf(LegacyGraph);
+        var currentHash = new string('0', 32);   /* sorts before every raw hash at the place */
+        foreach (var (pid, laterMinute) in new[] { (3101, 5), (3103, 1) })
+        {
+            await PlantAsync(connection, at.AddMinutes(1), at, pid, "raw " + pid, rawHash, LegacyVictimStatement, LegacyGraph, ct);
+            await PlantAsync(connection, at.AddMinutes(1), at, pid, "current " + pid, currentHash, "SELECT current", "current graph", ct);
+            await PlantAsync(connection, at.AddMinutes(laterMinute), at, pid, "other graph " + pid, rawHash, "SELECT other", "other graph", ct);
+        }
+
+        /* A report with no timestamp takes the statement that writes its own batch only. */
+        await ExecuteAsync(connection, "UPDATE pg_deadlocks SET occurred_at = NULL WHERE victim_pid = 3103", ct);
+        await PlantAlertAsync(connection, at, null, $$"""{"Incidents":[{"DedupKey":"{{rawHash}}"},{"DedupKey":"{{currentHash}}"}]}""", ct);
+
+        async Task<List<(string Hash, string? Victim, string? Graph, bool Raw)>> ReadPageAsync(string sql, params NpgsqlParameter[] parameters)
+        {
+            await using var command = new NpgsqlCommand(sql, connection);
+            command.Parameters.AddRange(parameters);
+            var page = new List<(string, string?, string?, bool)>();
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                if (reader["deadlock_hash"] is string hash)
+                {
+                    page.Add((hash, reader["victim_statement"] as string, reader["graph_text"] as string, (bool)reader["raw_hash"]));
+                }
+            }
+
+            return page;
+        }
+
+        (string, string?, string?, bool) raw = (rawHash, LegacyVictimStatement, LegacyGraph, true);
+        var reports = await ReadPageAsync(PgDeadlockRemask.ReportPageSql,
+            new NpgsqlParameter { Value = DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp },
+            new NpgsqlParameter { Value = DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer },
+            new NpgsqlParameter { Value = 100L });
+        Assert.Equal(6, reports.Count);
+        Assert.Equal([raw, raw], reports.Where(r => r.Raw));
+        Assert.All(reports.Where(r => !r.Raw), r => Assert.Equal((null, null), (r.Victim, r.Graph)));
+
+        var alertReports = await ReadPageAsync(PgDeadlockRemask.AlertPageSql,
+            new NpgsqlParameter { Value = ServerId },
+            new NpgsqlParameter { Value = DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp },
+            new NpgsqlParameter { Value = 100L });
+        Assert.Equal([(currentHash, null, null, false), raw], alertReports.OrderBy(r => r.Hash, StringComparer.Ordinal));
+
+        const string untouched = "SELECT resources, deadlock_hash, victim_statement, graph_text FROM pg_deadlocks WHERE resources NOT LIKE '%report raw%'";
+        var before = await DumpAsync(connection, untouched, ct);
+        var (_, _, rewritten, failed) = await PgDeadlockRemask.RemaskStoredReportsAsync(connection, null, null, ct);
+        Assert.Equal((2, 0), (rewritten, failed));
+        Assert.Equal(before, await DumpAsync(connection, untouched, ct));
+        Assert.Equal(0L, await ScalarAsync(connection, $"SELECT count(*) FROM pg_deadlocks WHERE {PgDeadlockLogParser.RawGraphHashSql("deadlock_hash", "graph_text")}", ct));
     }
 
     /// <summary>
-    /// #4012's review: no write sends a row's raw text back to the store as a parameter, where
-    /// <c>log_min_duration_statement</c> would put it in the store's own log. The alert and finding writes check the
-    /// row by its version (<c>xmin</c>); the report write by the raw-hash test, which binds the graph it read. And the
-    /// findings page looks only into findings rooted where the deadlock section is attached, so it detoasts no other.
+    /// #4012's review: a write lands only on the row version the page read, so a row that took the same place since is
+    /// not overwritten. And the findings page returns a finding by the chain in its story path, and no other finding.
     /// </summary>
     [Fact]
-    public void NoWriteSendsRawTextBack_AndTheFindingsPageIsFilteredByRoot()
+    public async Task AWrite_LandsOnlyOnTheVersionThePageRead_AndThePageTakesFindingsByTheirChain()
     {
-        Assert.Contains("AND   xmin = $4::xid", PgDeadlockRemask.AlertUpdateSql, StringComparison.Ordinal);
-        Assert.Contains("AND   xmin = $4::xid", PgDeadlockRemask.FindingUpdateSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("$5", PgDeadlockRemask.AlertUpdateSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("$5", PgDeadlockRemask.FindingUpdateSql, StringComparison.Ordinal);
-        /* $8 and $9 are the anchor's position and count, two integers, never text. */
-        Assert.DoesNotContain("$10", PgDeadlockRemask.ReportUpdateSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("$4", PgDeadlockRemask.FindingAlertUpdateSql, StringComparison.Ordinal);
-        foreach (var sql in new[] { PgDeadlockRemask.AlertUpdateSql, PgDeadlockRemask.FindingUpdateSql, PgDeadlockRemask.FindingAlertUpdateSql, PgDeadlockRemask.ReportUpdateSql, PgDeadlockRemask.ReportUpdateOwnBatchSql })
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live deadlock re-mask test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = await OpenMigratedAsync(scratch.ConnectionString, ct);
+        var now = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Unspecified).AddHours(12);
+        var (legacyDrillDown, legacyStory) = LegacyFinding();
+        await PlantFindingAsync(connection, 1, now.AddDays(-1), legacyDrillDown, legacyStory, ct, storyPath: "PG_LOCK_WAIT_RATE → " + PgTargetFactKeys.DeadlockRate);
+        await PlantFindingAsync(connection, 2, now.AddDays(-1), legacyDrillDown, legacyStory, ct, storyPath: "PG_LOCK_WAIT_RATE");
+        await PlantAlertAsync(connection, now.AddDays(-1), null, "{}", ct);
+
+        var page = new List<string>();
+        await using (var select = new NpgsqlCommand(PgDeadlockRemask.FindingPageSql, connection))
         {
-            Assert.DoesNotContain("context_json =", sql.Split("WHERE")[1], StringComparison.Ordinal);
-            Assert.DoesNotContain("drill_down_json =", sql.Split("WHERE")[1], StringComparison.Ordinal);
-            Assert.DoesNotContain("victim_statement", sql.Split("WHERE")[1], StringComparison.Ordinal);
+            select.Parameters.AddWithValue("(0,0)");
+            select.Parameters.AddWithValue("(1000,0)");
+            await using var reader = await select.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                page.Add(reader.GetString(0));
+            }
         }
 
-        /* #4012's review, finding 4: by the chain, where the section is attached, not by the root alone. */
-        Assert.Contains($"string_to_array(f.story_path, ' → ') && ARRAY['{PgTargetFactKeys.DeadlockRate}', '{PgTargetFactKeys.AnomalyDeadlockRate}']", PgDeadlockRemask.FindingPageSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("root_fact_key", PgDeadlockRemask.FindingPageSql, StringComparison.Ordinal);
+        Assert.Equal([await ScalarTextAsync(connection, "SELECT ctid::text FROM analysis_findings WHERE finding_id = 1", ct)], page);
+
+        foreach (var (table, sql, values) in new[]
+        {
+            ("config_alert_log", PgDeadlockRemask.AlertUpdateSql, 2),
+            ("config_alert_log", PgDeadlockRemask.FindingAlertUpdateSql, 1),
+            ("analysis_findings WHERE finding_id = 1", PgDeadlockRemask.FindingUpdateSql, 2),
+        })
+        {
+            var ctid = await ScalarTextAsync(connection, "SELECT ctid::text FROM " + table, ct);
+            var version = uint.Parse(await ScalarTextAsync(connection, "SELECT xmin::text FROM " + table, ct), CultureInfo.InvariantCulture);
+            foreach (var (bound, landed) in new[] { (version - 1, 0), (version, 1) })
+            {
+                await using var update = new NpgsqlCommand(sql, connection);
+                for (var i = 0; i < values; i++)
+                {
+                    update.Parameters.AddWithValue("{}");
+                }
+
+                update.Parameters.AddWithValue(ctid);
+                update.Parameters.Add(new NpgsqlParameter { Value = bound, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Xid });
+                Assert.Equal(landed, await update.ExecuteNonQueryAsync(ct));
+            }
+        }
     }
 
     /// <summary>
@@ -1268,34 +1351,93 @@ VALUES ('{now.AddDays(-1):yyyy-MM-dd HH:mm:ss}', 1, 'first', '{AlertEngine.Deadl
     }
 
     /// <summary>
-    /// #4012's review, finding 6 (#4035): no statement sends a raw report's hash back to the store as a parameter,
-    /// where <c>log_min_duration_statement</c> would write it into the store's own log. The report walk's cursor is
-    /// its batch, the report write takes the hash from the row the page read, and the alert page resolves its
-    /// incidents' reports in SQL from its own <c>context_json</c>.
+    /// #4012's review (#4035): no statement of the pass carries a literal or a raw report's hash, in its text or as a
+    /// parameter, where <c>log_min_duration_statement</c> would write it into the store's own log. Read from the
+    /// driver's log of every command the pass runs.
     /// </summary>
     [Fact]
-    public void NoStatementBindsARawReportHash()
+    public async Task NoStatementOfThePass_CarriesALiteralOrARawReportHash()
     {
-        Assert.DoesNotContain("deadlock_hash) >", PgDeadlockRemask.ReportPageSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("$4", PgDeadlockRemask.ReportPageSql, StringComparison.Ordinal);
-        foreach (var sql in new[] { PgDeadlockRemask.ReportUpdateSql, PgDeadlockRemask.ReportUpdateOwnBatchSql })
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live deadlock re-mask test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = await OpenMigratedAsync(scratch.ConnectionString, ct);
+        var now = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Unspecified).AddHours(12);
+        var at = now.AddDays(-2);
+        await PlantRawReportsAsync(connection, 2, at, ct);
+        var first = await ReadFirstRawReportAsync(connection, ct);
+        await PlantAsync(connection, at, at, 3101, "timed", PgDeadlockLogParser.HashOf(LegacyGraph), LegacyVictimStatement, LegacyGraph, ct);
+        var untimedGraph = LegacyGraph.Replace("accounts", "ledgers", StringComparison.Ordinal);
+        await PlantAsync(connection, at, at, 3103, "untimed", PgDeadlockLogParser.HashOf(untimedGraph), LegacyVictimStatement, untimedGraph, ct);
+        await ExecuteAsync(connection, "UPDATE pg_deadlocks SET occurred_at = NULL WHERE victim_pid = 3103", ct);
+
+        var goneHash = PgDeadlockLogParser.HashOf("a report retention dropped");
+        var legacy = new AlertContext
         {
-            Assert.DoesNotMatch(@"deadlock_hash\s*=\s*\$", sql[sql.IndexOf("WHERE", StringComparison.Ordinal)..]);
-            Assert.Contains("d.deadlock_hash = (", sql, StringComparison.Ordinal);
-            /* The anchor takes a position among the place's raw hashes and the write checks their count, both
-               integers; nothing after them. */
-            Assert.Contains("OFFSET $8 LIMIT 1)", sql, StringComparison.Ordinal);
-            Assert.Contains(") = $9", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("$10", sql, StringComparison.Ordinal);
+            Incidents =
+            [
+                new AlertIncident(first.Hash, [first.Victim!]),
+                new AlertIncident(goneHash, ["UPDATE creds SET pw = 'Leak4012' WHERE id = 7"]),
+            ],
+        };
+        await PlantAlertAsync(connection, at, AlertContextBuilders.ContextToDetailText(legacy), AlertContextSerializer.Serialize(legacy), ct);
+        var (legacyDrillDown, legacyStory) = LegacyFinding();
+        await PlantFindingAsync(connection, 1, now.AddDays(-1), legacyDrillDown, legacyStory, ct);
+        var (metric, findingContext) = LegacyFindingAlert(legacyDrillDown, legacyStory, "4012dead00000000");
+        await PlantAlertAsync(connection, now.AddDays(-1), null, findingContext, ct, metric);
+        var rawHashes = (await DumpAsync(connection, "SELECT deadlock_hash FROM pg_deadlocks", ct))
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Append(goneHash)
+            .ToList();
+        Assert.Equal(5, rawHashes.Count);
+
+        using var sent = new SentStatements();
+        var builder = new NpgsqlDataSourceBuilder(scratch.ConnectionString);
+        builder.UseLoggerFactory(sent);
+        builder.EnableParameterLogging();
+        await using (var logged = builder.Build())
+        await using (var pass = await logged.OpenConnectionAsync(ct))
+        {
+            var progress = new PgDeadlockRemask.RemaskProgress();
+            await PgDeadlockRemask.RunAsync(pass, progress, s_key, NullLoggerFor(), ct);
+            Assert.True(progress.Done);
         }
 
-        Assert.DoesNotContain("$5", PgDeadlockRemask.ReportRawGraphsSql, StringComparison.Ordinal);
-        Assert.Contains(PgDeadlockLogParser.RawGraphHashSql("a.deadlock_hash", "a.graph_text"), PgDeadlockRemask.ReportRawGraphsSql, StringComparison.Ordinal);
+        var all = string.Join("\n", sent.Messages);
+        Assert.Contains(PgDeadlockRemask.ReportUpdateSql, all, StringComparison.Ordinal);
+        Assert.Contains(PgDeadlockRemask.ReportUpdateOwnBatchSql, all, StringComparison.Ordinal);
+        Assert.Contains(PgDeadlockRemask.AlertUpdateSql, all, StringComparison.Ordinal);
+        Assert.Contains(PgDeadlockRemask.FindingUpdateSql, all, StringComparison.Ordinal);
+        Assert.Contains(PgDeadlockRemask.FindingAlertUpdateSql, all, StringComparison.Ordinal);
+        Assert.Contains(PgDeadlockRemask.RemaskReport(at, 3101, LegacyGraph).DeadlockHash, all, StringComparison.Ordinal);
+        AssertNoSecret(all);
+        Assert.All(rawHashes, hash => Assert.DoesNotContain(hash, all, StringComparison.Ordinal));
+    }
 
-        Assert.DoesNotContain("unnest(", PgDeadlockRemask.AlertPageSql, StringComparison.Ordinal);
-        /* #5625: the slice is one server's ($1), after a time ($2), for a page size ($3); no fourth parameter carries a key. */
-        Assert.DoesNotContain("$4", PgDeadlockRemask.AlertPageSql, StringComparison.Ordinal);
-        Assert.Contains("regexp_matches(p.context_json", PgDeadlockRemask.AlertPageSql, StringComparison.Ordinal);
+    /* Keeps what the driver logs, each command's text with its parameter values. */
+    private sealed class SentStatements : Microsoft.Extensions.Logging.ILoggerFactory, Microsoft.Extensions.Logging.ILogger
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<string> Messages { get; } = new();
+
+        public Microsoft.Extensions.Logging.ILogger CreateLogger(string categoryName) => this;
+
+        public void AddProvider(Microsoft.Extensions.Logging.ILoggerProvider provider)
+        {
+        }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Messages.Enqueue(formatter(state, exception));
+
+        public void Dispose()
+        {
+        }
     }
 
 
