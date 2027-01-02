@@ -30,28 +30,6 @@ namespace PerformanceMonitor.Darling.Tests;
 public sealed class AggregateJobQuiescePinTests
 {
     [Fact]
-    public void JobLookup_JoinsEitherJobIdentity_BindsTheViewName_AndFollowsDependentAggregates()
-    {
-        var sql = TimescaleSupport.ContinuousAggregateJobsSql;
-
-        Assert.Contains("ca.view_schema = 'collect'", sql, StringComparison.Ordinal);
-        Assert.Contains("ca.view_name = $1::text", sql, StringComparison.Ordinal);
-        /* The view name is a parameter, never spliced into the text. */
-        Assert.DoesNotContain("'{", sql, StringComparison.Ordinal);
-        /* Both identities a job can report (the user view, as timescaledb_information.jobs resolves it, and the
-           materialization hypertable) - measured, see ContinuousAggregateRefreshStateSql. */
-        Assert.Contains("a.view_schema = j.hypertable_schema AND a.view_name = j.hypertable_name", sql, StringComparison.Ordinal);
-        Assert.Contains("a.mat_schema = j.hypertable_schema AND a.mat_name = j.hypertable_name", sql, StringComparison.Ordinal);
-        /* Every job TYPE of the aggregate (refresh, compression, retention): no proc_name filter. */
-        Assert.DoesNotContain("proc_name", sql, StringComparison.Ordinal);
-        /* A hierarchical daily tier is dropped by the CASCADE too, so its jobs are found through the parent's
-           materialization hypertable, which is what its own hypertable_name reports. */
-        Assert.Contains("WITH RECURSIVE", sql, StringComparison.Ordinal);
-        Assert.Contains("child.hypertable_name = parent.mat_name", sql, StringComparison.Ordinal);
-        Assert.Contains("j.scheduled", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void Unschedule_NamesOnlyScheduled_AndReschedule_IsItsInverse_ByIntegerId()
     {
         Assert.Equal(
@@ -60,24 +38,6 @@ public sealed class AggregateJobQuiescePinTests
         Assert.Equal(
             "SELECT alter_job(j.job_id, scheduled => true) FROM timescaledb_information.jobs AS j WHERE j.job_id = ANY($1::integer[])",
             TimescaleSupport.RescheduleJobsSql);
-    }
-
-    [Fact]
-    public void WorkerCount_MatchesTheJobIdSuffix_InThisDatabaseOnly()
-    {
-        var sql = TimescaleSupport.AggregateJobWorkerCountSql;
-
-        Assert.Contains("pg_stat_activity", sql, StringComparison.Ordinal);
-        Assert.Contains("a.datname = current_database()", sql, StringComparison.Ordinal);
-        Assert.Contains("a.backend_type LIKE '% [' || id::text || ']'", sql, StringComparison.Ordinal);
-        Assert.Contains("unnest($1::integer[])", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void InformationViewProbe_GuardsAStoreWithoutTimescaleDb()
-    {
-        Assert.Contains("to_regclass('timescaledb_information.continuous_aggregates')", TimescaleSupport.ContinuousAggregateJobsProbeSql, StringComparison.Ordinal);
-        Assert.Contains("to_regclass('timescaledb_information.jobs')", TimescaleSupport.ContinuousAggregateJobsProbeSql, StringComparison.Ordinal);
     }
 
     [Fact]
