@@ -744,15 +744,6 @@ LIMIT 1";
         DarlingPgLogSummaryReader.GetSummaryAsync(
             _dataSource, serverId, startUtc, endUtc, family: null, default, PgLogSummaryRows.GroupRows, cancellationToken);
 
-    /// <summary>Overview tab - which extensions this target has, could have, or cannot have (#2545). Latest
-    /// state per extension rather than the history: installing one is a rare deliberate act, so the window
-    /// holds the same answer repeated daily. Monitoring-relevant extensions sort first, and within them the
-    /// ACTIONABLE state (available but not installed) sorts above the rest.</summary>
-    public Task<List<DarlingPgExtensionAvailabilityReader.PgExtensionRow>> GetPgExtensionAvailabilityAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, int limit = 200, CancellationToken cancellationToken = default) =>
-        DarlingPgExtensionAvailabilityReader.GetPgExtensionAvailabilityAsync(
-            _dataSource, serverId, startUtc, endUtc, limit, cancellationToken: cancellationToken);
-
     /// <summary>The database a PostgreSQL server entry connects to: <c>config_monitored_servers.database</c>, a non-secret column. Null
     /// when the entry names none, or the server has no entry.</summary>
     public const string PgEntryDatabaseSql = "SELECT database FROM config.config_monitored_servers WHERE server_id = $1";

@@ -37,7 +37,7 @@ public sealed record PerfCastProjectionHour(
     string Metric, DateTime HourStart, double Point, double InnerLow, double InnerHigh, double OuterLow, double OuterHigh);
 
 /// <summary>One of the top consumers behind a bottleneck in one projected hour. <paramref name="Kind"/> is one of
-/// <see cref="PerfCastSavedProjectionStore.ConsumerKinds"/>, <paramref name="Rank"/> its place within that hour and kind (1 is the largest),
+/// query, procedure, database_cpu, database_io, database_size, wait, sqlserver_cpu and other_cpu, <paramref name="Rank"/> its place within that hour and kind (1 is the largest),
 /// <paramref name="Value"/> its measure (CPU ms, IO MB, size MB or wait ms) and <paramref name="Share"/> its share of that hour's total, when known.</summary>
 public sealed record PerfCastProjectionConsumer(
     DateTime HourStart, string Kind, int Rank, string Name, double Value, double? Share);
@@ -84,11 +84,6 @@ public static class PerfCastSavedProjectionStore
 
     /// <summary>The most marks one read of a server returns, newest activity first.</summary>
     public const int MaxMarksRead = 500;
-
-    /// <summary>The kinds of consumer a projected hour lists: queries and procedures by CPU share, databases by CPU, IO and size, waits by
-    /// type, and SQL Server against other-process CPU.</summary>
-    public static readonly IReadOnlyList<string> ConsumerKinds =
-        ["query", "procedure", "database_cpu", "database_io", "database_size", "wait", "sqlserver_cpu", "other_cpu"];
 
     /// <summary>The DDL of the rung.</summary>
     public const string MigrationSql = """

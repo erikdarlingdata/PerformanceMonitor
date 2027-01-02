@@ -33,10 +33,6 @@ public sealed class JobHistoryCollector : CollectorDefinitionBase<JobHistoryColl
     /// The natural key <see cref="INaturalKeyDedupedCollector{TRow}"/> dedupes on, excluding server_id (the host's stored-key read is
     /// already per server). <c>instance_id</c> alone is ambiguous across an identity epoch that returns, so the key is the full tuple.
     /// </summary>
-    public IReadOnlyList<string> NaturalKeyColumns { get; } =
-        new[] { "instance_id", "job_id", "step_id", "run_datetime" };
-
-    /// <inheritdoc />
     public (long InstanceId, string JobId, int StepId, DateTime RunDateTime) GetNaturalKey(Row row) =>
         (row.InstanceId, row.JobId, row.StepId, ToMicroseconds(row.RunDateTime ?? DateTime.MinValue));
 
@@ -302,7 +298,7 @@ AND   DATEADD
     /// <c>JobHistoryIdentityEpochTests</c> pins two BuildQuery calls.</para>
     /// <para>For a returning epoch the normal arm also requires <c>run_datetime &gt;= @min_run_datetime</c>
     /// (<see cref="MinRunDateTimeBoundPredicate"/>). <see cref="INaturalKeyDedupedCollector{TRow}"/> drops duplicates: the
-    /// write path reads <see cref="NaturalKeyColumns"/> back and calls <see cref="DropAlreadyStored"/>. No bound without a
+    /// write path reads the stored keys back and calls <see cref="DropAlreadyStored"/>. No bound without a
     /// watermark.</para>
     /// </summary>
     private static readonly string IdentityGuardedWatermarkFilter = string.Format(

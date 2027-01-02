@@ -61,9 +61,6 @@ public static class StoreLockWaits
     /// </summary>
     public static readonly TimeSpan PidMapRetention = TimeSpan.FromMinutes(75);
 
-    /// <summary>How often the service reads the sessions into the map.</summary>
-    public static readonly TimeSpan PidMapRefreshInterval = TimeSpan.FromMinutes(1);
-
     /// <summary>
     /// How long after a session was last seen it still answers for a wait that began then: two refresh intervals. A blocker usually ends
     /// within seconds of the wait it caused, so its last reading is often a little older than the wait. Its process id could only belong to
@@ -128,7 +125,7 @@ JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace";
 
     /// <summary>
     /// One wait row. A <c>waiting</c> row is written only when the same process has none open on the same lock, because PostgreSQL 18 logs
-    /// <c>still waiting</c> again on each wake of a wait that has not ended. Only a row opened within <see cref="OpenWaitMaxAge"/> before
+    /// <c>still waiting</c> again on each wake of a wait that has not ended. Only a row opened within a day before
     /// counts, as in <see cref="CloseSql"/>. No row at all is written when the store has this wait already: the same process, lock and start
     /// (within half a second, because the start is worked out from a log stamp), which a second read of the same lines gives.
     /// </summary>
@@ -150,7 +147,7 @@ AND   ($13 <> 'waiting'
     /// Closes one process's open waits, opened in an earlier read. $1 pid, $2 outcome, $3 duration ms or null, $4 end (naive UTC), $5 lock
     /// or null for any. With a duration, only a row that started that long before the end closes, within the half second of
     /// <see cref="InsertSql"/>: another end is of another wait. Without one, the end must be no earlier than the row's own
-    /// <c>still waiting</c> line. Only a row opened within <see cref="OpenWaitMaxAge"/> before the end
+    /// <c>still waiting</c> line. Only a row opened within a day before the end
     /// closes, so a pid reused after a store crash cannot close an orphan row. Returns each closed id and duration so the caller can drop those under the threshold.
     /// </summary>
     public const string CloseSql = @"
@@ -169,9 +166,6 @@ AND   CASE WHEN $3::bigint IS NULL
                                       AND $4::timestamp - $3::bigint * interval '1 millisecond' + interval '500 milliseconds'
       END
 RETURNING w.wait_id, w.duration_ms";
-
-    /// <summary>The longest an open wait can stay open and still be closed by a later end line.</summary>
-    public static readonly TimeSpan OpenWaitMaxAge = TimeSpan.FromDays(1);
 
     /// <summary>The processes with an open wait that an end at or after $1 (naive UTC) could still close.</summary>
     public const string OpenPidsSql = @"

@@ -27,14 +27,9 @@ public static class QueryTagPattern
     public static bool MatchesWhole(string? pattern, string? value) => Matches(pattern, value, false);
 
     /// <summary>
-    /// True when <paramref name="pattern"/> matches somewhere inside <paramref name="value"/>, as if it were
-    /// wrapped in <c>*</c> on both sides. A null value never matches, and neither does a null or empty pattern.
-    /// </summary>
-    public static bool MatchesAnywhere(string? pattern, string? value) => Matches(pattern, value, true);
-
-    /// <summary>
-    /// Like <see cref="MatchesAnywhere"/>, and on a match also says where: <paramref name="start"/> is the position of the
-    /// first non-empty piece and <paramref name="length"/> runs to the end of the last piece's match. A pattern of only
+    /// True when <paramref name="pattern"/> matches somewhere inside <paramref name="value"/>, as if it were wrapped in
+    /// <c>*</c> on both sides. A null value never matches, and neither does a null or empty pattern. On a match
+    /// <paramref name="start"/> is the position of the first non-empty piece and <paramref name="length"/> runs to the end of the last piece's match. A pattern of only
     /// stars covers the whole value.
     /// </summary>
     public static bool TryMatchAnywhere(string? pattern, string? value, out int start, out int length)

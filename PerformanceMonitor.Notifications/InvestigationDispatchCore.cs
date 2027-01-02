@@ -315,9 +315,6 @@ public sealed class InvestigationDispatchCore
     /// The PagerDuty-style dedup key the send path derives for this row, then every incident's own key: the store records a
     /// link row per distinct key, so the request names each incident of the alert and not only the first.
     /// </summary>
-    internal static IReadOnlyList<string> DedupKeys(AlertHistoryRecord record, AlertContext? context, IAlertSettings settings) =>
-        DedupKeys(record.ServerId, record.ServerName, record.MetricName, context, settings);
-
     private static List<string> DedupKeys(
         string serverId, string serverName, string metricName, AlertContext? context, IAlertSettings settings)
     {

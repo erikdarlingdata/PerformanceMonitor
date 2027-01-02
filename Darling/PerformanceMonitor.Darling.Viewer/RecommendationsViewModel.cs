@@ -228,9 +228,6 @@ public sealed class RecommendationCardViewModel
     /// <summary>Raw UTC start of the finding window (drives the deep-link read), or null.</summary>
     public DateTime? WindowStartUtc => Item.WindowStartUtc;
 
-    /// <summary>Raw UTC end of the finding window (drives the deep-link read), or null.</summary>
-    public DateTime? WindowEndUtc => Item.WindowEndUtc;
-
     /// <summary>
     /// Whether the row carries a standing config-fix action: <see cref="RemediationAction.DbConfigTargets"/>,
     /// <see cref="RemediationAction.RcsiTargets"/> (a DB_CONFIG action can carry only these) or

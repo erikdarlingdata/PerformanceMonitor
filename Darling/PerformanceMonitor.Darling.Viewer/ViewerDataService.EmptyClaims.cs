@@ -213,6 +213,7 @@ public sealed partial class ViewerDataService
     private async Task<(DateTime? Oldest, bool IsStart, bool NoneBeforeEnd)> QueryStoreIntervalStartAsync(
         int serverId, DateTime startUtc, DateTime endUtc, Action<string> reading, CancellationToken cancellationToken)
     {
+        cancellationToken = ViewerReadScope.Effective(cancellationToken);
         reading("Query Store interval table or raw decision");
         var now = DateTime.UtcNow;
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
@@ -307,6 +308,7 @@ public sealed partial class ViewerDataService
     /// <summary>The store's analysis interval, or zero when it cannot be read, which leaves the look back above to decide.</summary>
     private async Task<TimeSpan> ReadAnalysisIntervalAsync(CancellationToken cancellationToken)
     {
+        cancellationToken = ViewerReadScope.Effective(cancellationToken);
         try
         {
             await using var command = _dataSource.CreateCommand(AnalysisIntervalSql);
@@ -333,6 +335,7 @@ public sealed partial class ViewerDataService
     /// <summary>The Trace Flags grid's sentence when no successful run shows that no flag is enabled, or null when one does.</summary>
     internal async Task<string?> TraceFlagsEmptyClaimAsync(int serverId, CancellationToken cancellationToken = default)
     {
+        cancellationToken = ViewerReadScope.Effective(cancellationToken);
         await using var command = _dataSource.CreateCommand(TraceFlagRunFactsSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });

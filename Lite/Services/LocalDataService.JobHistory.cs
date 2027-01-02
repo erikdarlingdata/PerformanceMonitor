@@ -605,10 +605,6 @@ public class JobHistoryRow
     /// cannot apply across servers, so every row of such a list reads in this machine's time (<see cref="PerformanceMonitor.Ui.MultiServerTime"/>).</summary>
     public bool MixedServers { get; set; }
 
-    /// <summary><see cref="LastSuccessfulRun"/> as naive UTC through <see cref="Clock"/>: what its column sorts on, so runs of servers in
-    /// different zones order by when they happened (#6137).</summary>
-    public DateTime? LastSuccessfulRunUtc => LastSuccessfulRun is { } t ? (Clock ?? ServerClock.Utc).ToUtc(t) : null;
-
     /// <summary>A server-clock time as the grid shows it (#6137): as-is (the time SSMS shows) in Server time for a list of one server,
     /// else the instant on the one clock the header names: UTC, or this machine's time (also for Server time over several servers).</summary>
     private string Shown(DateTime? serverWall, DateTime? utc)
@@ -641,10 +637,7 @@ public class JobHistoryRow
 
     public string RetriesDisplay => RetriesAttempted > 0 ? RetriesAttempted.ToString() : "";
 
-    public string JobEnabledDisplay => JobEnabled ? "Yes" : "No";
-
     public bool IsFailed => RunStatus == 0;
-    public bool IsSucceeded => RunStatus == 1;
     public bool IsRetry => RunStatus == 2;
     public bool IsCanceled => RunStatus == 3;
 }

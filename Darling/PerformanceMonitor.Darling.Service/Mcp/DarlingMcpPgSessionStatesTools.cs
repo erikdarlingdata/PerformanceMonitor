@@ -526,8 +526,8 @@ public sealed class DarlingMcpPgSessionStatesTools
             return McpHelpers.Status(
                 "unavailable",
                 DarlingMcpWindowNotice.NotHeldFinding(
-                    "session", "no session can be shown", kept.CapturesTotal,
-                    $"{(kept.CapturesWithSessions == 0 ? "none" : kept.CapturesWithSessions.ToString(CultureInfo.InvariantCulture))} of them found one"),
+                    "session", "no session can be shown", captures.CapturesTotal,
+                    $"{(captures.CapturesWithSessions == 0 ? "none" : captures.CapturesWithSessions.ToString(CultureInfo.InvariantCulture))} of them found one"),
                 new
                 {
                     hints.server,
@@ -578,8 +578,7 @@ public sealed class DarlingMcpPgSessionStatesTools
         return await DarlingServerOfflineNote.UnavailableAsync(
             postgres, serverId, displayName,
             (captures.CapturesTotal > 0
-                ? $"The session rows the store holds for this window start at {notice.EffectiveStart}, and no successful capture is logged from "
-                    + $"then to its end for {displayName}"
+                ? $"No successful capture is logged for {displayName} in the part of this window whose session rows the store still holds"
                 : $"No captures at all for {displayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}")
             + ", so the window says "
             + "nothing either way - this is NOT an all-clear. Check that collection is running and enabled "

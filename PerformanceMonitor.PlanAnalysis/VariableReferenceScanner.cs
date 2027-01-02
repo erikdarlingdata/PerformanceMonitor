@@ -42,6 +42,42 @@ public static class VariableReferenceScanner
     public static List<string> ScanReads(string? text)
     {
         var names = new List<string>();
+        foreach (var (name, use) in ScanUses(text))
+        {
+            if (use == VariableUse.Read)
+                names.Add(name);
+        }
+
+        return names;
+    }
+
+    /// <summary>
+    /// The names the text only puts a value into and does not declare itself, each once: the query runs only with a
+    /// declaration for them, and needs no value (#14563). A called procedure's own parameter names are not among them.
+    /// </summary>
+    public static List<string> ScanAssignedOnly(string? text)
+    {
+        var uses = ScanUses(text);
+        var skip = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, use) in uses)
+        {
+            if (use is VariableUse.Read or VariableUse.Declared)
+                skip.Add(name);
+        }
+
+        var names = new List<string>();
+        foreach (var (name, use) in uses)
+        {
+            if (use == VariableUse.Assigned && skip.Add(name))
+                names.Add(name);
+        }
+
+        return names;
+    }
+
+    private static List<(string Name, VariableUse Use)> ScanUses(string? text)
+    {
+        var uses = new List<(string Name, VariableUse Use)>();
         var tokens = Tokenize(text);
         var outer = new Stack<(ListKind List, bool Expect)>();
         var list = ListKind.None;
@@ -57,11 +93,17 @@ public static class VariableReferenceScanner
             if (token.Kind == TokenKind.Variable)
             {
                 var assigned = i + 1 < tokens.Count && tokens[i + 1].Text == "=";
-                var isTarget = (inExec && assigned)
-                    || (expect && (list is ListKind.Declare or ListKind.FetchInto || assigned));
                 var isFunction = token.Start > 0 && text![token.Start - 1] == '@';
-                if (!isTarget && !isFunction)
-                    names.Add(token.Text);
+                if (!isFunction)
+                {
+                    var use = inExec && assigned
+                        ? previous is "EXEC" or "EXECUTE" ? VariableUse.Assigned : VariableUse.ProcedureParameter
+                        : expect && list == ListKind.Declare ? VariableUse.Declared
+                        : expect && (list == ListKind.FetchInto || assigned) ? VariableUse.Assigned
+                        : VariableUse.Read;
+                    uses.Add((token.Text, use));
+                }
+
                 expect = false;
             }
             else if (word == "(")
@@ -115,7 +157,7 @@ public static class VariableReferenceScanner
             previous = word;
         }
 
-        return names;
+        return uses;
     }
 
     /// <summary>
@@ -210,6 +252,8 @@ public static class VariableReferenceScanner
     private static bool Is(Token token, string text) => token.Text.Equals(text, StringComparison.OrdinalIgnoreCase);
 
     private enum TokenKind { Variable, Word, Other }
+
+    private enum VariableUse { Read, Assigned, Declared, ProcedureParameter }
 
     private enum ListKind { None, Select, Set, Declare, Fetch, FetchInto }
 

@@ -108,21 +108,11 @@ public sealed partial class ViewerDataService
         RequireOk(await TagWriteAsync(() => TagStore.UpdateAsync(
             tagId, new ServerTagEdit(false, null, true, colour, false, null), cancellationToken)));
 
-    /// <summary>Moves a tag under a new parent (null = promote to root). The store refuses a cycle or a move
-    /// past the depth cap.</summary>
-    public async Task ReparentServerTagAsync(int tagId, int? newParentId, CancellationToken cancellationToken = default) =>
-        RequireOk(await TagWriteAsync(() => TagStore.UpdateAsync(
-            tagId, new ServerTagEdit(false, null, false, null, true, newParentId), cancellationToken)));
-
     /// <summary>Moves a tag one place up or down among its siblings (#6094). The store renumbers every sibling
     /// in one transaction from a fresh read, so a concurrent reorder is not overwritten. Returns true when the move
     /// wrote, false when the tag was already at that edge (nothing was written).</summary>
     public async Task<bool> MoveServerTagAsync(int tagId, TagMoveDirection direction, CancellationToken cancellationToken = default) =>
         RequireOk(await TagWriteAsync(() => TagStore.MoveAsync(tagId, direction, cancellationToken))).Written;
-
-    /// <summary>Whether a tag currently has children, read fresh from the store.</summary>
-    public Task<bool> ServerTagHasChildrenAsync(int tagId, CancellationToken cancellationToken = default) =>
-        TagStore.HasChildrenAsync(tagId, cancellationToken);
 
     /// <summary>Deletes a tag. The caller's confirmation dialog has already warned about scoped alert rules,
     /// so the store is told the delete is confirmed.</summary>
@@ -136,12 +126,4 @@ public sealed partial class ViewerDataService
     /// <summary>Removes one tag from many servers in a single statement.</summary>
     public async Task UnassignServerTagAsync(IReadOnlyList<int> serverIds, int tagId, CancellationToken cancellationToken = default) =>
         await TagWriteAsync(() => TagStore.UnassignAsync(tagId, serverIds, cancellationToken));
-
-    /// <summary>Drops every tag assignment for a removed server, so a re-add cannot resurrect old tags.</summary>
-    public async Task ClearServerTagsAsync(int serverId, CancellationToken cancellationToken = default) =>
-        await TagWriteAsync(async () =>
-        {
-            await TagStore.ClearForServerAsync(serverId, cancellationToken);
-            return true;
-        });
 }

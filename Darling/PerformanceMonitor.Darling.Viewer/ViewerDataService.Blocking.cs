@@ -274,7 +274,7 @@ public sealed partial class ViewerDataService
     /// Where this server's coverage of the Blocked Process Reports grid starts for the window (#4966): the EARLIER of the
     /// XE and DMV coverage, so a DMV-only server does not read as uncovered. The grid windows on event time, which can
     /// reach before the coverage, so the caller takes the earlier of this and its earliest shown report. Null when
-    /// neither collector has data in the window. A probe that throws throws here, so the caller's notice hides.
+    /// neither collector has data in the window. A failed run stored nothing, so it starts no coverage (#14556). A probe that throws throws here, so the caller's notice hides.
     /// </summary>
     public async Task<DateTime?> GetBlockedProcessReportsDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {
@@ -342,7 +342,7 @@ public sealed partial class ViewerDataService
 
         /* The XE collector's own start, not the table rule of DataWindowFloor.Source.ForCollectorTable or the run rule of ForCollectorRuns:
            both answer the later of the retention edge and the server's registration, so a long-registered server reads covered however
-           late the collector began. The coverage here is the collector's first logged run, and an XE report carries its own event time,
+           late the collector began. The coverage here is the collector's first good run, and an XE report carries its own event time,
            which can come before it (the first collection stores history): the earlier of the two is where the reports start. */
         await using var command = _dataSource.CreateCommand(BlockingChartXeStartSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
@@ -449,17 +449,18 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The XE collector's first logged run (the window start when one precedes it) and earliest XE report, as two
+    /// The XE collector's first good run (the window start when one precedes it) and earliest XE report, as two
     /// columns for
     /// <see cref="BlockingThresholdCoverage.Combine"/>. A self-wait report still proves the session was capturing, so
     /// this read leaves out <see cref="PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql"/> (#6705).
     /// $1 server, $2/$3 window, $4 database filter, $5 the collection-time floor.
     /// </summary>
-    public const string BlockingChartXeStartSql = """
+    public const string BlockingChartXeStartSql = $"""
         SELECT
             CASE WHEN EXISTS (SELECT 1
                               FROM collect.collection_log AS p
                               WHERE p.server_id = $1 AND p.collector_name = 'blocked_process_report' AND p.collection_time <= $2
+                              AND   {PerformanceMonitor.Collectors.CollectorWatchRules.GoodRunPredicateSql}
                               ORDER BY p.collection_time DESC
                               LIMIT 1)
                  THEN $2::timestamp
@@ -467,6 +468,7 @@ public sealed partial class ViewerDataService
                        FROM collect.collection_log AS c
                        WHERE c.server_id = $1 AND c.collector_name = 'blocked_process_report'
                        AND   c.collection_time > $2 AND c.collection_time <= $3
+                       AND   {PerformanceMonitor.Collectors.CollectorWatchRules.GoodRunPredicateSql}
                        ORDER BY c.collection_time
                        LIMIT 1)
             END,

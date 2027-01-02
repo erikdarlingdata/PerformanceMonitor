@@ -148,9 +148,6 @@ public static class PerfCastProjectionCheckRules
         _ => hasBand,
     };
 
-    /// <summary>True when <paramref name="actual"/> is inside the 80% band with no tolerance, ends included.</summary>
-    public static bool InInnerBand(double actual, double innerLow, double innerHigh) => actual >= innerLow && actual <= innerHigh;
-
     /// <summary>The exclusive end of <paramref name="decision"/>'s window. A "crosses" decision's by_utc is the start of the first projected hour
     /// at or over the limit, so its window runs through the end of that hour. A "does not cross" decision's by_utc is the lookahead's end, so
     /// its window ends there.</summary>

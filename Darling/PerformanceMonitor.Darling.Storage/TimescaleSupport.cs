@@ -724,10 +724,6 @@ END $$;";
     /// inside the floor and the hourly reload by TimescaleJobRetryAndDailyWindowTests.</summary>
     public static readonly TimeSpan PolicyJobRetrySpan = TimeSpan.FromMinutes(15);
 
-    /// <summary>The scheduler's floor on a crashed job's wait: it re-runs the job no sooner than this after a job-list
-    /// reload, so no job alteration anywhere in this product may recur more often than this (#8302).</summary>
-    public static readonly TimeSpan PolicyJobListReloadFloorSpan = TimeSpan.FromMinutes(5);
-
     /// <summary>A chunk whose last vacuum (manual or automatic) is younger than this is left alone (#9274), so a vacuum that could set no
     /// page because an old snapshot was open is retried at most once an hour.</summary>
     public static readonly TimeSpan RollupVacuumMinAge = TimeSpan.FromHours(1);

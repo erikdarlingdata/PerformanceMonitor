@@ -674,7 +674,7 @@ public sealed class CollectorContext
     public string? AlwaysOnSessionName { get; set; }
 
     /// <summary>
-    /// Host override for the per-item text byte budget (#2164), in bytes. Null keeps the definition's <see cref="ICollectorDefinition{TRow}.PerItemTextByteBudget"/>, which is what Lite passes.
+    /// Host override for the per-item text byte budget (#2164), in bytes. Null keeps <see cref="QueryStoreCollector.MaxTextBytesPerDatabase"/>, which is what Lite passes.
     /// Darling supplies it from the store's operator knob. A smaller budget costs catch-up latency, never data, because boundary-group completion (#1960) keeps every cut resumable.
     /// Peak transient memory is about (concurrent sweeps) x (this budget), so the UI hints name the sweep width too (#2170).
     /// </summary>
@@ -688,7 +688,7 @@ public sealed class CollectorContext
     public object? EnumerationProbeResult { get; set; }
 
     /// <summary>
-    /// Set by a definition's read method when it stops reading a database's rows because its <see cref="ICollectorDefinition{TRow}.PerItemTextByteBudget"/> was reached (#1556), and read back by the host to surface the collection WARNING.
+    /// Set by a definition's read method when it stops reading a database's rows because its text byte budget was reached (#1556), and read back by the host to surface the collection WARNING.
     /// Each budgeted definition resets it at the top of its read, so the host reads it right after the read returns: from <c>ReadItemAsync</c> on the enumerated path, <c>ReadAsync</c> on the Azure per-database path (#1836).
     /// </summary>
     public bool PerItemTextBudgetExceeded { get; set; }

@@ -62,11 +62,6 @@ public static class MonitorApplicationNames
     public const string StoreNotMonitorOnlyBlockingPairPredicate =
         "NOT (COALESCE(blocked_client_app ILIKE '" + SqlProgramNameLikePattern + "', FALSE) AND COALESCE(blocking_client_app ILIKE '" + SqlProgramNameLikePattern + "', FALSE))";
 
-    /// <summary>The C# twin of <see cref="StoreNotMonitorOnlyBlockingPairPredicate"/>: true when both sessions of a blocking pair carry the
-    /// monitor's program-name prefix. For the pair rows the chain fact reads, which merge DMV snapshots in memory (#9340).</summary>
-    public static bool IsMonitorOnlyBlockingPair(string? blockedClientApp, string? blockingClientApp)
-        => MatchesSqlProgramNamePattern(blockedClientApp) && MatchesSqlProgramNamePattern(blockingClientApp);
-
     /// <summary>The C# twin of the <c>LIKE</c> pattern above: true when the program name begins with
     /// <see cref="SqlProgramNamePrefix"/> (ordinal, ignoring case), so a test can check each name the monitor
     /// connects under against the same prefix the SQL uses.</summary>

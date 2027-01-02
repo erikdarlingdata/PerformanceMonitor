@@ -86,19 +86,10 @@ public static class ServerTagRules
         return refusal is null ? null : new ServerTagWriteResult.Refused(refusal.Code!, refusal.Message);
     }
 
-    /// <summary>The duplicate-name text: "A tag named 'X' already exists under 'Parent'" (or "at the root").</summary>
-    public static string DuplicateNameMessage(string name, string parentName) =>
-        TagTreeRules.DuplicateNameMessage(name, parentName);
-
     /// <summary>The duplicate-name text for a 23505 the store caught after the in-memory check passed (a writer
     /// that does not take the lock, or a case fold the two comparers disagree on).</summary>
     public static string ConcurrentDuplicateMessage(string? name) =>
         TagTreeRules.ConcurrentDuplicateMessage(name);
-
-    /// <summary>Whether a sibling under <paramref name="parentId"/> (null = root) already has
-    /// <paramref name="cleanName"/>, ignoring case, other than the tag <paramref name="selfId"/>.</summary>
-    public static bool IsDuplicate(IReadOnlyList<ServerTagRow> tags, string cleanName, int? parentId, int? selfId) =>
-        TagTreeRules.IsDuplicate(Nodes(tags), cleanName, parentId, selfId);
 
     /// <summary>The checks for a create: name, colour, parent exists, depth, duplicate. Returns the refusal, or
     /// null with the cleaned name and colour.</summary>

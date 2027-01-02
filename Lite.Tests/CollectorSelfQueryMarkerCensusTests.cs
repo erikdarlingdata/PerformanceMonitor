@@ -315,7 +315,6 @@ SET @w = N'EXECUTE ' + QUOTENAME(@d) + N'.sys.sp_executesql N''SELECT 3 FROM u;'
         var statements = new Dictionary<string, string>
         {
             ["ServerManager.DetectionQueryText"] = PerformanceMonitorLite.Services.ServerManager.DetectionQueryText,
-            ["ServerManager.ServerStartTimeQueryText"] = PerformanceMonitorLite.Services.ServerManager.ServerStartTimeQueryText,
             ["FailedJobsQuery.Sql"] = PerformanceMonitor.Alerting.FailedJobsQuery.Sql,
             ["AgentJobStepQuery.BuildSql"] = PerformanceMonitor.Alerting.AgentJobStepQuery.BuildSql(2),
         };

@@ -116,9 +116,6 @@ internal sealed class QueryStoreReducedSource
         _fileLowestFirst = fileLowestFirst;
     }
 
-    /// <summary>True when the hot part is the raw table (the newest table is not ready or not kept for this store).</summary>
-    internal bool HotIsRaw => !_ready;
-
     /// <summary>The archive files read raw: the sources with no matching derived file, and those holding a straddling interval.</summary>
     internal int RawArchiveFiles => _rawUnmatched.Count + _rawStraddling.Count;
 

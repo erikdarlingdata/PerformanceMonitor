@@ -128,17 +128,8 @@ internal static class DarlingMcpHeadroomPlanRisk
         }
     }
 
-    /// <summary>The candidates in rank order (<see cref="DarlingPlanRiskRead.Ranked"/>).</summary>
-    internal static List<PlanRiskCandidateCpu> Ranked(IReadOnlyList<PlanRiskCandidateCpu> ranked) => DarlingPlanRiskRead.Ranked(ranked);
-
     /// <summary>The per-query grant cap in KB (<see cref="DarlingPlanRiskRead.LineKb"/>).</summary>
     internal static long? LineKb(IReadOnlyList<ResourceSemaphoreRow> rows) => DarlingPlanRiskRead.LineKb(rows);
-
-    /// <summary>The newest snapshot's row the line reads (<see cref="DarlingPlanRiskRead.LineRow"/>).</summary>
-    internal static ResourceSemaphoreRow? LineRow(IReadOnlyList<ResourceSemaphoreRow> rows) => DarlingPlanRiskRead.LineRow(rows);
-
-    /// <summary>The spill_reach_note (<see cref="DarlingPlanRiskRead.SpillReachNote"/>).</summary>
-    internal static string? SpillReachNote(DateTime? spillFloor, DateTime start, DateTime end) => DarlingPlanRiskRead.SpillReachNote(spillFloor, start, end);
 
     private static readonly object Range = new { from = 1.1, to = 10.0, step = 0.1 };
 

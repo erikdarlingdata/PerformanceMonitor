@@ -1316,15 +1316,9 @@ HAVING bool_or(two_plans)";
     /// <summary>
     /// How many rows a later hold of a keyed read may take at the previous hold's rate (#9994): the rows that rate
     /// (<see cref="StatementMicrosPerRow"/>, over <paramref name="rowsRead"/> rows in <paramref name="held"/>) fits inside
-    /// <see cref="PlanRegressionOneHoldCeiling"/> less <paramref name="holdFixedCost"/>. Bounds the row price's lift (<see cref="PricedHoldRows"/>).
+    /// <paramref name="ceiling"/> less <paramref name="holdFixedCost"/>, with the rate's floor taken from the hold less <paramref name="setup"/>.
+    /// Bounds the row price's lift (<see cref="PricedHoldRows"/>).
     /// None when the hold read no row, every row when its time says nothing of a row's.
-    /// </summary>
-    internal static long CeilingHoldRows(long rowsRead, TimeSpan held, TimeSpan holdFixedCost) =>
-        CeilingHoldRows(rowsRead, held, holdFixedCost, PlanRegressionOneHoldCeiling);
-
-    /// <summary>
-    /// The same rows against <paramref name="ceiling"/> in place of <see cref="PlanRegressionOneHoldCeiling"/>, with the rate's floor taken from
-    /// the hold less <paramref name="setup"/> (<see cref="StatementMicrosPerRow"/>).
     /// </summary>
     internal static long CeilingHoldRows(long rowsRead, TimeSpan held, TimeSpan holdFixedCost, TimeSpan ceiling, TimeSpan setup = default)
     {

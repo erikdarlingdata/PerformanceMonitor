@@ -287,7 +287,7 @@ public sealed class McpCallTimingRecorder
         lock (f)
         {
             if (slow) f.SlowCalls++;
-            /* A refused call read nothing, so its time stays out of the tool's figures (#14550). */
+            /* A refused call gives no data, so its time stays out of the tool's figures (#14550). */
             if (outcome == OutcomeRefused)
             {
                 f.Refused++;

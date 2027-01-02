@@ -38,8 +38,6 @@ public static class QueryLogger
     public static string GetCurrentLogFile()
         => Path.Combine(s_logDirectory, $"SlowQueries_{DateTime.Now:yyyyMMdd}.log");
 
-    public static string GetLogDirectory() => s_logDirectory;
-
     public static void SetEnabled(bool enabled) => _isEnabled = enabled;
     public static bool IsEnabled => _isEnabled;
 

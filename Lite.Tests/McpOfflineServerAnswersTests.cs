@@ -399,6 +399,24 @@ VALUES ($1, 78, 'OnlineArchived', $2, $3, 100, 'SUCCESS', 0)", NextIds(), collec
             _service.CommandCreated = null;
             File.Delete(file);
             await _duckDb.CreateArchiveViewsAsync();
+    /// <summary>#14556: a server's only attempt failed five minutes after it was added. A range that ends before it holds no failed collection.</summary>
+    [Fact]
+    public async Task ARangeThatEndsBeforeTheFirstFailedAttempt_IsNotCalledOffline_AndOneThatEndsAfterItIs()
+    {
+        const string server = "OfflineFirstAttempt";
+        var attempt = DateTime.UtcNow.AddMinutes(-20);
+        var id = await AddServerAsync(server, attempt, addedUtc: attempt.AddMinutes(-5));
+        await ExecuteAsync("DELETE FROM collection_log WHERE server_id = $1 AND collection_time < $2", id, Naive(attempt.AddMinutes(-5)));
+        await ExecuteAsync("UPDATE collection_log SET status = 'ERROR', error_message = 'login failed' WHERE server_id = $1", id);
+
+        foreach (var tool in new[] { "get_wait_stats", "get_memory_trend", "get_cpu_scheduler_pressure", "get_top_procedures_by_cpu" })
+        {
+            var before = await CallAsync(tool, server, ("hours_back", 4), ("as_of", AsOf(attempt.AddMinutes(-3))));
+            Assert.True((string?)before["status"] is "empty" or "unavailable", $"{tool}: {Short(before)}");
+            Assert.False(SaysOfflineAnywhere(before), $"{tool}: {Short(before)}");
+
+            var after = await CallAsync(tool, server, ("hours_back", 4), ("as_of", AsOf(attempt.AddMinutes(1))));
+            Assert.True(SaysOffline(after, server), $"{tool}: {Short(after)}");
         }
     }
 

@@ -49,9 +49,6 @@ public static class NotificationRouteCache
     /// The alert path awaits this before it reads <see cref="Current"/>, so an alert sent right after start does not read
     /// the empty pre-load list and fall through to the app-wide destinations. Never blocks a thread.</summary>
     public static Task WaitForFirstLoadAsync(TimeSpan timeout) => s_core.WaitForFirstLoadAsync(timeout);
-
-    /// <summary>Whether a background reload is running; tests wait for it to finish.</summary>
-    internal static bool BackgroundReloadRunning => s_core.BackgroundReloadRunning;
 }
 
 /// <summary>

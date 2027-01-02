@@ -29,9 +29,6 @@ public static class MinimapLayout
         (0x30, 0xFF, 0x7B, 0xA5), // pink
     };
 
-    /// <summary>The background tint for an "expensive" node's minimap rectangle, as ARGB bytes.</summary>
-    public static readonly (byte A, byte R, byte G, byte B) ExpensiveNodeBackground = (0x60, 0xE5, 0x73, 0x73);
-
     /// <summary>The branch color for the i-th root child, cycling through <see cref="BranchColors"/>.</summary>
     public static (byte A, byte R, byte G, byte B) BranchColorFor(int rootChildIndex)
         => BranchColors[rootChildIndex % BranchColors.Length];

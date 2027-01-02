@@ -71,17 +71,9 @@ public sealed class PgLogEventClassifier
         => Classify(PgLogEntryAssembler.Assemble(logBody));
 
     /// <summary>
-    /// <see cref="Classify(string?)"/> with the target's <c>log_timezone</c> read with the text (#4046): under a UTC setting, a line
-    /// in another zone is skipped and counted in <paramref name="foreignZoneLines"/>.
-    /// </summary>
-    /// <exception cref="PgLogTimezoneUnsupportedException">Only when <paramref name="logTimezoneIsUtc"/> is false: the
-    /// log is stamped in a non-UTC zone (#2993).</exception>
-    public List<PgLogEvent> Classify(string? logBody, bool logTimezoneIsUtc, out int foreignZoneLines)
-        => Classify(PgLogEntryAssembler.Assemble(logBody, logTimezoneIsUtc, out foreignZoneLines));
-
-    /// <summary>
-    /// <see cref="Classify(string?, bool, out int)"/> with the target's <c>log_line_prefix</c> too (#4501), which decides whether the
-    /// forgery rule applies and which separator it requires. Null (not collected) means no separator check.
+    /// <see cref="Classify(string?)"/> with the target's <c>log_timezone</c> (#4046) and <c>log_line_prefix</c> (#4501) read with the text.
+    /// Under a UTC setting, a line in another zone is skipped and counted in <paramref name="foreignZoneLines"/>. The prefix decides whether
+    /// the forgery rule applies and which separator it requires. Null (not collected) means no separator check.
     /// </summary>
     /// <exception cref="PgLogTimezoneUnsupportedException">Only when <paramref name="logTimezoneIsUtc"/> is
     /// false: the log is stamped in a non-UTC zone (#2993).</exception>
@@ -89,19 +81,10 @@ public sealed class PgLogEventClassifier
         => Classify(PgLogEntryAssembler.Assemble(logBody, logTimezoneIsUtc, logLinePrefix, out foreignZoneLines));
 
     /// <summary>
-    /// <see cref="Classify(string?, bool, string?, out int)"/> for a target whose <c>log_timezone</c> is a named local zone
-    /// the server has proved the lines of (#6866): see
-    /// <see cref="PgLogEntryAssembler.Assemble(string?, bool, string?, PgLogZoneMap?, out int)"/>. Null
+    /// <see cref="Classify(string?, bool, string?, out int)"/> for a target whose <c>log_timezone</c> is a named local zone the server has
+    /// proved the lines of (#6866), and for a caller that read the target's <c>log_error_verbosity</c> (#12075): see
+    /// <see cref="PgLogEntryAssembler.Assemble(string?, bool, string?, PgLogZoneMap?, PgLogErrorVerbosity, out int)"/>. Null
     /// <paramref name="zones"/> is the overload above, refusal included.
-    /// </summary>
-    public List<PgLogEvent> Classify(
-        string? logBody, bool logTimezoneIsUtc, string? logLinePrefix, PgLogZoneMap? zones, out int foreignZoneLines)
-        => Classify(PgLogEntryAssembler.Assemble(logBody, logTimezoneIsUtc, logLinePrefix, zones, out foreignZoneLines));
-
-    /// <summary>
-    /// <see cref="Classify(string?, bool, string?, PgLogZoneMap?, out int)"/> for a caller that read the target's
-    /// <c>log_error_verbosity</c> (#12075): see
-    /// <see cref="PgLogEntryAssembler.Assemble(string?, bool, string?, PgLogZoneMap?, PgLogErrorVerbosity, out int)"/>.
     /// </summary>
     public List<PgLogEvent> Classify(
         string? logBody, bool logTimezoneIsUtc, string? logLinePrefix, PgLogZoneMap? zones, PgLogErrorVerbosity verbosity, out int foreignZoneLines)

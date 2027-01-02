@@ -25,15 +25,6 @@ public static class BaselineBand
     /// <summary>#8224: the lighter fill for a band whose colour reads as a solid block at <see cref="FillAlpha"/> (the Overview's amber Wait lane: brown on Dark, beige on Cool Breeze).</summary>
     public const byte LightFillAlpha = 22;
 
-    /// <summary>Adds the band (Y range <paramref name="lower"/> to <paramref name="upper"/>) in <paramref name="hexColor"/>.</summary>
-    public static ScottPlot.Plottables.VerticalSpan Add(ScottPlot.Plot plot, double lower, double upper, string hexColor)
-    {
-        var band = plot.Add.VerticalSpan(lower, upper);
-        band.FillStyle.Color = ScottPlot.Color.FromHex(hexColor).WithAlpha(FillAlpha);
-        band.LineStyle.Width = 0;
-        return band;
-    }
-
     /// <summary>
     /// One local hour of a stepped band on the lane's X axis (OADate days) (#7644). <c>Lower</c> and <c>Upper</c>
     /// are the hour's mean minus and plus two effective standard deviations (lower not below zero). The step

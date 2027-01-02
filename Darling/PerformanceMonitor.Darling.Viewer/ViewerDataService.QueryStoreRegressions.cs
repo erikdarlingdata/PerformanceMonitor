@@ -264,6 +264,7 @@ public sealed partial class ViewerDataService
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, DateTime? literalEndUtc = null,
         Task<DateTime?>? dataStartProbe = null, CancellationToken cancellationToken = default)
     {
+        cancellationToken = ViewerReadScope.Effective(cancellationToken);
         // #4217: the baseline's lower bound, computed here (not as a SQL interval) so the bound stays a plain
         // timestamp parameter — the same reason DarlingQueryStoreRegressionReader takes it as a parameter
         // rather than computing it inside the statement (an in-statement interval costs TimescaleDB its
@@ -298,7 +299,7 @@ public sealed partial class ViewerDataService
 
         /* #5506: raw too reads the baseline's closed days from the daily totals, so it runs in the same kind of snapshot
            transaction as the table form: the built days it names and the live rows it reads are one view of the store. */
-        await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
         await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds })
         {
@@ -314,7 +315,7 @@ public sealed partial class ViewerDataService
 
         await using var command = new NpgsqlCommand(rawSql, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds };
         AddQueryStoreRegressionsParameters(command, serverId, startUtc, endUtc, databaseNames, baselineStartUtc, plan, excludedDatabases);
-        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return new ViewerQueryStoreRegressionsRead((await ReadQueryStoreRegressionRowsAsync(reader, -1, cancellationToken)).Rows, DatabasesLeftOut.Distinct(excludedDatabases));
     }
 
@@ -333,9 +334,10 @@ public sealed partial class ViewerDataService
     private async Task<(List<ViewerQueryStoreRegressionRow> Rows, DateTime CostStart, DateTime FailureStart, bool BelowRawFloor, int AfterEnd)?> TryReadFromTableAsync(
         int serverId, DateTime startUtc, DateTime endUtc, DateTime? literalEndUtc, IReadOnlyList<string>? databaseNames, DateTime baselineStartUtc, IReadOnlyList<string>? excludedDatabases, DateTime? dataStartUtc, CancellationToken cancellationToken)
     {
+        cancellationToken = ViewerReadScope.Effective(cancellationToken);
         try
         {
-            await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
+            await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
             await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds })
             {
@@ -353,7 +355,7 @@ public sealed partial class ViewerDataService
             {
                 if (plan.DecisionError is { } decisionError)
                 {
-                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(decisionError, connection, transaction, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(decisionError, connection, transaction, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
                 }
 
                 return null;
@@ -399,7 +401,7 @@ public sealed partial class ViewerDataService
             await using (var command = new NpgsqlCommand(wideSql, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentQueryStoreTableReadSeconds })
             {
                 AddQueryStoreRegressionsParameters(command, serverId, startUtc, endUtc, databaseNames, spans.RegularStart, baselinePlan, excludedDatabases, spans.FailureStart);
-                await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
                 (rows, afterEnd) = await ReadQueryStoreRegressionRowsAsync(reader, plan.SplitAtEnd ? QueryStoreRegressionBaseline.AsOfAfterEndOrdinal : -1, cancellationToken);
             }
 
@@ -416,7 +418,7 @@ public sealed partial class ViewerDataService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
             ViewerLogger.Warn("QueryStoreRegressions", $"#5809 regressions table read fell back to raw: {ex.GetType().Name}: {ex.Message}");
             return null;
         }

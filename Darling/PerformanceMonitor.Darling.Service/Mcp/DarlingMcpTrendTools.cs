@@ -624,13 +624,6 @@ public sealed class DarlingMcpTrendTools
         CancellationToken cancellationToken = default) =>
         GetQueryDurationTrend(postgres, server_name, hours_back, as_of, bucket_minutes, DatabaseFilter.One(database_name), TrendBudget.Mcp(TrendBuckets.DurationMaxPoints), McpResponseBudget.DefaultBytes, cancellationToken);
 
-    /// <summary>get_query_duration_trend under an explicit <paramref name="budget"/> (#3897): the MCP tool passes
-    /// its own, the web viewer's <c>/api/read</c> mirror <see cref="TrendBudget.Chart"/>.</summary>
-    internal static Task<string> GetQueryDurationTrend(
-        NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes, TrendBudget budget,
-        CancellationToken cancellationToken = default) =>
-        GetQueryDurationTrend(postgres, server_name, hours_back, as_of, bucket_minutes, DatabaseFilter.All, budget, cancellationToken);
-
     /// <summary>
     /// get_query_duration_trend over a SET of databases (#5244). The predicate is on both tiers the route reads (raw <c>query_stats</c>
     /// and the hourly rollup). An empty answer says which databases it looked at.
@@ -741,13 +734,6 @@ public sealed class DarlingMcpTrendTools
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         CancellationToken cancellationToken = default) =>
         GetProcedureDurationTrend(postgres, server_name, hours_back, as_of, bucket_minutes, DatabaseFilter.One(database_name), TrendBudget.Mcp(TrendBuckets.DurationMaxPoints), procedure_name, McpResponseBudget.DefaultBytes, cancellationToken);
-
-    /// <summary>get_procedure_duration_trend under an explicit <paramref name="budget"/> (#3897) — the query
-    /// trend's twin, over the procedure pair.</summary>
-    internal static Task<string> GetProcedureDurationTrend(
-        NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes, TrendBudget budget,
-        CancellationToken cancellationToken = default) =>
-        GetProcedureDurationTrend(postgres, server_name, hours_back, as_of, bucket_minutes, DatabaseFilter.All, budget, cancellationToken);
 
     /// <summary>get_procedure_duration_trend over a SET of databases (#5244): the query trend's twin, over the procedure pair.</summary>
     internal static Task<string> GetProcedureDurationTrend(

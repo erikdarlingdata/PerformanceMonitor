@@ -83,14 +83,6 @@ public static class FactReplicaScope
         return table;
     }
 
-    /// <summary>Every literal key in the table, for the coverage test.</summary>
-    public static IReadOnlyCollection<string> KnownKeys => Table.Keys;
-
-    /// <summary>True when the key is in the table or one of its families. Wait-type facts (one key per wait type)
-    /// are not in the table: they are all node-local and fall to the default.</summary>
-    public static bool IsKnown(string key) =>
-        Table.ContainsKey(key) || Families.Any(f => key.StartsWith(f.Prefix, StringComparison.Ordinal));
-
     /// <summary>The key's kind. Unknown keys are node-local: kept, never filtered.</summary>
     public static FactReplicaKind Of(string key)
     {

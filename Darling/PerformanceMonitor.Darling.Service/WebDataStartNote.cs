@@ -1313,7 +1313,7 @@ internal static class WebDataStartNote
             var first = runsCount
                 ? await DataWindowFloor.GetAsync(
                     postgres, [source], [probe.ServerName], windowStart, DateTime.UtcNow,
-                    StorageCommandDeadlines.McpReadSeconds, goodRunsOnly: true, cancellationToken)
+                    StorageCommandDeadlines.McpReadSeconds, cancellationToken)
                 : await DataWindowFloor.OldestRowAsync(postgres, source, probe.ServerId, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
             if (first is not { } start)
             {

@@ -32,7 +32,7 @@ function resolveImport(specifier, importer) {
   }
   const base = specifier.startsWith('/') ? root : path.dirname(importer);
   const target = path.resolve(base, specifier.replace(/^\//, ''));
-  if (!fs.existsSync(target) && !servedOnly.has(target)) {
+  if (!fs.statSync(target, { throwIfNoEntry: false })?.isFile() && !servedOnly.has(target)) {
     throw new Error(`missing module ${path.relative(root, target)} imported by ${path.relative(root, importer)}`);
   }
   return target;

@@ -441,9 +441,6 @@ public sealed class DeltaSeriesAgeTests
     /// <summary>A pre-#2235 implementer: only the two original methods exist on it.</summary>
     private sealed class PreSeriesAgeCalculator : ICollectorDeltaCalculator
     {
-        public long CalculateDelta(int serverId, string collectorName, string key, long currentValue,
-            DateTime? collectionTime = null, int maxGapSeconds = 0) => -1;
-
         public long CalculateDeltaWithInterval(int serverId, string collectorName, string key, long currentValue,
             out int intervalSeconds, DateTime? collectionTime = null, int maxGapSeconds = 0)
         {

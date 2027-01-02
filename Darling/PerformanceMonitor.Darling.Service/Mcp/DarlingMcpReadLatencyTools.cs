@@ -83,7 +83,7 @@ public sealed class DarlingMcpReadLatencyTools
         + "null when none waited); rejected is the reads answered busy (HTTP 429 on the web) because the slots and their queue were full; "
         + "cache_hits is the reads answered from the service's short-lived read cache; cancelled is the reads whose caller left before "
         + "they finished; refused is the calls answered with status invalid or refused (a value out of range, a server that does not resolve, "
-        + "an MCP argument the tool does not take, a missing one or one of the wrong type), which read nothing, so a high refused means callers "
+        + "an MCP argument the tool does not take, a missing one or one of the wrong type), so a high refused means callers "
         + "keep calling that read wrongly. A call to a tool name this server does not serve is not recorded. A cache miss is a read that ran, so it is in count. A route whose only rows are these shows count 0. "
         + "When the host admits long reads, admission is this service process's live state since it started (never stored): limit, "
         + "running, queued, and per route the reads admitted, background_admitted, queued, rejected, answered from the cache and missed by it. "

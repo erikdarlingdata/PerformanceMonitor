@@ -366,9 +366,6 @@ public partial class FinOpsTab : UserControl
     /// <summary>Where a slow load's line goes; null is the Viewer log's "SlowLoad" source. A test swaps it to read the line.</summary>
     internal Action<string>? SlowLoadSink { get; set; }
 
-    /// <summary>The first open's slow-load threshold. A test lowers it to read a line without waiting three seconds.</summary>
-    internal int FirstOpenSlowThresholdMs { get => _firstOpen.SlowThresholdMs; set => _firstOpen.SlowThresholdMs = value; }
-
     /// <summary>#8549: the shell calls this when it makes the tab visible, so a wait behind another tab's refresh counts in a slow first open's line.</summary>
     internal void BeginFirstOpen()
     {

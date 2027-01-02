@@ -22,9 +22,6 @@ namespace PerformanceMonitor.Ui
     /// </summary>
     public sealed class HeatIntensityToBrushConverter : IValueConverter
     {
-        /// <summary>Singleton — the converter is stateless, so one instance serves every cell in both apps.</summary>
-        public static readonly HeatIntensityToBrushConverter Instance = new();
-
         // Max alpha at full intensity. Deliberately below 255 so the warm hue tints rather than masks the
         // cell, keeping the right-aligned value text legible on dark and light themes alike.
         private const double MaxAlpha = 200.0;

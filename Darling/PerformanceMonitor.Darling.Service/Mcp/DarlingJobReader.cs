@@ -144,10 +144,6 @@ internal static class DarlingJobReader
     /// <summary>The running jobs, and the last good collection's time when no job is listed because it is older than the freshness bound.</summary>
     public sealed record RunningJobsRead(List<RunningJobRow> Jobs, DateTime? LastGoodCollection);
 
-    public static async Task<List<RunningJobRow>> GetRunningJobsAsync(
-        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken = default)
-        => (await ReadRunningJobsAsync(postgres, serverId, cancellationToken)).Jobs;
-
     /// <summary>
     /// The running jobs while the snapshot is current: the #1812 bound at this server's effective running_jobs cadence.
     /// When nothing is listed and the last good collection is older than that bound, <see cref="RunningJobsRead.LastGoodCollection"/> carries its time.

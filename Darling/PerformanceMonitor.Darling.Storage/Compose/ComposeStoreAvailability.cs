@@ -66,7 +66,7 @@ internal static class ComposeStoreAvailability
     /// <para>One probe in flight per data source (#3905, shaped like #3735): the probe is slow on large stores. It runs
     /// on <see cref="CancellationToken.None"/>, so a caller's token releases only its own wait. A failure is the cached
     /// raw fallback. A reader that must not route on it calls
-    /// <see cref="GetMeasuredRollupsAsync(NpgsqlDataSource, CancellationToken)"/>.</para>
+    /// <see cref="GetMeasuredRollupsAsync(NpgsqlDataSource, Func{NpgsqlDataSource, CancellationToken, Task{ValueTuple{RollupAvailability, RollupCoverage}}}, CancellationToken)"/>.</para>
     /// </summary>
     internal static ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)> GetRollupsAsync(
         NpgsqlDataSource postgres, CancellationToken cancellationToken)
@@ -132,14 +132,9 @@ internal static class ComposeStoreAvailability
     /// <c>query_stats</c> holds only days, so a routed month prints <c>unique_queries = 0</c> for older days (#3653). So a
     /// cached failure is re-probed on this caller's token, a second failure is its error, and a success is not written
     /// back.</para>
+    /// <para>The shared probe gets <see cref="CancellationToken.None"/>; the direct re-probe after a
+    /// cached failure gets <paramref name="cancellationToken"/>, since it is this caller's alone.</para>
     /// </summary>
-    internal static ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)> GetMeasuredRollupsAsync(
-        NpgsqlDataSource postgres, CancellationToken cancellationToken)
-        => GetMeasuredRollupsAsync(postgres, ProbeAsync, cancellationToken);
-
-    /// <summary><see cref="GetMeasuredRollupsAsync(NpgsqlDataSource, CancellationToken)"/> with the probe
-    /// substitutable. The shared probe gets <see cref="CancellationToken.None"/>; the direct re-probe after a
-    /// cached failure gets <paramref name="cancellationToken"/>, since it is this caller's alone.</summary>
     internal static ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)> GetMeasuredRollupsAsync(
         NpgsqlDataSource postgres,
         Func<NpgsqlDataSource, CancellationToken, Task<(RollupAvailability Rollups, RollupCoverage Coverage)>> probe,
@@ -474,7 +469,7 @@ internal static class ComposeStoreAvailability
     /// The "partial window" notice for a compiled panel, or null. It fires when the routed tier's retention cannot reach
     /// the window's start, and states only that older points are missing, since several causes truncate alike.
     /// <see cref="RollupAvailability.None"/> gives no notice because nothing drops raw (#1665). Only tiered tables
-    /// (<see cref="ComposeCaggCatalog"/>). On null the runner calls <see cref="BuildDataStartNoticeAsync"/>.
+    /// (<see cref="ComposeCaggCatalog"/>). On null the runner calls <see cref="FindDataStartNoticeAsync"/>.
     /// <para>Measured beats assumed (#1759): with raw purges paused (#1680) raw holds months, so a real
     /// <paramref name="coverage"/> floor decides and the retention span is only the fallback.</para>
     /// </summary>
@@ -545,6 +540,12 @@ internal static class ComposeStoreAvailability
     }
 
     /// <summary>
+    /// The notice <see cref="FindDataStartNoticeAsync"/> builds, with the instant it names (#4966), so the page can write the sentence
+    /// again in the browser's zone. Null exactly when <see cref="FindDataStartNoticeAsync"/> is.
+    /// </summary>
+    internal readonly record struct DataStartNotice(string Text, DateTime DataStartUtc);
+
+    /// <summary>
     /// The "partial window" notice for a panel whose data starts after its window, else null. Also null when no server
     /// in scope has a row or a logged run in the window, when the window lies wholly before coverage (the run log outlives
     /// the table), or when the probe fails. Coverage is per server over <see cref="DataStartSources"/>: the later of first
@@ -552,20 +553,6 @@ internal static class ComposeStoreAvailability
     /// row (<see cref="DataWindowFloor"/>). Cut by <see cref="RawWindowFloor.IsTruncated"/>, as the Queries tab banner.
     /// <para>A failed probe logs at Debug, since this runs on every panel refresh.</para>
     /// </summary>
-    internal static async Task<string?> BuildDataStartNoticeAsync(
-        NpgsqlDataSource postgres, string sourceTable, ComposeRoute route, IReadOnlyList<string>? servers,
-        DateTime windowStartUtc, DateTime windowEndUtc, int commandTimeoutSeconds, CancellationToken cancellationToken,
-        ILogger? logger = null) =>
-        (await FindDataStartNoticeAsync(
-            postgres, sourceTable, route, servers, windowStartUtc, windowEndUtc, commandTimeoutSeconds, cancellationToken, logger))?.Text;
-
-    /// <summary>
-    /// The notice <see cref="BuildDataStartNoticeAsync"/> builds, with the instant it names (#4966), so the page can write the sentence
-    /// again in the browser's zone. Null exactly when <see cref="BuildDataStartNoticeAsync"/> is.
-    /// </summary>
-    internal readonly record struct DataStartNotice(string Text, DateTime DataStartUtc);
-
-    /// <summary><see cref="BuildDataStartNoticeAsync"/>, answering the instant the notice names as well as its text.</summary>
     internal static async Task<DataStartNotice?> FindDataStartNoticeAsync(
         NpgsqlDataSource postgres, string sourceTable, ComposeRoute route, IReadOnlyList<string>? servers,
         DateTime windowStartUtc, DateTime windowEndUtc, int commandTimeoutSeconds, CancellationToken cancellationToken,
@@ -601,7 +588,7 @@ internal static class ComposeStoreAvailability
             : null);
     }
 
-    /// <summary>The text of <see cref="BuildDataStartNoticeAsync"/>'s notice: where the data starts, where the
+    /// <summary>The text of <see cref="FindDataStartNoticeAsync"/>'s notice: where the data starts, where the
     /// window started, and the window the panel really covers, all in UTC.</summary>
     internal static string BuildDataStartNotice(DateTime dataStartUtc, DateTime windowStartUtc, DateTime windowEndUtc) =>
         string.Create(

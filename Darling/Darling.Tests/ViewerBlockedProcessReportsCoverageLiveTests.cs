@@ -58,6 +58,8 @@ public sealed class ViewerBlockedProcessReportsCoverageLiveTests : IDisposable
     private const int ThresholdTurnedOffServerId = -499817;
     private const int OpenTranCountServerId = -499818;
     private const int SnapshotRunsServerId = -499819;
+    private const int FailedSnapshotRunsServerId = -499820;
+    private const int FailedDeadlockRunsServerId = -499821;
     private const string XeCollector = "blocked_process_report";
     private const string DmvCollector = "dmv_blocking_snapshot";
 
@@ -119,6 +121,50 @@ public sealed class ViewerBlockedProcessReportsCoverageLiveTests : IDisposable
 
         Assert.Equal(store.End.AddDays(-2), coverage);
         Assert.Equal(Since(store.End.AddDays(-2)), banner);
+    }
+
+    /* #14556: the server was collected before the range, and its snapshot runs failed until 2 days before the range's end. A failed
+       run stored nothing, so the notice names the first good one. */
+    [Fact]
+    public async Task WhenTheOldestSnapshotRunsFailed_TheNotice_NamesTheNextGoodRun_AgainstDevPostgres()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(rangeEndsDaysAgo: 0, ct);
+        var good = store.End.AddDays(-2);
+
+        await store.AddServerAsync(FailedSnapshotRunsServerId, store.End.AddDays(-40), ct);
+        await store.LogRunsAsync(FailedSnapshotRunsServerId, "wait_stats", store.End.AddDays(-40), store.End, ct);
+        await store.LogRunsAsync(FailedSnapshotRunsServerId, DmvCollector, store.End.AddDays(-40), good.AddMinutes(-30), ct, "ERROR");
+        await store.LogRunsAsync(FailedSnapshotRunsServerId, DmvCollector, good, store.End, ct);
+
+        Assert.Equal(Since(good), await store.BannerAsync(FailedSnapshotRunsServerId, ct));
+    }
+
+    /* #14583: the same for the deadlock grid, whose runs failed from before the range. */
+    [Fact]
+    public async Task WhenTheFirstDeadlockRunsFailed_TheDeadlockGridsNotice_NamesTheFirstGoodRun_AgainstDevPostgres()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(rangeEndsDaysAgo: 0, ct);
+        var good = store.End.AddDays(-2);
+
+        await store.AddServerAsync(FailedDeadlockRunsServerId, store.End.AddDays(-40), ct);
+        await store.LogRunsAsync(FailedDeadlockRunsServerId, "wait_stats", store.End.AddDays(-40), store.End, ct);
+        await store.LogRunsAsync(FailedDeadlockRunsServerId, "deadlocks", store.End.AddDays(-40), good.AddMinutes(-30), ct, "ERROR");
+        await store.LogRunsAsync(FailedDeadlockRunsServerId, "deadlocks", good, store.End, ct);
+
+        var probe = store.Viewer.GetDeadlocksDataStartAsync(FailedDeadlockRunsServerId, store.Start, store.End, ct);
+        await probe.WaitAsync(ct);
+        string? text = null;
+        StaTestThread.Run(() =>
+        {
+            ViewerTimeHelper.CurrentDisplayMode = TimeDisplayMode.UTC;
+            var banner = new TextBlock { Visibility = Visibility.Visible, Text = "stale" };
+            ViewerServerTab.ShowEventDataStartAsync(banner, probe, "Deadlocks", store.Start, [], ViewerDataService.DeadlocksRowCap).GetAwaiter().GetResult();
+            text = banner.Visibility == Visibility.Visible ? banner.Text : null;
+        });
+
+        Assert.Equal(Since(good), text);
     }
 
     /* XE collection is off and the DMV collector has run for 40 days, the whole range: the first snapshot of blocking came 5

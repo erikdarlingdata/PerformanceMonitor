@@ -55,7 +55,7 @@ public enum ReadOutcome
     /// elapsed time is the caller's own. Not a store read: the long-read table leaves it out.</summary>
     CacheHit,
 
-    /// <summary>#14550: a call the tool refused as given (<see cref="PerformanceMonitor.Common.McpRefusal"/>). It read nothing, so
+    /// <summary>#14550: a call the tool refused as given (<see cref="PerformanceMonitor.Common.McpRefusal"/>). It gave no data, so
     /// the long-read table and the read percentiles leave it out.</summary>
     Refused,
 }

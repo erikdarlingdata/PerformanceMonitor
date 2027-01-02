@@ -489,26 +489,6 @@ public static class QueryStoreWindow
         cmd.ExecuteNonQuery();
     }
 
-    /// <summary>
-    /// Builds the raw window file (<see cref="BuildRawWindowFileAsync"/>) and adds `query_store_dedup`: one row per (server_name,
-    /// database_name, query_id, plan_id, runtime_stats_interval_id, execution_type_desc, replica_role), the greatest
-    /// collection_time snapshot renamed last_collection_time, plus snapshot_count. The caller owns and must delete the returned
-    /// temp file. Production code does not call it (see <see cref="QueryStoreRawWindowCache"/>), and tests exercise it directly.
-    /// </summary>
-    public static async Task<string> BuildDedupedTempFileAsync(
-        NpgsqlConnectionStringBuilder connectionStringBuilder, ExportOptions options, CancellationToken ct)
-    {
-        var tempDbPath = await BuildRawWindowFileAsync(connectionStringBuilder, options, ct).ConfigureAwait(false);
-
-        using var duckConnection = DuckDbSession.Open(tempDbPath);
-        using var dedupCommand = duckConnection.CreateCommand();
-        dedupCommand.CommandText =
-            $"CREATE TABLE query_store_dedup AS {SqlBuilder.BuildQueryStoreDedupSql("query_store_raw")}";
-        dedupCommand.ExecuteNonQuery();
-
-        return tempDbPath;
-    }
-
     public static void TryDeleteTempFile(string tempDbPath)
     {
         DuckDbSession.DeleteTempDatabase(tempDbPath);

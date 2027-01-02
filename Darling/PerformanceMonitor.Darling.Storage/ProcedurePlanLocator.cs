@@ -42,9 +42,6 @@ public static class ProcedurePlanLocator
     /// <summary>The one-row state table holding the catch-up mark.</summary>
     public const string StateTable = "collect.procedure_plan_locator_state";
 
-    /// <summary>How long an unchanged plan's row goes before a batch refreshes its time.</summary>
-    public static readonly TimeSpan Heartbeat = TimeSpan.FromHours(1);
-
     /// <summary>How far before the mark each catch-up starts, for clock skew between the collector host and the mark.</summary>
     public static readonly TimeSpan CatchUpOverlap = TimeSpan.FromHours(1);
 

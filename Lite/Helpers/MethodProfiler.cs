@@ -220,9 +220,6 @@ public sealed class MethodTimingContext : IDisposable
 
     private bool _readLogsOwnCancellation;
 
-    /// <summary>Whether disposing this context will write a SLOW METHOD block when the operation passed the threshold.</summary>
-    internal bool LogsOnDispose => !_cancelled;
-
     public void Dispose()
     {
         if (_disposed) return;

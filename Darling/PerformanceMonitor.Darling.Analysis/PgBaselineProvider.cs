@@ -31,7 +31,7 @@ namespace PerformanceMonitor.Darling.Analysis;
 /// <para>Perfmon and wait stats have legacy and interval-honest supplies, chosen by
 /// <see cref="ChooseSupplyAsync"/> (#3653).</para>
 /// <para>Interval rule (#3540): 0 is no knowable delta and is dropped. NULL predates the column and is kept, with the
-/// <c>LAG</c> heuristic. <c>PlanCacheAnomalyDetector.IsRealDeltaRow</c> mirrors it.</para>
+/// <c>LAG</c> heuristic.</para>
 /// </summary>
 public class PgBaselineProvider
 {

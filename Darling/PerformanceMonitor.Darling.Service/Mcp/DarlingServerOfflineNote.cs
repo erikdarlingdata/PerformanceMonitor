@@ -30,12 +30,13 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 internal static class DarlingServerOfflineNote
 {
     /// <summary>The probe for one server: its registration instant and its newest SUCCESS collector run
-    /// (<see cref="CollectionRunSql.SuccessfulCollectorRun"/>), the row every "last collected" surface reads.</summary>
+    /// (<see cref="CollectionRunSql.SuccessfulCollectorRun"/>), the row every "last collected" surface reads. $2 is the last instant
+    /// an attempt counts at, or null for no limit.</summary>
     internal const string FreshnessSql = $"""
         SELECT
             s.created_date,
             latest.collection_time AS last_collection,
-            {CollectionAttemptSql.Attempted} AS attempted
+            {CollectionAttemptSql.AttemptedBy} AS attempted
         FROM servers s
         LEFT JOIN LATERAL
         (
@@ -63,7 +64,7 @@ internal static class DarlingServerOfflineNote
         NpgsqlDataSource postgres, int serverId, string displayName, DateTime nowUtc, DateTime? windowEndUtc,
         CancellationToken cancellationToken)
     {
-        if (await ReadFreshnessAsync(postgres, serverId, cancellationToken) is not var (registered, last, attempted))
+        if (await ReadFreshnessAsync(postgres, serverId, cancellationToken, windowEndUtc) is not var (registered, last, attempted))
         {
             return (null, null, null);
         }
@@ -111,15 +112,21 @@ internal static class DarlingServerOfflineNote
     /// <summary>
     /// The <see cref="FreshnessSql"/> probe for one server: its registration instant and its newest SUCCESS collector run. Null when the
     /// server is not registered or the read fails, so a caller's diagnostic never turns a finding into an error.
+    /// An attempt after <paramref name="attemptedByUtc"/> does not count (#14556).
     /// </summary>
     internal static async Task<(DateTime? Registered, DateTime? Last, bool Attempted)?> ReadFreshnessAsync(
-        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken, DateTime? attemptedByUtc = null)
     {
         try
         {
             await using var command = postgres.CreateCommand(FreshnessSql);
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             DarlingMcpReadParameters.AddInt(command, serverId);
+            command.Parameters.Add(new NpgsqlParameter
+            {
+                NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp,
+                Value = attemptedByUtc is { } by ? DateTime.SpecifyKind(by, DateTimeKind.Unspecified) : DBNull.Value,
+            });
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken))
             {

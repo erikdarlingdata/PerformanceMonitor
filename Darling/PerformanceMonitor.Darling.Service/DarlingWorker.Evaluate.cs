@@ -229,7 +229,7 @@ public sealed partial class DarlingWorker
             sweepReadClock.Restart();
 
             /* PostgreSQL predictors ride alongside rather than inside the shared engine — see
-               IPostgresAlertReadAdapter for why the read contract is separate. Gated on the probed engine,
+               DarlingPostgresAlertReadAdapter for why the read contract is separate. Gated on the probed engine,
                so a SQL Server target does not pay for a read it can never satisfy, and Lite never sees any
                of it. Awaited AFTER the shared sweep so an existing SQL Server alert is never delayed by a
                PostgreSQL read. */

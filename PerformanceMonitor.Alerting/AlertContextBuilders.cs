@@ -1301,13 +1301,8 @@ public static class AlertContextBuilders
     /* Returns the ADR databases whose PVS breaches BOTH gates (#1984) — percent of database at/over
        the threshold AND size at/over the floor (a 0 floor removes that qualifier) — worst (highest
        PVS %) first, so the alert names the most-consumed database. AND, not the volume pair's OR:
-       percent is the trigger and the floor only keeps small databases from paging anyone. A
-       thresholdPercent of 0 disables the check at the caller. */
-    public static List<PvsPressureInfo> GetBreachedPvsDatabases(List<PvsPressureInfo> databases, double thresholdPercent, double floorGb) =>
-        GetBreachedPvsDatabases(databases, _ => (thresholdPercent, floorGb));
-
-    /* #5910: the same gates with each database held to its own pair, which the engine resolves through
-       IAlertThresholdOverrides. A database whose percent resolves to 0 never breaches. */
+       percent is the trigger and the floor only keeps small databases from paging anyone. #5910: the engine
+       resolves each database's own pair through IAlertThresholdOverrides. A percent of 0 never breaches. */
     public static List<PvsPressureInfo> GetBreachedPvsDatabases(
         List<PvsPressureInfo> databases, Func<PvsPressureInfo, (double ThresholdPercent, double FloorGb)> barsFor)
     {

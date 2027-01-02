@@ -369,26 +369,7 @@ public static class ViewerSecretStore
 
     public static string? GetSmtpPassword() => s_store.GetCredential(SmtpKey)?.Password;
 
-    public static void SaveSmtpPassword(string username, string password) =>
-        s_store.SaveCredential(SmtpKey, string.IsNullOrEmpty(username) ? "smtp" : username, password);
-
     public static string GetTeamsWebhookUrl() => s_store.GetCredential(TeamsKey)?.Password ?? "";
 
     public static string GetSlackWebhookUrl() => s_store.GetCredential(SlackKey)?.Password ?? "";
-
-    public static void SaveTeamsWebhookUrl(string url) => SaveWebhookUrl(TeamsKey, url);
-
-    public static void SaveSlackWebhookUrl(string url) => SaveWebhookUrl(SlackKey, url);
-
-    private static void SaveWebhookUrl(string key, string url)
-    {
-        if (string.IsNullOrWhiteSpace(url))
-        {
-            s_store.DeleteCredential(key);
-        }
-        else
-        {
-            s_store.SaveCredential(key, "webhook", url);
-        }
-    }
 }

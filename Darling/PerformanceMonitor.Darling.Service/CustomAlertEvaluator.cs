@@ -187,9 +187,6 @@ public sealed class CustomAlertEvaluator
     public static string SanitizeDisplayText(string? value, int maxLength) =>
         CustomAlertTeardown.SanitizeDisplayText(value, maxLength);
 
-    /// <summary>Invisible or reordering code points; see <see cref="CustomAlertTeardown.IsInvisibleOrReordering"/>.</summary>
-    internal static bool IsInvisibleOrReordering(Rune rune) => CustomAlertTeardown.IsInvisibleOrReordering(rune);
-
     /// <summary>Evaluates every enabled rule applicable to one server. Failure-isolated per rule.
     /// Gated on the master alerts switch, like the engine sweep it is the user-authored twin of (#3464).</summary>
     public async Task EvaluateServerAsync(int serverId, string storageName, string displayName, CancellationToken cancellationToken)

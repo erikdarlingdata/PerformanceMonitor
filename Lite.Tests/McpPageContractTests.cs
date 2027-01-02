@@ -108,6 +108,38 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         Assert.Equal(System.Text.Json.JsonValueKind.Null, rows[1].GetProperty("database_name").ValueKind);
     }
 
+    /// <summary>#14583: failed runs stored nothing, so a range that opens with them is cut at the first good run, and one with no good run is not covered.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GetDeadlocks_WhenTheRangeOpensWithFailedRuns_SaysTheWindowIsCut(bool laterRunsWork)
+    {
+        var now = WholeSecondsNow();
+        var good = now.AddHours(-48);
+        for (var hours = 200; hours >= 1; hours--)
+        {
+            var at = now.AddHours(-hours);
+            await ExecAsync(@"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1, $2, $3, 'deadlocks', $4, 12, $5, 0)",
+                _nextId--, _serverId, ServerName, Naive(at), laterRunsWork && at >= good ? "SUCCESS" : "ERROR");
+        }
+
+        if (laterRunsWork) await SeedDeadlockAsync(now.AddHours(-24), withGraph: true);
+
+        var root = Parse(await McpBlockingTools.GetDeadlocks(_dataService, _serverManager, ServerName, 168, 10));
+
+        if (laterRunsWork)
+        {
+            Assert.True(root.GetProperty("window_truncated").GetBoolean());
+            Assert.StartsWith(good.ToString("yyyy-MM-ddTHH:mm:ss", System.Globalization.CultureInfo.InvariantCulture), root.GetProperty("effective_start").GetString(), StringComparison.Ordinal);
+            return;
+        }
+
+        Assert.NotEqual("empty", root.GetProperty("status").GetString());
+        Assert.Null(await _dataService.GetQueryWindowFloorAsync(QueryWindowRelation.Deadlocks, _serverId, now.AddDays(-7), now));
+    }
+
     [Fact]
     public async Task GetDeadlocks_TruncationIsObservedAtTheBoundary_AndTheOldestStampIsTheReach()
     {

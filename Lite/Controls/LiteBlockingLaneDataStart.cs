@@ -73,12 +73,11 @@ internal static class LiteBlockingLaneDataStart
         IEnumerable<TrendPoint> blockingBars, IEnumerable<TrendPoint> deadlockBars, TimeZoneInfo zone,
         Func<Task<bool>>? blockingReadTookXe = null, Func<Task<DateTime?>>? xeOnlyBlockingFloorOf = null,
         Func<Task<DateTime?>>? earliestReportOf = null, Func<Task<BlockedProcessThreshold>>? thresholdOf = null,
-        Action<DateTime?>? onStartChosen = null, Func<Task<PerformanceMonitor.Common.WatchVerdict?>>? judge = null)
+        Func<Task<PerformanceMonitor.Common.WatchVerdict?>>? judge = null)
     {
         var start = await StartAsync(floorOf, startUtc, endUtc, blockingBars, deadlockBars, blockingReadTookXe, xeOnlyBlockingFloorOf, earliestReportOf, thresholdOf);
         var watched = judge is null ? null : await judge(); /* #12948: a lane watched only in part says so */
         ServerTab.ApplyWindowFloorToBanner(banner, start, startUtc, zone, watched, endUtc);
-        onStartChosen?.Invoke(start); /* #5562 R7: the picker's data-start note takes the start this banner chose */
     }
 
     /// <summary>

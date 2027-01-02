@@ -45,9 +45,6 @@ public sealed class ProcedureStatsIdleSkipTests
         public Dictionary<string, int> Calls { get; } = new();
         public int CallsFor(string key) => Calls.Where(c => c.Key.EndsWith("|" + key, StringComparison.Ordinal)).Sum(c => c.Value);
 
-        public long CalculateDelta(int serverId, string collectorName, string key, long currentValue, DateTime? collectionTime = null, int maxGapSeconds = 0)
-            => _inner.CalculateDelta(serverId, collectorName, key, currentValue, collectionTime, maxGapSeconds);
-
         public long CalculateDeltaWithInterval(int serverId, string collectorName, string key, long currentValue,
             out int intervalSeconds, DateTime? collectionTime = null, int maxGapSeconds = 0)
         {
@@ -62,8 +59,6 @@ public sealed class ProcedureStatsIdleSkipTests
     /// <summary>A calculator that peeks nothing: the interface's empty default, as every older test double does.</summary>
     private sealed class NoPeekCalculator : ICollectorDeltaCalculator
     {
-        public long CalculateDelta(int serverId, string collectorName, string key, long currentValue, DateTime? collectionTime = null, int maxGapSeconds = 0) => 0;
-
         public long CalculateDeltaWithInterval(int serverId, string collectorName, string key, long currentValue,
             out int intervalSeconds, DateTime? collectionTime = null, int maxGapSeconds = 0)
         {

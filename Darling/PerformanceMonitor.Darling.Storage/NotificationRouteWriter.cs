@@ -458,13 +458,6 @@ WHERE route_id = $1";
             ? new NpgsqlParameter<int> { TypedValue = value.Value }
             : new NpgsqlParameter { Value = DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer });
 
-    /// <summary>The value a blank box stands for: the sealed text already stored, or what was typed.</summary>
-    public static string CarryKept(string? typed, string? stored)
-    {
-        var text = typed?.Trim() ?? "";
-        return text.Length == 0 && PasswordSeal.IsSealed(stored) ? stored! : text;
-    }
-
     /// <summary>
     /// Replaces the webhook destinations on a route with what is stored: kept sealed text, a new sealed value, or empty. A route has no proxy of its own:
     /// each value is bound to its channel's proxy on the settings row. <paramref name="seal"/> seals a typed value and throws

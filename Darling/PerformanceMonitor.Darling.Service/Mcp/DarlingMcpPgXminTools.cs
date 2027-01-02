@@ -218,7 +218,7 @@ public sealed class DarlingMcpPgXminTools
                         hours_back,
                         status = "unavailable",
                         captures_in_window = 0,
-                        message = $"The xmin horizon rows the store holds for this window start at {emptyNotice.EffectiveStart}, and no successful pg_xmin_horizon capture is logged from then to the end of the window, so this is not a report that nothing holds the horizon: the collector did not look. Check get_collection_health for this server before reading the absence as clear.",
+                        message = "No successful pg_xmin_horizon capture is logged in the part of this window whose xmin horizon rows the store still holds, so this is not a report that nothing holds the horizon: the collector did not look. Check get_collection_health for this server before reading the absence as clear.",
                     }, McpHelpers.JsonOptions), postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
                 }
 

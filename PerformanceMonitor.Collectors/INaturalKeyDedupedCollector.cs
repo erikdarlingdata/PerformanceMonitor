@@ -20,12 +20,6 @@ namespace PerformanceMonitor.Collectors;
 /// </summary>
 public interface INaturalKeyDedupedCollector<TRow>
 {
-    /// <summary>
-    /// The natural key's column names, in the order <see cref="GetNaturalKey"/> returns them, without server_id (the host's
-    /// stored-key read scopes to it). Documentation and pin value only, because the host's SQL names the columns itself.
-    /// </summary>
-    IReadOnlyList<string> NaturalKeyColumns { get; }
-
     /// <summary>Extracts one row's natural key (excluding server_id).</summary>
     (long InstanceId, string JobId, int StepId, DateTime RunDateTime) GetNaturalKey(TRow row);
 

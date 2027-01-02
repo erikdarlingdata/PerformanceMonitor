@@ -271,14 +271,6 @@ internal static class FinOpsServerInventory
     }
 
     /// <summary>
-    /// The fleet-wide collected overlay, or an empty one when the read throws (an unreadable or
-    /// not-yet-populated store). The throw is logged, never swallowed silently and never propagated.
-    /// </summary>
-    internal static async Task<IReadOnlyDictionary<int, LocalDataService.ServerMetricsRow>> ReadCollectedMetricsAsync(
-        Func<Task<IReadOnlyDictionary<int, LocalDataService.ServerMetricsRow>>> readCollectedMetrics) =>
-        (await TryReadCollectedMetricsAsync(readCollectedMetrics)).Overlay;
-
-    /// <summary>
     /// The fleet-wide collected overlay and whether its read failed: an empty overlay and true when the read throws, which is
     /// logged and never propagated. The caller marks its rows with the flag, so an empty cell says the read failed.
     /// </summary>

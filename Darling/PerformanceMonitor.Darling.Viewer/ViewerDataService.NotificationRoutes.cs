@@ -68,9 +68,6 @@ public sealed partial class ViewerDataService
 
     public const string NotificationRouteSetEnabledSql = NotificationRouteWriter.SetEnabledSql;
 
-    /// <summary>The column has no foreign key (V193), so a delete clears the references to the deleted route first (#6036).</summary>
-    public const string NotificationRouteClearFallbackSql = NotificationRouteWriter.ClearFallbackSql;
-
     public const string NotificationRouteDeleteSql = NotificationRouteWriter.DeleteSql;
 
     /// <summary>Every route, in resolution order. A read-only seat gets the secret-free projection.</summary>
@@ -197,9 +194,6 @@ public sealed partial class ViewerDataService
             throw new ViewerSchemaSkewException(ex);
         }
     }
-
-    public Task SetNotificationRouteEnabledAsync(int routeId, bool enabled, CancellationToken cancellationToken = default) =>
-        SetNotificationRouteEnabledAsync(routeId, enabled, null, cancellationToken);
 
     /// <summary>Turns a route on or off. #6274: <paramref name="login"/> is the person; turning a route that has an agent level on or
     /// off writes a <c>route_agent_changed</c> journal row in the same transaction (a disabled Off route no longer stops the lookup).</summary>
