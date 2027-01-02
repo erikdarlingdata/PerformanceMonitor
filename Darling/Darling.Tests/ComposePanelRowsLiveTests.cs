@@ -39,6 +39,7 @@ public sealed class ComposePanelRowsLiveTests
             store.AddAsync("wait_stats", server, minute, ("wait_type", "LCK_M_X"), ("delta_wait_time_ms", wait), ("delta_signal_wait_time_ms", signal), ("sample_interval_seconds", interval));
         await Add(Alpha, 70, 300, 30);
         await Add(Alpha, 80, 100, 50, interval: 0); /* an unmeasured interval counts in a ratio, not in a sum */
+        await Add(Alpha, 200, 0, 0, interval: 0); /* an hour with no wait has no percentage */
         await Add(Alpha, -1, 1_000, 0);
         await Add(Alpha, 361, 2_000, 0);
         await Add(Beta, 130, 500, 0);
@@ -48,7 +49,7 @@ public sealed class ComposePanelRowsLiveTests
         Assert.Equal(["1|300"], await store.RunAsync(Sum, [Alpha]));
         Assert.Equal(["1|300", "2|500"], await store.RunAsync(Sum, [Alpha, Beta]));
         Assert.Equal(["1|300", "2|1200"], await store.RunAsync(Sum));
-        Assert.Equal(["1|20"], await store.RunAsync("""{"source":"wait_stats","ratio":"signal_wait_pct","timeBucket":"hour","viz":"line"}""", [Alpha]));
+        Assert.Equal(["1|20", "3|"], await store.RunAsync("""{"source":"wait_stats","ratio":"signal_wait_pct","timeBucket":"hour","viz":"line"}""", [Alpha]));
     }
 
     [Fact]

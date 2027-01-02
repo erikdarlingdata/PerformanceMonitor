@@ -47,7 +47,7 @@ public sealed class PgTopQueriesRowsLiveTests
 
         await Add(ServerId, 1, -10, 1, 900, 9_000, 999, 9_999);  /* the baseline, before the window */
         await Add(ServerId, 1, 10, 2, 4, 400, 90, 800);
-        await Add(ServerId, 1, 20, 4, 6, 600, 40, 500);
+        await Add(ServerId, 1, 60, 4, 6, 600, 40, 500);          /* the window includes its end */
         await Add(ServerId, 1, 61, 9, 900, 9_000, 999, 9_999);   /* after the window */
         await Add(ServerId, 2, 30, 7, 5, 2_000, 50, 100);        /* one sample and no baseline */
         await Add(ServerId, 2, 30, 7, 1, 500, 50, 100, database: 6); /* the same query in another database is its own row */

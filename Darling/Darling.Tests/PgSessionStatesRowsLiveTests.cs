@@ -84,7 +84,7 @@ public sealed class PgSessionStatesRowsLiveTests
 
         var start = new DateTime(2026, 7, 18, 12, 0, 0, DateTimeKind.Utc);
         var end = start.AddHours(1);
-        foreach (var (server, minute, backend) in new[] { (ServerId, 10, 1L), (ServerId, 0, 2L), (ServerId, 61, 3L), (OtherServerId, 10, 4L) })
+        foreach (var (server, minute, backend) in new[] { (ServerId, 60, 1L), (ServerId, 0, 2L), (ServerId, 61, 3L), (OtherServerId, 10, 4L) })
         {
             await StoreRowSeed.InsertAsync(connection, "pg_session_states", server, "pm14673-" + server, start.AddMinutes(minute), ct, ("backend_id", backend));
         }
@@ -94,7 +94,7 @@ public sealed class PgSessionStatesRowsLiveTests
                 ("collector_name", collector), ("status", status), ("rows_collected", rows));
         await Log(10, 1);
         await Log(20, 0);
-        await Log(30, 0);
+        await Log(60, 0);
         await Log(0, 1);
         await Log(61, 1);
         await Log(40, 1, status: "ERROR");
