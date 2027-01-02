@@ -20,7 +20,7 @@ namespace Darling.Tests;
 /// <summary>
 /// Pins the drill-down / chart-navigation parity restored from Lite (Items 1-5): the +/-30-minute window
 /// computation, the slicer-overlay metric selection, the Wait Stats "Show Queries With &lt;wait&gt;"
-/// classification + sort. Pure logic only (no live Postgres).
+/// classification + sort, and the query-stats timeline's SQL shape (no live Postgres).
 /// </summary>
 /* Serialized: these classes flip the process-wide ViewerTimeHelper.CurrentDisplayMode static (each
    restores in finally, but xUnit runs CLASSES in parallel — two flippers racing corrupts the mode a
@@ -292,5 +292,25 @@ public sealed class ViewerDrillDownTests
             new() { SessionId = 3 },
         };
         Assert.Same(rows, WaitDrillDownWindow.SortByProperty(rows, "")); /* the "" (chain) case: untouched */
+    }
+
+    private static void AssertPgPositionalDialect(string sql)
+    {
+        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);   // no T-SQL named params
+        Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);  // no T-SQL unicode literals
+        Assert.Contains("$1", sql, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void QueryStatsItemTimelineSql_FiltersOneQueryHashOverTheWindow()
+    {
+        var sql = ViewerDataService.QueryStatsItemTimelineSql;
+        Assert.Contains("FROM query_stats", sql, StringComparison.Ordinal);
+        Assert.Contains("server_id = $1", sql, StringComparison.Ordinal);
+        Assert.Contains("database_name = $2", sql, StringComparison.Ordinal);
+        Assert.Contains("query_hash = $3", sql, StringComparison.Ordinal);
+        Assert.Contains("collection_time <= $5", sql, StringComparison.Ordinal);
+        Assert.Contains("ORDER BY collection_time", sql, StringComparison.Ordinal);
+        AssertPgPositionalDialect(sql);
     }
 }

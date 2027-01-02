@@ -109,6 +109,18 @@ public sealed class ViewerDailySummarySqlTests
     }
 
     [Fact]
+    public void DailySummaryRangeSql_IsPgDialect_PositionalParams_NoBareNow_NoNLiterals()
+    {
+        var sql = ViewerDataService.DailySummaryRangeSql;
+        Assert.DoesNotContain("now(", sql.ToLowerInvariant());
+        Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
+        Assert.Contains("$1", sql, StringComparison.Ordinal);
+        Assert.Contains("$2", sql, StringComparison.Ordinal);
+        Assert.Contains("$3", sql, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void DailySummaryRangeSql_ReadsColumnsThatExistInTheGeneratedSourceTables()
     {
         Assert.Contains("delta_wait_time_ms", PgSchemaGenerator.CreateTable(WaitStatsCollector.Instance), StringComparison.Ordinal);
