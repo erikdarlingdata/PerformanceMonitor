@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.PlanAnalysis;
 
@@ -21,8 +22,17 @@ public static class PlanAdvisoryAggregator
 
     /// <summary>The deduped detail for the drill-down (the specific indexes + warnings).</summary>
     public readonly record struct Details(
-        List<MissingIndex> MissingIndexes,
+        List<MissingIndexRequest> MissingIndexes,
         List<PlanWarning> Warnings);
+
+    /// <summary>One suggested index and every statement that asked for it, the one with the highest impact first.</summary>
+    public sealed record MissingIndexRequest(MissingIndex Index, IReadOnlyList<RequestingStatement> Statements);
+
+    /// <summary>
+    /// A statement that asked for an index. <paramref name="QueryHash"/> is in the form the stores hold
+    /// (<see cref="QueryHashIdentity.CanonicalKey"/>), null when the plan does not give one.
+    /// </summary>
+    public sealed record RequestingStatement(string? QueryHash, string StatementText);
 
     /// <summary>Parses the plans and returns aggregate counts for the WS4 facts.</summary>
     public static Summary Summarize(IEnumerable<string> planXmls) =>
@@ -39,17 +49,22 @@ public static class PlanAdvisoryAggregator
     /// </summary>
     public static Summary SummarizeCancellable(IEnumerable<string> planXmls, AnalyzerConfig? config, CancellationToken cancellationToken)
     {
-        var details = ExtractCancellable(planXmls, config, cancellationToken);
+        return Summarize(ExtractCancellable(planXmls, config, cancellationToken));
+    }
+
+    /// <summary>The counts of details already extracted.</summary>
+    public static Summary Summarize(Details details)
+    {
         var maxImpact = details.MissingIndexes.Count > 0
-            ? details.MissingIndexes.Max(i => i.Impact)
+            ? details.MissingIndexes.Max(i => i.Index.Impact)
             : 0.0;
         var criticalCount = details.Warnings.Count(w => w.Severity == PlanWarningSeverity.Critical);
         return new Summary(details.MissingIndexes.Count, maxImpact, details.Warnings.Count, criticalCount);
     }
 
     /// <summary>
-    /// Parses the plans and returns the deduped missing indexes (keyed on schema.table + the CREATE text, keeping the
-    /// highest-impact duplicate) and all actionable warnings across the set.
+    /// Parses the plans and returns the deduped missing indexes (keyed on database.schema.table + the CREATE text, keeping the
+    /// highest-impact duplicate and the statements of all of them) and all actionable warnings across the set.
     /// </summary>
     public static Details Extract(IEnumerable<string> planXmls) =>
         ExtractCancellable(planXmls, CancellationToken.None);
@@ -80,7 +95,7 @@ public static class PlanAdvisoryAggregator
     /// </summary>
     public static Details ExtractCancellable(IEnumerable<string> planXmls, AnalyzerConfig? config, ServerMetadata? serverMetadata, CancellationToken cancellationToken)
     {
-        var byKey = new Dictionary<string, MissingIndex>(StringComparer.OrdinalIgnoreCase);
+        var byKey = new Dictionary<string, (MissingIndex Index, List<RequestingStatement> Statements)>(StringComparer.OrdinalIgnoreCase);
         var warnings = new List<PlanWarning>();
 
         foreach (var xml in planXmls)
@@ -107,11 +122,31 @@ public static class PlanAdvisoryAggregator
             if (plan.ParseError != null)
                 continue;
 
-            foreach (var idx in plan.AllMissingIndexes)
+            foreach (var statement in PlanStatements.EnumerateAll(plan))
             {
-                var key = $"{idx.Schema}.{idx.Table}|{idx.CreateStatement}";
-                if (!byKey.TryGetValue(key, out var existing) || idx.Impact > existing.Impact)
-                    byKey[key] = idx;
+                var asking = new RequestingStatement(QueryHashIdentity.CanonicalKey(statement.QueryHash), statement.StatementText);
+                foreach (var idx in statement.MissingIndexes)
+                {
+                    var key = $"{idx.Database}.{idx.Schema}.{idx.Table}|{idx.CreateStatement}";
+                    if (!byKey.TryGetValue(key, out var existing))
+                    {
+                        byKey[key] = (idx, [asking]);
+                        continue;
+                    }
+
+                    var stronger = idx.Impact > existing.Index.Impact;
+                    var known = existing.Statements.FindIndex(s =>
+                        asking.QueryHash is null ? s == asking : s.QueryHash == asking.QueryHash);
+                    if (stronger && known >= 0)
+                        existing.Statements.RemoveAt(known);
+                    if (stronger)
+                        existing.Statements.Insert(0, asking);
+                    else if (known < 0)
+                        existing.Statements.Add(asking);
+
+                    if (stronger)
+                        byKey[key] = (idx, existing.Statements);
+                }
             }
 
             /* #11029: the analyzer's own "Analysis Checks Skipped" note (rule 40, Info) says its time limit cut a check
@@ -122,6 +157,6 @@ public static class PlanAdvisoryAggregator
             warnings.AddRange(plan.AllWarnings.Where(w => w.WarningType != PlanAnalyzer.SkippedChecksWarningType));
         }
 
-        return new Details(byKey.Values.ToList(), warnings);
+        return new Details(byKey.Values.Select(v => new MissingIndexRequest(v.Index, v.Statements)).ToList(), warnings);
     }
 }
