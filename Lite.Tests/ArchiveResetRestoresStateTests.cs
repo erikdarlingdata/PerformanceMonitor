@@ -415,6 +415,57 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         Assert.Contains(failedJobs, f => f.ServerId == 1 && f.Watermark.FailureEnd == T2);
     }
 
+    // ---- The slow MCP call rows (#14677) ---------------------------------------------------------
+
+    private static McpSlowCall SlowCall(string tool, DateTime callTimeUtc) =>
+        new(callTimeUtc, tool, "ok", 2_500, 10, null, null, null, 900, 24, null, null, null, "S1", 3);
+
+    /// <summary>The tools of the rows <c>get_slow_mcp_calls</c> lists, newest first.</summary>
+    private static async Task<List<string?>> ListedSlowCallsAsync(LocalDataService data)
+    {
+        using var reply = JsonDocument.Parse(await McpSlowCallTools.GetSlowReads(data, new McpCallTimingRecorder(data)));
+        return reply.RootElement.GetProperty("slow_calls").EnumerateArray().Select(r => r.GetProperty("tool").GetString()).ToList();
+    }
+
+    [Fact]
+    public async Task SlowMcpCalls_SurviveRealReset_AndTheToolListsThemBesideALaterCall()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var data = new LocalDataService(_duckDb);
+        var now = DateTime.UtcNow;
+        await data.RecordMcpSlowCallAsync(SlowCall("before_older", now.AddHours(-3)));
+        await data.RecordMcpSlowCallAsync(SlowCall("before_newer", now.AddHours(-2)));
+
+        await ResetAsync();
+        Assert.Equal(["before_newer", "before_older"], await ListedSlowCallsAsync(data));
+
+        await data.RecordMcpSlowCallAsync(SlowCall("after", now.AddHours(-1)));
+        Assert.Equal(["after", "before_newer", "before_older"], await ListedSlowCallsAsync(data));
+    }
+
+    [Fact]
+    public async Task SlowMcpCall_WrittenWhileTheRestoreIsPending_IsKept_AndTheNextStartAddsTheSavedRowOnce()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var data = new LocalDataService(_duckDb);
+        var now = DateTime.UtcNow;
+        await data.RecordMcpSlowCallAsync(SlowCall("before", now.AddHours(-2)));
+        ArchiveService.BeforePreservedTableRestoreForTests = t =>
+        {
+            if (t == "mcp_slow_calls") throw new InvalidOperationException("restore failed");
+        };
+        await ResetAsync();
+        ArchiveService.BeforePreservedTableRestoreForTests = null;
+        Assert.True(File.Exists(Path.Combine(_archiveDir, RestoreMarkerName)), "the failed restore left the marker");
+
+        await data.RecordMcpSlowCallAsync(SlowCall("pending", now.AddHours(-1)));
+        Assert.Equal(["pending"], await ListedSlowCallsAsync(data));
+
+        await _duckDb.InitializeAsync();
+        Assert.Equal(["pending", "before"], await ListedSlowCallsAsync(data));
+        AssertNoRestoreMarkerOrPreserveDirectory();
+    }
+
     // ---- A crash in the reset's restore window is recovered at the next start --------------------
 
     private const string RestoreMarkerName = PreservedTableRestore.RestoreMarkerFileName;
@@ -426,7 +477,7 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         "collector_state", "analysis_muted", "server_tags", "server_tag_map", "notification_routes", "notification_route_key_leftovers",
         "investigation_requests", "investigation_request_alerts", "investigation_reports", "investigation_journal",
         "investigation_notes", "investigation_evidence", "agent_environment_profiles",
-        "agent_identities", "agent_permission_changes", "agent_alert_marks"
+        "agent_identities", "agent_permission_changes", "agent_alert_marks", "mcp_slow_calls"
     ];
 
     /// <summary>Rows seeded per preserved table; two in the two tables the pins also count by value.</summary>
@@ -453,7 +504,8 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         ["agent_environment_profiles"] = 1,
         ["agent_identities"] = 1,
         ["agent_permission_changes"] = 1,
-        ["agent_alert_marks"] = 1
+        ["agent_alert_marks"] = 1,
+        ["mcp_slow_calls"] = 2
     };
 
     private Task SeedAllPreservedTablesAsync() => SeedAsync(
@@ -473,6 +525,8 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         "INSERT INTO server_tag_map (server_id, tag_id) VALUES (1, 7)",
         "INSERT INTO notification_routes (route_id, metric_match, scope_tag_id, teams_set, smtp_recipients, enabled) VALUES (3, '*', 7, true, 'ops@example.test', true)",
         "INSERT INTO notification_route_key_leftovers (key_name, route_id) VALUES ('NotificationRoute_3_Teams_g1', 3)",
+        $"INSERT INTO mcp_slow_calls (call_time, tool, outcome, total_ms, response_bytes) VALUES ({Ts(T1)}, 'get_wait_stats', 'ok', 2500, 900)",
+        $"INSERT INTO mcp_slow_calls (call_time, tool, outcome, total_ms, response_bytes) VALUES ({Ts(T1)}, 'get_cpu_utilization', 'ok', 2500, 900)",
         .. InvestigationSeed
     ]);
 
