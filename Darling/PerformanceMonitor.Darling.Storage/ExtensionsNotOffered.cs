@@ -87,18 +87,19 @@ HAVING count(*) FILTER (WHERE a.state IS DISTINCT FROM 'absent') = 0";
     /// </summary>
     public static async Task<Dictionary<int, HashSet<string>>> ReadAsync(
         NpgsqlDataSource postgres, int? serverId, int commandTimeoutSeconds, CancellationToken cancellationToken, bool throwOnFailure = false)
-        => await ReadAsync(postgres.CreateCommand(), serverId, commandTimeoutSeconds, cancellationToken, throwOnFailure);
+    {
+        await using var command = postgres.CreateCommand(Sql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        return await ReadAsync(command, serverId, cancellationToken, throwOnFailure);
+    }
 
-    /// <summary>The same read on <paramref name="command"/>, for a caller that reads on a connection it already holds. It disposes the command.</summary>
+    /// <summary>The same read on <paramref name="command"/>, which holds <see cref="Sql"/> and its deadline, for a caller that reads on a connection it already holds.</summary>
     public static async Task<Dictionary<int, HashSet<string>>> ReadAsync(
-        NpgsqlCommand command, int? serverId, int commandTimeoutSeconds, CancellationToken cancellationToken, bool throwOnFailure = false)
+        NpgsqlCommand command, int? serverId, CancellationToken cancellationToken, bool throwOnFailure = false)
     {
         ArgumentNullException.ThrowIfNull(command);
-        await using var ownCommand = command;
         try
         {
-            command.CommandText = Sql;
-            command.CommandTimeout = commandTimeoutSeconds;
             AddParameters(command.Parameters, serverId);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             return await ReadRowsAsync(reader, cancellationToken);

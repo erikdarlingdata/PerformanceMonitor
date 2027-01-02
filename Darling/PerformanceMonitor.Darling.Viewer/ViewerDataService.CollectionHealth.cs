@@ -905,7 +905,12 @@ LIMIT 1";
             await reader.DisposeAsync();
             var held = connection;
             var engineGated = await FleetEngineGatedCollectors.GateAsync(
-                engineFacts, () => ExtensionsNotOffered.ReadAsync(held.CreateCommand(), null, seconds, CancellationToken.None));
+                engineFacts,
+                async () =>
+                {
+                    await using var command = new NpgsqlCommand(ExtensionsNotOffered.Sql, held) { CommandTimeout = seconds };
+                    return await ExtensionsNotOffered.ReadAsync(command, null, CancellationToken.None);
+                });
             return (connection, new FleetHealthInputs(CollectorScheduleOverlay.WithRunTimes(schedules, runTimes), alwaysOnOff, engineGated, rollup));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

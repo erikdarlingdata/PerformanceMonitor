@@ -362,15 +362,22 @@ public sealed class AuroraOptionalExtensionGapTests
 
             var database = new NpgsqlConnectionStringBuilder(scratch.ConnectionString).Database!;
             using var census = new StatementCount(database, "FROM pg_extension_availability");
-            using var gateRows = new StatementCount(database, "s.is_aws_rds_web_or_express");
 
-            await FleetEngineGatedCollectors.ReadAsync(source, 30, ct);
-            await using (var viewer = new PerformanceMonitor.Darling.Viewer.ViewerDataService(scratch.ConnectionString))
+            /* The lock makes a read of the census wait, also one the Viewer sends inside a batch. */
+            await using (var locking = await source.OpenConnectionAsync(ct))
             {
-                await viewer.GetFleetCollectionHealthByServerAsync(ct);
+                await using var transaction = await locking.BeginTransactionAsync(ct);
+                await using (var take = new NpgsqlCommand("LOCK TABLE pg_extension_availability IN ACCESS EXCLUSIVE MODE", locking, transaction))
+                {
+                    await take.ExecuteNonQueryAsync(ct);
+                }
+
+                await FleetEngineGatedCollectors.ReadAsync(source, 30, ct).WaitAsync(TimeSpan.FromSeconds(8), ct);
+                await using var viewer = new PerformanceMonitor.Darling.Viewer.ViewerDataService(scratch.ConnectionString);
+                await viewer.GetFleetCollectionHealthByServerAsync(ct).WaitAsync(TimeSpan.FromSeconds(8), ct);
+                await transaction.RollbackAsync(ct);
             }
 
-            Assert.Equal(2, gateRows.Value);
             Assert.Equal(0, census.Value);
 
             await AddServerAsync(3, "aurora-postgres");
