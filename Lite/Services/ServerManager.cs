@@ -69,8 +69,7 @@ public class ServerManager
             CASE WHEN DB_ID('rdsadmin') IS NOT NULL THEN 1 ELSE 0 END AS is_aws_rds,
             HAS_DBACCESS(N'msdb') AS has_msdb_access,
             CONVERT(nvarchar(128), SERVERPROPERTY('Edition')) AS edition_name,
-            CASE WHEN DB_ID('" + PerformanceMonitor.Common.VendorControlledDatabase.CloudSqlAdmin + @"') IS NOT NULL THEN 1 ELSE 0 END AS is_cloud_sql,
-            " + PerformanceMonitor.Collectors.AlwaysOnOffRule.PropertySql + @" AS is_hadr_enabled";
+            CASE WHEN DB_ID('" + PerformanceMonitor.Common.VendorControlledDatabase.CloudSqlAdmin + @"') IS NOT NULL THEN 1 ELSE 0 END AS is_cloud_sql";
 
     /// <param name="configDirectory">The folder holding servers.json (the shared one in the app).</param>
     /// <param name="logger">Optional logger.</param>
@@ -969,7 +968,6 @@ public class ServerManager
                     status.IsAwsRdsWebOrExpress = status.IsAwsRds && !reader.IsDBNull(6)
                         && PerformanceMonitor.Collectors.CollectorEngineCapability.IsWebOrExpressEditionName(reader.GetString(6));
                     status.IsCloudSql = !reader.IsDBNull(7) && Convert.ToInt32(reader.GetValue(7)) == 1;
-                    status.IsHadrEnabled = reader.IsDBNull(8) ? null : Convert.ToInt32(reader.GetValue(8)) == 1;
                 }
             }
             catch (SqlException metaEx)

@@ -712,9 +712,6 @@ public sealed partial class DarlingWorker : BackgroundService
     /// <summary>Test seam: replaces the connect attempt. Null in production, which connects for real.</summary>
     internal Func<MonitoredServer, CancellationToken, Task<ServerRuntime>>? ConnectOverride { get; set; }
 
-    /// <summary>Test seam: replaces the read of <c>IsHadrEnabled</c> after a restart (#14704).</summary>
-    internal Func<ServerRuntime, CancellationToken, Task<bool?>>? ReadIsHadrEnabledOverride { get; set; }
-
     /// <summary>Test seam: replaces the fresh-connection probe that settles a command timeout (#4710).</summary>
     internal Func<ServerRuntime, CancellationToken, Task<LivenessProbeOutcome>>? LivenessProbeOverride { get; set; }
 

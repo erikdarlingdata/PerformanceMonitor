@@ -68,12 +68,6 @@ public sealed class ServerRuntime
     public bool IsAwsRds { get; init; }
 
     /// <summary>
-    /// <c>SERVERPROPERTY('IsHadrEnabled')</c>, null when unknown (#14704). Settable because a restart can change it while this
-    /// runtime stays: the worker reads it again when it sees the instance's identity move.
-    /// </summary>
-    public bool? IsHadrEnabled { get; set; }
-
-    /// <summary>
     /// The raw SERVERPROPERTY('EngineEdition') value from the detection probe, carried whole so the servers registry records the real
     /// edition, not just the 5/8 classification booleans on <see cref="Target"/>.
     /// </summary>
@@ -104,7 +98,7 @@ public static class DarlingServerConnector
        here (the service never surfaces a start time), so unlike Lite/Dashboard no best-effort
        start-time read is needed. Columns: 0 sql_version, 1 major_version, 2 utc_offset,
        3 engine_edition, 4 is_aws_rds, 5 has_msdb_access, 6 connected_database (#2228), 7 server_name (#6285), 8 edition_name (#6893),
-       9 is_cloud_sql (#13192), 10 is_hadr_enabled (#14704).
+       9 is_cloud_sql (#13192).
 
        #2228 — connected_database is DB_NAME(): the database this connection ACTUALLY reached, which is not
        necessarily the one the registration names. An Initial Catalog that is absent, misspelled or overridden
@@ -130,18 +124,7 @@ SELECT /* PerformanceMonitorLite */
     /* #6893: Web and Standard share EngineEdition 2, so RDS Web and Express is told apart by the edition name. */
     CONVERT(nvarchar(128), SERVERPROPERTY('Edition')) AS edition_name,
     /* #13192: Google Cloud SQL for SQL Server. */
-    CASE WHEN DB_ID('" + PerformanceMonitor.Common.VendorControlledDatabase.CloudSqlAdmin + @"') IS NOT NULL THEN 1 ELSE 0 END AS is_cloud_sql,
-    /* #14704: Always On is on, off, or NULL for unknown. */
-    " + AlwaysOnOffRule.PropertySql + @" AS is_hadr_enabled";
-
-    /// <summary>Reads <see cref="ServerRuntime.IsHadrEnabled"/> again on a connected server (#14704).</summary>
-    internal static async Task<bool?> ReadIsHadrEnabledAsync(ServerRuntime runtime, CancellationToken cancellationToken)
-    {
-        using var connection = new SqlConnection(runtime.ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-        using var command = new SqlCommand("SELECT /* PerformanceMonitorLite */ " + AlwaysOnOffRule.PropertySql + ";", connection) { CommandTimeout = 30 };
-        return await command.ExecuteScalarAsync(cancellationToken) is int value ? value == 1 : null;
-    }
+    CASE WHEN DB_ID('" + PerformanceMonitor.Common.VendorControlledDatabase.CloudSqlAdmin + @"') IS NOT NULL THEN 1 ELSE 0 END AS is_cloud_sql";
 
     /// <summary>
     /// The message to raise when a registration is connected to a database it does not name, or null (#2228). Silent unless
@@ -562,7 +545,6 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
 
         int majorVersion = 0, engineEdition = 0;
         bool isAwsRds = false, isCloudSql = false, hasMsdbAccess = true;
-        bool? isHadrEnabled = null;
         string? connectedDatabase = null, machineIdentity = null, editionName = null;
         if (await reader.ReadAsync(cancellationToken))
         {
@@ -578,7 +560,6 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
             machineIdentity = reader.IsDBNull(7) || engineEdition == 5 ? null : reader.GetString(7);
             editionName = reader.IsDBNull(8) ? null : reader.GetString(8);   /* #6893 */
             isCloudSql = !reader.IsDBNull(9) && reader.GetInt32(9) == 1;
-            isHadrEnabled = reader.IsDBNull(10) ? null : reader.GetInt32(10) == 1;
         }
 
         /* #6893: Amazon RDS refuses every Extended Events session create on the Web and Express editions. */
@@ -612,7 +593,6 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
             ServerId = config.ServerId,
             HasMsdbAccess = hasMsdbAccess,
             IsAwsRds = isAwsRds,
-            IsHadrEnabled = isHadrEnabled,
             EngineEdition = engineEdition,
             EditionName = editionName,
             ConnectedDatabase = connectedDatabase,

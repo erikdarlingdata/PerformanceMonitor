@@ -490,11 +490,6 @@ public sealed partial class DarlingCollectorRunner
             return new CollectorRunResult(0, 0, 0, CollectorContext.NoMeasurements);
         }
 
-        if (AlwaysOnOffRule.AnswerIsKnownEmpty(definition.Name, server.IsHadrEnabled, server.Target))
-        {
-            return new CollectorRunResult(0, 0, 0, CollectorContext.NoMeasurements);
-        }
-
         /* Watermark: the newest collected value of the definition's time column, read from Postgres.
 
            #2344's read floor applies to the server-scoped read as it does to the per-database one below. It is name-guarded

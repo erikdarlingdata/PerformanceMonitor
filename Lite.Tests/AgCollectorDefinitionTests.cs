@@ -39,6 +39,12 @@ public sealed class AgCollectorDefinitionTests
 SET NOCOUNT ON;
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 
+IF CONVERT(integer, SERVERPROPERTY('IsHadrEnabled')) = 0
+AND CONVERT(integer, SERVERPROPERTY('EngineEdition')) <> 8
+BEGIN
+    RETURN;
+END;
+
 /* An unparameterised batch runs at session scope, so a #temp table left on this connection is dropped first (#12725). */
 DROP TABLE IF EXISTS #pm_ag_replica_states;
 DROP TABLE IF EXISTS #pm_ag_group_states;
@@ -114,6 +120,12 @@ DROP TABLE IF EXISTS #pm_ag_replica_states;";
     private const string ExpectedDatabaseQuery = @"
 SET NOCOUNT ON;
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+
+IF CONVERT(integer, SERVERPROPERTY('IsHadrEnabled')) = 0
+AND CONVERT(integer, SERVERPROPERTY('EngineEdition')) <> 8
+BEGIN
+    RETURN;
+END;
 
 /* An unparameterised batch runs at session scope, so a #temp table left on this connection is dropped first (#12725). */
 DROP TABLE IF EXISTS #pm_ag_database_replica_states;

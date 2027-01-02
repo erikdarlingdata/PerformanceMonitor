@@ -2710,24 +2710,6 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #14704: reads <see cref="ServerRuntime.IsHadrEnabled"/> again after a restart, which can turn Always On on or off without a
-    /// connection failure the service sees. A failed read leaves it unknown, and unknown collects.
-    /// </summary>
-    internal async Task RefreshIsHadrEnabledAsync(ServerRuntime runtime, CancellationToken cancellationToken)
-    {
-        runtime.IsHadrEnabled = null;
-        try
-        {
-            runtime.IsHadrEnabled = await (ReadIsHadrEnabledOverride ?? DarlingServerConnector.ReadIsHadrEnabledAsync)(runtime, cancellationToken);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _logger.LogWarning("[{Server}] Could not read whether Always On is enabled after a restart, so its collectors run: {Message}",
-                runtime.Config.DisplayName, ex.Message);
-        }
-    }
-
-    /// <summary>
     /// #11527: the pauses before the second and third attempt of a catalog write that lost a race with the TimescaleDB
     /// scheduler, which updates the same <c>bgw_job</c> row the stamp's <c>alter_job</c> writes.
     /// </summary>

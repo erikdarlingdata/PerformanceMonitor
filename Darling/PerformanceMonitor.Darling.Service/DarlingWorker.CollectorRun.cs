@@ -582,7 +582,6 @@ public sealed partial class DarlingWorker
                 _logger.LogInformation(
                     "[{Server}] The instance's identity moved (a restart or a failover): its build, settings and trace flags are read again on the next pass",
                     server.Config.DisplayName);
-                await RefreshIsHadrEnabledAsync(runtime, cancellationToken);
             }
 
             /* #2851: the server-scoped phase split rides its OWN line, for the same reason #2811's fetch
