@@ -255,8 +255,8 @@ public sealed class DarlingMcpPgBlockingTools
                     return await DarlingServerOfflineNote.WithLeadAsync(
                         McpHelpers.Status(
                             "unavailable",
-                            $"The blocking rows the store holds for this window start at {notice.EffectiveStart}, and no successful pg_blocking capture "
-                            + "is logged from then to the end of the window, so nothing is known about whether blocking occurred there. "
+                            "No successful pg_blocking capture is logged in the part of this window whose blocking rows the store still holds, "
+                            + "so nothing is known about whether blocking occurred there. "
                             + "Check that collection is succeeding (get_collection_health) before concluding anything.",
                             new
                             {

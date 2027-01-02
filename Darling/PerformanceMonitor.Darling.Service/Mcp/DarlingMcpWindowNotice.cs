@@ -527,7 +527,7 @@ internal static class DarlingMcpWindowNotice
     /// <summary>
     /// #12933: <see cref="ReadForToolAsync"/> for a tool that also counts its collector's captures. The collection log outlives the rows,
     /// so when the kept rows start inside the window, <c>CapturesAfter</c> is the exclusive start for a count over the kept part.
-    /// Null: count the whole window.
+    /// It is the window's end when no run in the kept part was good (#14583). Null: count the whole window.
     /// </summary>
     internal static async Task<(McpWindowNotice Notice, DateTime? CapturesAfter)> ReadForToolWithKeptStartAsync(
         NpgsqlDataSource postgres, string tool, string serverName, DateTime requestedStart, DateTime windowEnd,
@@ -546,10 +546,21 @@ internal static class DarlingMcpWindowNotice
         }
 
         DateTime? keptFrom = null;
+        var probed = false;
         var notice = await ReadAsync(
-            async () => keptFrom = await Probe(postgres, SourceFor(tool), serverName, requestedStart, windowEnd, cancellationToken),
+            async () =>
+            {
+                keptFrom = await Probe(postgres, SourceFor(tool), serverName, requestedStart, windowEnd, cancellationToken);
+                probed = true;
+                return keptFrom;
+            },
             requestedStart, windowEnd, table, emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken,
             watched: WatchedBySource(postgres, SourceFor(tool), serverName, requestedStart, windowEnd, logger, cancellationToken));
+        if (probed && keptFrom is null)
+        {
+            return (notice, windowEnd);
+        }
+
         /* One microsecond back keeps the capture at that instant in a count whose start is exclusive. */
         return (notice, keptFrom > requestedStart ? keptFrom.Value.AddTicks(-TimeSpan.TicksPerMicrosecond) : null);
     }
