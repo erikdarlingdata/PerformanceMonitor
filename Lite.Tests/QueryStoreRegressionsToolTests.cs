@@ -179,10 +179,10 @@ public sealed class QueryStoreRegressionsToolTests : IClassFixture<SharedDuckDbF
         Assert.Equal("CRITICAL", rows[14]);
     }
 
-    /// <summary>#14177: a query_id that Query Store gave to another statement (another hash and another text) is no regression, for cost or
-    /// for timeouts. It takes no place in the list either: at every limit the other rows are the ones listed without it.</summary>
+    /// <summary>#14177, #14603: a query_id that Query Store gave to another statement (another hash and another text) is no cost regression and
+    /// takes no place in the list: at every limit the other rows are the ones listed without it. Its timeouts are listed as a new query's.</summary>
     [Fact]
-    public async Task AReusedQueryId_IsNoRegression_AndTakesNoPlaceInTheList()
+    public async Task AReusedQueryId_IsNoCostRegression_AndIsListedForItsTimeouts_AtEveryLimit()
     {
         var baseNow = Truncate(DateTime.UtcNow);
         var service = new LocalDataService(_duckDb);
@@ -226,13 +226,99 @@ public sealed class QueryStoreRegressionsToolTests : IClassFixture<SharedDuckDbF
         for (var id = 102; id <= 104; id++)
             await SeedAsync(baseNow.AddHours(-30), 1, 900_000, 900_000, 4, id, queryHash: "0xB", queryText: $"SELECT new_{id}");
 
+        Assert.Equal(without, await ListsAsync());
+
         for (var id = 131; id <= 135; id++)
         {
             await SeedAsync(baseNow.AddHours(-40), 1, 1_000, 1_000, 3, id, executionType: "Aborted", queryHash: "0xA", queryText: $"SELECT old_{id}");
             await SeedAsync(baseNow.AddMinutes(-30), 900, 1_000, 1_000, 5, id, executionType: "Aborted", queryHash: "0xB", queryText: $"SELECT new_{id}");
         }
 
-        Assert.Equal(without, await ListsAsync());
+        string[] expected =
+        [
+            "6",
+            "6,5,131",
+            "6,5,4,131",
+            "6,5,4,3,2,1,131,132",
+            "6,5,4,3,2,1,131,132,133,134,135,34,33,32,31",
+        ];
+        for (var i = 0; i < limits.Length; i++)
+        {
+            var rows = await service.GetQueryStoreRegressionsAsync(_serverId, hoursBack: 24, maxRows: limits[i]);
+            Assert.Equal(expected[i], string.Join(",", rows.Select(r => r.QueryId)));
+            Assert.All(rows, r => Assert.Equal(15, r.TotalCount));
+            Assert.All(rows.Where(r => r.QueryId > 100), r =>
+            {
+                Assert.Equal(("timeouts", "HIGH", 900L, $"SELECT new_{r.QueryId}"), (r.RegressionReason, r.Severity, r.RecentAbortedCount, r.QueryTextSample));
+                AssertNoBaseline(r);
+            });
+        }
+    }
+
+    private static void AssertNoBaseline(QueryStoreRegressionRow r)
+    {
+        Assert.Equal((0L, 0, 0.0, 0.0, 0.0), (r.BaselineExecCount, r.BaselinePlanCount, r.BaselineDurationMs, r.BaselineCpuMs, r.AdditionalDurationMs));
+        Assert.All(new[] { r.DurationRegressionPercent, r.CpuRegressionPercent, r.BaselineRegularPerHour }, v => Assert.Null(v));
+        Assert.All(new[] { r.Aborted, r.Exception }, g =>
+        {
+            Assert.Equal(0, g.BaselineCount);
+            Assert.All(new[] { g.BaselineCpuMs, g.BaselineDurationMs, g.BaselinePerHour }, v => Assert.Null(v));
+        });
+    }
+
+    /// <summary>#14603: the failures of a reused query_id are those under the recent statement's hash, whatever the earlier statement's were:
+    /// 201: only the earlier one failed, early in the window. 202: both failed. 203: the earlier one failed more often in the baseline.
+    /// 204: as 203, but the text is the same, so it is one statement. 205: slower than the earlier one, and failing. Query 1 is a cost row.</summary>
+    [Fact]
+    public async Task AReusedQueryId_IsJudgedByTheRecentStatementsOwnFailures()
+    {
+        var baseNow = Truncate(DateTime.UtcNow);
+        Task OldAsync(long id, double hoursAgo, long runs, string type, long intervalId) =>
+            SeedAsync(baseNow.AddHours(-hoursAgo), runs, 1_000, 1_000, intervalId, id, executionType: type, queryHash: "0xA", queryText: "SELECT old");
+        Task NewAsync(long id, long runs, string type, string text = "SELECT new", long us = 2_000) =>
+            SeedAsync(baseNow.AddMinutes(-30), runs, us, us, 9, id, executionType: type, queryHash: "0xB", queryText: text);
+
+        await SeedAsync(baseNow.AddHours(-40), 100, 1_000, 1_000, 3, 1);
+        await SeedAsync(baseNow.AddMinutes(-30), 500, 10_000, 10_000, 5, 1);
+
+        await OldAsync(201, 40, 100, "Regular", 3);
+        await OldAsync(201, 20, 50, "Aborted", 5);
+        await NewAsync(201, 500, "Regular");
+
+        await OldAsync(202, 40, 100, "Regular", 3);
+        await OldAsync(202, 20, 50, "Aborted", 5);
+        await OldAsync(202, 20, 50, "Exception", 5);
+        await NewAsync(202, 7, "Aborted");
+
+        await OldAsync(203, 40, 900, "Aborted", 3);
+        await NewAsync(203, 20, "Aborted");
+
+        await OldAsync(204, 40, 900, "Aborted", 3);
+        await NewAsync(204, 20, "Aborted", "SELECT old");
+
+        await OldAsync(205, 40, 100, "Regular", 3);
+        await NewAsync(205, 500, "Regular", us: 900_000);
+        await NewAsync(205, 30, "Exception");
+
+        var service = new LocalDataService(_duckDb);
+        foreach (var (limit, expected) in new[] { (1, "1"), (2, "1,205"), (3, "1,205,203"), (50, "1,205,203,202") })
+        {
+            var page = await service.GetQueryStoreRegressionsAsync(_serverId, hoursBack: 24, maxRows: limit);
+            Assert.Equal(expected, string.Join(",", page.Select(r => r.QueryId)));
+            Assert.All(page, r => Assert.Equal(4, r.TotalCount));
+        }
+
+        var rows = (await service.GetQueryStoreRegressionsAsync(_serverId, hoursBack: 24)).Where(r => r.QueryId > 1).ToDictionary(r => r.QueryId);
+        Assert.All(rows.Values, r =>
+        {
+            Assert.Equal(("HIGH", "SELECT new"), (r.Severity, r.QueryTextSample));
+            AssertNoBaseline(r);
+        });
+        Assert.Equal(("timeouts", 7L, 0L), (rows[202].RegressionReason, rows[202].RecentAbortedCount, rows[202].RecentExceptionCount));
+        Assert.Equal(2.0, rows[202].RecentAbortedDurationMs!.Value, 6);
+        Assert.Null(rows[202].RecentExceptionDurationMs);
+        Assert.Equal(("timeouts", 20L), (rows[203].RegressionReason, rows[203].RecentAbortedCount));
+        Assert.Equal(("errors", 30L), (rows[205].RegressionReason, rows[205].RecentExceptionCount));
     }
 
     /// <summary>#14177: a living statement can change its hash (its table was made again). The same text (21), a text that was not stored (22),
