@@ -62,11 +62,11 @@ public sealed class PgTopQueriesRowsLiveTests
         var measured = rows[1];
         Assert.Equal((10L, 1_000L, 30L), (measured.Calls, measured.TotalExecTimeMs, measured.RowsReturned));
         Assert.Equal(90.0, Convert.ToDouble(measured.MaxExecTimeMs));
-        Assert.Equal(800L, measured.MaxExecPeakmemBytes);
-        Assert.Equal((30L, 60L, 90L, 120L), (measured.SharedBlksHit, measured.SharedBlksRead, measured.StorageBlksRead!.Value, measured.OrcacheBlksHit!.Value));
-        Assert.Equal((150L, 180L, 210L), (measured.TempBlksRead, measured.TempBlksWritten, measured.WalBytes!.Value));
+        Assert.Equal(800L, measured.MaxPeakMemBytes);
+        Assert.Equal((30L, 60L, 90L, 120L), (measured.SharedBlocksHit, measured.SharedBlocksRead, measured.StorageBlocksRead!.Value, measured.OrcacheBlocksHit!.Value));
+        Assert.Equal((150L, 180L, 210L), (measured.TempBlocksRead, measured.TempBlocksWritten, measured.WalBytes!.Value));
 
         var single = rows[0];
-        Assert.Equal((5L, 0L, 0L, 0L), (single.Calls, single.SharedBlksRead, single.TempBlksWritten, single.WalBytes!.Value));
+        Assert.Equal((5L, 0L, 0L, 0L), (single.Calls, single.SharedBlocksRead, single.TempBlocksWritten, single.WalBytes!.Value));
     }
 }
