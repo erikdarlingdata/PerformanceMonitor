@@ -9,13 +9,20 @@
 using System;
 using System.ComponentModel;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Logging;
 using Npgsql;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
@@ -160,7 +167,70 @@ public sealed class MuteRuleEditServerAndStateLiveTests
         Assert.Null((await ReadAsync(viewer, "r", ct)).ServerId);
     }
 
-    /// <summary>Server 9 is named Shared today, and so is server 10. The rule holds an earlier name of server 9.</summary>
+    /// <summary>The page gets a withheld pattern as the filter's marker and sends that marker back in <c>opened</c>.</summary>
+    [Fact]
+    public async Task AWebEditOfARuleWithAWithheldPattern_Saves_AndStillRefusesAChangedRule()
+    {
+        const string pattern = "ALTER LOGIN app WITH PASSWORD = 'first-secret-1'";
+        const string otherPattern = "ALTER LOGIN app WITH PASSWORD = 'second-secret-2'";
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await MigratedStoreAsync(ct);
+        await using var source = NpgsqlDataSource.Create(ViewerConnection(scratch));
+        var store = new PgMuteRuleStore(source);
+        var rule = Rule("r", null, "Seven");
+        rule.MetricName = "Blocking Detected";
+        rule.QueryTextPattern = pattern;
+        await store.InsertAsync(rule);
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        await using var app = builder.Build();
+        DarlingWebEndpoints.MapAll(app, source, new CollectorRuntimeState(), new CapturingTestLogger());
+        await app.StartAsync(ct);
+        using var client = app.GetTestClient();
+
+        async Task<JsonNode> OpenAsync()
+        {
+            var list = JsonNode.Parse(await client.GetStringAsync("/api/read/get_mute_rules?enabled_only=false", ct))!;
+            return Assert.Single(list["mute_rules"]!.AsArray())!;
+        }
+
+        async Task<HttpStatusCode> SaveReasonAsync(JsonNode opened, string reason)
+        {
+            var body = new JsonObject { ["reason"] = reason, ["opened"] = opened.DeepClone() };
+            using var content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
+            using var response = await client.PatchAsync("/api/mute-rules/r", content, ct);
+            return response.StatusCode;
+        }
+
+        async Task<(string?, string?)> StoredAsync()
+        {
+            var stored = (await DarlingMcpAlertTools.FindRuleAsync(store, "r"))!;
+            return (stored.Reason, stored.QueryTextPattern);
+        }
+
+        var opened = await OpenAsync();
+        Assert.Equal(SensitiveStatements.PlaceholderText, (string?)opened["query_text_pattern"]);
+        Assert.Equal(HttpStatusCode.OK, await SaveReasonAsync(opened, "first"));
+        Assert.Equal(("first", pattern), await StoredAsync());
+
+        opened = await OpenAsync();
+        rule.Reason = "first";
+        rule.QueryTextPattern = otherPattern;
+        await store.UpdateAsync(rule);
+        Assert.Equal(HttpStatusCode.OK, await SaveReasonAsync(opened, "second"));
+        Assert.Equal(("second", otherPattern), await StoredAsync());
+
+        opened = await OpenAsync();
+        rule.Reason = "someone else's";
+        await store.UpdateAsync(rule);
+        Assert.Equal(HttpStatusCode.Conflict, await SaveReasonAsync(opened, "third"));
+        Assert.Equal(("someone else's", otherPattern), await StoredAsync());
+    }
+
+    /// <summary>Server 9 is named Shared today, and so is server 10. The rule holds an earlier name of server 9.
+    /// The Viewer stores the name as typed, the tool stores the registered one, in its undo too.</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -187,13 +257,13 @@ public sealed class MuteRuleEditServerAndStateLiveTests
             await viewer.InsertMuteRuleAsync(Rule(name, 9, "Old label"), ct);
             var answer = await SaveNameAsync(name, name);
             var saved = await ReadAsync(viewer, name, ct);
-            Assert.Equal((name, (int?)9), (saved.ServerName, saved.ServerId));
+            Assert.Equal((inTheViewer ? name : "Shared", (int?)9), (saved.ServerName, saved.ServerId));
 
             if (answer is not null)
             {
                 await DarlingMcpAlertTools.UpdateMuteRule(source, name, (string)answer["undo"]!["arguments"]!["changes_json"]!);
                 var undone = await ReadAsync(viewer, name, ct);
-                Assert.Equal(("Old label", (int?)9), (undone.ServerName, undone.ServerId));
+                Assert.Equal(("Shared", (int?)9), (undone.ServerName, undone.ServerId));
             }
         }
 
