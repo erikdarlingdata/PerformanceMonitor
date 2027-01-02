@@ -381,46 +381,61 @@ AND   {CollectionRunSql.SuccessfulCollectorRun}";
     /// </summary>
     internal async Task<DateTime?> GetCompleteToAsync(int serverId, IReadOnlyCollection<string> collectorNames, DateTime? windowStartUtc)
     {
+        /* A run in the newest day is newer than any other, so the rest of the log is read only for a feed with no run there: the
+           good-run test reads the run notes, which is slow over the whole log. */
+        var runs = await ReadAsync("collection_log", collectorNames, DateTime.UtcNow.AddDays(-1));
+        if (Absent() is { Count: > 0 } notInDay)
+        {
+            await AddAsync("collection_log", notInDay);
+        }
+
         /* An archived run is older than any run in the hot table, so the archive is read only for a feed with no hot run, and only
            when its run can be inside the window or no feed has one (a store just reset to Parquet). */
-        var runs = await ReadAsync("collection_log", collectorNames);
-        var feeds = runs.Keys.Select(CollectorWatchRules.FeedOf).ToHashSet(StringComparer.Ordinal);
-        var absent = collectorNames.Where(name => !feeds.Contains(CollectorWatchRules.FeedOf(name))).ToList();
-        if (absent.Count > 0
+        if (Absent() is { Count: > 0 } absent
             && (runs.Count == 0
                 || (windowStartUtc is { } start
                     && !ArchiveHoldsNothingFrom(await GetArchiveSpanAsync("collection_log", "collection_time", System.Threading.CancellationToken.None), start))))
         {
-            foreach (var (name, newest) in await ReadAsync("v_collection_log", absent))
+            await AddAsync("v_collection_log", absent);
+        }
+
+        return CollectorWatchRules.CompleteTo(runs, windowStartUtc);
+
+        List<string> Absent()
+        {
+            var feeds = runs.Keys.Select(CollectorWatchRules.FeedOf).ToHashSet(StringComparer.Ordinal);
+            return collectorNames.Where(name => !feeds.Contains(CollectorWatchRules.FeedOf(name))).ToList();
+        }
+
+        async Task AddAsync(string relation, IReadOnlyCollection<string> names)
+        {
+            foreach (var (name, newest) in await ReadAsync(relation, names, notBeforeUtc: null))
             {
                 runs[name] = newest;
             }
         }
 
-        return CollectorWatchRules.CompleteTo(runs, windowStartUtc);
-
-        async Task<Dictionary<string, DateTime>> ReadAsync(string relation, IReadOnlyCollection<string> names)
+        async Task<Dictionary<string, DateTime>> ReadAsync(string relation, IReadOnlyCollection<string> names, DateTime? notBeforeUtc)
         {
             using var connection = await OpenConnectionAsync();
             using var command = connection.CreateCommand();
-            /* Materialized, so DuckDB tests the run notes of these collectors only and not of every row of the log. */
             command.CommandText = $@"
-WITH runs AS MATERIALIZED
-(
-    SELECT collector_name, collection_time, status, rows_collected, error_message
-    FROM {relation}
-    WHERE server_id = $1
-    AND   collector_name IN ({string.Join(", ", names.Select((_, i) => $"${i + 2}"))})
-    AND   status = 'SUCCESS'
-)
 SELECT collector_name, MAX(collection_time)
-FROM runs
-WHERE {CollectorWatchRules.GoodRunPredicateSql}
+FROM {relation}
+WHERE server_id = $1
+AND   collector_name IN ({string.Join(", ", names.Select((_, i) => $"${i + 2}"))})
+AND   {CollectorWatchRules.GoodRunPredicateSql}
+{(notBeforeUtc is null ? "" : $"AND   collection_time >= ${names.Count + 2}")}
 GROUP BY collector_name";
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             foreach (var name in names)
             {
                 command.Parameters.Add(new DuckDBParameter { Value = name });
+            }
+
+            if (notBeforeUtc is { } notBefore)
+            {
+                command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(notBefore, DateTimeKind.Unspecified) });
             }
 
             var found = new Dictionary<string, DateTime>(StringComparer.Ordinal);

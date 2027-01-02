@@ -357,7 +357,8 @@ VALUES ($1, 77, $2, $3, $4, 100, $5, 0)", NextIds(), server, collector, now.AddM
     [Fact]
     public async Task AnArchivedRun_CountsOnlyForAFeedWithNoHotRun()
     {
-        var now = Naive(new DateTime(2026, 12, 10, 12, 0, 0));
+        var clock = DateTime.UtcNow;
+        var now = Naive(new DateTime(clock.Year, clock.Month, clock.Day, clock.Hour, clock.Minute, 0));
         Task RunAsync(string collector, int minutes) => ExecuteAsync(@"
 INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
 VALUES ($1, 78, 'OnlineArchived', $2, $3, 100, 'SUCCESS', 0)", NextIds(), collector, now.AddMinutes(-minutes));
@@ -382,6 +383,10 @@ VALUES ($1, 78, 'OnlineArchived', $2, $3, 100, 'SUCCESS', 0)", NextIds(), collec
             await CompleteAsync(180, null, "wait_stats");
             await CompleteAsync(180, 60, "wait_stats");
             await CompleteAsync(20, 240, "blocked_process_report", "dmv_blocking_snapshot");
+
+            /* A collector that last ran two days ago is in the hot table, outside its newest day. */
+            await RunAsync("server_config", 2880);
+            await CompleteAsync(2880, 4320, "deadlocks", "server_config");
 
             /* The hot table answers a live collector: no other statement runs, however far back the window starts. */
             var commands = 0;
