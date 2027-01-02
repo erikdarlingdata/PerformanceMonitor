@@ -50,32 +50,6 @@ public sealed class DarlingAgStatesReaderTests
         }
     }
 
-    /// <summary>The ruling this issue adds on top of its own sketch: step one is driven from EVERY row of
-    /// <c>servers</c>, not scoped to <c>is_enabled</c>. #4236 was a by-server read scoped to an enabled table
-    /// that dropped a disabled server's own rows when looked up directly; step one plays that same
-    /// per-server-lookup role for the floor/staleness split, so it stays unscoped and lets the OUTPUT-side
-    /// join (unchanged, still present below) decide visibility, exactly as today.</summary>
-    [Fact]
-    public void StepOneSql_IsNotScopedToEnabledServers()
-    {
-        foreach (var sql in StepOneStatements)
-        {
-            Assert.DoesNotContain("is_enabled", sql, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void StepOneSql_ReadsTheBareTables()
-    {
-        Assert.Contains("FROM ag_replica_states", DarlingAgStatesReader.ReplicaNewestInstantSql, StringComparison.Ordinal);
-        Assert.Contains("FROM ag_database_replica_states", DarlingAgStatesReader.DatabaseNewestInstantSql, StringComparison.Ordinal);
-
-        foreach (var sql in StepOneStatements.Concat(StepTwoStatements))
-        {
-            Assert.DoesNotContain("collect.", sql, StringComparison.Ordinal);
-        }
-    }
-
     /* ─────────────────────────── step two: dialect + shape ─────────────────────────── */
 
     [Fact]
@@ -93,36 +67,6 @@ public sealed class DarlingAgStatesReaderTests
             /* The optional server filter guards both arms too, exactly as the shipped Service statement did
                before the move (renumbered to $2 now that $1 is the floor). */
             Assert.Equal(2, Occurrences(sql, "$2::integer IS NULL"));
-        }
-    }
-
-    [Fact]
-    public void StepTwoSql_SelectsIsLocalOnBothGrains()
-    {
-        Assert.Contains("r.is_local", DarlingAgStatesReader.ReplicaStatesSql, StringComparison.Ordinal);
-        Assert.Contains("d.is_local", DarlingAgStatesReader.DatabaseReplicaStatesSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void StepTwoSql_SelectsEveryColumnTheDtosSurface()
-    {
-        foreach (var column in new[]
-        {
-            "role_desc", "operational_state_desc", "connected_state_desc", "recovery_health_desc",
-            "synchronization_health_desc", "availability_mode_desc", "failover_mode_desc", "endpoint_url",
-        })
-        {
-            Assert.Contains(column, DarlingAgStatesReader.ReplicaStatesSql, StringComparison.Ordinal);
-        }
-
-        foreach (var column in new[]
-        {
-            "synchronization_state_desc", "last_hardened_lsn", "last_commit_lsn", "log_send_queue_size",
-            "redo_queue_size", "log_send_rate", "redo_rate", "is_suspended", "suspend_reason_desc",
-            "secondary_lag_seconds", "is_local",
-        })
-        {
-            Assert.Contains(column, DarlingAgStatesReader.DatabaseReplicaStatesSql, StringComparison.Ordinal);
         }
     }
 

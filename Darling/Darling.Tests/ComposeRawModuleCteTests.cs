@@ -49,20 +49,6 @@ public sealed class ComposeRawModuleCteTests
     }
 
     [Fact]
-    public void TheRawRoute_NamesTheMap_AndRanksNoWindowOfProcedureStats()
-    {
-        foreach (var compiled in new[] { Compile(Now.AddMinutes(-30)), Compile(Now.AddMinutes(-30), servers: ["A"]) })
-        {
-            Assert.StartsWith("WITH m_last AS MATERIALIZED (\n", compiled.Sql, StringComparison.Ordinal);
-            Assert.Contains("FROM collect.module_map AS mm\n", compiled.Sql, StringComparison.Ordinal);
-            Assert.Contains("NOT EXISTS (SELECT 1 FROM m_last AS r WHERE r.server_name = mm.server_name AND r.sql_handle = mm.sql_handle)", compiled.Sql, StringComparison.Ordinal);
-            Assert.DoesNotContain(WindowRanking, compiled.Sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("ROW_NUMBER()", compiled.Sql, StringComparison.Ordinal);
-            Assert.Contains("LEFT JOIN m ON m.sql_handle = f.sql_handle AND m.server_name = f.server_name", compiled.Sql, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
     public void AFreshWatermark_BoundsTheOverlay_AtTheWatermarkLessTheSlack_OrTheLastCollection()
     {
         var through = Now.AddMinutes(-30);

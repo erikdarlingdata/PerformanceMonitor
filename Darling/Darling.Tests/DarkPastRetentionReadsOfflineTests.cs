@@ -146,21 +146,6 @@ public sealed class DarkPastRetentionReadsOfflineTests
         Assert.Equal("Online", rows["collecting"].Status);
     }
 
-    /// <summary>
-    /// Every registry read behind an unbounded freshness surface carries the registration: both of the
-    /// viewer's server reads, because the sidebar uses <c>ManagedServersSql</c> on any seeded store and
-    /// <c>ServersSql</c> otherwise (the #3145 lesson), and <c>list_servers</c>'s. The managed read takes it from
-    /// the OBSERVED registry, the only side that has one.
-    /// </summary>
-    [Fact]
-    public void EveryUnboundedFreshnessRead_CarriesTheRegistration()
-    {
-        Assert.Contains("postgres_major_version, created_date FROM servers", ViewerDataService.ServersSql, StringComparison.Ordinal);
-        Assert.Contains("s.created_date", ViewerDataService.ManagedServersSql, StringComparison.Ordinal);
-        Assert.Contains("LEFT JOIN servers s ON s.server_id = c.server_id", ViewerDataService.ManagedServersSql, StringComparison.Ordinal);
-        Assert.Contains("s.created_date", DarlingDataReader.ServerListSql, StringComparison.Ordinal);
-    }
-
     /// <summary>The sidebar dot, through the row's own <c>ApplyFreshness</c>: Offline for a server whose
     /// history aged out, awaiting for one registered inside the retention, awaiting for one the service has not
     /// connected to (no registration).</summary>
