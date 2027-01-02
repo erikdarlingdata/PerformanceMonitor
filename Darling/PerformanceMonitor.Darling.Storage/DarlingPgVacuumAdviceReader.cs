@@ -103,7 +103,7 @@ public static class DarlingPgVacuumAdviceReader
             FROM pg_session_states
             WHERE server_id = $1
             AND   collection_time > $2
-            AND   collection_time >= $3 - interval '600 seconds'
+            AND   collection_time >= $3::timestamp - interval '600 seconds'
             AND   collection_time <= $3
             AND   state_is_redacted IS NOT TRUE
             ORDER BY pid, collection_time DESC
