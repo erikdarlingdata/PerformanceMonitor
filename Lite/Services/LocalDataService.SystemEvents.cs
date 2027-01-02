@@ -164,34 +164,55 @@ public sealed class DefaultTraceEventRow
 public partial class LocalDataService
 {
     /// <summary>
-    /// Raw event_xml for one XE event type over the tab window, newest first, from the v_system_health_events archive view. The reads window on
-    /// <c>event_time</c> (the XE <c>@timestamp</c>, naive-UTC, which can lag collection for the ring-buffer categories), not <c>collection_time</c>.
+    /// Raw event_xml for one XE event type over the tab window, newest first, each stored event once, from the v_system_health_events archive view.
+    /// The reads window on <c>event_time</c> (the XE <c>@timestamp</c>, naive-UTC, which can lag collection for the ring-buffer categories), not
+    /// <c>collection_time</c>. The copies rule runs here, not in the statement, so the archive's XML is decoded once (#14683).
     /// </summary>
-    private async Task<List<string>> ReadSystemHealthEventXmlAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, string eventType)
+    /// <param name="mustContain">Text every event the caller keeps has in its XML, so the others stay in the store. Null returns every event.</param>
+    internal async Task<List<string>> ReadSystemHealthEventXmlAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, string eventType, string? mustContain = null)
     {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
         var types = SystemHealthParser.StoredTypes(eventType);
-        command.CommandText = @"
+        command.CommandText = SystemHealthEventXmlSql(types.Length, mustContain is not null);
+
+        AddSystemHealthWindowParameters(command, serverId, startUtc, endUtc, types);
+        if (mustContain is not null)
+            command.Parameters.Add(new DuckDBParameter { Value = mustContain });
+
+        var rows = new List<StoredEventCopies.SystemHealthRow>();
+        using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+            rows.Add(new(reader.GetString(0), reader.GetString(1), reader.GetDateTime(2), reader.GetDateTime(3)));
+
+        return StoredEventCopies.FirstSystemHealthCopies(rows);
+    }
+
+    internal static string SystemHealthEventXmlSql(int typeCount, bool filtered) => @"
 SELECT
-    event_xml
-FROM " + StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $2 AND event_time <= $3 AND " + EventTypeIn(4, types.Length) + " AND event_xml IS NOT NULL") + @" AS ev
+    event_xml,
+    event_type,
+    event_time,
+    collection_time
+FROM v_system_health_events
+WHERE " + SystemHealthWindowWhere(typeCount) + (filtered ? $" AND contains(event_xml, ${4 + typeCount})" : "") + @"
 ORDER BY event_time DESC";
 
+    internal static string SystemHealthEventCountSql(int typeCount) =>
+        StoredEventCopies.SystemHealthEventCount(SystemHealthWindowWhere(typeCount));
+
+    private static string SystemHealthWindowWhere(int typeCount) =>
+        "server_id = $1 AND event_time > $2 AND event_time <= $3 AND " + EventTypeIn(4, typeCount) + " AND event_xml IS NOT NULL";
+
+    private static void AddSystemHealthWindowParameters(DuckDBCommand command, int serverId, DateTime startUtc, DateTime endUtc, string[] types)
+    {
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startUtc });
         command.Parameters.Add(new DuckDBParameter { Value = endUtc });
         foreach (var type in types)
             command.Parameters.Add(new DuckDBParameter { Value = type });
-
-        var xmls = new List<string>();
-        using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
-            xmls.Add(reader.GetString(0));
-
-        return xmls;
     }
 
     /// <summary>An <c>event_type IN</c> test over <paramref name="count"/> parameters numbered from <paramref name="first"/>.</summary>
@@ -267,7 +288,7 @@ ORDER BY event_time DESC";
     {
         using var _q = TimeQuery("GetMemoryConditionsAsync", "v_system_health_events sp_server_diagnostics RESOURCE shred");
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc);
-        var xmls = await ReadSystemHealthEventXmlAsync(serverId, startTime, endTime, SystemHealthParser.SpServerDiagnosticsEvent);
+        var xmls = await ReadSystemHealthEventXmlAsync(serverId, startTime, endTime, SystemHealthParser.SpServerDiagnosticsEvent, SystemHealthSignificance.LowMemoryNotification);
 
         var rows = new List<MemoryConditionsRow>();
         foreach (var xml in xmls)
@@ -810,15 +831,8 @@ ORDER BY cl.collection_time";
         using var command = connection.CreateCommand();
 
         var types = SystemHealthParser.StoredTypes(eventType);
-        command.CommandText = @"
-SELECT COUNT(*)
-FROM " + StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $2 AND event_time <= $3 AND " + EventTypeIn(4, types.Length) + " AND event_xml IS NOT NULL") + @" AS ev";
-
-        command.Parameters.Add(new DuckDBParameter { Value = serverId });
-        command.Parameters.Add(new DuckDBParameter { Value = startTime });
-        command.Parameters.Add(new DuckDBParameter { Value = endTime });
-        foreach (var type in types)
-            command.Parameters.Add(new DuckDBParameter { Value = type });
+        command.CommandText = SystemHealthEventCountSql(types.Length);
+        AddSystemHealthWindowParameters(command, serverId, startTime, endTime, types);
         return Convert.ToInt32(await command.ExecuteScalarAsync());
     }
 
@@ -832,7 +846,7 @@ FROM " + StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $
     {
         using var _q = TimeQuery("GetCpuTasksAsync", "v_system_health_events sp_server_diagnostics QUERY_PROCESSING shred");
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc);
-        var xmls = await ReadSystemHealthEventXmlAsync(serverId, startTime, endTime, SystemHealthParser.SpServerDiagnosticsEvent);
+        var xmls = await ReadSystemHealthEventXmlAsync(serverId, startTime, endTime, SystemHealthParser.SpServerDiagnosticsEvent, "<queryProcessing");
 
         var rows = new List<CpuTasksRow>();
         foreach (var xml in xmls)
@@ -855,7 +869,7 @@ FROM " + StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $
     {
         using var _q = TimeQuery("GetIoIssuesAsync", "v_system_health_events sp_server_diagnostics IO_SUBSYSTEM shred");
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc);
-        var xmls = await ReadSystemHealthEventXmlAsync(serverId, startTime, endTime, SystemHealthParser.SpServerDiagnosticsEvent);
+        var xmls = await ReadSystemHealthEventXmlAsync(serverId, startTime, endTime, SystemHealthParser.SpServerDiagnosticsEvent, "<pendingRequest");
 
         var rows = new List<IoIssuesRow>();
         foreach (var xml in xmls)
@@ -881,7 +895,7 @@ FROM " + StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $
     {
         using var _q = TimeQuery("GetSystemHealthAsync", "v_system_health_events sp_server_diagnostics SYSTEM shred");
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc);
-        var xmls = await ReadSystemHealthEventXmlAsync(serverId, startTime, endTime, SystemHealthParser.SpServerDiagnosticsEvent);
+        var xmls = await ReadSystemHealthEventXmlAsync(serverId, startTime, endTime, SystemHealthParser.SpServerDiagnosticsEvent, "<system");
 
         var records = new List<SystemHealthRecord>();
         foreach (var xml in xmls)

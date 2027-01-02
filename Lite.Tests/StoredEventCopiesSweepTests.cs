@@ -28,7 +28,7 @@ public class StoredEventCopiesSweepTests
         /* StoredEventCopies itself: the one place that reads the views. */
         [("StoredEventCopies.cs", "v_blocked_process_reports")] = 1,
         [("StoredEventCopies.cs", "v_long_query_completions")] = 1,
-        [("StoredEventCopies.cs", "v_system_health_events")] = 1,
+        [("StoredEventCopies.cs", "v_system_health_events")] = 2,
         [("StoredEventCopies.cs", "v_deadlocks")] = 2,
 
         /* The deadlock reads that do not return rows, which count or take a MAX over the plain union (no helper): the
@@ -49,8 +49,9 @@ public class StoredEventCopiesSweepTests
            two rows and returns one count, no event, and the reads that follow read the view directly only when the probe found none, so the
            copies rule would drop nothing: the count by stored notification, the statement over the rows with no stored notification and the
            top-N and sentinel XML read (one statement). When the probe finds a pair, one statement goes through StoredEventCopies. The fifth
-           is the catalog read that asks whether the view has the stored notification column: it names the view and reads no event. */
-        [("LocalDataService.SystemEvents.cs", "v_system_health_events")] = 7,
+           is the catalog read that asks whether the view has the stored notification column: it names the view and reads no event.
+           The shared XML read hides copies with StoredEventCopies.FirstSystemHealthCopies after its one scan (#14683). */
+        [("LocalDataService.SystemEvents.cs", "v_system_health_events")] = 8,
 
         /* The window-floor probe (#4966): its QueryWindowRelationView map names the views, and the probe asks only for the
            earliest time inside a window and whether any row sits before its start (LIMIT 1). A copy of an event is stored
