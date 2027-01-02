@@ -88,7 +88,7 @@ public sealed class SettingsSlackBotPosts(Func<string> token, string? apiBase = 
 /// <para>If a parent post fails, the request's later posts are skipped, logged once and marked, never posted at top level.
 /// A pending note's card (#7658) instead waits unmarked up to <see cref="NoteThreadWait"/>, then is marked
 /// <see cref="NoThreadForNote"/>. A 429 ends the pass, releases the post's mark and waits Retry-After
-/// (<see cref="SlackPostThrottle"/>). Other failures keep the mark.</para>
+/// (<see cref="SlackPostThrottle"/>). A connection that never opened ends the pass and releases the mark too. Other failures keep it.</para>
 /// </summary>
 public sealed class SlackThreadPass
 {
@@ -252,7 +252,8 @@ public sealed class SlackThreadPass
                     posted++;
                     break;
                 case SlackThreadPostOutcome.RateLimited:
-                    /* The mark is released and the channel blocked by the poster; the rest of the rows wait for the next pass. */
+                case SlackThreadPostOutcome.NotSent:
+                    /* The poster released the mark. The rest of the rows wait for the next pass, so no reply is marked before its parent posts. */
                     return posted;
                 case SlackThreadPostOutcome.Failed when isParent:
                     if (skippedRequests.Add(row.RequestId))

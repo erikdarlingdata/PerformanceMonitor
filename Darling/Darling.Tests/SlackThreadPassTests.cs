@@ -567,6 +567,25 @@ public sealed class SlackThreadPassTests
     }
 
     [Fact]
+    public async Task AParentThatCannotReachSlack_IsPostedByTheNextPass_WithEveryLaterRowInItsThread()
+    {
+        var store = new MemoryStore();
+        store.Rows.Add(Row(1, "opened", R1, actor: "service", reason: "CPU"));
+        store.Rows.Add(Row(2, "claimed", R1, claimNo: 1));
+        /* A real connect to a port where nothing listens: the HTTP stack itself names the failure. */
+        var unreachable = new SlackBotClient("xoxb-test-token", "http://127.0.0.1:9/api/");
+        var queue = new QueuePosts();
+        queue.Results.Enqueue(await unreachable.PostAsync(Channel, "x", null, null, CancellationToken.None));
+        var (pass, _) = Pass(store, queue, () => Now);
+
+        Assert.Equal(0, await pass.RunOnceAsync(CancellationToken.None));
+        Assert.Empty(store.Marks);
+
+        Assert.Equal(2, await pass.RunOnceAsync(CancellationToken.None));
+        Assert.Equal(store.Threads[R1].ThreadTs, queue.Posts[^1].ThreadTs);
+    }
+
+    [Fact]
     public async Task A429_WithNoRetryAfter_WaitsTheDefault()
     {
         var store = new MemoryStore();

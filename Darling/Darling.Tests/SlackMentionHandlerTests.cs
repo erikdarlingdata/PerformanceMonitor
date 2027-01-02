@@ -8,7 +8,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
+using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -128,6 +130,12 @@ public sealed class SlackMentionHandlerTests
             return Task.FromResult(Marks.Add(onceKey));
         }
 
+        public Task ReleaseMarkAsync(string onceKey, CancellationToken ct)
+        {
+            Marks.Remove(onceKey);
+            return Task.CompletedTask;
+        }
+
         public Task<IReadOnlyList<SlackWaitingThread>> WaitingThreadsAsync(int limit, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<SlackWaitingThread>>(Waiting.Take(limit).ToList());
 
@@ -159,9 +167,12 @@ public sealed class SlackMentionHandlerTests
     private sealed class RecordingPosts : ISlackBotPosts
     {
         public List<(string Channel, string Text, string? ThreadTs)> Posts { get; } = [];
+        public Queue<SlackPostResult> Refusals { get; } = [];
 
         public Task<SlackPostResult> PostAsync(string channel, string text, IReadOnlyList<object>? blocks, string? threadTs, CancellationToken ct)
         {
+            if (Refusals.TryDequeue(out var refusal))
+                return Task.FromResult(refusal);
             Posts.Add((channel, text, threadTs));
             return Task.FromResult(new SlackPostResult(true, "1700000000.000900", channel, null));
         }
@@ -584,6 +595,43 @@ public sealed class SlackMentionHandlerTests
         Assert.Equal(2, store.Messages.Count);
     }
 
+    /* ───────── an answer that did not go out ───────── */
+
+    [Fact]
+    public async Task AnAnswerSlackRateLimits_IsSentAfterRetryAfter_Once_AndThenJournaled()
+    {
+        var store = new FakeChatStore();
+        var posts = new RecordingPosts();
+        var clock = Stopwatch.StartNew();
+        var handler = new SlackMentionHandler(store, posts, () => Routes(), NullLogger.Instance, () => Now + clock.Elapsed);
+        store.Threads[Channel + "|" + ThreadTs] = Thread();
+        posts.Refusals.Enqueue(new SlackPostResult(false, null, null, "HTTP 429", RateLimited: true, RetryAfter: TimeSpan.FromMilliseconds(200)));
+
+        await handler.HandleEventAsync(Event(SlackMentionHandler.AppMention, "<@U0BOT> why", ts: "1700000000.000211"), CancellationToken.None);
+
+        TestWait.WaitUntil(() => store.Journal.Count == 1, TimeSpan.FromSeconds(20));
+        Assert.Equal((Channel, SlackChatAnswers.NoGrant, ThreadTs), Assert.Single(posts.Posts));
+        Assert.Single(store.Marks);
+    }
+
+    [Fact]
+    public async Task AnAnswerThatNeverReachedSlack_IsGivenToTheNextMentionOfTheSameHour()
+    {
+        var store = new FakeChatStore();
+        using var slack = new ScriptedSlack();
+        slack.Failures.Enqueue(new HttpRequestException(HttpRequestError.NameResolutionError, "no such host"));
+        var handler = new SlackMentionHandler(store, slack.Client(), () => Routes(), NullLogger.Instance, () => Now);
+        store.Threads[Channel + "|" + ThreadTs] = Thread();
+
+        await handler.HandleEventAsync(Event(SlackMentionHandler.AppMention, "<@U0BOT> why", ts: "1700000000.000221"), CancellationToken.None);
+        Assert.Empty(store.Marks);
+        await handler.HandleEventAsync(Event(SlackMentionHandler.AppMention, "<@U0BOT> why", ts: "1700000000.000222"), CancellationToken.None);
+
+        Assert.Equal(2, slack.Calls);
+        Assert.Single(store.Marks);
+        Assert.Single(store.Journal);
+    }
+
     /* ───────── the sweep ───────── */
 
     private static (SlackChatSweep Sweep, FakeChatStore Store, RecordingPosts Posts) Sweep()
@@ -775,7 +823,71 @@ public sealed class SlackMentionHandlerTests
         Assert.Equal(TimeSpan.FromMinutes(5), SlackChatRules.OfflineAfter);
     }
 
+    [Fact]
+    public async Task TheSweep_SendsARateLimitedOfflineAnswer_OnAPassAfterRetryAfter()
+    {
+        var store = new FakeChatStore();
+        var posts = new RecordingPosts();
+        var now = Now;
+        var sweep = new SlackChatSweep(store, posts, () => Routes(), NullLogger.Instance, () => now);
+        store.Unclaimed.Add(new SlackUnclaimedChat(Opened, First, RouteId, ServerId, Channel, ThreadTs, Now.AddMinutes(-5)));
+        posts.Refusals.Enqueue(new SlackPostResult(false, null, null, "HTTP 429", RateLimited: true, RetryAfter: TimeSpan.FromSeconds(90)));
+
+        Assert.Equal((0, 0), await sweep.RunOnceAsync(CancellationToken.None));
+        now = Now.AddSeconds(60);
+        Assert.Equal((0, 0), await sweep.RunOnceAsync(CancellationToken.None));
+        Assert.Empty(posts.Posts);
+
+        now = Now.AddSeconds(91);
+        Assert.Equal((0, 1), await sweep.RunOnceAsync(CancellationToken.None));
+        Assert.Equal(SlackChatAnswers.Offline, Assert.Single(posts.Posts).Text);
+    }
+
     /* ───────── the agent's message in the thread ───────── */
+
+    private static List<string> Sections(SlackThreadPostContent content) =>
+        JsonSerializer.SerializeToNode(content.Blocks)!.AsArray().Select(b => b!["text"]!["text"]!.GetValue<string>()).ToList();
+
+    [Fact]
+    public void ALongAgentMessage_IsPostedWhole_InSectionsThatCutNoEntityAndNoCharacter()
+    {
+        /* Words first, then one unbroken run, where every cut lands in an entity or a surrogate pair unless the split steps back. */
+        var words = string.Join(' ', Enumerable.Range(0, 300).Select(i => "w" + i + "&"));
+        var run = string.Concat(Enumerable.Repeat("<\U0001F600", 700));
+        var text = words + " " + run;
+        Assert.True(text.Length <= 4000, text.Length.ToString());
+
+        var content = SlackThreadPosts.AgentMessagePost(new string('a', 300), text, McpDataDetail.Full);
+
+        var sections = Sections(content);
+        Assert.True(sections.Count > 1, "one section");
+        Assert.All(sections, s => Assert.True(s.Length <= 3000, s.Length.ToString()));
+        Assert.All(sections, s => Assert.DoesNotMatch("&(?!amp;|lt;|gt;)", s));
+        Assert.All(sections, s => Assert.DoesNotContain('\uFFFD', s));
+        sections[0] = sections[0][(sections[0].IndexOf('\n') + 1)..];
+        static string Joined(string s) => s.Replace(" ", "", StringComparison.Ordinal);
+        Assert.Equal(Joined(SlackThreadPosts.Escape(text)), Joined(string.Concat(sections)));
+        Assert.True(content.Text.Length < 400, content.Text.Length.ToString());
+    }
+
+    [Theory]
+    [InlineData(20)]
+    [InlineData(120)]
+    public void ALongAgentMessage_LeavesNoCodeFenceOpenInASection(int codeLines)
+    {
+        /* 20 lines fit one section and move to it whole; 120 do not, so the fence is closed and opened again. */
+        var code = string.Join('\n', Enumerable.Range(0, codeLines).Select(i => "    line " + i.ToString("D3") + " select 1;"));
+        var intro = string.Join(' ', Enumerable.Repeat("intro", codeLines == 20 ? 400 : 10));
+        var text = intro + "\n```\n" + code + "\n```\nafter";
+
+        var sections = Sections(SlackThreadPosts.AgentMessagePost("agent-a", text, McpDataDetail.Full));
+
+        Assert.Equal(2, sections.Count);
+        Assert.All(sections, s => Assert.Equal(1, s.Split("```").Length % 2));
+        var all = string.Join('\n', sections);
+        Assert.All(Enumerable.Range(0, codeLines), i => Assert.Contains("    line " + i.ToString("D3") + " select 1;", all, StringComparison.Ordinal));
+        Assert.EndsWith("after", sections[^1], StringComparison.Ordinal);
+    }
 
     [Fact]
     public void AnAgentsMessage_PostsAsTheAgents_AtTheStoresDataDetail()
