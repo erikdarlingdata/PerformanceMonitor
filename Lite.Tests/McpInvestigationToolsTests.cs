@@ -110,6 +110,7 @@ public sealed class McpInvestigationToolsTests : IDisposable
         public Task<IReadOnlyDictionary<int, (int LastHour, int LastDay)>> RouteUseAsync(CancellationToken cancellationToken = default) => inner.RouteUseAsync(cancellationToken);
         public Task<bool> RequestExistsAsync(Guid requestId, CancellationToken cancellationToken = default) => inner.RequestExistsAsync(requestId, cancellationToken);
         public Task<(InvestigationRequestRow Row, string? Brief)?> ReadRequestAsync(Guid requestId, CancellationToken cancellationToken = default) => inner.ReadRequestAsync(requestId, cancellationToken);
+        public string? PendingRestoreMessage() => inner.PendingRestoreMessage();
         public Task<InvestigationReportsRead> ReadReportsAsync(Guid? requestId, int? serverId, DateTime sinceUtc, int limit, int journalLimit, CancellationToken cancellationToken = default) => inner.ReadReportsAsync(requestId, serverId, sinceUtc, limit, journalLimit, cancellationToken);
         public Task<IReadOnlyList<InvestigationRequestRow>> ListAsync(string? state, int? serverId, string? family, int limit, CancellationToken cancellationToken = default) => inner.ListAsync(state, serverId, family, limit, cancellationToken);
         public Task<IReadOnlyList<InvestigationOpenedRow>> OpenedSinceAsync(DateTime sinceUtc, IReadOnlyCollection<int>? routeIds, int limit, CancellationToken cancellationToken = default) => inner.OpenedSinceAsync(sinceUtc, routeIds, limit, cancellationToken);

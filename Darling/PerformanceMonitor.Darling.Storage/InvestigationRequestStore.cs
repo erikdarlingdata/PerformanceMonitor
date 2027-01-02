@@ -180,6 +180,9 @@ SET summarized_at = $1
 FROM due AS d
 WHERE w.window_id = d.window_id";
 
+    /// <inheritdoc/>
+    public string? PendingRestoreMessage() => null;
+
     /* Which requests count toward a route's limits, for the limit's own count and the use an operator reads. A chat request (#7659) is counted
        apart, by ChatCountsSql, so a busy thread cannot block the route's alerts. A request that is still held by a
        change window (#9485) is left out, so one window cannot use up a route's limit and make a real request after the tail read limit_reached. A

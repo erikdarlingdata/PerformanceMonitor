@@ -405,8 +405,8 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
         "UPDATE investigation_reports SET family_of = NULL WHERE family_of IN (" + RetentionDoomedRequests + ")"
         + " AND request_id NOT IN (" + RetentionDoomedRequests + ")";
 
-    /* #6012: Darling's follow_up_of is a foreign key ON DELETE SET NULL; a purge clears it the way it clears family_of, so a served
-       follow_up_of always names a request. A follow-up that is itself doomed goes with the delete. */
+    /* #6012: a purge clears follow_up_of the way it clears family_of, so a served follow_up_of always names a request.
+       A follow-up that is itself doomed goes with the delete. */
     internal const string RetentionFollowUpOfSql =
         "UPDATE investigation_requests SET follow_up_of = NULL WHERE follow_up_of IN (" + RetentionDoomedRequests + ")"
         + " AND request_id NOT IN (" + RetentionDoomedRequests + ")";
