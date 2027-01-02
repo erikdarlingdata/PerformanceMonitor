@@ -191,6 +191,8 @@ public static class ConfigChangeAttribution
     public static string RelativeMoveKey(string factKey) => $"{factKey}|relative_move";
     /// <summary>after − before in the key's own unit — present only when both sides had the key.</summary>
     public static string ValueDeltaKey(string factKey) => $"{factKey}|value_delta";
+    /// <summary>The value before the change in the key's own unit, present only when both sides had the key.</summary>
+    public static string ValueBeforeKey(string factKey) => $"{factKey}|value_before";
 
     private const string StatusSuffix = "|status";
 
@@ -597,7 +599,11 @@ public static class ConfigChangeAttribution
                 metadata[StatusKey(row.Key)] = row.Status == ComparisonBanding.StatusWorse ? 1 : -1;
                 if (row.RelativeMove is { } rel) metadata[RelativeMoveKey(row.Key)] = rel;
                 if (row.DeltaSigma is { } sigma) metadata[DeltaSigmaKey(row.Key)] = sigma;
-                if (row.ValueDelta is { } delta) metadata[ValueDeltaKey(row.Key)] = delta;
+                if (row.ValueDelta is { } delta)
+                {
+                    metadata[ValueDeltaKey(row.Key)] = delta;
+                    if (row.BaselineValue is { } before) metadata[ValueBeforeKey(row.Key)] = before;
+                }
             }
             metadata[MetaMovedKeysOmitted] = Math.Max(0, moved.Count - MaxMovedKeysInMetadata);
         }
