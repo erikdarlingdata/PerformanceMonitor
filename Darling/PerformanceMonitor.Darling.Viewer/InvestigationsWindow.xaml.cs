@@ -637,16 +637,14 @@ public partial class InvestigationsWindow : Window
         if (row is null)
         {
             DetailHeader.Text = "Select a request to see its brief, alerts, report and journal.";
-            BriefBox.Text = "";
-            ReportBox.Text = "";
-            ShowReportLinks(null);
-            AlertsGrid.ItemsSource = null;
-            JournalGrid.ItemsSource = null;
+            ClearDetail("");
             return;
         }
 
         DetailHeader.Text = row.ServerName + ", " + row.Family + ": " + row.State
-            + (row.ClosedReason is { } reason ? " (" + reason + ")" : "");
+            + (row.ClosedReason is { } reason ? " (" + reason + ")" : "")
+            + (row.HeldDisplay.Length > 0 ? ". " + row.HeldDisplay : "");
+        ClearDetail("Loading this request...");
         try
         {
             var detail = await ReadDetail(row.RequestId);
@@ -666,9 +664,21 @@ public partial class InvestigationsWindow : Window
         {
             if (!_loads.Superseded(nameof(ShowDetailAsync), gen))
             {
-                ShowStatus("Could not read the request's detail: " + ex.Message);
+                var failure = "Could not read the request's detail: " + ex.Message;
+                ClearDetail(failure);
+                ShowStatus(failure);
             }
         }
+    }
+
+    /// <summary>Empties everything under the header, with <paramref name="text"/> where the brief and the report go.</summary>
+    private void ClearDetail(string text)
+    {
+        BriefBox.Text = text;
+        ReportBox.Text = text;
+        ShowReportLinks(null);
+        AlertsGrid.ItemsSource = null;
+        JournalGrid.ItemsSource = null;
     }
 
     /// <summary>Every report, one block each, in the order the read gave them (newest first), as the web page draws them (#12805).</summary>
@@ -690,6 +700,7 @@ public partial class InvestigationsWindow : Window
         }
 
         text.Append(CorrectionsText(report.Corrections));
+        text.Append(FeedbackText(report.Feedback));
         text.Append("Evidence: ").Append(EvidenceText(report.EvidenceJson));
         var queries = QueriesRun(report.QueriesRunJson);
         if (queries.Count > 0)
@@ -741,6 +752,39 @@ public partial class InvestigationsWindow : Window
         {
             text.Append("Correction (").Append(ViewerTimeHelper.FormatFleetWide(c.CorrectedAtUtc, "yyyy-MM-dd HH:mm")).Append("): ")
                 .AppendLine(c.Text);
+        }
+
+        return text.ToString();
+    }
+
+    /// <summary>What people said about the report (#14654), newest first as the read gave it, or a line that nobody has reviewed it.</summary>
+    private static string FeedbackText(IReadOnlyList<InvestigationFeedbackRow> feedback)
+    {
+        if (feedback.Count == 0)
+        {
+            return "Feedback: nobody has reviewed this report." + Environment.NewLine;
+        }
+
+        var text = new StringBuilder();
+        foreach (var f in feedback)
+        {
+            text.Append("Feedback (").Append(ViewerTimeHelper.FormatFleetWide(f.CreatedAtUtc, "yyyy-MM-dd HH:mm")).Append("): ")
+                .Append(f.Author).Append(" said ").Append(f.Verdict);
+            if (f.CorrectedVerdict is { } corrected)
+            {
+                text.Append(", the verdict should be ").Append(corrected);
+            }
+
+            text.AppendLine();
+            if (!string.IsNullOrWhiteSpace(f.MissedStep))
+            {
+                text.Append("  Missed step: ").AppendLine(f.MissedStep);
+            }
+
+            if (!string.IsNullOrWhiteSpace(f.Comment))
+            {
+                text.Append("  Comment: ").AppendLine(f.Comment);
+            }
         }
 
         return text.ToString();
@@ -909,6 +953,10 @@ public partial class InvestigationsWindow : Window
             {
                 ClearFeedbackInput(selected.Row.RequestId, sent);
                 await LoadFeedbackAsync();
+                if (_shownRequest is { } shown && shown.RequestId == selected.Row.RequestId)
+                {
+                    await ShowDetailAsync(shown);
+                }
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
