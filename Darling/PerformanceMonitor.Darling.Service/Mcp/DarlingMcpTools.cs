@@ -307,11 +307,6 @@ public sealed class DarlingMcpTools
                     }, McpHelpers.JsonOptions), familiesLeftOut, familyBudget, McpHelpers.JsonOptions, readTimeline), stageCuts, McpHelpers.JsonOptions));
             }
 
-            // Correlate-and-focus slice 1 (review §1d): each finding's "what else fired this window".
-            var coFiredTitles = new List<(string, double)>(findings.Count);
-            foreach (var wf in findings)
-                coFiredTitles.Add((FactAdvice.GetForFinding(wf)?.Headline ?? wf.RootFactKey, wf.Severity));
-
             /* #3652: the forcing / automatic-plan-correction state behind every force-plan target, read
                ONCE for the whole result and NOW rather than frozen into the finding — APC completes a
                verification in minutes, and the verdict has to describe the plan as it is when the reader
@@ -394,7 +389,6 @@ public sealed class DarlingMcpTools
                            bytes here; a finding with no lever is byte-for-byte what it was. */
                         next_tools = ToolRecommendations.GetForStoryPath(StoryKeys.ForFinding(f), engineEdition),
                         incident_id = f.IncidentId,
-                        co_fired = CoFiredSummary.OtherTitles(advice?.Headline ?? f.RootFactKey, coFiredTitles),
                         advice = advice is null ? null : new
                         {
                             headline = advice.Headline,
