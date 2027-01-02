@@ -419,7 +419,7 @@ public sealed class SlackInteractionHandler : ISlackEventHandlers
         await JournalAsync(c.Card, c.Actor, c.Identity, c.Press, decided ? (approve ? "approved" : "rejected") : "not_pending", null, ct);
         if (!decided)
         {
-            await RespondAsync(c.Press, "This note is no longer pending, so nothing was done.", ct);
+            await RespondAsync(c.Press, approve ? "This note is no longer pending or it expired, so nothing was done." : "This note is no longer pending, so nothing was done.", ct);
             return;
         }
 

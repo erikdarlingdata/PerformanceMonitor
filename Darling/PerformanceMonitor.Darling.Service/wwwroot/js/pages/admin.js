@@ -1961,8 +1961,10 @@ let notesStatus = null;
 let noteStatusShown = null;
 let notesBusy = false;
 
+/* An expired note can only be rejected. */
 function noteButtons(row) {
-  if (!row || !Number.isInteger(row.note_id) || (row.state && row.state !== "pending")) return null;
+  const expired = !!row && row.state === "expired";
+  if (!row || !Number.isInteger(row.note_id) || (row.state && row.state !== "pending" && !expired)) return null;
   const make = (verb, label) => {
     const button = el("button", {
       class: "btn" + (verb === "approve" ? " primary" : ""),
@@ -1975,7 +1977,7 @@ function noteButtons(row) {
     button.disabled = notesBusy;
     return button;
   };
-  return el("span", { class: "row-actions" }, [make("approve", "Approve"), make("reject", "Reject")]);
+  return el("span", { class: "row-actions" }, expired ? [make("reject", "Reject")] : [make("approve", "Approve"), make("reject", "Reject")]);
 }
 
 /** The pending-notes grid's columns: NOTE_COLUMNS, plus Approve and Reject for a seat whose session reports can_edit. */

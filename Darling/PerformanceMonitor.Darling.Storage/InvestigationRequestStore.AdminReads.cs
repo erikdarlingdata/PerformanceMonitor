@@ -106,17 +106,19 @@ public sealed partial class InvestigationRequestStore
         return alerts;
     }
 
-    /// <summary>Every note, pending first then newest (#12805): the web twin of the Viewer's notes list.</summary>
+    /// <summary>Every note, pending first then newest (#12805): the web twin of the Viewer's notes list. A pending note past its expiry
+    /// has the state <c>expired</c>.</summary>
     public async Task<IReadOnlyList<InvestigationNoteListRow>> ListAllNotesAsync(int limit, CancellationToken cancellationToken = default)
     {
         var rows = new List<InvestigationNoteListRow>();
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
         await using var command = Command(connection, null,
-            "SELECT n.note_id, n.server_id, s.server_name, n.metric_name, n.note_text, n.author, n.source_request_id, n.state, " +
+            "SELECT n.note_id, n.server_id, s.server_name, n.metric_name, n.note_text, n.author, n.source_request_id, e.state, " +
             "n.created_at, n.expires_at, n.decided_by, r.family, n.story_path_hash " +
             "FROM config.investigation_notes AS n LEFT JOIN collect.servers AS s ON s.server_id = n.server_id " +
             "LEFT JOIN config.investigation_requests AS r ON r.request_id = n.source_request_id " +
-            "ORDER BY (n.state = 'pending') DESC, n.created_at DESC, n.note_id DESC LIMIT $1", P(limit));
+            "CROSS JOIN LATERAL (SELECT CASE WHEN n.state = 'pending' AND n.expires_at <= now() THEN 'expired' ELSE n.state END AS state) AS e " +
+            "ORDER BY (e.state = 'pending') DESC, n.created_at DESC, n.note_id DESC LIMIT $1", P(limit));
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {

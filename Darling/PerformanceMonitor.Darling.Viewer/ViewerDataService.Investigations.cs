@@ -580,7 +580,7 @@ public sealed class InvestigationRequestViewRow
     /// <summary>The planned change window that held the request when it opened (#9485); null when none did.</summary>
     public InvestigationRequestHold? HeldBy { get; init; }
 
-    /// <summary>The change window that holds a request that waits or expired, empty when none does. An agent can still claim it. A hold outlasts its window's
+    /// <summary>The change window that holds a request that waits or expired, empty when none does. An agent can still claim one that waits. A hold outlasts its window's
     /// end until an alert or a cleared window releases it, so a past end is worded as past.</summary>
     public string HeldDisplay => HeldBy is { IsHeld: true } held && State is ("open" or "expired")
         ? (held.EndsAtUtc > DateTime.UtcNow ? "Held until " : "Held by a change window that ended ")

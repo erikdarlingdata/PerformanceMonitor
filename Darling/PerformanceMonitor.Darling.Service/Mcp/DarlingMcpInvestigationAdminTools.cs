@@ -115,7 +115,7 @@ public sealed class DarlingMcpInvestigationAdminTools
     [McpServerTool(Name = "approve_investigation_note"), Description(
         "Approves a pending agent note so it reaches the briefs of the next investigations (the web's Approve on the pending notes screen). Changes the monitoring store only. " +
         "<<GUIDE>>" +
-        "note_id is a pending note's id from the pending agent notes screen or the submit_investigation_report answer. Only a pending note can be approved: a note that is already approved or rejected, or not there, is refused and nothing is written. " +
+        "note_id is a pending note's id from the pending agent notes screen or the submit_investigation_report answer. Only a pending note can be approved: a note that is already approved or rejected, expired or not there is refused and nothing is written. " +
         "Answer: {status:\"approved\", note: {before, after}, undo: null}; before and after are the note's state, decided_by and decided_at. There is no undo: a decided note cannot return to pending. " +
         "Needs mcp.allowWrites or a named operator token; an agent investigation can never call it.")]
     public static Task<string> ApproveInvestigationNote(
