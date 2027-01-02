@@ -28,6 +28,10 @@ internal sealed record HotStoreResetLimit(double Mb, string Source)
     /// <summary>The file may grow to this many times the reset point before it forces a reset.</summary>
     internal const double FileCeilingFactor = 2;
 
+    /// <summary>The most investigation evidence text a reset puts back, in bytes: a quarter of the reset point (#14624). Restored rows
+    /// that alone reach the reset point make every pass reset the store again.</summary>
+    internal long KeptEvidenceBytes => (long)(Mb * 1024 * 1024 / 4);
+
     /// <summary>
     /// True when the store is due a reset (#9238). The reset point counts the DATA (<paramref name="usedMb"/>, the used blocks), not
     /// the file, because DuckDB keeps freed blocks in the file. A null <paramref name="usedMb"/> (the read timed out or failed) does

@@ -269,6 +269,8 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         $"INSERT INTO investigation_journal (journal_id, event_time, request_id, server_id, event, actor, once_key) VALUES (1, {Ts(T1)}, '{Request}', 7, 'claimed', 'agent:agent-a', 'claimed:{Request}')",
         $"INSERT INTO investigation_notes (note_id, server_id, note_text, author, source_request_id, state, created_at, expires_at, decided_at, decided_by) VALUES (1, 7, 'the nightly ETL holds this lock', 'agent:agent-a', '{Request}', 'approved', {Ts(T2)}, {Ts(T3)}, {Ts(T3)}, 'person:admin')",
         $"INSERT INTO agent_environment_profiles (profile_id, scope_server_id, profile_text, modified_at) VALUES (1, 7, 'a reporting server', {Ts(T3)})",
+        $"INSERT INTO investigation_evidence (evidence_id, request_id, section, state, content, captured_at, created_at) VALUES (1, '{Request}', 'blocking_chains', 'ready', '{{}}', {Ts(T2)}, {Ts(T1)})",
+        $"UPDATE investigation_requests SET evidence_state = 'ready' WHERE request_id = '{Request}'",
         "INSERT INTO agent_identities (identity_id, principal_name, sid, kind, marked_by, marked_at) VALUES (1, 'agent', unhex('01AB'), 'login', 'dba', " + Ts(T1) + ")",
         $"INSERT INTO agent_permission_changes VALUES (1, 7, 'srv', 1, 'agent', 'login', 'appeared', 'server_role', '', '', '', '', '', 'sysadmin', '', NULL, {Ts(T1)}, {Ts(T2)})",
         $"INSERT INTO agent_alert_marks VALUES (7, 'admin:1', {Ts(T2)})"
@@ -290,6 +292,7 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         Assert.Equal(1, await CountAsync($"SELECT COUNT(*) FROM investigation_journal WHERE once_key = 'claimed:{Request}'"));
         Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM investigation_notes WHERE state = 'approved' AND decided_by = 'person:admin'"));
         Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM agent_environment_profiles WHERE scope_server_id = 7"));
+        await AssertEvidenceKeptAsync();
         Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM agent_identities WHERE identity_id = 1 AND hex(sid) = '01AB'"));
         Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM agent_permission_changes WHERE object_name = 'sysadmin' AND announced_at IS NOT NULL"));
         Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM agent_alert_marks WHERE mark_key = 'admin:1'"));
@@ -297,6 +300,103 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         var read = await new DuckDbInvestigationStore(_duckDb).ReadReportsAsync(
             Guid.Parse(Request), null, DateTime.MinValue, 10, 10, TestContext.Current.CancellationToken);
         Assert.Equal("a long blocking chain", Assert.Single(read.Reports).RootCause);
+    }
+
+    private async Task AssertEvidenceKeptAsync()
+    {
+        Assert.Equal(1, await CountAsync($"SELECT COUNT(*) FROM investigation_requests WHERE request_id = '{Request}' AND evidence_state = 'ready'"));
+        var row = Assert.Single(await new DuckDbInvestigationStore(_duckDb).ReadEvidenceAsync(Guid.Parse(Request), TestContext.Current.CancellationToken));
+        Assert.Equal(new LiteEvidenceRow("blocking_chains", "ready", "{}", DateTime.SpecifyKind(T2, DateTimeKind.Utc)), row);
+    }
+
+    [Fact]
+    public async Task FailedEvidenceRestore_RefusesACapture_ThenRestartRestoresTheSavedSection()
+    {
+        await SeedAsync(InvestigationSeed);
+        await ResetWithFailedRestoreAsync("investigation_evidence");
+        var ct = TestContext.Current.CancellationToken;
+        var store = new DuckDbInvestigationStore(_duckDb);
+        await Assert.ThrowsAsync<PendingRestoreException>(() =>
+            store.RecordEvidenceAsync(Guid.Parse(Request), 7, [new LiteEvidenceWrite("deadlocks", "pending", null)], null, true, ct));
+        Assert.Equal(0, await CountAsync("SELECT COUNT(*) FROM investigation_evidence"));
+
+        await _duckDb.InitializeAsync();
+        await AssertEvidenceKeptAsync();
+
+        /* A section added after the restore takes the next id, and a pending one still settles. */
+        await store.RecordEvidenceAsync(Guid.Parse(Request), 7, [new LiteEvidenceWrite("deadlocks", "pending", null)], null, true, ct);
+        await store.RecordEvidenceAsync(Guid.Parse(Request), 7, [new LiteEvidenceWrite("deadlocks", "ready", "{}")], null, true, ct);
+        Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM investigation_evidence WHERE evidence_id = 2 AND section = 'deadlocks' AND state = 'ready'"));
+    }
+
+    /// <summary>A request with two evidence sections of <paramref name="sectionBytes"/> bytes each, in two-byte characters.</summary>
+    private static string[] EvidenceSeed(int number, string state, int openedHoursAgo, int sectionBytes)
+    {
+        var id = $"{number:D8}-0000-0000-0000-000000000000";
+        var opened = Ts(DateTime.UtcNow.AddHours(-openedHoursAgo));
+        string Section(int n) =>
+            "INSERT INTO investigation_evidence (evidence_id, request_id, section, state, content, captured_at, created_at) "
+            + $"VALUES ({number * 2 + n}, '{id}', 's{n}', 'ready', repeat('é', {sectionBytes / 2}), {opened}, {opened})";
+        return
+        [
+            "INSERT INTO investigation_requests (request_id, route_id, server_id, server_name, family, first_metric, first_alert_at, last_alert_at, window_until, state, opened_at, expires_at, evidence_state) "
+            + $"VALUES ('{id}', 1, 7, 'srv-7', 'blocking', 'Blocking', {opened}, {opened}, {opened}, '{state}', {opened}, {opened}, 'ready')",
+            Section(0), Section(1)
+        ];
+    }
+
+    /// <summary>A 1 MB reset point keeps at most 262,144 bytes of evidence.</summary>
+    private Task ResetAtOneMegabyteAsync() =>
+        new ArchiveService(_duckDb, _archiveDir, NullLogger<ArchiveService>.Instance) { HotStoreReset = new HotStoreResetLimit(1, HotStoreResetSetting.SourceSetting) }
+            .ArchiveAllAndResetAsync();
+
+    private async Task<IReadOnlyList<LiteEvidenceCandidate>> EvidenceCandidatesAsync() =>
+        await new DuckDbInvestigationStore(_duckDb).ListEvidenceCandidatesAsync(DateTime.UtcNow.AddHours(-24), 100,
+            new Dictionary<string, IReadOnlyList<string>> { ["family:blocking"] = ["s0", "s1"] }, TestContext.Current.CancellationToken);
+
+    [Fact]
+    public async Task EvidenceAboveTheCap_KeepsOpenThenNewestWholeRequests_AndADroppedOneDoesNotSayReady()
+    {
+        await SeedAsync(
+        [
+            .. EvidenceSeed(1, "claimed", 5, 50_000),
+            .. EvidenceSeed(2, "reported", 1, 50_000),
+            .. EvidenceSeed(3, "reported", 2, 50_000),
+            .. EvidenceSeed(4, "closed", 3, 100)
+        ]);
+        await ResetAtOneMegabyteAsync();
+
+        Assert.Equal(4, await CountAsync("SELECT COUNT(*) FROM investigation_evidence"));
+        Assert.Equal(4, await CountAsync("SELECT COUNT(*) FROM investigation_evidence WHERE substr(request_id::VARCHAR, 8, 1) IN ('1', '2')"));
+        Assert.Equal(200_000, await CountAsync("SELECT SUM(strlen(content))::BIGINT FROM investigation_evidence"));
+        Assert.Equal(2, await CountAsync("SELECT COUNT(*) FROM investigation_requests WHERE evidence_state = 'ready' AND substr(request_id::VARCHAR, 8, 1) IN ('1', '2')"));
+        Assert.Equal(2, await CountAsync("SELECT COUNT(*) FROM investigation_requests WHERE evidence_state IS NULL AND substr(request_id::VARCHAR, 8, 1) IN ('3', '4')"));
+        Assert.Empty(await EvidenceCandidatesAsync());
+    }
+
+    [Fact]
+    public async Task OpenRequestWhoseEvidenceIsAboveTheCap_IsCapturedAgain()
+    {
+        await SeedAsync(EvidenceSeed(1, "open", 1, 150_000));
+        await ResetAtOneMegabyteAsync();
+
+        Assert.Equal(0, await CountAsync("SELECT COUNT(*) FROM investigation_evidence"));
+        Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM investigation_requests WHERE evidence_state IS NULL"));
+        Assert.Single(await EvidenceCandidatesAsync());
+    }
+
+    [Fact]
+    public async Task FiveHundredClosedRequestsWithoutEvidence_DoNotHideANewerOpenOne()
+    {
+        var old = Ts(DateTime.UtcNow.AddHours(-3));
+        await SeedAsync(
+        [
+            "INSERT INTO investigation_requests (request_id, route_id, server_id, server_name, family, first_metric, first_alert_at, last_alert_at, window_until, state, opened_at, expires_at) "
+            + $"SELECT uuid(), 1, 7, 'srv-7', 'blocking', 'Blocking', {old}, {old}, {old}, 'reported', {old}, {old} FROM range(500)",
+            EvidenceSeed(1, "open", 1, 100)[0]
+        ]);
+
+        Assert.Equal(Guid.Parse("00000001-0000-0000-0000-000000000000"), Assert.Single(await EvidenceCandidatesAsync()).RequestId);
     }
 
     [Fact]
@@ -325,7 +425,7 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         "config_incident_occurrences", "config_alert_persistence_state", "config_database_state_expected",
         "collector_state", "analysis_muted", "server_tags", "server_tag_map", "notification_routes", "notification_route_key_leftovers",
         "investigation_requests", "investigation_request_alerts", "investigation_reports", "investigation_journal",
-        "investigation_notes", "agent_environment_profiles",
+        "investigation_notes", "investigation_evidence", "agent_environment_profiles",
         "agent_identities", "agent_permission_changes", "agent_alert_marks"
     ];
 
@@ -349,6 +449,7 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         ["investigation_reports"] = 1,
         ["investigation_journal"] = 1,
         ["investigation_notes"] = 1,
+        ["investigation_evidence"] = 1,
         ["agent_environment_profiles"] = 1,
         ["agent_identities"] = 1,
         ["agent_permission_changes"] = 1,
