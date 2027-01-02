@@ -27,9 +27,8 @@ namespace Darling.Tests;
 [Trait("Platform", "Windows")]
 public sealed class DarlingMsiPhaseScriptTests
 {
-    private static string Install => ReadRepoFile("Darling", "tools", "install-darling.ps1");
-    private static string Uninstall => ReadRepoFile("Darling", "tools", "uninstall-darling.ps1");
-    private static string Upgrade => ReadRepoFile("Darling", "tools", "upgrade-darling.ps1");
+    private static string Install => ReadToolScript("install-darling.ps1");
+    private static string Uninstall => ReadToolScript("uninstall-darling.ps1");
 
     /// <summary>
     /// A machine the MSI installed (marker value <c>msi</c>) is refused by the installer, the upgrade script and a plain uninstall, with next steps that
@@ -41,7 +40,7 @@ public sealed class DarlingMsiPhaseScriptTests
     [InlineData("uninstall-darling.ps1")]
     public void TheMarkerRefusal_FiresOnMsi_AndOnNothingElse(string scriptName)
     {
-        var script = scriptName switch { "install-darling.ps1" => Install, "upgrade-darling.ps1" => Upgrade, _ => Uninstall };
+        var script = ReadRepoFile("Darling", "tools", "darling-install-common.ps1");
         var lines = RunWindowsPowerShell(
             ExtractFunction(script, "Get-DarlingMsiInstallRefusal") + "\n"
             + $"$refusal = Get-DarlingMsiInstallRefusal '{scriptName}' {{ 'msi' }}\n"

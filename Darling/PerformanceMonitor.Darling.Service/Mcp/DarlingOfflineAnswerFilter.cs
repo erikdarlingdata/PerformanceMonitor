@@ -21,12 +21,14 @@ using ModelContextProtocol.Server;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// #14514: gives every read's <c>empty</c> or <c>unavailable</c> answer about one offline server the offline sentence
-/// (<see cref="DarlingServerOfflineNote.OfflineAnswerAsync"/>), so no tool has to ask for it.
+/// (<see cref="DarlingServerOfflineNote.OfflineAnswerAsync"/>), so no tool has to ask for it. #14517: an <c>empty</c> answer about an online
+/// server gets the time of the newest collection its tables hold (<see cref="McpHelpers.WithNewestCollection"/>).
 /// <para>A read is about collected data when a statement it ran reads a table in <see cref="CollectorCatalog"/>. A read of settings,
 /// registrations or the store's own records reads none, and keeps its answer. An <c>unavailable</c> answer also counts when the read
 /// asked the collection log.</para>
@@ -35,8 +37,11 @@ internal static partial class DarlingOfflineAnswerFilter
 {
     private const string CollectionLog = "collection_log";
 
-    private static readonly HashSet<string> s_collectedTables =
-        CollectorCatalog.All.Select(c => c.TargetTable).ToHashSet(StringComparer.Ordinal);
+    private static readonly ILookup<string, string> s_collectorsByTable =
+        CollectorCatalog.All.ToLookup(c => c.TargetTable, c => c.Name, StringComparer.Ordinal);
+
+    /// <summary>What a read of any database data asks to learn which databases are secondary copies. Its age does not date that data.</summary>
+    private static readonly string[] s_replicaScopeCollectors = ["ag_replica_states", "ag_database_replica_states"];
 
     [GeneratedRegex(@"\b(?:FROM|JOIN)\s+(?:ONLY\s+)?(?:collect\.)?(?:v_)?(\w+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex RelationRead();
@@ -61,10 +66,10 @@ internal static partial class DarlingOfflineAnswerFilter
 
             try
             {
-                return await OfflineAsync(request, scope, answer, cancellationToken) is { } offline
+                return await ChangedAsync(request, scope, answer, cancellationToken) is { } changed
                     ? new CallToolResult
                     {
-                        Content = new List<ContentBlock> { new TextContentBlock { Text = offline.ToJsonString(McpHelpers.JsonOptions) } },
+                        Content = new List<ContentBlock> { new TextContentBlock { Text = changed.ToJsonString(McpHelpers.JsonOptions) } },
                         StructuredContent = result.StructuredContent,
                         IsError = result.IsError,
                         Meta = result.Meta,
@@ -74,41 +79,56 @@ internal static partial class DarlingOfflineAnswerFilter
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 (request.Services?.GetService(typeof(ILoggerFactory)) as ILoggerFactory)?.CreateLogger(typeof(DarlingOfflineAnswerFilter).FullName!)
-                    .LogWarning(ex, "Whether the server of {Tool} is offline was not read, so its answer is unchanged.", request.Params?.Name);
+                    .LogWarning(ex, "Whether the server of {Tool} is offline, or when it was last collected, was not read, so the answer is unchanged.", request.Params?.Name);
                 return result;
             }
         };
     }
 
-    private static async Task<JsonObject?> OfflineAsync(
+    private static async Task<JsonObject?> ChangedAsync(
         RequestContext<CallToolRequestParams> request, ReadScope scope, JsonObject answer, CancellationToken cancellationToken)
     {
-        var unavailable = StatusOf(answer) == "unavailable";
-        if (scope.OnlyServer is not { } server
-            || scope.AnswersFromSettings
-            || !scope.RanStatement(sql => ReadsCollectedData(sql, unavailable))
+        if (scope.OnlyServer is not { } server || scope.AnswersFromSettings)
+        {
+            return null;
+        }
+
+        var (collectors, readLog) = SourcesOf(scope.KeptStatementTexts());
+        if ((collectors.Count == 0 && !(readLog && StatusOf(answer) == "unavailable"))
             || request.Services?.GetService(typeof(NpgsqlDataSource)) is not NpgsqlDataSource postgres)
         {
             return null;
         }
 
         var (start, end) = WindowOf(request, scope);
-        return await DarlingServerOfflineNote.OfflineAnswerAsync(postgres, server.ServerId, server.DisplayName, answer, start, end, cancellationToken);
-    }
-
-    /// <summary>Whether a statement reads a collected table or a rollup of one, or, with <paramref name="orCollectionLog"/>, the collection log.</summary>
-    internal static bool ReadsCollectedData(string sql, bool orCollectionLog)
-    {
-        foreach (Match match in RelationRead().Matches(sql))
+        if (await DarlingServerOfflineNote.OfflineAnswerAsync(postgres, server.ServerId, server.DisplayName, answer, start, end, cancellationToken) is { } offline)
         {
-            var relation = match.Groups[1].Value;
-            if (relation == CollectionLog ? orCollectionLog : s_collectedTables.Contains(RollupSuffix().Replace(relation, string.Empty)))
-            {
-                return true;
-            }
+            return offline;
         }
 
-        return false;
+        return StatusOf(answer) == "empty" && !DarlingServerOfflineNote.SaysOffline(answer, server.DisplayName)
+            && await CollectorWatchReader.CompleteToAsync(postgres, server.ServerId, collectors, cancellationToken) is { } newest
+                ? McpHelpers.WithNewestCollection(answer, newest, end)
+                : null;
+    }
+
+    /// <summary>The collectors whose tables, or rollups of them, the statements read, and whether one read the collection log.</summary>
+    private static (HashSet<string> Collectors, bool ReadLog) SourcesOf(IEnumerable<string> statements)
+    {
+        var collectors = new HashSet<string>(StringComparer.Ordinal);
+        var readLog = false;
+        foreach (var relation in statements.SelectMany(sql => RelationRead().Matches(sql)).Select(match => match.Groups[1].Value))
+        {
+            readLog |= relation == CollectionLog;
+            collectors.UnionWith(s_collectorsByTable[RollupSuffix().Replace(relation, string.Empty)]);
+        }
+
+        if (!collectors.IsSubsetOf(s_replicaScopeCollectors))
+        {
+            collectors.ExceptWith(s_replicaScopeCollectors);
+        }
+
+        return (collectors, readLog);
     }
 
     /// <summary>

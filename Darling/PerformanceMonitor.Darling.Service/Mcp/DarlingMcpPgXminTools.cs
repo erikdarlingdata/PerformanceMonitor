@@ -83,13 +83,13 @@ public sealed class DarlingMcpPgXminTools
             + CountText.Plural(peakXminAge, "transaction")
             + " in this window, under the "
             + DarlingPgSessionStatesReader.MinSustainedHolderHorizonAge.ToString("N0", CultureInfo.InvariantCulture)
-            + " that makes a hold: at most that many transactions' row versions waited behind it. The age counts "
-            + "transactions, not rows, and one of them can leave any number of dead rows. "
+            + " that makes a hold. The age counts transactions, not dead rows, and "
+            + "one of them can leave any number of dead rows. "
             + (source == "session"
                 ? "When a table of the same database stays past its line in get_pg_autovacuum_health while this holder stays, this "
                     + "holder can be what keeps the rows. "
                 : "")
-            + "It becomes a horizon finding if the age climbs.";
+            + "It becomes a horizon finding if the age climbs, and a small age does not show that it keeps no rows.";
 
         if (source == "session" && IsIdleInTransaction(detail))
         {

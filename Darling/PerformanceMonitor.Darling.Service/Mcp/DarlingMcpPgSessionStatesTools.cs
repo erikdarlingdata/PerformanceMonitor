@@ -76,28 +76,25 @@ public sealed class DarlingMcpPgSessionStatesTools
 
         if (r.HorizonHolderSamples > 0 && r.PeakHorizonAge > 0 && DarlingPgSessionStatesReader.HoldsAcrossSamples(r))
         {
-            /* #8092: the oldest holder in enough samples to count, but at an age too small to have held
-               anything back. Said with the age and the floor so the row explains its own band. It is a short
-               writer caught at each sample only when no sample saw its transaction open for long (#13898). */
+            /* #8092: the oldest holder in enough samples to count, but at an age under the floor of a hold.
+               Said with the age and the floor so the row explains its own band. It is a short writer
+               caught at each sample only when no sample saw its transaction open for long (#13898). */
             var isShort = r.PeakXactDurationMs is >= 0 and < IdleWithoutHorizonAttentionMs;
             var brief = "Was the oldest open transaction on the instance in "
                       + $"{r.HorizonHolderSamples} of {CountText.Plural(r.SampleCount, "sample")}, but its horizon age peaked at "
                       + CountText.Plural(r.PeakHorizonAge, "transaction")
                       + ", under the "
                       + DarlingPgSessionStatesReader.MinSustainedHolderHorizonAge.ToString("N0", CultureInfo.InvariantCulture)
-                      + " that makes a hold: at most "
-                      + r.PeakHorizonAge.ToString("N0", CultureInfo.InvariantCulture)
-                      + (r.PeakHorizonAge == 1 ? " transaction's" : " transactions'")
-                      + " row versions waited behind it"
+                      + " that makes a hold. The age counts transactions, not dead rows, and one of them can leave any number of "
+                      + "dead rows."
                       + (isShort
-                          ? ", which is the shape of a short writer seen at each sample."
+                          ? " It has the shape of a short writer seen at each sample."
                           : r.PeakXactDurationMs >= 0
-                              ? $", and a transaction was open for {FormatDuration(r.PeakXactDurationMs)}."
-                              : ".")
-                      + " The age counts transactions, not rows, and one of them can leave any number of dead rows. When a "
-                      + "table of the same database stays past its line in get_pg_autovacuum_health while this holder stays, this "
+                              ? $" In this window a transaction was open for {FormatDuration(r.PeakXactDurationMs)}."
+                              : "")
+                      + " When a table of the same database stays past its line in get_pg_autovacuum_health while this holder stays, this "
                       + "holder can be what keeps the rows."
-                      + " It becomes a finding if the age climbs.";
+                      + " It becomes a finding of its own if the age climbs, and a small age does not show that it keeps no rows.";
 
             return brief + LongIdleOtherAxis(r,
                 ", though its horizon age was small. A forgotten commit is still a forgotten commit.");

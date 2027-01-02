@@ -48,7 +48,7 @@ public sealed class DarlingUpgradeInstallTreeWaitTests
     /// run, plus two minutes. The test kills it as soon as it is done with it.</summary>
     private static readonly int HolderLifetimeSeconds = (int)PowerShellExitLimit.TotalSeconds + 120;
 
-    private static string DeployScript => ReadRepoFile(Path.Combine("Darling", "tools", "upgrade-darling.ps1"));
+    private static string DeployScript => ReadToolScript("upgrade-darling.ps1");
 
     /// <summary>The shell this pin runs the extracted function under: Windows PowerShell 5.1 - the
     /// production host - on Windows, falling back to a PowerShell 7 <c>pwsh.exe</c> install if 5.1 is

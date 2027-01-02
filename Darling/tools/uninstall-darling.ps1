@@ -42,35 +42,32 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# A caller's strict mode reaches into this script, which reads properties that can be missing.
+Set-StrictMode -Off
 $serviceName = 'PerformanceMonitor Darling'
 
-# The MSI package (#6480) writes HKLM\SOFTWARE\PerformanceMonitor Darling, value InstalledBy = msi, and removes it at uninstall. A
-# machine that holds it belongs to Windows Installer: a script install over it would leave two owners for one service. Returns the
-# refusal text, or $null when the marker is absent. The registry read is a parameter so a test can stand in for the machine; the
-# default reads the 64-bit view, so a 32-bit PowerShell is not sent to WOW6432Node and does not miss the marker. Kept byte-identical
-# in install-darling.ps1, upgrade-darling.ps1 and uninstall-darling.ps1.
-function Get-DarlingMsiInstallRefusal([string]$ScriptName, [scriptblock]$ReadMarker = $null) {
-    if (-not $ReadMarker) {
-        $ReadMarker = {
-            $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
-            try {
-                $key = $base.OpenSubKey('SOFTWARE\PerformanceMonitor Darling')
-                if ($key) { try { $key.GetValue('InstalledBy') } finally { $key.Dispose() } }
-            }
-            finally { $base.Dispose() }
-        }
-    }
-    if ("$(& $ReadMarker)" -ne 'msi') { return $null }
-    return @"
-PerformanceMonitor Darling on this machine was installed by the MSI package, so $ScriptName will not change it: two installers
-would then own one service.
-  To update it: run the newer MSI. Windows Installer replaces the files in place and keeps darling.json and the store.
-  To remove it: Settings > Apps > Installed apps > PerformanceMonitor Darling > Uninstall. That keeps the store unless you tick
-  the box to remove it.
-  To go back to script installs: uninstall the MSI as above, extract the zip into a fresh folder, and run install-darling.ps1 there.
-Nothing was installed or changed.
-"@
+# Why the function library beside this script must not be loaded, or $null when it can be. It has to be a plain file whose signature
+# state and signer match this script's own: a signed script loads only a validly signed library from the same signer, and an unsigned
+# one (a nightly build, a source checkout) only an unsigned library. This check is in each script, because it runs before the library.
+function Get-DarlingScriptLibraryProblem([string]$ScriptPath, [string]$LibraryPath, [scriptblock]$ReadSignature = { param($path) Get-AuthenticodeSignature -LiteralPath $path }) {
+    $advice = 'Nothing was changed. Extract the whole Darling zip again into a fresh folder, so both files come from the same release.'
+    $item = Get-Item -LiteralPath $LibraryPath -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return "$LibraryPath is missing, and this script needs it beside it. $advice" }
+    if ($item.PSIsContainer -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { return "$LibraryPath is a folder or a link, not a plain file, so it was not loaded. $advice" }
+    $own = & $ReadSignature $ScriptPath
+    $library = & $ReadSignature $LibraryPath
+    if ("$($library.Status)" -eq 'HashMismatch') { return "$LibraryPath was changed after it was signed, so it was not loaded. $advice" }
+    if ("$($library.Status)" -ne "$($own.Status)") { return "The signature of $LibraryPath ($($library.Status)) does not match the signature of $ScriptPath ($($own.Status)), so it was not loaded. $advice" }
+    if ("$($library.SignerCertificate.Subject)" -cne "$($own.SignerCertificate.Subject)") { return "$LibraryPath is not signed by the signer of $ScriptPath, so it was not loaded. $advice" }
+    return $null
 }
+
+$libraryPath = Join-Path $PSScriptRoot 'darling-install-common.ps1'
+$libraryProblem = Get-DarlingScriptLibraryProblem $PSCommandPath $libraryPath
+if ($libraryProblem) { Write-Host "ERROR: $libraryProblem" -ForegroundColor Red; exit 1 }
+# Read by its exact name: Windows PowerShell 5.1 takes [ ] in a dot-sourced path as a wildcard, so in a folder named a[1] it would load
+# the file of the folder a1, which was not checked.
+. ([scriptblock]::Create([System.IO.File]::ReadAllText($libraryPath)))
 
 $identity = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -84,47 +81,6 @@ if (-not $identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrat
 if (-not $MsiUninstall) {
     $msiRefusal = Get-DarlingMsiInstallRefusal 'uninstall-darling.ps1'
     if ($msiRefusal) { Write-Host $msiRefusal -ForegroundColor Red; exit 1 }
-}
-
-# #12009: stops the PostgreSQL left running from THIS install's own runtime folder after the service stopped, which a service that
-# did not stop it (its own process died first, or an older build adopted it) leaves behind. Only processes whose program is under
-# $RuntimeFolder count, so a postgres.exe from anywhere else is never looked at, and the stop is that runtime's pg_ctl stop for the
-# one store at $DataDirectory, never a kill by name. It waits a bounded time for the processes to go. Says what it did, and returns
-# 'none' (nothing of this install was running), 'stopped' or 'remaining' (still running, or pg_ctl could not be run). The process
-# list and the pg_ctl call are parameters so a test can stand in for the machine. Kept byte-identical in upgrade-darling.ps1 and
-# uninstall-darling.ps1.
-function Stop-DarlingLeftoverStore([string]$RuntimeFolder, [string]$DataDirectory, [int]$WaitSeconds = 60, [scriptblock]$GetProcesses = $null, [scriptblock]$RunPgCtl = $null) {
-    if (-not $GetProcesses) {
-        $GetProcesses = { @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'postgres.exe'" -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{ ProcessId = $_.ProcessId; Path = $_.ExecutablePath } }) }
-    }
-    # 'Continue' for the call: under 'Stop' Windows PowerShell 5.1 turns a line pg_ctl writes to stderr into a terminating error, and
-    # the wait below would never run for a server that is on its way out.
-    if (-not $RunPgCtl) { $RunPgCtl = { param($exe, $pgArgs) $ErrorActionPreference = 'Continue'; & $exe $pgArgs 2>&1 | ForEach-Object { Write-Host "  $_" }; $LASTEXITCODE } }
-    $prefix = [System.IO.Path]::GetFullPath($RuntimeFolder).TrimEnd('\') + '\'
-    $own = { @(& $GetProcesses | Where-Object { $_.Path -and ([System.IO.Path]::GetFullPath($_.Path)).StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) }) }
-    $running = @(& $own)
-    if ($running.Count -eq 0) { return 'none' }
-    Write-Host "PostgreSQL from this install's own runtime is still running ($($running.Count) process(es)), which the service did not stop. Stopping the store at $DataDirectory with pg_ctl stop -m fast..."
-    $pgCtl = Join-Path $prefix 'pgsql\bin\pg_ctl.exe'
-    $stopped = $false
-    try {
-        if (-not (Test-Path -LiteralPath $pgCtl)) { throw "$pgCtl does not exist" }
-        $exitCode = @(& $RunPgCtl $pgCtl @('stop', '-D', $DataDirectory, '-m', 'fast', '-w', '-t', "$WaitSeconds"))[-1]
-        if ($exitCode -ne 0) { Write-Host "pg_ctl stop exited with $exitCode." -ForegroundColor Yellow }
-        $deadline = (Get-Date).AddSeconds($WaitSeconds)
-        while ((Get-Date) -lt $deadline) {
-            if (@(& $own).Count -eq 0) { $stopped = $true; break }
-            Start-Sleep -Milliseconds 500
-        }
-        if (-not $stopped) { $stopped = (@(& $own).Count -eq 0) }
-    }
-    catch { Write-Host "Could not run pg_ctl stop ($($_.Exception.Message))." -ForegroundColor Yellow }
-    if ($stopped) {
-        Write-Host 'The PostgreSQL left running from this install is stopped.'
-        return 'stopped'
-    }
-    Write-Host "WARNING: PostgreSQL from this install is still running. Stop it by hand, then run this script again: & `"$pgCtl`" stop -D `"$DataDirectory`" -m fast -w" -ForegroundColor Yellow
-    return 'remaining'
 }
 
 $existing = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
@@ -178,19 +134,6 @@ function Remove-DarlingFirewallRules {
 }
 
 Remove-DarlingFirewallRules
-
-# The 'Darling Viewer' shortcut paths under the named special folders (#6475). A folder that does not resolve (GetFolderPath
-# returns '' when there is no such folder for the account) is left out. The folder lookup is a parameter so a test can stand in
-# for the machine. Kept byte-identical in install-darling.ps1 and uninstall-darling.ps1.
-function Get-DarlingShortcutPaths([string[]]$Folders, [scriptblock]$GetFolder = $null) {
-    if (-not $GetFolder) { $GetFolder = { param($name) [Environment]::GetFolderPath($name) } }
-    $paths = @()
-    foreach ($folder in $Folders) {
-        $base = & $GetFolder $folder
-        if ($base) { $paths += (Join-Path $base 'Darling Viewer.lnk') }
-    }
-    return $paths
-}
 
 # The all-users shortcuts the installer makes now (#6475), and the running account's own Desktop and Start Menu, where an
 # older install put them.
@@ -248,25 +191,7 @@ function Remove-DarlingDirectOperatorGrants([string]$configPath, [string]$storeF
 # exact comment (install-darling.ps1, Initialize-DarlingOperatorGroup), so a group that still carries the comment was made by
 # the install, and a group with any other comment is the administrator's own and stays. Only -PurgeData removes it: a plain
 # uninstall keeps it so a reinstall gets back the same members. It is removed with its members still in it, because it only
-# exists for this install. The next three functions are kept byte-identical in install-darling.ps1 and upgrade-darling.ps1.
-function Get-DarlingNativeText($output) {
-    (@($output) | ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } } | Where-Object { $_ -and $_.Trim() }) -join ' '
-}
-
-# The Windows product type: 1 workstation, 2 domain controller, 3 server (Win32_OperatingSystem.ProductType), or 0 when it
-# cannot be read. Its own function so a test can stand in for the machine. Kept byte-identical in install-darling.ps1 and
-# upgrade-darling.ps1.
-function Get-DarlingProductType {
-    try { return [int](Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).ProductType }
-    catch { return 0 }
-}
-
-# True on a domain controller. A domain controller has no local account database: a group made there with net localgroup
-# is a domain group, which the machine-qualified lookup cannot find and which would exist for the whole domain. Nothing
-# here creates or grants a local group on one. Kept byte-identical in install-darling.ps1 and upgrade-darling.ps1.
-function Test-DarlingDomainController {
-    return ((Get-DarlingProductType) -eq 2)
-}
+# exists for this install.
 
 # The comment (description) of a local group, as the machine stores it, or $null when it has none. Read from Win32_Group, not
 # from the text of net localgroup, which is translated. Its own function so a test can stand in for the machine.
@@ -328,27 +253,6 @@ if (Test-Path -LiteralPath $operatorConfigPath -PathType Leaf) {
 $operatorGroupName = 'PerformanceMonitor Darling Operators'
 try { Remove-DarlingDirectOperatorGrants $operatorConfigPath $operatorStoreFolder $operatorGroupName }
 catch { Write-Host "Could not check for direct operator grants ($($_.Exception.Message))." -ForegroundColor Yellow }
-
-# True for a PowerShell remoting session (WinRM, Enter-PSSession, Invoke-Command). Such a session can report
-# [Environment]::UserInteractive as true yet has no console to answer on, so a Read-Host there would hang. Its host is
-# named ServerRemoteHost and $PSSenderInfo is set. Takes both as arguments so a test can stand in for the session.
-function Test-DarlingRemoteSession([string]$HostName, $SenderInfo) {
-    return ($HostName -eq 'ServerRemoteHost' -or $null -ne $SenderInfo)
-}
-
-# True only when a person can answer a prompt: an interactive window station, input that is not redirected, a host not
-# started with -NonInteractive, and not a remoting session. Anything else is treated as No by the caller, never waited on.
-# The same check as install-darling.ps1 (#9342).
-function Test-DarlingInteractiveHost {
-    if (-not [Environment]::UserInteractive) { return $false }
-    if (Test-DarlingRemoteSession $Host.Name $PSSenderInfo) { return $false }
-    try { if ([Console]::IsInputRedirected) { return $false } }
-    catch { return $false }
-    foreach ($argument in [Environment]::GetCommandLineArgs()) {
-        if ($argument -match '^[-/]NonI') { return $false }
-    }
-    return $true
-}
 
 # Whether the store may be deleted. -ConfirmPurge is the answer already given; a caller that cannot be asked (-MsiUninstall) and gave
 # none keeps the store, and so does a host nobody can answer on (remoting, redirected input, -NonInteractive), which would throw or

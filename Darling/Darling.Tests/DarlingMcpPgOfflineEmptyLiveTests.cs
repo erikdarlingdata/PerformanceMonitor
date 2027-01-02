@@ -178,7 +178,9 @@ public sealed class DarlingMcpPgOfflineEmptyLiveTests
             var replaced = WindowFloorLiveHarness.Parse(
                 await DarlingServerOfflineNote.EmptyAsync(ds, serverId, Name, now, Empty, TestContext.Current.CancellationToken));
             Assert.Equal("unavailable", replaced.GetProperty("status").GetString());
-            Assert.DoesNotContain("healthy", replaced.GetProperty("message").GetString()!, StringComparison.Ordinal);
+            var message = replaced.GetProperty("message").GetString()!;
+            Assert.StartsWith(Name + " is offline: ", message, StringComparison.Ordinal);
+            Assert.EndsWith(PerformanceMonitor.Common.McpHelpers.ReadAnsweredOpening + "a healthy server", message, StringComparison.Ordinal);
         });
     }
 

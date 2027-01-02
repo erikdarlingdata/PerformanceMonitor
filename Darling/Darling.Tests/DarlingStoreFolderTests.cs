@@ -30,9 +30,9 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class DarlingStoreFolderScriptTests
 {
-    private static string Script => ReadRepoFile("Darling", "tools", "install-darling.ps1").Replace("\r\n", "\n", StringComparison.Ordinal);
+    private static string Script => ReadToolScript("install-darling.ps1").Replace("\r\n", "\n", StringComparison.Ordinal);
 
-    private static string UpgradeScript => ReadRepoFile("Darling", "tools", "upgrade-darling.ps1").Replace("\r\n", "\n", StringComparison.Ordinal);
+    private static string UpgradeScript => ReadToolScript("upgrade-darling.ps1").Replace("\r\n", "\n", StringComparison.Ordinal);
 
     private static readonly string[] s_functions =
     {
@@ -458,28 +458,6 @@ public sealed class DarlingStoreFolderScriptTests
         Assert.Contains("controller3=False", answers);
         Assert.Contains("sid=S-1-5-32-544", answers);
         Assert.Contains("netCalledElsewhere=False", answers);
-    }
-
-    /// <summary>The upgrade script locks the store folder with the installer's own functions (the same text, so they
-    /// cannot drift), so an upgrade from a release that could not lock the folder ends with it locked. A folder it cannot
-    /// lock ends the upgrade with the service stopped (#7267, see
-    /// TheUpgrade_FailsAndLeavesTheServiceStopped_WhenTheStoreCannotBeFixedOrLocked).</summary>
-    [Fact]
-    public void TheUpgradeLocksTheStoreFolder_WithTheInstallersFunctions()
-    {
-        var upgrade = UpgradeScript;
-        foreach (var name in new[]
-        {
-            "Get-DarlingDataDirectory", "Get-DarlingStoreFolder", "Initialize-DarlingNativeStoreFolder", "Get-DarlingItemOwnerSid", "Get-DarlingLinkOwnerSid",
-            "Get-DarlingStoreContentsProblem", "Get-DarlingItemOwnerProblem", "Initialize-DarlingStoreFolder", "Get-DarlingServiceSids",
-            "Get-DarlingProductType", "Test-DarlingDomainController", "Initialize-DarlingOperatorGroup",
-        })
-        {
-            Assert.Equal(ExtractFunction(Script, name), ExtractFunction(upgrade, name));
-            Assert.Single(Regex.Matches(upgrade, @"(?m)^function " + Regex.Escape(name) + @"\b"));
-        }
-
-        Assert.Single(Regex.Matches(upgrade, @"(?<!function )Initialize-DarlingStoreFolder (\S+)"));
     }
 
     /// <summary>The upgrade skips the local operator group on a domain controller, with a warning, and goes on to start the

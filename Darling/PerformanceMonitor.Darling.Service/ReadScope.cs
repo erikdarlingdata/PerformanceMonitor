@@ -276,7 +276,7 @@ internal sealed class ReadScope
     private HashSet<string>? _statementTexts;
     private bool _answersFromSettings;
 
-    /// <summary>Starts keeping the texts of the statements this scope runs, for <see cref="RanStatement"/> (#14514).</summary>
+    /// <summary>Starts keeping the texts of the statements this scope runs, for <see cref="KeptStatementTexts"/> (#14514).</summary>
     internal void KeepStatementTexts()
     {
         lock (_statementGate)
@@ -285,16 +285,13 @@ internal sealed class ReadScope
         }
     }
 
-    /// <summary>Whether a statement run since <see cref="KeepStatementTexts"/> meets <paramref name="test"/>.</summary>
-    internal bool RanStatement(Func<string, bool> test)
+    /// <summary>The texts of the statements run since <see cref="KeepStatementTexts"/>.</summary>
+    internal string[] KeptStatementTexts()
     {
-        string[] texts;
         lock (_statementGate)
         {
-            texts = _statementTexts is null ? [] : [.. _statementTexts];
+            return _statementTexts is null ? [] : [.. _statementTexts];
         }
-
-        return Array.Exists(texts, text => test(text));
     }
 
     /// <summary>True when the read noted that a setting decides its empty answer; see <see cref="NoteAnswersFromSettings"/>.</summary>

@@ -437,6 +437,36 @@ public static class CollectorWatchReader
             : null;
     }
 
+    /// <summary>$1 server_id, $2 collectors. One descent of <c>idx_collection_log_watermark</c> for each collector.</summary>
+    private const string CompleteToSql = $$"""
+        SELECT MIN(newest.collection_time)
+        FROM unnest($2::text[]) AS c(name)
+        CROSS JOIN LATERAL (
+            SELECT collection_time
+            FROM collect.collection_log
+            WHERE server_id = $1
+            AND   collector_name = c.name
+            AND   {{CollectorWatchRules.GoodRunPredicateSql}}
+            ORDER BY collection_time DESC
+            LIMIT 1
+        ) AS newest
+        """;
+
+    /// <summary>
+    /// The time up to which an answer from all of <paramref name="collectorNames"/> is complete: the oldest of their newest good runs (#14517).
+    /// A collector with no good run in the log does not count. Null when none has one.
+    /// </summary>
+    public static async Task<DateTime?> CompleteToAsync(
+        NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<string> collectorNames, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        ArgumentNullException.ThrowIfNull(collectorNames);
+        await using var command = Command(postgres, CompleteToSql);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = System.Linq.Enumerable.ToArray(collectorNames) });
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null;
+    }
+
     private static async Task<DateTime?> PartReadAtAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
     {

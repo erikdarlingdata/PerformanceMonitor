@@ -37,7 +37,7 @@ public sealed class DarlingOperatorGroupScriptTests
 {
     /* The scripts are CRLF in a working tree and LF in the index, so the text is compared with LF line ends. */
     private static string Script(string scriptName) =>
-        ReadRepoFile("Darling", "tools", scriptName).Replace("\r\n", "\n", StringComparison.Ordinal);
+        ReadToolScript(scriptName).Replace("\r\n", "\n", StringComparison.Ordinal);
 
     /// <summary>The scripts repeat the service's group name because they cannot reference it. A mismatch would
     /// create a group that nothing grants.</summary>
@@ -94,22 +94,6 @@ public sealed class DarlingOperatorGroupScriptTests
         Assert.DoesNotContain("NTAccount($groupName)", body, StringComparison.Ordinal);
         Assert.Contains("is not a group on this machine", body, StringComparison.Ordinal);
         Assert.Contains("net localgroup `\"$groupName`\" /add", body, StringComparison.Ordinal);
-    }
-
-    /// <summary>The upgrade script reuses the installer's code rather than a look-alike, so a fix to one is a fix
-    /// to both.</summary>
-    [Fact]
-    public void TheUpgradeScriptCarriesTheInstallersGroupCodeWordForWord()
-    {
-        var installer = Script("install-darling.ps1");
-        var upgrade = Script("upgrade-darling.ps1");
-
-        foreach (var function in new[] { "Get-DarlingNativeText", "Initialize-DarlingOperatorGroup" })
-        {
-            Assert.Equal(
-                ExtractFunction(installer, function, "install-darling.ps1"),
-                ExtractFunction(upgrade, function, "upgrade-darling.ps1"));
-        }
     }
 
     /// <summary>The service reads the group on its first start after the upgrade, so the group has to exist
@@ -202,8 +186,7 @@ public sealed class DarlingOperatorGroupScriptTests
     // #9686: Starts powershell.exe or cmd.exe to run the Windows install and deploy scripts, and only Windows has them.
     [Trait("Platform", "Windows")]
     [Theory]
-    [InlineData("install-darling.ps1")]
-    [InlineData("upgrade-darling.ps1")]
+    [InlineData("darling-install-common.ps1")]
     public void TheLookupReturnsAnExistingGroupsSid_AndCreatesNothing(string scriptName)
     {
         var script = Script(scriptName);
