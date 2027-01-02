@@ -48,6 +48,7 @@ public sealed class PgXminHorizonRowsLiveTests
         await Add(ServerId, "replication_slot", 20, 100, "slot", false);
         await Add(ServerId, "prepared_transaction", 20, 200, "gid", true);
         await Add(OtherServerId, "session", 50, 8_000_000, "other", true);
+        await Add(OtherServerId, "replication_slot", 50, 8_000_000, "other", true); /* newer than this server's own */
         await Add(OtherServerId, "standby_feedback", 50, 8_000_000, "other", true);
 
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);

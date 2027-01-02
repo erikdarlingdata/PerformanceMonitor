@@ -68,15 +68,15 @@ public sealed class PgFactReadsRowsLiveTests
     [Fact]
     public async Task ThePlanRegressionRead_IsBoundedOnTheCollectionTime_AndOnTheLastRun() => await OnAStoreAsync(async (connection, ct) =>
     {
-        /* Each query's cheap plan ran on day 7 of the 14, and its plan of ten times the cost on day 13. Query 3's cheap plan ran before the window. */
+        /* Each query's cheap plan ran on day 8 of the comparison's 14, and its plan of ten times the cost on day 15, after them. Query 3's cheap plan ran before the window. */
         await ExecAsync(connection, """
             INSERT INTO collect.query_store_stats (collection_id, server_id, server_name, database_name, execution_type_desc, query_id, plan_id, query_plan_hash, runtime_stats_interval_id,
                 first_execution_time, last_execution_time, collection_time, execution_count, avg_cpu_time_us, avg_duration_us, avg_rowcount)
             SELECT 814673000 + q * 10 + p, $1, 'pm14673', 'appdb', 'Regular', q, q * 10 + p, 'H' || q || p, p,
-                ran - interval '30 minutes', ran, CASE q WHEN 2 THEN $2 - interval '2 days' ELSE $2 + (6 * p + 1.5) * interval '1 day' END, 100000, 10000 * (9 * p - 8), 10000 * (9 * p - 8), 5
+                ran - interval '30 minutes', ran, CASE q WHEN 2 THEN $2 - interval '2 days' ELSE $2 + (7 * p + 1.5) * interval '1 day' END, 100000, 10000 * (9 * p - 8), 10000 * (9 * p - 8), 5
             FROM generate_series(1, 3) AS q
             CROSS JOIN generate_series(1, 2) AS p
-            CROSS JOIN LATERAL (SELECT $2 + CASE WHEN q = 3 AND p = 1 THEN -5 ELSE 6 * p + 1.5 END * interval '1 day' AS ran) AS r
+            CROSS JOIN LATERAL (SELECT $2 + CASE WHEN q = 3 AND p = 1 THEN -5 ELSE 7 * p + 1.5 END * interval '1 day' AS ran) AS r
             """, ct, ServerId, Start);
 
         await using var command = new NpgsqlCommand(PgFactCollector.PlanRegressionSql, connection);
