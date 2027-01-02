@@ -10,7 +10,6 @@ using System;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
-using Lite.Tests.Helpers;
 using PerformanceMonitor.Collectors;
 using Xunit;
 

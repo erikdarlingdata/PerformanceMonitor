@@ -40,7 +40,7 @@ public sealed class PgLockStatsCollectorRowsLiveTests
         }
 
         await ExecuteAsync(holderA, "LOCK TABLE pm14673_alone IN ROW EXCLUSIVE MODE", ct);
-        var blocked = ExecuteAsync(waiter, "LOCK TABLE pm14673_shared IN ACCESS EXCLUSIVE MODE", ct);
+        var blocked = ExecuteAsync(waiter, "BEGIN; LOCK TABLE pm14673_shared IN ACCESS EXCLUSIVE MODE", ct);
         try
         {
             await WaitUntilBlockedAsync(collector, waiter.ProcessID, ct);
