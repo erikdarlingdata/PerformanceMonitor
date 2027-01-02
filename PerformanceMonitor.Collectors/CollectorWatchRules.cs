@@ -32,7 +32,7 @@ public static class CollectorWatchRules
         ["server_properties"],
         ["ag_replica_states", "ag_database_replica_states", "dag_link_states", "dag_link_db_states"],
         ["database_states"], ["agent_status"], ["server_config"], ["database_config"], ["database_size_stats"],
-        ["query_store_health"], ["query_store_forced_plans"], ["wait_stats"], ["memory_clerks"],
+        ["query_store_health"], ["query_store_forced_plans"], ["object_dependencies"], ["wait_stats"], ["memory_clerks"],
         ["instance_cloud_state", "instance_cloud_metrics"],
         ["pg_extension_availability"], ["pg_server_config"], ["pg_write_stats"], ["pg_database_size_stats"], ["pg_table_bloat_stats"],
         ["pg_index_usage_stats"], ["pg_plan_capture_readiness"], ["pg_statement_stats"], ["pg_instance_cluster", "pg_instance_metrics"],

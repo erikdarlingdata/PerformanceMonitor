@@ -349,9 +349,9 @@ FROM collect.servers WHERE server_name = $1", ct, server, DateTime.SpecifyKind(n
                     "get_top_procedures_by_cpu", "get_plan_corrections", "get_job_history", "get_object_locking", "get_default_trace_events"]),
             (McpEveryReadStore.Postgres,
                 ["pg_deadlocks", "pg_database_stats", "pg_io_stats", "pg_log_events", "pg_function_stats", "pg_column_stats", "pg_plan_capture", "pg_wait_sampling",
-                    "pg_wait_insights", "pg_index_gaps", "pg_predicate_stats", "pg_instance_events"],
+                    "pg_wait_insights", "pg_index_gaps", "pg_predicate_stats"],
                 ["get_pg_deadlocks", "get_pg_io_stats", "get_pg_log_summary", "get_pg_top_functions", "get_pg_column_stats", "get_pg_plans", "get_pg_wait_sampling",
-                    "get_pg_index_gaps", "get_pg_index_candidates", "get_pg_instance_events"]),
+                    "get_pg_index_gaps", "get_pg_index_candidates"]),
         })
         {
             var now = DateTime.UtcNow;
