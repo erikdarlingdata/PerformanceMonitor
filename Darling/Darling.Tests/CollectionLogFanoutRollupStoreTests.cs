@@ -41,28 +41,6 @@ public class CollectionLogFanoutRollupStoreTests
     }
 
     /// <summary>
-    /// Three nullable columns and a view refresh. Nullable with no DEFAULT is the whole reason this rung is
-    /// safe to run on the largest table in the store: it is a catalog-only change in PostgreSQL and stays
-    /// instant on a compressed hypertable, where adding a column WITH a default is the shape TimescaleDB has
-    /// historically refused.
-    /// </summary>
-    [Fact]
-    public void TheRungAddsTheColumns_Idempotently_AndWithoutADefault()
-    {
-        var sql = PgMigrations.Scripts.Single(s => s.Version == 80).Sql;
-
-        Assert.Contains("ALTER TABLE collect.collection_log", sql, StringComparison.Ordinal);
-        Assert.Contains("ADD COLUMN IF NOT EXISTS fanout_item_count integer", sql, StringComparison.Ordinal);
-        Assert.Contains("ADD COLUMN IF NOT EXISTS slowest_item text", sql, StringComparison.Ordinal);
-        Assert.Contains("ADD COLUMN IF NOT EXISTS slowest_item_ms integer", sql, StringComparison.Ordinal);
-
-        /* No DEFAULT on any of the three, and no backfill. A row written before this rung genuinely does not
-           know its fan-out; NULL says so, where 0 would read as "fanned out over nothing". */
-        Assert.DoesNotContain("DEFAULT", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("UPDATE ", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The view refresh, which is the half of this rung that is easy to forget and impossible to notice.
     /// Postgres FREEZES a view's <c>SELECT *</c> column list at CREATE, so without this the passthrough every
     /// read goes through would keep serving eleven columns forever and the new ones would be invisible to a

@@ -28,7 +28,7 @@ public sealed class AlertFeedWindowTimeZoneLiveTests
     [Fact]
     public Task AWindowedAlertRead_LeavesOutAnOlderRow_InASessionTwelveHoursBehindUtc() => RunAsync(async (scratch, connection, ct) =>
     {
-        var now = Now();
+        var now = LiveClock.NowNotAfterReal();
         foreach (var (minutesAgo, wait) in new[] { (180, 90_000L), (5, 60_000L) })
         {
             var at = now.AddMinutes(-minutesAgo);
@@ -63,11 +63,5 @@ public sealed class AlertFeedWindowTimeZoneLiveTests
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
         await body(scratch, connection, ct);
-    }
-
-    private static DateTime Now()
-    {
-        var now = LiveClock.Now();
-        return new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Unspecified);
     }
 }

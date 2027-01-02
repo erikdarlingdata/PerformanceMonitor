@@ -200,12 +200,15 @@ SELECT
        query text at a BYTE boundary while length() counts CHARACTERS in the session encoding, so on
        multi-byte text the comparison undercounts and the flag comes back false for a query that really was
        clipped. Measured on live Aurora: repeat('あ',100) is length 100, octet_length 300 — a 3x undercount
-       against an 8192-byte limit. */ @"
+       against an 8192-byte limit.
+
+       Minus 4 (#14701): the server keeps at most one byte less than the setting, and up to three fewer
+       when the cut falls inside a multibyte character. */ @"
     (
         octet_length(coalesce(blocked.query, ''))
-            >= pg_size_bytes(current_setting('track_activity_query_size'))
+            >= pg_size_bytes(current_setting('track_activity_query_size')) - 4
      OR octet_length(coalesce(blocker.query, ''))
-            >= pg_size_bytes(current_setting('track_activity_query_size'))
+            >= pg_size_bytes(current_setting('track_activity_query_size')) - 4
     )                                                           AS query_text_may_be_truncated,
     wl.lock_type                                                AS blocked_lock_type,
     wl.lock_mode                                                AS blocked_lock_mode,
