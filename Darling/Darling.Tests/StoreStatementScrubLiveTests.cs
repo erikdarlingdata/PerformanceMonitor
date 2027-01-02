@@ -38,10 +38,10 @@ public sealed class StoreStatementScrubLiveTests
                 INSERT INTO "ext""odd".pg_stat_statements
                 SELECT 10, d.oid, v.queryid, v.query
                 FROM pg_database AS d
-                CROSS JOIN (VALUES (1::bigint, 'ALTER ROLE app PASSWORD $p$plain$p$'), (0, 'ALTER ROLE app PASSWORD $p$plain$p$'), (2, 'SELECT $1')) AS v(queryid, query)
+                CROSS JOIN (VALUES (1::bigint, 'ALTER SUBSCRIPTION sub CONNECTION $p$password=plain$p$'), (0, 'ALTER SUBSCRIPTION sub CONNECTION $p$password=plain$p$'), (2, 'SELECT $1')) AS v(queryid, query)
                 WHERE d.datname = current_database();
                 INSERT INTO "ext""odd".pg_stat_statements
-                SELECT 10, d.oid, 3, 'ALTER ROLE app PASSWORD $p$plain$p$' FROM pg_database AS d WHERE d.datname = 'template1';
+                SELECT 10, d.oid, 3, 'ALTER SUBSCRIPTION sub CONNECTION $p$password=plain$p$' FROM pg_database AS d WHERE d.datname = 'template1';
                 """, ct);
 
             Assert.Equal(1L, await ScalarAsync(store, StoreStatementStats.BuildScrubSql(OddSchema), ct));
