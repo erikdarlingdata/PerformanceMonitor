@@ -960,7 +960,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
-        await ApplyFleetSweepRollupAsync(runs, ledger, serverNames, spanStartUtc, spanEndUtc, cancellationToken);
+        await ApplyFleetSweepRollupAsync(runs, ledger, serverNames, spanStartUtc, spanEndUtc, cancellationToken,
+            startWasLimited: spanStartUtc == now - DocumentSpanLimit);
     }
 
     /// <summary>
@@ -974,7 +975,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         IReadOnlyDictionary<int, string> serverNames,
         DateTime spanStartUtc,
         DateTime spanEndUtc,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool startWasLimited = false)
     {
         if (!_settings.AlertsEnabled)
         {
@@ -996,7 +998,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         var (shortMessage, detail) = RenderFleetSweepRollup(
-            facts, spanStartUtc, spanEndUtc, startWasLimited: spanStartUtc == now - DocumentSpanLimit);
+            facts, spanStartUtc, spanEndUtc, startWasLimited);
 
         /* #3580: stamped after the fire, and only on a delivery not reported failed — the digest's rule. */
         var delivery = await FireAsync(

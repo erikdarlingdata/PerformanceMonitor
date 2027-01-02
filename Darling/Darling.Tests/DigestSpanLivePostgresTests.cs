@@ -292,9 +292,11 @@ CHECK (state_key <> '{PgSelfAlertDeliveryStampStore.AnalysisSinglesDigestSpanEnd
         private async Task<List<AlertOutcome>> RunAsync(DateTime now, bool fails, Func<DarlingSelfAlertEvaluator, Task> evaluate)
         {
             var deliverer = new Deliverer(fails);
+            /* Every look at the clock is later than the one before, as it is in the service. */
+            var looks = 0;
             await evaluate(new DarlingSelfAlertEvaluator(
                 new DarlingAlertSettings(new DarlingConfig()), deliverer, new PgAlertHistoryStore(Postgres, 30), _ => false,
-                logger: null, utcNow: () => now, deliveryStamps: new PgSelfAlertDeliveryStampStore(Postgres)));
+                logger: null, utcNow: () => now.AddMilliseconds(looks++), deliveryStamps: new PgSelfAlertDeliveryStampStore(Postgres)));
             return deliverer.Outcomes;
         }
 
