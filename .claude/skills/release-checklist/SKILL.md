@@ -258,12 +258,12 @@ Run these checks on the project's own machines. A user's or a customer's install
 
 | Check | How |
 |---|---|
-| Upgrade with real history | Before the upgrade, record the `get_read_latency` figures of the last day. Run `upgrade-darling.ps1` from the nightly on the install. Record how long the store migration takes. Then do the five store checks of step 8a (b). |
-| Read speed | After one more day, compare `get_read_latency` and `get_slow_reads` with the recorded figures. Find the cause of each read that got slower. |
-| Hourly and daily rollups | Pick one finished day. Compare the totals on a rollup page with the sum of the raw rows for the same server and hours. |
+| Upgrade with real history | Before the upgrade, record the `get_read_latency` figures of the last day. The tool returns 25 rows by default, so raise `limit`. If `truncated` is still true, call it once for each `surface`. Run `upgrade-darling.ps1` from the nightly on the install. Record how long the store migration takes. Then do the five store checks of step 8a (b). |
+| Read speed | After one more day, compare `get_read_latency` and `get_slow_reads` with the recorded figures, with the same arguments. Find the cause of each read that got slower. |
+| Hourly and daily rollups | Pick one finished day that still has all its raw rows. Compare the totals on a rollup page with the sum of the raw rows for the same server and hours. |
 | Every page | Open each page of the web dashboard, each tab of the Viewer and each tab of Lite. Call the MCP tools that the release added or changed. |
 | Patroni and PgBouncer pages | Use a throwaway Patroni cluster and a throwaway PgBouncer in containers. |
-| PostgreSQL on a managed platform | If the release changed a PostgreSQL collector, create a temporary RDS or Aurora instance. Let Darling collect for two cycles and read `collection_log`. Then delete the instance. |
+| PostgreSQL on a managed platform | If the release changed a PostgreSQL collector, create a temporary RDS or Aurora instance. Let Darling collect for two cycles and read `collection_log`. Then delete the instance and the security group rule that you opened for it. |
 
 A test install is smaller than some users' stores. If the release changes a read that grows with the store, also time that read on made rows. Use the largest row count that the issue names.
 

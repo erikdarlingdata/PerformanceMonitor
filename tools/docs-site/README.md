@@ -44,7 +44,7 @@ To check the output first, run with `--dry-run` or with the default `--status dr
 
 This section is about docs.erikdarling.com, the site that `.github/workflows/docs-site.yml` builds from `docs/`. A push to `main` deploys it, and nothing goes to `main` between two releases. The workflow can also deploy from a branch whose name starts with `docs-site/`.
 
-1. Merge the fix to `dev` by pull request. Then the next release keeps it.
+1. Merge the fix to `dev` by pull request. Then the next release keeps it. If `release/<version>` is cut but not yet merged to `main`, merge the fix to that branch instead. Without this, the release deploys the old text again. The merge-back brings the fix to `dev`.
 2. Check that the fix is true for the latest release, because the site describes that release and not `dev`.
 3. Find the commit that the live site was built from. These two commands print the last deploy from `main` and the last deploy that was started by hand. Use the `headSha` of the later one:
 
@@ -64,5 +64,6 @@ This section is about docs.erikdarling.com, the site that `.github/workflows/doc
        gh workflow run docs-site.yml --ref docs-site/<name>
 
 6. When the run is green, open the changed page on docs.erikdarling.com and read the changed lines.
+7. Keep the branch until the next release. The next docs fix starts from its commit.
 
 The pages on erikdarling.com do not change in these steps. `publish_darling_docs.py` labels every ref that is not a tag as a development build, so do not publish a `docs-site/` branch there. Those pages get the fix with the next release.
