@@ -295,7 +295,7 @@ public class StoredEventCopiesTests : IDisposable
 
     /* The one-scan forms return the grouped form's rows in the same order (#14689). The seed holds copies, twins in one batch, two
        events at one time, a row with no time, rows with no text and another server's rows. The limits cut inside and between those
-       groups, and the collection window starts between a first copy and its later copy, which then must not count toward the limit. */
+       groups, and the collection window starts between the newest event's first copy and its later copy, so that event must not count toward the limit. */
     [Theory]
     [MemberData(nameof(AllTables))]
     public async Task TheOneScanForms_ReturnTheGroupedFormsRows_InOrder(string table)
@@ -303,6 +303,7 @@ public class StoredEventCopiesTests : IDisposable
         const string firstStored = "2026-05-31 23:57:00";
         const string inWindow = "2026-05-31 23:59:30";
         const string latest = "2026-06-01 00:05:00";
+        const string t4 = "2026-05-31 23:58:30";
         var row = Shapes[table].Row;
         using var connection = await StageAsync(table,
             archived:
@@ -310,11 +311,13 @@ public class StoredEventCopiesTests : IDisposable
                 row(1, firstStored, T1, P(1)), row(2, firstStored, T1, P(1)), row(3, firstStored, T2, P(2)), row(4, firstStored, null, P(4)),
                 row(5, firstStored, T2, null), row(6, inWindow, T2, P(6)), row(7, inWindow, T1, ""),
                 row(8, inWindow, T3, P(8)).Replace(", 1, 'S1'", ", 2, 'S2'", StringComparison.Ordinal),
+                row(9, firstStored, t4, P(9)),
             ],
             recollected:
             [
                 row(11, Recollected, T1, P(1)), row(12, Recollected, T2, P(2)), row(13, Recollected, T2, P(6)), row(14, Recollected, T3, P(3)),
                 row(15, Recollected, T3, P(5)), row(16, Recollected, null, P(4)), row(17, latest, T3, P(3)), row(18, latest, T3, P(7)),
+                row(19, Recollected, t4, P(9)),
             ]);
 
         Func<string, string?, string> grouped = table switch
@@ -345,7 +348,7 @@ public class StoredEventCopiesTests : IDisposable
 
         foreach (var (from, where, rows) in new (string? From, string Where, int Rows)[]
         {
-            (null, "server_id = 1", 11), (null, "server_id = $1 AND event_time > TIMESTAMP '2026-05-31 23:52:00'", 6),
+            (null, "server_id = 1", 12), (null, "server_id = $1 AND event_time > TIMESTAMP '2026-05-31 23:52:00'", 7),
             (null, "server_id = 3", 0), ("TIMESTAMP '2026-05-31 23:59:00'", "server_id = 1", 6),
         })
         {
