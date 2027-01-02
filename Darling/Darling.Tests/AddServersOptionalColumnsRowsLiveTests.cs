@@ -49,7 +49,7 @@ public sealed class AddServersOptionalColumnsRowsLiveTests
         [
             ("opt-aws.example.test", $"\"engine\":\"postgres\",\"aws_role_arn\":\"{Role}\",\"aws_external_id\":\"tenant-1234\"", Role + "|tenant-1234|-|-|-|-"),
             ("opt-replica.example.test", "\"query_store_replica\":\"opt-listener.example.test\"", "-|-|opt-listener.example.test|-|-|-"),
-            ("opt-azure.example.test", $"\"engine\":\"postgres\",\"azure_resource_id\":\"{Azure}\"", "-|-|-|" + Azure + "|-|-"),
+            ("opt-azure.postgres.database.azure.com", $"\"engine\":\"postgres\",\"azure_resource_id\":\"{Azure}\"", "-|-|-|" + Azure + "|-|-"),
             ("opt-patroni.example.test", "\"engine\":\"postgres\",\"patroni_urls\":\"https://pg1:8008\"", "-|-|-|-|https://pg1:8008|-"),
             ("opt-google.example.test", $"\"engine\":\"postgres\",\"google_resource_name\":\"{Google}\"", "-|-|-|-|-|" + Google),
         ];
