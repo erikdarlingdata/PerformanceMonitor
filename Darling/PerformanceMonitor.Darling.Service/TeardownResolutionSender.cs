@@ -104,6 +104,11 @@ internal sealed class TeardownResolutionSender
         }
 
         var serverKey = (string?)teardown["ServerKey"] ?? string.Empty;
+        if (await _store.FiresAgainAsync(row, serverKey, AlertFamily.ExternalMetricPrefix, cancellationToken))
+        {
+            return;
+        }
+
         var metric = ExternalAlertDrain.MetricNameFor(origin.Source, origin.Key);
 
         /* PagerDuty first and by severity, as the drain's clear does it. When it fails the row waits for the next pass. */

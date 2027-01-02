@@ -42,6 +42,9 @@ public sealed class TeardownResolutionLiveTests
     {
         public List<string> PagerDuty { get; } = new();
 
+        /// <summary>Runs after the first PagerDuty post.</summary>
+        public Func<Task>? AfterFirstPost { get; set; }
+
         public PgAlertHistoryStore History { get; } =
             new(store, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, NullLogger.Instance);
 
@@ -53,10 +56,15 @@ public sealed class TeardownResolutionLiveTests
             var settings = new DarlingAlertSettings(config);
             var webhooks = new WebhookAlertService(
                 settings, DarlingAlertDeliverer.Branding, NullLogger<WebhookAlertService>.Instance, History);
-            webhooks.PostPagerDutyAsyncOverride = (_, json) =>
+            webhooks.PostPagerDutyAsyncOverride = async (_, json) =>
             {
                 PagerDuty.Add(json);
-                return Task.FromResult<string?>(null);
+                if (PagerDuty.Count == 1 && AfterFirstPost is { } act)
+                {
+                    await act();
+                }
+
+                return null;
             };
             return new DarlingAlertDeliverer(settings, History, webhooks, NullLogger.Instance);
         }
@@ -272,6 +280,42 @@ VALUES (1, (now() AT TIME ZONE 'UTC') - interval '1 minute', 990707, 'syn_storag
         });
     }
 
+    [Fact]
+    public async Task ARuleThatFiresOnOneMoreServerDuringItsDelete_GetsAClosingRowThereToo()
+    {
+        await WithStoreAsync(async (store, rig, ct) =>
+        {
+            var rule = await OpenAlertAsync(store, rig, delivered: false, ct);
+            await using var blocker = await store.OpenConnectionAsync(ct);
+            await using var held = await blocker.BeginTransactionAsync(ct);
+            await using (var hold = new NpgsqlCommand("LOCK TABLE config_alert_log IN SHARE MODE", blocker, held))
+            {
+                await hold.ExecuteNonQueryAsync(ct);
+            }
+
+            var delete = CustomAlertEvaluator.ResolveAndDeleteRuleAsync(store, rule.Id, logger: null, ct);
+            await using (var waits = store.CreateCommand(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'config.config_alert_log'::regclass AND NOT granted)"))
+            {
+                for (var i = 0; await waits.ExecuteScalarAsync(ct) is not true; i++)
+                {
+                    Assert.True(i < 400, "The delete did not reach its first closing row.");
+                    await Task.Delay(25, ct);
+                }
+            }
+
+            await ExecAsync(store, $@"
+INSERT INTO custom_alert_state
+SELECT (jsonb_populate_record(s, '{{""server_id"": {ServerId + 1}}}')).*
+FROM custom_alert_state AS s
+WHERE s.rule_id = {rule.Id}", ct);
+            await held.CommitAsync(ct);
+
+            Assert.IsType<CustomAlertRuleResult.Ok>(await delete);
+            Assert.Equal(2, (await ClosingRowsAsync(store, rule.Name + " Resolved", ct)).Count);
+        });
+    }
+
     private static Task AddFiringSourceAsync(NpgsqlDataSource store, string source, string serverKey, string serverName, CancellationToken ct) =>
         ExecAsync(store, $@"
 INSERT INTO config.external_alert_source (source_name, role_name) VALUES ('{source}', 'darling_src_{source}');
@@ -294,6 +338,33 @@ FROM config.external_alert_source", ct);
             await rig.SendTeardownsAsync(ct);
 
             Assert.Empty(rig.Keys("resolve"));
+        });
+    }
+
+    [Fact]
+    public async Task ASourceThatIsBackAndFiresDuringThePass_KeepsItsNewIncidentOpen()
+    {
+        await WithStoreAsync(async (store, rig, ct) =>
+        {
+            async Task AddAsync()
+            {
+                await AddFiringSourceAsync(store, "builds", "7", "SQL7", ct);
+                await ExecAsync(store, @"
+INSERT INTO config.external_alert_state (source_id, alert_key, server_key, server_name, firing, fired_severity, fired_severities, last_fired_at)
+SELECT source_id, 'weekly', server_key, server_name, firing, fired_severity, fired_severities, last_fired_at
+FROM config.external_alert_state", ct);
+            }
+
+            await AddAsync();
+            await using (var owner = await store.OpenConnectionAsync(ct))
+            {
+                Assert.Equal(2, (await ExternalAlertSourceAdmin.RemoveAsync(owner, "builds", ct)).ClosedAlerts);
+            }
+
+            rig.AfterFirstPost = AddAsync;
+            await rig.SendTeardownsAsync(ct);
+
+            Assert.Single(rig.Keys("resolve"));
         });
     }
 

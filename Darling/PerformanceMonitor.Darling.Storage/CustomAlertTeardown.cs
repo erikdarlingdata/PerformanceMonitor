@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
 using System.Threading;
@@ -183,15 +184,22 @@ public static class CustomAlertTeardown
             var stateStore = new CustomAlertStateStore(postgres, commandTimeoutSeconds);
             try
             {
-                var firing = await stateStore.ListFiringWithNamesAsync(ruleId, cancellationToken);
-                if (firing.Count > 0)
+                var historyStore = new PgAlertHistoryStore(postgres, historyCommandTimeoutSeconds, logger);
+                var closed = new HashSet<int>();
+                int before;
+                do
                 {
-                    var historyStore = new PgAlertHistoryStore(postgres, historyCommandTimeoutSeconds, logger);
-                    foreach (var (serverId, serverName) in firing)
+                    /* Read again after the writes: the rule can start to fire on one more server meanwhile. */
+                    before = closed.Count;
+                    foreach (var (serverId, serverName) in await stateStore.ListFiringWithNamesAsync(ruleId, cancellationToken))
                     {
-                        await WriteTeardownResolutionAsync(historyStore, logger, ruleId, ok.Rule.Name, serverId, serverName, DeletedReasonFor(ruleId));
+                        if (closed.Add(serverId))
+                        {
+                            await WriteTeardownResolutionAsync(historyStore, logger, ruleId, ok.Rule.Name, serverId, serverName, DeletedReasonFor(ruleId));
+                        }
                     }
                 }
+                while (closed.Count > before);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

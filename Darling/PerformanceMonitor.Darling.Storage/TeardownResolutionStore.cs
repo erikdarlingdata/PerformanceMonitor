@@ -46,15 +46,21 @@ AND   ((l.context_json IS NULL
         AND d.custom_metric IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM custom_alert_rules AS r WHERE '" + CustomAlertTeardown.MetricPrefix + @"' || r.id::text = d.custom_metric))
     OR (strpos(COALESCE(l.context_json, ''), '""" + ContextMember + @""":') > 0
-        AND NOT EXISTS (
-            SELECT 1
-            FROM config.external_alert_state AS e
-            JOIN config.external_alert_source AS s ON s.source_id = e.source_id
-            WHERE e.firing
+        AND NOT EXISTS (" + FiringSourceSql + @"
             AND   e.server_key = l.context_json::jsonb -> '" + ContextMember + @"' ->> 'ServerKey'
             AND   $2 || s.source_name || ':' || e.alert_key || ' Resolved' = l.metric_name)))
 ORDER BY l.alert_time DESC
 LIMIT 200";
+
+    private const string FiringSourceSql = @"
+            SELECT 1
+            FROM config.external_alert_state AS e
+            JOIN config.external_alert_source AS s ON s.source_id = e.source_id
+            WHERE e.firing";
+
+    private const string FiresAgainSql = "SELECT EXISTS (" + FiringSourceSql + @"
+            AND   e.server_key = $1
+            AND   $2 || s.source_name || ':' || e.alert_key || ' Resolved' = $3)";
 
     private const string TakeSql = @"
 DELETE FROM config_alert_log
@@ -94,6 +100,19 @@ AND   context_json IS NOT DISTINCT FROM $5";
         }
 
         return rows;
+    }
+
+    /// <summary>Whether the removed source is back and fires the row's alert again, which can happen after the row was listed.</summary>
+    public async Task<bool> FiresAgainAsync(
+        UnsentTeardown row, string serverKey, string externalMetricPrefix, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, cancellationToken);
+        using var command = new NpgsqlCommand(FiresAgainSql, connection) { CommandTimeout = _commandTimeoutSeconds };
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = serverKey });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = externalMetricPrefix });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = row.Title });
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
     /// <summary>Takes the row out, so its alert reads as open again and the send finds the delivered fires. The send writes the
