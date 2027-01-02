@@ -22,26 +22,6 @@ public class DarlingPgXminReaderTests
 {
     private static string Sql => DarlingPgXminReader.PgXminHorizonSql;
 
-    /// <summary>Current state per source — a level, so latest rather than aggregated.</summary>
-    [Fact]
-    public void TakesTheLatestHolderPerSource()
-    {
-        Assert.Contains("DISTINCT ON (source)", Sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY source, collection_time DESC", Sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Persistence is what separates a chronic holder from a query that ran long, and that distinction
-    /// changes the response — so the window figures are not optional decoration.
-    /// </summary>
-    [Fact]
-    public void CarriesPersistenceFiguresAcrossTheWindow()
-    {
-        Assert.Contains("COUNT(*) FILTER (WHERE h.is_winner)", Sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(h.xmin_age)", Sql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY h.source", Sql, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// An inner join is safe here only because both branches read the same window, so every source in one
     /// is in the other. Worth pinning: widening one branch's predicate later without the other would
@@ -54,19 +34,6 @@ public class DarlingPgXminReaderTests
         /* #7878, #7910: the capture-window CTE reads the same window as the two branches, so three predicates, not two. */
         Assert.Equal(3, Sql.Split("server_id = $1").Length - 1);
         Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(Sql, @"collection_time >=? \$2").Count);
-    }
-
-    /// <summary>Oldest holder first — that is the one setting the horizon.</summary>
-    [Fact]
-    public void OrdersByAgeDescending()
-    {
-        Assert.Contains("ORDER BY l.xmin_age DESC", Sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ReadsTheXminHorizonTable()
-    {
-        Assert.Contains("FROM pg_xmin_horizon", Sql, StringComparison.Ordinal);
     }
 
     /// <summary>

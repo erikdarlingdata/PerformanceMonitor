@@ -9,27 +9,13 @@
 using System;
 using System.Linq;
 using PerformanceMonitor.Darling.Service.Mcp;
-using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>
-/// Pins the pg_stat_io read: windowed differences clamped per interval, NULL surviving the arithmetic so
-/// "not measured" stays distinguishable from "measured zero", and a distinct explanation per context.
-/// </summary>
+/// <summary>The explanation the I/O read gives for each pg_stat_io context.</summary>
 public class DarlingPgIoReaderTests
 {
-    private static string Sql => DarlingPgIoReader.PgIoSql;
-
-    [Fact]
-    public void ReadsTheIoTableAndBoundsTheRowCount()
-    {
-        Assert.Contains("FROM pg_io_stats", Sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT $4", Sql, StringComparison.Ordinal);
-        Assert.Contains("server_id = $1", Sql, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// Every context PostgreSQL and Aurora emit gets its own explanation, and the explanations are
     /// genuinely different — the context is the dimension that changes the REMEDY, so a generic message

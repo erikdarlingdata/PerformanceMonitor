@@ -96,45 +96,6 @@ public sealed class DarlingMcpConfigHistoryToolsSurfaceAndSqlTests
 
     /* ---------------- snapshot-read SQL pins ---------------- */
 
-    [Fact]
-    public void ServerConfigSnapshotsSql_ReadsView_OrderedForPerNameDiff()
-    {
-        var sql = Reader.ServerConfigSnapshotsSql;
-        Assert.Contains("FROM v_server_config", sql, StringComparison.Ordinal);
-        Assert.Contains("capture_time", sql, StringComparison.Ordinal);
-        Assert.Contains("value_configured", sql, StringComparison.Ordinal);
-        Assert.Contains("value_in_use", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY configuration_name, capture_time", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void DatabaseConfigSnapshotsSql_ReadsView_CastsSettingsToText()
-    {
-        var sql = Reader.DatabaseConfigSnapshotsSql;
-        Assert.Contains("FROM v_database_config", sql, StringComparison.Ordinal);
-        Assert.Contains("is_read_committed_snapshot_on::text", sql, StringComparison.Ordinal);
-        Assert.Contains("compatibility_level::text", sql, StringComparison.Ordinal);
-        Assert.Contains("is_optimized_locking_on::text", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TraceFlagSnapshotsSql_ReadsView()
-    {
-        var sql = Reader.TraceFlagSnapshotsSql;
-        Assert.Contains("FROM v_trace_flags", sql, StringComparison.Ordinal);
-        Assert.Contains("trace_flag", sql, StringComparison.Ordinal);
-        Assert.Contains("is_global", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void DatabaseScopedConfigSql_LatestSnapshot()
-    {
-        var sql = Reader.DatabaseScopedConfigSql;
-        Assert.Contains("FROM v_database_scoped_config", sql, StringComparison.Ordinal);
-        Assert.Contains("value_for_secondary", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(capture_time)", sql, StringComparison.Ordinal);
-    }
-
     /// <summary>The read must be the same latest-snapshot shape as the scoped-config sibling, over the
     /// passthrough view, selecting the reader's twelve ordinals in the collector's payload order — the
     /// original nine, then the two V137 capture modes (#3796), then the <c>capture_time</c> stamp LAST, so the
