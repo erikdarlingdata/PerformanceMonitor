@@ -127,18 +127,19 @@ public sealed class MuteRuleServerIdTests
     [InlineData("42", 42)]
     [InlineData("101", 101)]
     [InlineData("-5", -5)]
-    public void SelfAlert_ANumericServerKey_GivesTheId(string key, int expected) =>
-        Assert.Equal(expected, DarlingSelfAlertEvaluator.ServerIdFromKey(key));
+    [InlineData("cost:3:collector", 3)]
+    public void SelfAlert_AKeyWithAServerId_GivesTheId(string key, int expected) =>
+        Assert.Equal(expected, AlertHistoryServerIdentity.MuteServerId(key));
 
     [Theory]
     [InlineData("store")]
     [InlineData("compressjob:12")]
     [InlineData("storejob:5")]
-    [InlineData("cost:3:collector")]
+    [InlineData("cost:collector")]
     [InlineData("")]
     [InlineData("1 ")]
     public void SelfAlert_AFleetLevelKey_GivesNull(string key) =>
-        Assert.Null(DarlingSelfAlertEvaluator.ServerIdFromKey(key));
+        Assert.Null(AlertHistoryServerIdentity.MuteServerId(key));
 
     [Fact]
     public void RepeatBudget_TwoSameNamedServers_FoldIndependently()

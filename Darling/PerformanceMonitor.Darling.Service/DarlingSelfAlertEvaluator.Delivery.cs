@@ -90,7 +90,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             var judgment = MuteJudgment.Judge(_isAlertMuted, _digestWindowReason, new AlertMuteContext
             {
                 ServerName = serverName,
-                ServerId = ServerIdFromKey(serverKey),
+                ServerId = AlertHistoryServerIdentity.MuteServerId(serverKey),
                 MetricName = metricName
             });
             isMuted = judgment.Muted;
@@ -526,15 +526,6 @@ internal sealed partial class DarlingSelfAlertEvaluator
             markers.TryRemove(key, out _);
         }
     }
-
-    /// <summary>The store id a per-server self-alert's key spells, or null for a fleet-level key. A per-server key is
-    /// exactly <see cref="Key"/>, the invariant decimal id, while every fleet-level family names its key non-numerically
-    /// ("store", "compressjob:", "cost:"), so "parses as an integer" is the test. Ids are SIGNED hashes, so a leading '-'
-    /// is a real id and only 0 means none. Strict otherwise (no '+', no whitespace), so nothing but a real id fills a
-    /// mute context's ServerId.</summary>
-    internal static int? ServerIdFromKey(string serverKey) =>
-        int.TryParse(serverKey, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var id)
-        && id != 0 && id.ToString(CultureInfo.InvariantCulture) == serverKey ? id : null;
 
     private static string Key(int serverId) => serverId.ToString(CultureInfo.InvariantCulture);
 

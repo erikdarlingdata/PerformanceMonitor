@@ -71,8 +71,9 @@ public sealed class NegativeServerIdTests
     [Theory]
     [InlineData("-616758012", -616758012)]
     [InlineData("-5", -5)]
+    [InlineData("cost:-616758012:x", -616758012)]
     public void SelfAlert_ANegativeServerKey_GivesTheId(string key, int expected) =>
-        Assert.Equal(expected, DarlingSelfAlertEvaluator.ServerIdFromKey(key));
+        Assert.Equal(expected, AlertHistoryServerIdentity.MuteServerId(key));
 
     [Theory]
     [InlineData("0")]
@@ -82,9 +83,9 @@ public sealed class NegativeServerIdTests
     [InlineData("+5")]
     [InlineData("store")]
     [InlineData("compressjob:12")]
-    [InlineData("cost:3:x")]
+    [InlineData("cost:0:x")]
     public void SelfAlert_ZeroAndFleetKeys_GiveNull(string key) =>
-        Assert.Null(DarlingSelfAlertEvaluator.ServerIdFromKey(key));
+        Assert.Null(AlertHistoryServerIdentity.MuteServerId(key));
 
     private static Task<string?> Known(int id) => Task.FromResult<string?>(id == NegativeId ? "Display Neg" : null);
 
