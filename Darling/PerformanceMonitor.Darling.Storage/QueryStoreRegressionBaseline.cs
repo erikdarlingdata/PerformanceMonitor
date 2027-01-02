@@ -1895,56 +1895,75 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
         ),
         /* #14177: a baseline older than the text's first compile belongs to an earlier statement of this query id. An unknown time,
            or a compile after the window's last run, keeps the baseline. The CASE runs the probe only for rows that can be listed,
-           and MATERIALIZED runs it once per row (#5506): inlined, every use of id_reused below would be a probe of its own. */
+           and MATERIALIZED runs it once per row (#5506): inlined, every use of reused_at below would be a probe of its own. */
         reuse_checked AS MATERIALIZED (
             SELECT
                 j.*,
                 CASE WHEN {{PerformanceMonitor.Common.QueryStoreRegressionRules.CostTestSql("j")}}
                           OR j.recent_aborted_execs >= {{FailureMinRecentRuns}}
                           OR j.recent_exception_execs >= {{FailureMinRecentRuns}}
-                     THEN EXISTS (SELECT 1 FROM query_store_text AS t
-                                  WHERE t.server_id = $1
-                                  AND   t.database_name = j.database_name
-                                  AND   t.query_id = j.query_id
-                                  AND   t.first_compiled > j.base_first_exec
-                                  AND   {{QueryStoreTextStore.OfThisStatement("t", "j.recent_last_run")}})
-                     ELSE false END AS id_reused
+                     THEN (SELECT t.first_compiled FROM query_store_text AS t
+                           WHERE t.server_id = $1
+                           AND   t.database_name = j.database_name
+                           AND   t.query_id = j.query_id
+                           AND   t.first_compiled > j.base_first_exec
+                           AND   {{QueryStoreTextStore.OfThisStatement("t", "j.recent_last_run")}})
+                     END AS reused_at
             FROM joined AS j
+        ),
+        /* #14603: where the id changed hands inside the window, the recent failures of the current statement alone. */
+        current_failures AS (
+            SELECT
+                n.database_name,
+                n.query_id,
+                CAST(COALESCE(SUM(n.execution_count) FILTER (WHERE n.execution_type_desc = 'Aborted'), 0) AS bigint) AS recent_aborted_execs,
+                CAST(SUM(CAST(n.avg_cpu_time_us AS numeric) * n.execution_count) FILTER (WHERE n.execution_type_desc = 'Aborted') AS double precision) AS recent_aborted_cpu_us,
+                CAST(SUM(CAST(n.avg_duration_us AS numeric) * n.execution_count) FILTER (WHERE n.execution_type_desc = 'Aborted') AS double precision) AS recent_aborted_dur_us,
+                CAST(COALESCE(SUM(n.execution_count) FILTER (WHERE n.execution_type_desc = 'Exception'), 0) AS bigint) AS recent_exception_execs,
+                CAST(SUM(CAST(n.avg_cpu_time_us AS numeric) * n.execution_count) FILTER (WHERE n.execution_type_desc = 'Exception') AS double precision) AS recent_exception_cpu_us,
+                CAST(SUM(CAST(n.avg_duration_us AS numeric) * n.execution_count) FILTER (WHERE n.execution_type_desc = 'Exception') AS double precision) AS recent_exception_dur_us
+            FROM reuse_checked AS c
+            INNER JOIN nonregular_rows AS n ON n.database_name = c.database_name AND n.query_id = c.query_id
+            WHERE c.reused_at > $2
+            AND   n.is_recent
+            AND   n.last_execution_time >= c.reused_at
+            GROUP BY n.database_name, n.query_id
         ),
         /* #14603: a reused id has no baseline, so its cost is not compared and its failures are judged as a new query's. */
         compared AS (
             SELECT
                 c.database_name,
                 c.query_id,
-                CASE WHEN NOT c.id_reused THEN c.base_dur_ms END AS base_dur_ms,
+                CASE WHEN c.reused_at IS NULL THEN c.base_dur_ms END AS base_dur_ms,
                 c.recent_dur_ms,
-                CASE WHEN NOT c.id_reused THEN c.base_cpu_ms END AS base_cpu_ms,
+                CASE WHEN c.reused_at IS NULL THEN c.base_cpu_ms END AS base_cpu_ms,
                 c.recent_cpu_ms,
-                CASE WHEN c.id_reused THEN 0 ELSE c.base_execs END AS base_execs,
+                CASE WHEN c.reused_at IS NOT NULL THEN 0 ELSE c.base_execs END AS base_execs,
                 c.recent_execs,
-                CASE WHEN c.id_reused THEN 0 ELSE c.base_plans END AS base_plans,
+                CASE WHEN c.reused_at IS NOT NULL THEN 0 ELSE c.base_plans END AS base_plans,
                 c.recent_plans,
                 c.query_text_sample,
                 c.last_execution_time,
                 c.recent_last_run,
-                CASE WHEN c.id_reused THEN 0 ELSE c.base_aborted_execs END AS base_aborted_execs,
-                c.recent_aborted_execs,
-                CASE WHEN NOT c.id_reused THEN c.base_aborted_cpu_us END AS base_aborted_cpu_us,
-                c.recent_aborted_cpu_us,
-                CASE WHEN NOT c.id_reused THEN c.base_aborted_dur_us END AS base_aborted_dur_us,
-                c.recent_aborted_dur_us,
-                CASE WHEN c.id_reused THEN 0 ELSE c.base_exception_execs END AS base_exception_execs,
-                c.recent_exception_execs,
-                CASE WHEN NOT c.id_reused THEN c.base_exception_cpu_us END AS base_exception_cpu_us,
-                c.recent_exception_cpu_us,
-                CASE WHEN NOT c.id_reused THEN c.base_exception_dur_us END AS base_exception_dur_us,
-                c.recent_exception_dur_us,
+                CASE WHEN c.reused_at IS NOT NULL THEN 0 ELSE c.base_aborted_execs END AS base_aborted_execs,
+                CASE WHEN c.reused_at > $2 THEN COALESCE(n.recent_aborted_execs, 0) ELSE c.recent_aborted_execs END AS recent_aborted_execs,
+                CASE WHEN c.reused_at IS NULL THEN c.base_aborted_cpu_us END AS base_aborted_cpu_us,
+                CASE WHEN c.reused_at > $2 THEN n.recent_aborted_cpu_us ELSE c.recent_aborted_cpu_us END AS recent_aborted_cpu_us,
+                CASE WHEN c.reused_at IS NULL THEN c.base_aborted_dur_us END AS base_aborted_dur_us,
+                CASE WHEN c.reused_at > $2 THEN n.recent_aborted_dur_us ELSE c.recent_aborted_dur_us END AS recent_aborted_dur_us,
+                CASE WHEN c.reused_at IS NOT NULL THEN 0 ELSE c.base_exception_execs END AS base_exception_execs,
+                CASE WHEN c.reused_at > $2 THEN COALESCE(n.recent_exception_execs, 0) ELSE c.recent_exception_execs END AS recent_exception_execs,
+                CASE WHEN c.reused_at IS NULL THEN c.base_exception_cpu_us END AS base_exception_cpu_us,
+                CASE WHEN c.reused_at > $2 THEN n.recent_exception_cpu_us ELSE c.recent_exception_cpu_us END AS recent_exception_cpu_us,
+                CASE WHEN c.reused_at IS NULL THEN c.base_exception_dur_us END AS base_exception_dur_us,
+                CASE WHEN c.reused_at > $2 THEN n.recent_exception_dur_us ELSE c.recent_exception_dur_us END AS recent_exception_dur_us,
                 c.base_hours,
                 c.recent_hours,
                 c.base_fail_hours,
                 c.recent_fail_hours,
                 c.last_plan
             FROM reuse_checked AS c
+            LEFT JOIN current_failures AS n ON n.database_name = c.database_name AND n.query_id = c.query_id
         ),
         flagged AS (
             SELECT
