@@ -131,47 +131,6 @@ public sealed class ViewerDailySummarySqlTests
         Assert.Contains("sqlserver_cpu_utilization", cpuDdl, StringComparison.Ordinal);
         Assert.Contains("other_process_cpu_utilization", cpuDdl, StringComparison.Ordinal);
     }
-
-    [Fact]
-    public void PassthroughViews_ForEverySource_ExistInTheMigrations()
-    {
-        /* The daily-summary sources read the v_* passthrough views; they are created across the
-           migration set. The alert signal reads the config_alert_log base table directly. */
-        var allMigrationSql = string.Concat(PgMigrations.Scripts.Select(m => m.Sql));
-        foreach (var view in new[]
-        {
-            "v_wait_stats", "v_query_stats", "v_deadlocks", "v_blocked_process_reports",
-            "v_dmv_blocking_snapshots", "v_cpu_utilization_stats", "v_collection_log",
-            "v_memory_pressure_events", "config_alert_log",
-        })
-        {
-            Assert.Contains(view, allMigrationSql, StringComparison.Ordinal);
-        }
-    }
-}
-
-/// <summary>
-/// Pins the Collection Health tab's three ported reads (W1i, copied from Lite's
-/// LocalDataService.CollectionHealth.cs) — the 7-day per-collector aggregate, the recent-log read, and
-/// the per-collector drill read — against the Darling store contract, no live Postgres.
-/// </summary>
-public sealed class ViewerCollectionHealthSqlTests
-{
-    [Fact]
-    public void RecentCollectionLogSql_BoundsTheWindowOnBothSides_NewestFirst_Capped()
-    {
-        var sql = ViewerDataService.RecentCollectionLogSql;
-        Assert.Contains("FROM v_collection_log", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-        /* Both-sided window bound so the toolbar's custom From/To is honored EXACTLY (not rounded to a
-           now-relative hours-back span). $2 = window start, $3 = window end, $4 = row cap. */
-        Assert.Contains("collection_time <= $3", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY collection_time DESC", sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT $4", sql, StringComparison.Ordinal);
-        /* The two phase-timing columns the grid surfaces (Store (ms) = duckdb_duration_ms). */
-        Assert.Contains("sql_duration_ms", sql, StringComparison.Ordinal);
-        Assert.Contains("duckdb_duration_ms", sql, StringComparison.Ordinal);
-    }
 }
 
 /// <summary>

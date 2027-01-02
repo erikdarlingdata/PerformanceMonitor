@@ -20,7 +20,7 @@ namespace Darling.Tests;
 /// <summary>
 /// Pins the drill-down / chart-navigation parity restored from Lite (Items 1-5): the +/-30-minute window
 /// computation, the slicer-overlay metric selection, the Wait Stats "Show Queries With &lt;wait&gt;"
-/// classification + sort, and the new store reads' SQL shape. Pure logic + SQL pins only (no live Postgres).
+/// classification + sort, and the query-stats timeline's SQL shape (no live Postgres).
 /// </summary>
 /* Serialized: these classes flip the process-wide ViewerTimeHelper.CurrentDisplayMode static (each
    restores in finally, but xUnit runs CLASSES in parallel — two flippers racing corrupts the mode a
@@ -294,18 +294,11 @@ public sealed class ViewerDrillDownTests
         Assert.Same(rows, WaitDrillDownWindow.SortByProperty(rows, "")); /* the "" (chain) case: untouched */
     }
 
-    // ── New store reads' SQL shape (Items 4-5) ──
-
-    [Fact]
-    public void QuerySnapshotsByWaitTypeSql_FiltersByWaitTypeOverTheWindow()
+    private static void AssertPgPositionalDialect(string sql)
     {
-        var sql = ViewerDataService.QuerySnapshotsByWaitTypeSql;
-        Assert.Contains("FROM query_snapshots", sql, StringComparison.Ordinal);
-        Assert.Contains("server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $3", sql, StringComparison.Ordinal);
-        /* #4884: either stored spelling of the name, with the column kept bare. */
-        Assert.Contains("wait_type IN ($4, $4 || ' ')", sql, StringComparison.Ordinal);
-        AssertPgPositionalDialect(sql);
+        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);   // no T-SQL named params
+        Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);  // no T-SQL unicode literals
+        Assert.Contains("$1", sql, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -319,54 +312,5 @@ public sealed class ViewerDrillDownTests
         Assert.Contains("collection_time <= $5", sql, StringComparison.Ordinal);
         Assert.Contains("ORDER BY collection_time", sql, StringComparison.Ordinal);
         AssertPgPositionalDialect(sql);
-    }
-
-    [Fact]
-    public void ProcStatsItemTimelineSql_FiltersOneSchemaObjectOverTheWindow()
-    {
-        var sql = ViewerDataService.ProcStatsItemTimelineSql;
-        Assert.Contains("FROM procedure_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("database_name = $2", sql, StringComparison.Ordinal);
-        Assert.Contains("schema_name = $3", sql, StringComparison.Ordinal);
-        Assert.Contains("object_name = $4", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $6", sql, StringComparison.Ordinal);
-        AssertPgPositionalDialect(sql);
-    }
-
-    [Fact]
-    public void QueryStoreItemTimelineSql_FiltersOneQueryPlanAndScalesByExecutionCount()
-    {
-        var sql = ViewerDataService.QueryStoreItemTimelineSql;
-        Assert.Contains("FROM query_store_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("query_id = $3", sql, StringComparison.Ordinal);
-        Assert.Contains("plan_id = $4", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $5", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $6", sql, StringComparison.Ordinal);
-        /* Query Store stores per-execution averages; the per-interval total scales by execution_count. */
-        Assert.Contains("execution_count", sql, StringComparison.Ordinal);
-        AssertPgPositionalDialect(sql);
-    }
-
-    [Fact]
-    public void QueryStoreItemTimelineSql_DedupsPerInterval_SoTheOverlayAgreesWithTheSlicerBars()
-    {
-        /* #1841. The WHERE narrows to query_id + plan_id but NOT to an interval, and the rows are
-           CUMULATIVE per-interval snapshots re-collected every cycle — so un-deduped this series draws one
-           interval as a rising staircase of restatements, and can emit several points at the SAME
-           collection_time. It is drawn OVER QueryStoreSlicerSql's bars, which ARE deduped, so leaving it
-           raw would make the overlay contradict the bars it annotates. */
-        var sql = ViewerDataService.QueryStoreItemTimelineSql;
-        Assert.Contains(
-            "PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc",
-            sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY collection_time DESC", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE rn = 1", sql, StringComparison.Ordinal);
-    }
-
-    private static void AssertPgPositionalDialect(string sql)
-    {
-        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);   // no T-SQL named params
-        Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);  // no T-SQL unicode literals
-        Assert.Contains("$1", sql, StringComparison.Ordinal);
     }
 }

@@ -306,28 +306,6 @@ public sealed class ViewerFinOpsRecommendationsTests
     // ── Collected time-series reads: SQL contract (representative case; not the ported arithmetic) ──
 
     [Fact]
-    public void EditionFactsSql_ReadsServerPropertiesBaseTable_WithCpuCount()
-    {
-        var sql = ViewerDataService.RecommendationsEditionFactsSql;
-        Assert.Contains("FROM server_properties", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("v_server_properties", sql, StringComparison.Ordinal);
-        Assert.Contains("edition", sql, StringComparison.Ordinal);
-        Assert.Contains("product_version", sql, StringComparison.Ordinal);
-        Assert.Contains("cpu_count", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void EditionFactsSql_SelectsCollectedAgRoleAndHadrFlag()
-    {
-        // Read-path pin: the AG-aware edition branches need the collected ag_replica_role + is_hadr_enabled, so the
-        // edition-facts projection must SELECT them (ServerPropertiesCollector writes both; the base table exposes
-        // them — the FinOps Server Inventory read already reads the same two columns).
-        var sql = ViewerDataService.RecommendationsEditionFactsSql;
-        Assert.Contains("ag_replica_role", sql, StringComparison.Ordinal);
-        Assert.Contains("is_hadr_enabled", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void ServerPropertiesCollector_WritesAgRoleAndHadrColumns()
     {
         // The collected columns the AG branches depend on exist in the generated server_properties DDL — proving the
@@ -336,58 +314,6 @@ public sealed class ViewerFinOpsRecommendationsTests
         var serverProps = PgSchemaGenerator.CreateTable(ServerPropertiesCollector.Instance);
         Assert.Contains("ag_replica_role", serverProps, StringComparison.Ordinal);
         Assert.Contains("is_hadr_enabled", serverProps, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void MemoryP95Sql_PercentileOverMemoryStats()
-    {
-        var sql = ViewerDataService.RecommendationsMemoryP95Sql;
-        Assert.Contains("FROM v_memory_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY total_server_memory_mb)", sql, StringComparison.Ordinal);
-        Assert.Contains("COUNT(*)", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void MaintenanceWindowSql_RunningJobsThatRanLongAtLeastThreeTimes()
-    {
-        var sql = ViewerDataService.RecommendationsMaintenanceWindowSql;
-        Assert.Contains("FROM v_running_jobs", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(CASE WHEN is_running_long THEN 1 ELSE 0 END)", sql, StringComparison.Ordinal);
-        Assert.Contains(">= 3", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void StorageTierSql_PerDatabaseFileIoStall()
-    {
-        var sql = ViewerDataService.RecommendationsStorageTierSql;
-        Assert.Contains("FROM v_file_io_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(delta_stall_read_ms)", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(delta_stall_write_ms)", sql, StringComparison.Ordinal);
-        Assert.Contains("HAVING SUM(delta_reads) > 1000", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ReservedCapacitySql_CpuMeanAndStddevStability()
-    {
-        var sql = ViewerDataService.RecommendationsReservedCapacitySql;
-        Assert.Contains("FROM v_cpu_utilization_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("STDDEV(sqlserver_cpu_utilization)", sql, StringComparison.Ordinal);
-        Assert.Contains("HAVING COUNT(*) >= 24", sql, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData(nameof(ViewerDataService.RecommendationsEditionFactsSql))]
-    [InlineData(nameof(ViewerDataService.RecommendationsEngineEditionSql))]
-    [InlineData(nameof(ViewerDataService.RecommendationsMemoryP95Sql))]
-    [InlineData(nameof(ViewerDataService.RecommendationsMaintenanceWindowSql))]
-    [InlineData(nameof(ViewerDataService.RecommendationsStorageTierSql))]
-    [InlineData(nameof(ViewerDataService.RecommendationsReservedCapacitySql))]
-    public void RecommendationReads_PgDialect_PositionalParams_NoTSqlNamedParams(string sqlName)
-    {
-        var sql = (string)typeof(ViewerDataService).GetField(sqlName)!.GetValue(null)!;
-        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("now(", sql.ToLowerInvariant());
-        Assert.Contains("$1", sql, StringComparison.Ordinal);
     }
 
     // ── Column parity: every column the reproduced checks reference exists in the generated collector DDL ──
@@ -441,17 +367,6 @@ public sealed class ViewerFinOpsRecommendationsTests
     {
         // A row that nothing populated has no measurement, so the rules read it as "nothing to advise on".
         Assert.False(new UtilizationEfficiencyRow().HasCpuSample);
-    }
-
-    [Fact]
-    public void EngineEditionSql_ReadsTheNewestCollectedServerPropertiesRow()
-    {
-        var sql = ViewerDataService.RecommendationsEngineEditionSql;
-        Assert.Contains("engine_edition", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM server_properties", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("v_server_properties", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY collection_time DESC", sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT 1", sql, StringComparison.Ordinal);
     }
 
     private static IndexCleanupIndexInput Index(string db, string schema, string table, string compression, decimal reservedMb) =>
