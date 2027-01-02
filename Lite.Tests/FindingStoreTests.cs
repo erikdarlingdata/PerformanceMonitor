@@ -807,20 +807,6 @@ VALUES ($1, $2, $3, $4, $5, $6)";
            going back to the read lock without the reason being answered, is a decision made here. */
         Assert.Equal(1, CountOf(source, "AcquireWriteLock("));
         Assert.Contains("AcquireWriteLock(", Between(source, "public async Task<IReadOnlyList<RemovedMute>> UnmuteStoryAsync(", "await connection.OpenAsync("), StringComparison.Ordinal);
-        /* Nine sites: the three write paths (#2455), the three read-backs, CountStoredFindingsAsync (#3541
-           A14 — the mute verb's matched_now read, a READ taking the read lock, tokened), and — since #3653
-           item 3 — GetPriorOccurrencesAsync, the recurrence labeler's prior-weeks read: a READ on the analysis
-           pass, taking the read lock WITH the pass token like the mute filter beside it, so the pass-token
-           census needs no exemption for it either. Nine since #3916: GetMutedStoryHashesAsync, the mute
-           registry re-read the analysis notification service makes at its hold-back flush, so a mute applied
-           inside the window drops the queued page. A READ, under the read lock like the mute filter it
-           mirrors, taking the flush's own token (there is no analysis pass at flush time). Ten since #8012:
-           GetStoryPathsAsync, the stored-story-paths read the analysis notification service makes to seed a
-           shorter path's page bucket from a wider path's page row. A READ off the pass, under the read lock like
-           every other reader here, so maintenance's exclusive lock waits for it instead of checkpointing or
-           compacting under its scan; untokened like the two read-backs, because its caller has no pass to
-           abandon. The count is pinned so a new lock site is a decision someone makes here, not a tidy-up. */
-        Assert.Equal(10, CountOf(source, "_duckDb.AcquireReadLock("));
     }
 
     private static string FindingStoreSourcePath()

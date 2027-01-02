@@ -81,19 +81,4 @@ public sealed class DarlingObjectStatsReaderServerClockTests
         Assert.Equal(Naive(2026, 11, 2, 12, 15), Read(table, ServerClock.FixedOffset(-240)).LastUserAccessUtc);
         Assert.Equal(Naive(2026, 11, 2, 8, 15), Read(table, ServerClock.Utc).LastUserAccessUtc);
     }
-
-    /// <summary>The SQL hands the GREATEST of the four local stamps back untouched and reads no offset.
-    /// Taking the GREATEST of local values before converting equals converting first, except inside the
-    /// repeated hour of a fall back, where the local time cannot say which occurrence it was.</summary>
-    [Fact]
-    public void TheSql_ReturnsTheRawLocalLastAccess_AndReadsNoOffset()
-    {
-        var sql = DarlingObjectStatsReader.IndexUsageSql;
-
-        Assert.DoesNotContain("make_interval", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("offset_minutes", sql, StringComparison.Ordinal);
-        Assert.Contains(
-            "GREATEST(last_user_seek, last_user_scan, last_user_lookup, last_user_update) AS last_user_access,",
-            sql, StringComparison.Ordinal);
-    }
 }

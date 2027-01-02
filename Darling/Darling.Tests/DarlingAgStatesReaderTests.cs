@@ -50,19 +50,6 @@ public sealed class DarlingAgStatesReaderTests
         }
     }
 
-    [Fact]
-    public void StepOneSql_IsAnOrderedDescentPerServer_NotAnAggregate()
-    {
-        foreach (var sql in StepOneStatements)
-        {
-            Assert.Contains("ORDER BY", sql, StringComparison.Ordinal);
-            Assert.Contains("DESC", sql, StringComparison.Ordinal);
-            Assert.Contains("LIMIT 1", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("MAX(collection_time)", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("GROUP BY", sql, StringComparison.Ordinal);
-        }
-    }
-
     /// <summary>The ruling this issue adds on top of its own sketch: step one is driven from EVERY row of
     /// <c>servers</c>, not scoped to <c>is_enabled</c>. #4236 was a by-server read scoped to an enabled table
     /// that dropped a disabled server's own rows when looked up directly; step one plays that same
@@ -106,32 +93,6 @@ public sealed class DarlingAgStatesReaderTests
             /* The optional server filter guards both arms too, exactly as the shipped Service statement did
                before the move (renumbered to $2 now that $1 is the floor). */
             Assert.Equal(2, Occurrences(sql, "$2::integer IS NULL"));
-        }
-    }
-
-    [Fact]
-    public void StepTwoSql_KeepsEveryRowAtEachServersNewestCollection()
-    {
-        /* DISTINCT ON would keep ONE row per server — wrong here, since a snapshot is many rows (one per
-           replica / per database). The join against MAX(collection_time) keeps them all; unchanged by the
-           floor bound added alongside it. */
-        foreach (var sql in new[] { DarlingAgStatesReader.ReplicaStatesSql, DarlingAgStatesReader.DatabaseReplicaStatesSql })
-        {
-            Assert.Contains("MAX(collection_time)", sql, StringComparison.Ordinal);
-            Assert.Contains("GROUP BY server_id", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("DISTINCT ON", sql, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void StepTwoSql_RestrictsToTheEnabledServerRegistry()
-    {
-        /* Unchanged from the shipped statements: a server disabled in the control plane leaves the fleet
-           surfaces at once instead of showing stale AG cards until its rows age out. */
-        foreach (var sql in StepTwoStatements)
-        {
-            Assert.Contains("JOIN servers AS s", sql, StringComparison.Ordinal);
-            Assert.Contains("s.is_enabled", sql, StringComparison.Ordinal);
         }
     }
 

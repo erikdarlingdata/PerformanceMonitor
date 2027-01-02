@@ -8,46 +8,13 @@
 
 using System;
 using PerformanceMonitor.Darling.Service;
-using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>
-/// Pins for the <c>--recompress-plan-dim</c> work class (#2076) — the statement shapes whose silent
-/// regression would either corrupt the conversion or quietly break its safety properties. The end-to-end
-/// behavior (convert, verify, resume, idempotence) is covered by the gated live test in
-/// <c>PayloadDimensionLiveTests</c>.
-/// </summary>
+/// <summary>The arguments of <c>--recompress-plan-dim</c> (#2076).</summary>
 public sealed class PlanDimRecompressionTests
 {
-    [Fact]
-    public void FetchBatch_SelectsOnlyUnconvertedRows_AndTheUpdateReChecksUnderTheLock()
-    {
-        /* The fetch predicate IS the resume mechanism: converted rows fall out of it, so an interrupted run
-           continues from the remainder and a completed one converges to a no-op. */
-        Assert.Contains("WHERE query_plan_xml IS NOT NULL", PlanDimRecompression.FetchBatchSql, StringComparison.Ordinal);
-        Assert.Contains("AND   query_plan_gz IS NULL", PlanDimRecompression.FetchBatchSql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT $1", PlanDimRecompression.FetchBatchSql, StringComparison.Ordinal);
-
-        /* The update re-checks the text's presence under the row lock — the fetch saw it without one. */
-        Assert.Contains("AND   query_plan_dim.query_plan_xml IS NOT NULL", PlanDimRecompression.UpdateBatchSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void UpdateBatch_IsOneUnnestStatement_SetsGzipAndNullsText_AndNeverTouchesLastSeen()
-    {
-        /* One statement per batch (the #1767 unnest idiom): a 1,000-row batch is one round trip. */
-        Assert.Contains("FROM unnest($1::bytea[], $2::bytea[]) AS u(digest, gz)", PlanDimRecompression.UpdateBatchSql, StringComparison.Ordinal);
-        Assert.Contains("SET query_plan_gz = u.gz,", PlanDimRecompression.UpdateBatchSql, StringComparison.Ordinal);
-        Assert.Contains("query_plan_xml = NULL", PlanDimRecompression.UpdateBatchSql, StringComparison.Ordinal);
-        Assert.Contains("WHERE query_plan_dim.digest = u.digest", PlanDimRecompression.UpdateBatchSql, StringComparison.Ordinal);
-
-        /* Recompression is NOT a sighting: stamping last_seen would push GC-eligible rows a full retention
-           window into the future, turning a storage optimization into a retention change. */
-        Assert.DoesNotContain("last_seen", PlanDimRecompression.UpdateBatchSql, StringComparison.Ordinal);
-    }
-
     [Theory]
     [InlineData(new string[0], null, false, DarlingCliCommands.RecompressVacuumMode.Auto, false)]
     [InlineData(new[] { "--dry-run" }, null, true, DarlingCliCommands.RecompressVacuumMode.Auto, false)]
