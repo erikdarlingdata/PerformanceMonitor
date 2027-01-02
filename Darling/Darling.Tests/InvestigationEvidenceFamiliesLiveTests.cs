@@ -1065,6 +1065,22 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         });
     }
 
+    /// <summary>Two waits of one pair: the row must not show the report of the short one with the time of the long one.</summary>
+    [Fact]
+    public async Task TheBlockingSections_KeepALaterLongerWaitOfAPair_ApartFromItsEarlierReport()
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            await PlantBlockedReportAsync(setup.Connection, ct, AlertAt.AddMinutes(-43), BlockedProcessReport(blockingFrame: null), 70, 55);
+            await PlantBlockingSnapshotAsync(setup.Connection, ct, AlertAt.AddMinutes(-3), 70, 55, 99000);
+            var evidence = await setup.Requests.ReadEvidenceAsync(await OpenBlockingAndCaptureAsync(setup, ct), ct);
+
+            var chain = Assert.Single(Rows(evidence, "blocking_chains"));
+            Assert.Equal((99000L, "dmv_snapshot"), (chain["wait_time_ms"]!.GetValue<long>(), chain["source"]!.GetValue<string>()));
+            Assert.Null(chain["report_xml"]);
+        });
+    }
+
     /// <summary>Either blocking collector can open the request, so either one's run is enough once the grace is over.</summary>
     [Theory]
     [InlineData("blocked_process_report", "dmv_blocking_snapshot")]

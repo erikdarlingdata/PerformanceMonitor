@@ -418,7 +418,7 @@ LIMIT $6";
 
     /// <summary>
     /// <c>blocking_chains</c>: one row per blocked and blocking pair in the window, longest wait first, each with the head of its chain. The row
-    /// is the pair's report when it has one, and its wait is the longest of both sources. Each row's report XML is returned beside the rows, aligned, for <see cref="EvidenceSectionFit.FitReportXml"/> to fill in under the cap.
+    /// is the pair's longest wait, shown by a report of that same wait when there is one. Each row's report XML is returned beside the rows, aligned, for <see cref="EvidenceSectionFit.FitReportXml"/> to fill in under the cap.
     /// </summary>
     private async Task<SectionRead> ReadBlockingChainsAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken)
     {
@@ -426,8 +426,8 @@ LIMIT $6";
         var blockedBy = BlockedBy(reports);
         var chains = reports
             .GroupBy(r => (r.Blocked, r.Blocking))
-            .Select(g => g.OrderByDescending(r => r.IsReport).ThenByDescending(r => r.WaitMs).ThenByDescending(r => r.EventTime).First()
-                with { WaitMs = g.Max(r => r.WaitMs) })
+            .Select(g => BlockedProcessReportMerge.LongestWait(
+                g, r => r.IsReport, r => r.EventTime, r => r.WaitMs, (report, waitMs) => report with { WaitMs = waitMs }))
             .OrderByDescending(r => r.WaitMs).ThenBy(r => r.BlockedSpid).ThenBy(r => r.BlockingSpid).ThenBy(r => r.Scope, StringComparer.Ordinal)
             .ToList();
         var pairs = chains.Count;

@@ -878,8 +878,8 @@ ORDER BY collection_time DESC";
         var blockedBy = BlockedBy(reports);
         var chains = reports
             .GroupBy(r => (r.Blocked, r.Blocking))
-            .Select(g => g.OrderByDescending(r => r.IsReport).ThenByDescending(r => r.WaitMs).ThenByDescending(r => r.EventTime).First()
-                with { WaitMs = g.Max(r => r.WaitMs) })
+            .Select(g => BlockedProcessReportMerge.LongestWait(
+                g, r => r.IsReport, r => r.EventTime, r => r.WaitMs, (report, waitMs) => report with { WaitMs = waitMs }))
             .OrderByDescending(r => r.WaitMs).ThenBy(r => r.BlockedSpid).ThenBy(r => r.BlockingSpid).ThenBy(r => r.Scope, StringComparer.Ordinal)
             .ToList();
         var pairs = chains.Count;

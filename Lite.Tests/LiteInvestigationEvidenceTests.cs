@@ -452,6 +452,19 @@ VALUES ({++_snapshotId}, '{Ts(at)}', '{Ts(at)}', {Server}, 'srv', 1, 'AppDb', {b
             head["max_wait_time_ms"]!.GetValue<long>(), head["source"]!.GetValue<string>()));
     }
 
+    /// <summary>Two waits of one pair: the row must not show the report of the short one with the time of the long one.</summary>
+    [Fact]
+    public async Task BlockingSections_KeepALaterLongerWaitOfAPair_ApartFromItsEarlierReport()
+    {
+        BlockedReportRow(T0.AddMinutes(-43), T0.AddMinutes(-42), 70, 55);
+        BlockingSnapshotRow(T0.AddMinutes(-3), 70, 55, 99000);
+        var sections = await CapturedSectionsAsync("Blocking Detected");
+
+        var chain = OnlyRow(sections["blocking_chains"]);
+        Assert.Equal((99000L, "dmv_snapshot"), (chain["wait_time_ms"]!.GetValue<long>(), chain["source"]!.GetValue<string>()));
+        Assert.Null(chain["report_xml"]);
+    }
+
     /// <summary>Either blocking collector can open the request, so either one's run is enough once the grace is over.</summary>
     [Theory]
     [InlineData("blocked_process_report", "dmv_blocking_snapshot")]

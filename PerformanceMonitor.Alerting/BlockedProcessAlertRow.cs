@@ -197,6 +197,25 @@ ORDER BY event_time DESC";
         return merged;
     }
 
+    /// <summary>The longest wait of one pair of sessions. A snapshot gives way to a report of the same wait, which carries the XML, and the
+    /// report then shows the longer time. Two rows are the same wait when the times they cover overlap: a pair can block twice in a window.</summary>
+    public static T LongestWait<T>(
+        IEnumerable<T> waits, Func<T, bool> isReport, Func<T, DateTime> eventTime, Func<T, long> waitMs, Func<T, long, T> withWait)
+    {
+        ArgumentNullException.ThrowIfNull(waits);
+        ArgumentNullException.ThrowIfNull(isReport);
+        ArgumentNullException.ThrowIfNull(eventTime);
+        ArgumentNullException.ThrowIfNull(waitMs);
+        ArgumentNullException.ThrowIfNull(withWait);
+
+        var longestFirst = waits.OrderByDescending(waitMs).ThenByDescending(isReport).ThenByDescending(eventTime).ToList();
+        var longest = longestFirst[0];
+        var report = longestFirst.FindIndex(w => isReport(w) && StartOf(w) <= eventTime(longest) && StartOf(longest) <= eventTime(w));
+        return report < 0 ? longest : withWait(longestFirst[report], waitMs(longest));
+
+        DateTime StartOf(T wait) => eventTime(wait).AddMilliseconds(-waitMs(wait));
+    }
+
     public static void AppendDmvFallbackRows<TRow>(List<TRow> items, List<TRow> dmvItems, int cap = DefaultCap)
         where TRow : BlockedProcessAlertRow
     {
