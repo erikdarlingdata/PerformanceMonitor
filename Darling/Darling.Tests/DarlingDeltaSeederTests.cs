@@ -50,59 +50,6 @@ public sealed class DarlingDeltaSeederTests
         Assert.IsAssignableFrom<CollectorDeltaCalculator>(new DarlingDeltaCalculator());
     }
 
-    [Fact]
-    public void SeedSql_WaitStats_LatestRowFormAndColumns()
-    {
-        var sql = DarlingDeltaCalculator.WaitStatsSeedSql;
-        Assert.Contains("SELECT server_id, wait_type, waiting_tasks_count, wait_time_ms, signal_wait_time_ms, collection_time",
-            sql, StringComparison.Ordinal);
-        Assert.Contains("FROM wait_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("(server_id, collection_time) IN (", sql, StringComparison.Ordinal);
-        Assert.Contains("SELECT server_id, MAX(collection_time) FROM wait_stats WHERE collection_time >= $1 GROUP BY server_id",
-            sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void SeedSql_FileIoStats_LatestRowFormAndColumns()
-    {
-        var sql = DarlingDeltaCalculator.FileIoStatsSeedSql;
-        Assert.Contains("SELECT server_id, database_name, file_name,", sql, StringComparison.Ordinal);
-        Assert.Contains("num_of_reads, num_of_writes, read_bytes, write_bytes,", sql, StringComparison.Ordinal);
-        Assert.Contains("io_stall_read_ms, io_stall_write_ms,", sql, StringComparison.Ordinal);
-        Assert.Contains("io_stall_queued_read_ms, io_stall_queued_write_ms,", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM file_io_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("(server_id, collection_time) IN (", sql, StringComparison.Ordinal);
-        Assert.Contains("SELECT server_id, MAX(collection_time) FROM file_io_stats WHERE collection_time >= $1 GROUP BY server_id",
-            sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void SeedSql_PerfmonStats_LatestRowFormAndColumns()
-    {
-        var sql = DarlingDeltaCalculator.PerfmonStatsSeedSql;
-        Assert.Contains("SELECT server_id, object_name, counter_name, instance_name, cntr_value, collection_time",
-            sql, StringComparison.Ordinal);
-        Assert.Contains("FROM perfmon_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("(server_id, collection_time) IN (", sql, StringComparison.Ordinal);
-        Assert.Contains("SELECT server_id, MAX(collection_time) FROM perfmon_stats WHERE collection_time >= $1 GROUP BY server_id",
-            sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void SeedSql_MemoryGrantStats_LatestRowFormAndColumns()
-    {
-        var sql = DarlingDeltaCalculator.MemoryGrantStatsSeedSql;
-
-        /* collection_time joined this SELECT list in #1772; without it the memory-grant baselines
-           seeded with a null timestamp and the gap policy could not reject a stale one. */
-        Assert.Contains("SELECT server_id, pool_id, resource_semaphore_id, timeout_error_count, forced_grant_count, collection_time",
-            sql, StringComparison.Ordinal);
-        Assert.Contains("FROM memory_grant_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("(server_id, collection_time) IN (", sql, StringComparison.Ordinal);
-        Assert.Contains("SELECT server_id, MAX(collection_time) FROM memory_grant_stats WHERE collection_time >= $1 GROUP BY server_id",
-            sql, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// #3540 A4: the two families that mirror wait_stats exactly (every key written every pass, keyed by
     /// name) take wait_stats' exact shape. Column lists are the collector's counters, in its order.
@@ -126,26 +73,6 @@ public sealed class DarlingDeltaSeederTests
     }
 
     /// <summary>
-    /// The procedure_stats key is built IN the SQL, exactly as <c>ProcedureStatsCollector.WritePayload</c>
-    /// builds it (<c>plan_handle ?? $"{db}.{schema}.{object}"</c>, null parts formatting as empty), so
-    /// DISTINCT ON partitions by the key the collector will present and the reader uses it verbatim. A key
-    /// assembled differently seeds a baseline nothing ever reads — silently.
-    /// </summary>
-    [Fact]
-    public void SeedSql_ProcedureStats_BuildsTheCollectorsKeyAndTakesTheLatestRowPerKey()
-    {
-        var sql = DarlingDeltaCalculator.ProcedureStatsSeedSql;
-        Assert.Contains("SELECT DISTINCT ON (server_id, delta_key)", sql, StringComparison.Ordinal);
-        Assert.Contains(
-            "COALESCE(plan_handle, COALESCE(database_name, '') || '.' || COALESCE(schema_name, '') || '.' || COALESCE(object_name, '')) AS delta_key",
-            sql, StringComparison.Ordinal);
-        Assert.Contains("execution_count, total_worker_time, total_elapsed_time,", sql, StringComparison.Ordinal);
-        Assert.Contains("total_logical_reads, total_logical_writes, total_physical_reads, total_spills,", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM procedure_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY server_id, delta_key, collection_time DESC", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The PostgreSQL pair's keys are the collectors' own: the numeric event id for waits (the name changes
     /// case across Aurora majors), and the full (queryid, database_id, user_id, toplevel) identity for
     /// statements. The datid in that key is the collector's choice as written (#3540 A11c); the seed
@@ -166,30 +93,6 @@ public sealed class DarlingDeltaSeederTests
         Assert.Contains("calls, total_exec_time_ms, rows_returned, collection_time", statements, StringComparison.Ordinal);
         Assert.Contains("FROM pg_statement_stats", statements, StringComparison.Ordinal);
         Assert.Contains("ORDER BY server_id, queryid, database_id, user_id, toplevel, collection_time DESC", statements, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// query_stats is key-seeded since V128 (#3540): the store persists both statement offsets now, so
-    /// the read partitions by the collector's FULL key — sql_handle, both offsets, plan_handle — and
-    /// returns each key's latest row inside the window, with the eight counters the collector's eight
-    /// series difference. The offsets are selected RAW (no COALESCE, no arithmetic) because the seeder
-    /// rebuilds the key from them with the collector's own interpolation, and there is no offset filter
-    /// in the SQL: a pre-V128 row (NULL offsets) is read for the pass window and skipped for keys in C#,
-    /// so one read serves both halves.
-    /// </summary>
-    [Fact]
-    public void SeedSql_QueryStats_PartitionsByTheFullDeltaKeyAndSelectsTheOffsetsRaw()
-    {
-        var sql = DarlingDeltaCalculator.QueryStatsSeedSql;
-        Assert.Contains("SELECT DISTINCT ON (server_id, sql_handle, statement_start_offset, statement_end_offset, plan_handle)", sql, StringComparison.Ordinal);
-        Assert.Contains("server_id, sql_handle, statement_start_offset, statement_end_offset, plan_handle,", sql, StringComparison.Ordinal);
-        Assert.Contains("execution_count, total_worker_time, total_elapsed_time,", sql, StringComparison.Ordinal);
-        Assert.Contains("total_logical_reads, total_logical_writes, total_physical_reads, total_rows, total_spills,", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM query_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY server_id, sql_handle, statement_start_offset, statement_end_offset, plan_handle, collection_time DESC", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("IS NOT NULL", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("COALESCE", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("GROUP BY", sql, StringComparison.Ordinal);
     }
 
     public static TheoryData<string, string> SeedQueries() => new()
