@@ -245,10 +245,6 @@ public sealed class ServerTagStoreLiveTests
         public Task<System.Collections.Generic.IReadOnlyList<int>> AssignAsync(int tagId, System.Collections.Generic.IReadOnlyList<int> serverIds, System.Threading.CancellationToken ct = default) => inner.AssignAsync(tagId, serverIds, ct);
 
         public Task<System.Collections.Generic.IReadOnlyList<int>> UnassignAsync(int tagId, System.Collections.Generic.IReadOnlyList<int> serverIds, System.Threading.CancellationToken ct = default) => inner.UnassignAsync(tagId, serverIds, ct);
-
-        public Task<bool> HasChildrenAsync(int tagId, System.Threading.CancellationToken ct = default) => inner.HasChildrenAsync(tagId, ct);
-
-        public Task ClearForServerAsync(int serverId, System.Threading.CancellationToken ct = default) => inner.ClearForServerAsync(serverId, ct);
     }
 
     [Fact]
@@ -331,6 +327,5 @@ public sealed class ServerTagStoreLiveTests
         Assert.Equal([1, 2], await store.AssignAsync(tag.Id, [1, 2], ct));
         Assert.Equal([3], await store.AssignAsync(tag.Id, [2, 3], ct));
         Assert.Equal([1, 3], await store.UnassignAsync(tag.Id, [1, 3, 4], ct));
-        Assert.True(await store.HasChildrenAsync(tag.Id, ct) == false);
     }
 }

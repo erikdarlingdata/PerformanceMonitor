@@ -35,12 +35,6 @@ public sealed class PseudonymKey
         _bytes = bytes.ToArray();
     }
 
-    /// <summary>A new random key.</summary>
-    public static PseudonymKey Generate() => new(RandomNumberGenerator.GetBytes(Length));
-
-    /// <summary>The raw bytes, for the one place that stores them (Lite's credential entry, a test vector). Never log them.</summary>
-    internal byte[] Export() => (byte[])_bytes.Clone();
-
     /// <summary>Prints the type name only, so a log line that formats a key leaks nothing.</summary>
     public override string ToString() => nameof(PseudonymKey);
 

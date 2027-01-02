@@ -6,15 +6,7 @@ namespace PerformanceMonitor.Exporter;
 /// </summary>
 public static class CoreTableMetadata
 {
-    /// <summary>The time column of each table that does not use <see cref="DefaultTimeColumn"/>.</summary>
-    public static readonly IReadOnlyDictionary<string, string> LoaderTimeColumn = new Dictionary<string, string>(StringComparer.Ordinal)
-    {
-        [HourlyTables.QueryStatsHourly] = "hour",
-        [HourlyTables.ProcedureStatsHourly] = "hour",
-        [QueryStoreTables.QueryStoreStats] = "interval_start_time_utc",
-    };
-
-    /// <summary>The fallback time column for any table not in <see cref="LoaderTimeColumn"/>.</summary>
+    /// <summary>The time column of every table that has no column of its own.</summary>
     public const string DefaultTimeColumn = "collection_time";
 
     /// <summary>The key columns of each dimension table, in key order.</summary>

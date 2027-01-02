@@ -23,12 +23,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Darling's <see cref="IPostgresAlertReadAdapter"/>: the three Tier 0 predictors plus the poison wait pressure read
+/// The PostgreSQL-only alert reads, kept off <see cref="IAlertReadAdapter"/>, which Lite implements too: the three Tier 0 predictors plus the poison wait pressure read
 /// (#2711), out of the store.
 /// <para>The Tier 0 queries take the latest reading per subject because those three are levels. The poison wait read
 /// accumulates, see <see cref="PoisonWaitSql"/>.</para>
 /// </summary>
-public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
+public sealed class DarlingPostgresAlertReadAdapter
 {
     private readonly NpgsqlDataSource _postgres;
 
@@ -275,6 +275,14 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         LEFT JOIN accumulated AS a ON true
         """;
 
+    /// <summary>
+    /// Accumulated wait time per poison wait event over the alert's window (#2711), the one read here that is not a current
+    /// state (see <see cref="PostgresAlertEvaluator.PoisonWaitWindowMinutes"/>).
+    /// <para>An empty <see cref="PostgresPoisonWaitWindow.Waits"/> is the healthy case and the only possible answer where the engine does
+    /// not populate the source (cumulative wait counters are Aurora-only), and both are silence. An unobserved window
+    /// is not (#3653): a standing alert clears only when <see cref="PostgresPoisonWaitWindow.Observed"/> says the
+    /// window was looked at.</para>
+    /// </summary>
     public async Task<PostgresPoisonWaitWindow> GetPoisonWaitPressureAsync(
         int serverId, CancellationToken cancellationToken = default)
     {
@@ -486,6 +494,11 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         return tops;
     }
 
+    /// <summary>
+    /// Freeze headroom per database: the worst (oldest) of XID and MultiXact age.
+    /// <para>Exhausted transaction IDs stop all writes and the remedy is hours of vacuuming, so the alert fires while
+    /// there is still time to act.</para>
+    /// </summary>
     public async Task<List<PostgresWraparoundAlertInfo>> GetWraparoundRiskAsync(
         int serverId, CancellationToken cancellationToken = default)
     {
@@ -552,6 +565,10 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         return rows;
     }
 
+    /// <summary>
+    /// What is holding back the xmin horizon, and for how long.
+    /// <para>Persistence is part of the read: it separates a chronic holder from a query that ran long.</para>
+    /// </summary>
     public async Task<PostgresXminHorizonAlertInfo?> GetXminHorizonAsync(
         int serverId, CancellationToken cancellationToken = default)
     {
@@ -586,6 +603,10 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             AsUtc(reader, 8));
     }
 
+    /// <summary>
+    /// Replication slots that are retaining WAL, with whether the pile is still growing.
+    /// <para>Growth separates a consumer that is behind from a volume filling up. Per-instance: slots live on the writer.</para>
+    /// </summary>
     public async Task<List<PostgresSlotAlertInfo>> GetReplicationSlotRiskAsync(
         int serverId, CancellationToken cancellationToken = default)
     {

@@ -56,9 +56,6 @@ public interface IBaselineRollback
 /// </summary>
 public interface ICollectorDeltaCalculator
 {
-    long CalculateDelta(int serverId, string collectorName, string key, long currentValue,
-        DateTime? collectionTime = null, int maxGapSeconds = 0);
-
     long CalculateDeltaWithInterval(int serverId, string collectorName, string key, long currentValue,
         out int intervalSeconds, DateTime? collectionTime = null, int maxGapSeconds = 0);
 
@@ -143,14 +140,6 @@ public interface ICollectorDeltaCalculator
     void NoteWaitStatsClear(int serverId, string serverName, DateTime nowUtc)
     {
     }
-
-    /// <summary>
-    /// Hands back and forgets every wait-stats-clear account queued for <paramref name="serverId"/> by
-    /// <see cref="NoteWaitStatsClear"/>. A host calls this once per collector run and logs each line at Information
-    /// as given, since the sentence is complete (unlike <see cref="DrainDiscontinuities"/>'s lines, which a host wraps).
-    /// </summary>
-    IReadOnlyList<string> DrainWaitStatsClearWarnings(int serverId)
-        => Array.Empty<string>();
 
     /// <summary>
     /// #7419: captures the cached baselines and pass windows on <paramref name="serverId"/> before a read advances them.

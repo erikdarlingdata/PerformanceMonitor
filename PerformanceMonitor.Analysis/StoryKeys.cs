@@ -76,19 +76,10 @@ public sealed class StoryKeys
         new(pathKeys ?? [], []);
 
     /// <summary>
-    /// A chain and its levers, named directly.
-    /// </summary>
-    public static StoryKeys Of(IReadOnlyList<string> pathKeys, IReadOnlyList<string> sideLeafKeys) =>
-        new(pathKeys ?? [], sideLeafKeys ?? []);
-
-    /// <summary>
     /// Every key this finding is about, in one order for every consumer: the chain root-first, then the levers in the engine's
     /// severity order, each key once (ordinal). A lever can also be a hop on another finding's chain, and a recommendation row that
     /// appeared twice would read as two suggestions.
     /// </summary>
     public IEnumerable<string> All =>
         PathKeys.Concat(SideLeafKeys).Distinct(StringComparer.Ordinal);
-
-    /// <summary>The chain as a set, for the drill-down collectors' "is this key on the path" tests.</summary>
-    public HashSet<string> PathKeySet() => PathKeys.ToHashSet(StringComparer.Ordinal);
 }

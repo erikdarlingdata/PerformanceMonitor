@@ -264,7 +264,6 @@ public sealed class StoreLockTimeoutException : TimeoutException
     {
         Waited = waited;
         Holders = holders;
-        Requester = requester;
     }
 
     /// <summary>How long the caller waited before giving up.</summary>
@@ -272,9 +271,6 @@ public sealed class StoreLockTimeoutException : TimeoutException
 
     /// <summary>Who held the lock at any time during the wait (#13023), the one that covered most of the wait first. Empty when none was registered.</summary>
     public IReadOnlyList<StoreLockHolder> Holders { get; }
-
-    /// <summary>The caller that gave up, as <c>File.Method</c>.</summary>
-    public string Requester { get; }
 
     /// <summary>"Held by A (read lock, held 41 s), B (read lock, held 3 s, then released)", or an empty string when nothing was registered.</summary>
     public static string FormatHolders(IReadOnlyList<StoreLockHolder> holders, int maxNamed = MaxNamedHolders)

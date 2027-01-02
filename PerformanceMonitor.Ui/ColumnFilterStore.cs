@@ -140,15 +140,6 @@ public sealed class ColumnFilterStore : IDisposable
     /// How long the next retry of a failed save waits: the debounce after the first failure, doubling after each further
     /// one, at most <see cref="MaxRetryDelay"/> (or the debounce itself when that is longer). A save that works resets it.
     /// </summary>
-    public TimeSpan RetryDelay
-    {
-        get
-        {
-            lock (_gate)
-                return RetryDelayLocked();
-        }
-    }
-
     private TimeSpan RetryDelayLocked()
     {
         if (_failedSaves <= 1)

@@ -35,8 +35,8 @@ public sealed record PerfCastTenantDatabaseSize(
 
 /// <summary>
 /// What query stats collection left out of this window (#10528), stated beside the attributed share. No row is stamped before
-/// its run, so a gap of up to an hour puts its CPU in the next hour and a longer one loses it to a baseline row. Fixed filters
-/// are <see cref="DarlingPerfCastTenantReader.CollectorFixedFilters"/>.
+/// its run, so a gap of up to an hour puts its CPU in the next hour and a longer one loses it to a baseline row. The
+/// collector's own fixed filters leave no row here.
 /// <list type="bullet">
 /// <item><see cref="BaselineRows"/>: rows with <c>sample_interval_seconds = 0</c>, left out of raw and io hourly hours. The
 /// legacy hourly has no such filter (<see cref="LegacyHourlyHoursUtc"/>).</item>
@@ -101,16 +101,6 @@ public static class DarlingPerfCastTenantReader
 
     /// <summary>A query_stats run with this many drained rows is at or near <see cref="CandidateCap"/>: the collector drops its own statements after its TOP.</summary>
     public const int CapBoundRows = QueryStatsCollector.CapBoundRowThreshold;
-
-    /// <summary>The query stats collector's fixed filters, which no store row records: what the attributed share can never include.</summary>
-    public static readonly IReadOnlyList<string> CollectorFixedFilters =
-    [
-        "System databases (master, tempdb, model, msdb), the resource database, database id 32761 and the PerformanceMonitor database are not read.",
-        "A plan whose database id matches no database is not read.",
-        $"Only statements that ran in the last 10 minutes, or since the last collection, are read, at most {QueryStatsCollector.MaxCandidateRows} a run by last execution time.",
-        $"Of those, a run stores the top {QueryStatsCollector.RowsPerRankingPerRun} by each of CPU, elapsed time, executions and logical reads, and drops statements with no work in the interval.",
-        "A plan evicted between two collections loses the CPU it did since the earlier one.",
-    ];
 
     /// <summary>$1 server_id, $2/$3 the window: the server's excluded databases and its query_stats runs' cut counts in ($2, $3].</summary>
     public const string CollectorFactsSql = @"

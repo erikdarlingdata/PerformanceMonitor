@@ -120,17 +120,6 @@ ORDER BY opened_at DESC LIMIT 1";
         return fresh;
     }
 
-    /// <summary>
-    /// Each signature in <paramref name="signatures"/> with a live merge, mapped to the signature it is merged into. A signature
-    /// with no live merge is not in the answer.
-    /// </summary>
-    public async Task<IReadOnlyDictionary<string, string>> CanonicalAsync(
-        int serverId, IEnumerable<string> signatures, CancellationToken cancellationToken)
-    {
-        await using var connection = await _dataSource.OpenConnectionAsync(StoreSessionNames.DeadlockSignatures, cancellationToken);
-        return await CanonicalAsync(connection, null, serverId, signatures, cancellationToken);
-    }
-
     private async Task<Dictionary<string, string>> CanonicalAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, IEnumerable<string> signatures, CancellationToken cancellationToken)
     {

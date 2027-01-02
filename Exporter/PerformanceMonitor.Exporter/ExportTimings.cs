@@ -57,7 +57,7 @@ public static class ExportPhases
 /// </summary>
 public sealed class ExportTimings
 {
-    private ContentFetchPacer? _pacer;
+    private readonly ContentFetchPacer? _pacer;
     private long _storeReadTicks;
     private long _connectTicks;
     private long _parseTicks;
@@ -72,9 +72,6 @@ public sealed class ExportTimings
     {
         _pacer = pacer;
     }
-
-    /// <summary>Sets the pacer whose total sleep is reported as <c>pace_sleep_ms</c>, for an exporter that builds its pacer after this object.</summary>
-    public void UsePacer(ContentFetchPacer pacer) => _pacer = pacer;
 
     /// <summary>Opens a store connection (including the session guards) and adds the elapsed time to <c>store_connect_ms</c>.</summary>
     public async Task<NpgsqlConnection> OpenConnectionAsync(NpgsqlConnectionStringBuilder builder, CancellationToken ct)

@@ -72,23 +72,6 @@ WHERE id = 1";
         PlanXmlCompression = reader.GetString(12),
     };
 
-    /// <summary>
-    /// Whether the service reports itself paused (the Pause/Resume toggle's state). Returns <c>false</c> on any non-cancellation error
-    /// (a pre-V17 store, a transient blip), as <see cref="IsConfigSeededAsync"/> does, so the toggle degrades to "Running".
-    /// </summary>
-    public async Task<bool> IsServicePausedAsync(CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            var row = await GetServiceConfigAsync(cancellationToken);
-            return row?.Paused ?? false;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            return false;
-        }
-    }
-
     /// <summary>Updates the viewer-owned service flags whole (MCP, web dashboard, global plan capture). The Settings window saves with
     /// <see cref="SaveServiceFlagsAsync"/>. A no-op on an unseeded store (zero rows). Read-only seats throw <see cref="ViewerReadOnlyException"/>.</summary>
     public async Task UpdateServiceFlagsAsync(

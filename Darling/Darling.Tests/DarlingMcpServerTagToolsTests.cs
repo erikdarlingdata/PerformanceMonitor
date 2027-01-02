@@ -157,11 +157,6 @@ internal sealed class InMemoryServerTagStore : IServerTagStore
         return Task.FromResult<IReadOnlyList<int>>(removed);
     }
 
-    public Task<bool> HasChildrenAsync(int tagId, CancellationToken ct = default) =>
-        Task.FromResult(Tags.Any(t => t.ParentId == tagId));
-
-    public Task ClearForServerAsync(int serverId, CancellationToken ct = default) => Task.CompletedTask;
-
     private void Landed()
     {
         Writes++;

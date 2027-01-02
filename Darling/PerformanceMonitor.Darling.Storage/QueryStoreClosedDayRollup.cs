@@ -1776,12 +1776,6 @@ WHERE b.server_id = f.server_id
         return RunTickAsync(dataSource, nowUtc, retentionDays, rawRetentionDays, logger, () => clock.Elapsed, cancellationToken, pacerFactory);
     }
 
-    /// <summary><see cref="RunTickAsync(NpgsqlDataSource, DateTime, int, ILogger, CancellationToken)"/> with the elapsed time since the
-    /// tick began supplied by <paramref name="elapsed"/>, read before each build starts.</summary>
-    public static Task<TickResult> RunTickAsync(
-        NpgsqlDataSource dataSource, DateTime nowUtc, int retentionDays, ILogger logger, Func<TimeSpan> elapsed, CancellationToken cancellationToken) =>
-        RunTickAsync(dataSource, nowUtc, retentionDays, null, logger, elapsed, cancellationToken);
-
     /// <summary>The tick, with the hourly step (<paramref name="rawRetentionDays"/>) and the elapsed clock. <paramref name="pacerFactory"/> builds the
     /// WAL pacer the hourly step's sliced prune runs under (#9690); null runs it unpaced.</summary>
     public static async Task<TickResult> RunTickAsync(

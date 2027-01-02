@@ -33,14 +33,6 @@ public sealed partial class ViewerDataService
     /// <summary>The tier-routed form. See <see cref="DailySummarySql.RangeSqlFor(RetentionTier)"/>.</summary>
     public static string DailySummaryRangeSqlFor(RetentionTier tier) => DailySummarySql.RangeSqlFor(tier);
 
-    /// <summary>The tier-routed form over a resolved hourly relation (#3653, Q12). See
-    /// <see cref="DailySummarySql.RangeSqlFor(RetentionTier, string)"/>.</summary>
-    public static string DailySummaryRangeSqlFor(RetentionTier tier, string hourlyRelation) => DailySummarySql.RangeSqlFor(tier, hourlyRelation);
-
-    /// <summary>The stitch-aware routed form (#3653 A6, lane LA-3b2). See
-    /// <see cref="DailySummarySql.RangeSqlFor(RetentionTier, RollupCoverage, DateTime)"/>.</summary>
-    public static string DailySummaryRangeSqlFor(RetentionTier tier, RollupCoverage coverage, DateTime windowStartUtc) => DailySummarySql.RangeSqlFor(tier, coverage, windowStartUtc);
-
     /// <summary>#4232: this viewer instance's own closed-day cache for the calendar's range read (ruling item 6
     /// — the WPF viewer keeps its own instance, distinct from the service's shared one). Benignly racy like
     /// <see cref="GetRollupAvailabilityAsync"/>'s cache: concurrent tab loads may miss together and compute the

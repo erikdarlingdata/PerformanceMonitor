@@ -116,14 +116,6 @@ SELECT EXISTS (
     internal static readonly int HourlyLists = (int)DarlingMcpFindDatabaseTools.LookBack.TotalHours - 1;
 
     /// <summary>
-    /// The <see cref="McpDatabaseNameSource"/> the service's host registers: the store is the request's <see cref="NpgsqlDataSource"/>, and
-    /// each statement has <see cref="McpDatabaseNameFilter.LookupDeadline"/>.
-    /// </summary>
-    public static Task<McpDatabaseNameLookup?> CandidatesAsync(
-        IServiceProvider? services, string? serverName, string databaseName, bool changesState, CancellationToken cancellationToken) =>
-        CandidatesAsync(services, serverName, databaseName, changesState, McpDatabaseNameFilter.LookupDeadline, cancellationToken);
-
-    /// <summary>
     /// The same lookup with each statement given <paramref name="lookupDeadline"/>, the deadline the host's filter gives the whole lookup, so
     /// no statement ends before the filter stops waiting (#10556).
     /// </summary>

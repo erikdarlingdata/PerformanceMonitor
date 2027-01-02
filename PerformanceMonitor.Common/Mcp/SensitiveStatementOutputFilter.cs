@@ -76,8 +76,6 @@ public static class SensitiveStatementOutputFilter
     private static SensitiveStatements.JudgeBudget NewBudget() => SensitiveStatements.NewReadBudget();
 
     /// <summary>The sweep of one resource read: the same instance when nothing in it is named.</summary>
-    public static ReadResourceResult SweepResource(ReadResourceResult result, string? uri) => SweepResource(result, uri, NewBudget());
-
     private static ReadResourceResult SweepResource(ReadResourceResult result, string? uri, SensitiveStatements.JudgeBudget budget)
     {
         if (result is null) return result!;

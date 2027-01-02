@@ -39,14 +39,8 @@ internal static class QueryStoreDayMap
         internal IReadOnlyList<Entry> Entries { get; }
 
         /// <summary>
-        /// The Regular rows the file holds for <paramref name="serverId"/> whose hour is in [<paramref name="from"/>, <paramref name="to"/>) (a null bound is
-        /// open) when <paramref name="timed"/> is true, plus those with no hour when <paramref name="withNoHour"/> is true.
-        /// </summary>
-        internal long RowsIn(int serverId, bool timed, DateTime? from, DateTime? to, bool withNoHour) =>
-            Entries.Where(e => e.ServerId == serverId && Matches(e, timed, from, to, withNoHour)).Sum(e => e.Rows);
-
-        /// <summary>
-        /// True when the file holds a Regular row of <paramref name="serverId"/> in the range (<see cref="RowsIn"/>). An hour <paramref name="skipHour"/>
+        /// True when the file holds a Regular row of <paramref name="serverId"/> whose hour is in [<paramref name="from"/>, <paramref name="to"/>) (a null
+        /// bound is open) when <paramref name="timed"/> is true, or one with no hour when <paramref name="withNoHour"/> is true. An hour <paramref name="skipHour"/>
         /// names (a day the read takes from its day file) does not count.
         /// </summary>
         internal bool HoldsAny(int serverId, bool timed, DateTime? from, DateTime? to, bool withNoHour, Func<DateTime, bool>? skipHour = null) =>

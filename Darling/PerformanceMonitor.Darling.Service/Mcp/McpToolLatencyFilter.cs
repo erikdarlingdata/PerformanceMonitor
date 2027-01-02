@@ -56,11 +56,6 @@ public sealed class McpToolLatencyFilter
 
     private readonly ReadAdmission? _admission;
 
-    public McpToolLatencyFilter(ReadLatencyAccumulator readLatency, ILogger? logger)
-        : this(readLatency, logger, null)
-    {
-    }
-
     internal McpToolLatencyFilter(ReadLatencyAccumulator readLatency, ILogger? logger, SlowReadLog? slowReads, ReadAdmission? admission = null)
     {
         _readLatency = readLatency ?? throw new ArgumentNullException(nameof(readLatency));

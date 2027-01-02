@@ -91,6 +91,4 @@ public sealed class DatabaseStateExpectedRow
     public string ExpectedState { get; set; } = "";
     public bool IsUserOverride { get; set; }
     public string? LogReuseWaitDesc { get; set; }
-
-    public bool IsIgnored => ExpectedState == DatabaseStateTokens.Ignore;
 }

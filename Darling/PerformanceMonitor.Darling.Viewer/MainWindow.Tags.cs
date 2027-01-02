@@ -93,6 +93,7 @@ public partial class MainWindow
             try
             {
                 _fleet.SetTags(tags, assignments);
+                UpdateServerCountText();
                 ServerListKeyboard.Rebind(ServerList, _fleet.Visible);
                 ServerList.SelectedItem = _fleet.ResolveSelection(previous);
             }

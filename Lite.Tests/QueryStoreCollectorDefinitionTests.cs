@@ -994,7 +994,6 @@ public sealed class QueryStoreCollectorDefinitionTests
            instead of dropping the remainder, so the smaller budget costs catch-up latency, never data. */
         Assert.Equal("database_name", QueryStoreCollector.Instance.PerDatabaseWatermarkColumn);
         Assert.Equal(QueryStoreCollector.MaxRowsPerDatabase, QueryStoreCollector.Instance.PerItemRowCountWarnThreshold);
-        Assert.Equal(QueryStoreCollector.MaxTextBytesPerDatabase, QueryStoreCollector.Instance.PerItemTextByteBudget);
         Assert.Equal(64 * 1024 * 1024, QueryStoreCollector.MaxTextBytesPerDatabase);
     }
 

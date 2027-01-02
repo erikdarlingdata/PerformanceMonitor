@@ -22,7 +22,7 @@ namespace Darling.Tests;
 /// drops exact tuples only — no partial match on fewer than all four columns drops a row.
 ///
 /// <para>RED on dev: <c>INaturalKeyDedupedCollector</c> does not exist there and <c>JobHistoryCollector</c>
-/// declares no <c>NaturalKeyColumns</c>/<c>GetNaturalKey</c>/<c>DropAlreadyStored</c> members — a compile
+/// declares no <c>GetNaturalKey</c>/<c>DropAlreadyStored</c> members — a compile
 /// failure against <c>origin/dev</c>, not a runtime mismatch.</para>
 /// </summary>
 public sealed class JobHistoryNaturalKeyDedupeTests

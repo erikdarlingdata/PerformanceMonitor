@@ -11,9 +11,7 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The runtime connection status of a server. Transient, not persisted. Shared by Lite and Dashboard: Dashboard sets
-/// <see cref="InstalledMonitorVersion"/>, Lite sets <see cref="SqlServerVersion"/>, <see cref="SqlMajorVersion"/> and
-/// <see cref="HasMsdbAccess"/>, and the other app leaves them at their defaults.
+/// The runtime connection status of a server. Transient, not persisted.
 /// </summary>
 public class ServerConnectionStatus
 {
@@ -62,12 +60,6 @@ public class ServerConnectionStatus
             : null;
 
     /// <summary>
-    /// The SQL Server start time, queried from sys.dm_os_sys_info.
-    /// Only populated when server is online.
-    /// </summary>
-    public DateTime? ServerStartTime { get; set; }
-
-    /// <summary>
     /// The SQL Server version string. (Lite) Only populated when server is online.
     /// </summary>
     public string? SqlServerVersion { get; set; }
@@ -106,12 +98,6 @@ public class ServerConnectionStatus
     public bool HasMsdbAccess { get; set; } = true;
 
     /// <summary>
-    /// The installed PerformanceMonitor version on the server (e.g., "2.5.0"). (Dashboard)
-    /// Null if the PerformanceMonitor database is not installed.
-    /// </summary>
-    public string? InstalledMonitorVersion { get; set; }
-
-    /// <summary>
     /// The server's UTC offset in minutes, queried via DATEDIFF(MINUTE, GETUTCDATE(), GETDATE()).
     /// Used to convert UTC-stored collection_time values to server-local time for display.
     /// </summary>
@@ -135,65 +121,6 @@ public class ServerConnectionStatus
 
             if (IsOnline == true)
                 return "Online";
-
-            return "Offline";
-        }
-    }
-
-    /// <summary>
-    /// Gets the status icon for the UI (checkmark or X).
-    /// </summary>
-    public string StatusIcon
-    {
-        get
-        {
-            if (!LastChecked.HasValue)
-                return "?";
-
-            return IsOnline == true ? "✓" : "✗"; // checkmark or X
-        }
-    }
-
-    /// <summary>
-    /// Gets the formatted "last checked" time for display.
-    /// </summary>
-    public string LastCheckedDisplay
-    {
-        get
-        {
-            if (!LastChecked.HasValue)
-                return "Never checked";
-
-            var elapsed = DateTime.Now - LastChecked.Value;
-
-            if (elapsed.TotalSeconds < 60)
-                return "Checked just now";
-
-            if (elapsed.TotalMinutes < 60)
-                return $"Checked {(int)elapsed.TotalMinutes}m ago";
-
-            if (elapsed.TotalHours < 24)
-                return $"Checked {(int)elapsed.TotalHours}h ago";
-
-            return $"Checked {LastChecked.Value.ToString("g")}";
-        }
-    }
-
-    public string StatusDurationDisplay
-    {
-        get
-        {
-            if (!IsOnline.HasValue)
-                return string.Empty;
-
-            if (IsOnline == true)
-            {
-                if (ServerStartTime.HasValue)
-                {
-                    return $"Online since {ServerStartTime.Value.ToString("g")}";
-                }
-                return "Online";
-            }
 
             return "Offline";
         }

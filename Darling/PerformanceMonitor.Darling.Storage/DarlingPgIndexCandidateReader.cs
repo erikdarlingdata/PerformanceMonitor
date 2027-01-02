@@ -121,11 +121,6 @@ public static class DarlingPgIndexCandidateReader
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
-    public static Task<QualstatsRead> ReadQualstatsAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, string? databaseName,
-        CancellationToken cancellationToken = default) =>
-        ReadQualstatsAsync(postgres, serverId, startUtc, endUtc, databaseName, MaxPredicates, cancellationToken);
-
     /// <param name="maxPredicates">The cap. A parameter so a test can reach it with a few rows, and so the shared composition (#12277) can name it: the tools always read <see cref="MaxPredicates"/>.</param>
     public static async Task<QualstatsRead> ReadQualstatsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, string? databaseName,

@@ -449,14 +449,9 @@ AND   j.scheduled";
 
     /// <summary>
     /// Daily rollups stale past <see cref="DailyRollupStaleAfterSpanFor"/>, as <see cref="StuckPolicyJobArm.DailyRollupStale"/>
-    /// jobs (#8302). Running jobs and empty rollups are skipped, and hourlies are left to the other arms. A failed read or
-    /// plain PostgreSQL yields an empty list.
+    /// jobs (#8302). Running jobs and empty rollups are skipped, and hourlies are left to the other arms. Plain PostgreSQL yields an
+    /// empty list, and a failed read null (#12628).
     /// </summary>
-    public static async Task<IReadOnlyList<StuckPolicyJob>> ReadStaleDailyRollupsAsync(
-        NpgsqlConnection connection, DateTime nowUtc, ILogger? logger, CancellationToken cancellationToken = default) =>
-        await TryReadStaleDailyRollupsAsync(connection, nowUtc, logger, cancellationToken) ?? Array.Empty<StuckPolicyJob>();
-
-    /// <summary><see cref="ReadStaleDailyRollupsAsync"/>, answering null when the read failed (#12628).</summary>
     private static async Task<IReadOnlyList<StuckPolicyJob>?> TryReadStaleDailyRollupsAsync(
         NpgsqlConnection connection, DateTime nowUtc, ILogger? logger, CancellationToken cancellationToken)
     {

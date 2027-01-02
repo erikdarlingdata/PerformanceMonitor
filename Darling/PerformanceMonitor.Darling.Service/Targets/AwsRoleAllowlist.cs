@@ -180,7 +180,4 @@ public sealed class AwsRoleAllowlist
         ArgumentNullException.ThrowIfNull(allowlist);
         return allowlist.IsAllowed(roleArn);
     }
-
-    /// <summary><see cref="IsAllowed(string?)"/> against <see cref="Current"/>.</summary>
-    public static bool IsAllowedNow(string? roleArn) => Current.IsAllowed(roleArn);
 }

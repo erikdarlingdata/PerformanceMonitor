@@ -176,20 +176,14 @@ internal static class DarlingQueryStoreRegressionReader
             ) AS has_recent
         """;
 
-    /// <summary>Runs <see cref="QueryStoreRegressionsTableSql"/> where the interval table's gate allows
+    /// <summary>
+    /// Runs <see cref="QueryStoreRegressionsTableSql"/> where the interval table's gate allows
     /// (<see cref="TryGetQueryStoreRegressionsFromTableAsync"/>, #5809), and <see cref="QueryStoreRegressionsSql"/> over raw
     /// otherwise. <paramref name="baselineStartUtc"/> is the baseline's lower bound (#4195), <paramref name="startUtc"/>
     /// minus <see cref="BaselineLookbackDays"/>. It is a parameter so the bound stays a plain timestamp: an interval computed inside the
-    /// statement would cost TimescaleDB its plan-time chunk exclusion.</summary>
-    public static async Task<List<RegressionRow>> GetQueryStoreRegressionsAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc,
-        DatabaseFilter databases, int limit, DateTime baselineStartUtc, CancellationToken cancellationToken = default)
-        => (await ReadQueryStoreRegressionsAsync(
-            postgres, serverId, startUtc, endUtc, databases, limit, baselineStartUtc, null, cancellationToken)).Rows;
-
-    /// <summary>
-    /// <see cref="GetQueryStoreRegressionsAsync"/> with the tier that answered: <see cref="ReadScope.SourceIntervalTable"/>
-    /// or <see cref="ReadScope.SourceRaw"/>, the words <c>get_query_store_top</c>'s <c>history_source</c> uses (#5809).
+    /// statement would cost TimescaleDB its plan-time chunk exclusion.
+    /// <para>The answer names the tier it came from: <see cref="ReadScope.SourceIntervalTable"/>
+    /// or <see cref="ReadScope.SourceRaw"/>, the words <c>get_query_store_top</c>'s <c>history_source</c> uses (#5809).</para>
     /// <para>This form binds no data start. The tool uses the overload that takes one.</para>
     /// </summary>
     public static Task<(List<RegressionRow> Rows, string Source)> ReadQueryStoreRegressionsAsync(
@@ -633,7 +627,7 @@ internal static class DarlingQueryStoreRegressionReader
     }
 
     /// <summary>Runs <see cref="RegressionCoverageSql"/>. <paramref name="databases"/> narrows both questions to
-    /// the chosen databases, as <see cref="GetQueryStoreRegressionsAsync"/> does (#5245; <see cref="DatabaseFilter.All"/>,
+    /// the chosen databases, as <see cref="ReadQueryStoreRegressionsAsync"/> does (#5245; <see cref="DatabaseFilter.All"/>,
     /// the default: every database).</summary>
     public static async Task<(bool HasBaseline, bool HasRecent)> GetCoverageAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, DateTime baselineStartUtc,

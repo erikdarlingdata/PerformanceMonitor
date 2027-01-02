@@ -171,27 +171,6 @@ internal static class QueryStoreClutterFleetReference
         }
     }
 
-    /// <summary>Completes when no computation for this store is running. For tests, which drop their store afterwards.</summary>
-    internal static async Task WhenIdleAsync(NpgsqlDataSource postgres)
-    {
-        if (!s_stores.TryGetValue(postgres, out var flights))
-        {
-            return;
-        }
-
-        Task[] running;
-        lock (flights)
-        {
-            running = flights.Values.Select(f => (Task)f.Task).ToArray();
-        }
-
-        foreach (var task in running)
-        {
-            try { await task; }
-            catch (Exception) { /* the computation's own failure is its callers' to see */ }
-        }
-    }
-
     private static async Task<Outcome> RunAsync(
         Dictionary<Key, Flight> flights, Key key, Flight flight, Func<CancellationToken, Task<Reference>> compute, TimeProvider clock, ILogger? logger,
         ReadScope? starter, DateTime windowEndUtc)

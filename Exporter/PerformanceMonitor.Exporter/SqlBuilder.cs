@@ -309,22 +309,6 @@ public static class SqlBuilder
         """;
 
     /// <summary>
-    /// Query Store's distinct plan keys for the window. collection_time is widened past --to for a late snapshot, and
-    /// interval_start_time_utc is the true boundary. server_id serves the plan_map lookup and never reaches the output.
-    /// </summary>
-    public const string QueryStorePlanShapeKeySql = """
-        /* darling-export:query_store_plan_shape.key */
-        SELECT server_id, server_name, query_plan_hash, min(interval_start_time_utc) AS first_seen, max(interval_start_time_utc) AS last_seen,
-               (array_agg(database_name ORDER BY database_name, plan_id))[1] AS example_database_name,
-               (array_agg(plan_id ORDER BY database_name, plan_id))[1] AS example_plan_id
-        FROM collect.query_store_stats
-        WHERE collection_time >= @from AND collection_time < @to_plus_2h
-              AND interval_start_time_utc >= @from AND interval_start_time_utc < @to
-              AND query_plan_hash IS NOT NULL
-        GROUP BY server_id, server_name, query_plan_hash
-        """;
-
-    /// <summary>
     /// The plan-key query in DuckDB over <c>query_store_raw</c>. NULLS LAST matches PostgreSQL's <c>array_agg</c> order.
     /// Text order matches only under the store's libc 'C' collation, so AssertCCollationAsync is a hard precondition.
     /// <c>executions</c> and <c>cpu_us</c> sum the latest snapshot per interval only (<c>rn = 1</c>, same partition as
@@ -350,22 +334,6 @@ public static class SqlBuilder
         )
         GROUP BY server_id, server_name, query_plan_hash
         ORDER BY server_id, server_name, query_plan_hash
-        """;
-
-    /// <summary>
-    /// Query Store's distinct (server_name, database_name, query_hash) text keys for the window, with the same window rule as
-    /// <see cref="QueryStorePlanShapeKeySql"/>. example_query_id is the smallest query_id for the key, and resolves one
-    /// example text through query_store_text.
-    /// </summary>
-    public const string QueryStoreTextKeySql = """
-        /* darling-export:query_store_text.key */
-        SELECT server_id, server_name, database_name, query_hash, min(interval_start_time_utc) AS first_seen, max(interval_start_time_utc) AS last_seen,
-               (array_agg(query_id ORDER BY query_id))[1] AS example_query_id
-        FROM collect.query_store_stats
-        WHERE collection_time >= @from AND collection_time < @to_plus_2h
-              AND interval_start_time_utc >= @from AND interval_start_time_utc < @to
-              AND query_hash IS NOT NULL
-        GROUP BY server_id, server_name, database_name, query_hash
         """;
 
     /// <summary>

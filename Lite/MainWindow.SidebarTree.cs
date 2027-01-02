@@ -75,6 +75,7 @@ public partial class MainWindow
                 .SelectMany(kv => kv.Value.Select(tid => new ServerTagAssignment(kv.Key, tid)))
                 .ToList();
             _fleet.SetTags(_tags, assignments);
+            ServerCountText.Text = _fleet.CountText;
 
             ServerListKeyboard.Rebind(ServerListView, _fleet.Visible);
             ServerListView.SelectedItem = _fleet.ResolveSelection(previousServerId);

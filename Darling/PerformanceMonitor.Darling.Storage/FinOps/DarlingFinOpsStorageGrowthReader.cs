@@ -54,38 +54,6 @@ public sealed record IndexUsageDto(
 /// </summary>
 public static class DarlingFinOpsStorageGrowthReader
 {
-    /// <summary>The newest <c>database_size_stats</c> snapshot at or before <paramref name="asOf"/> for one server (#4245).
-    /// A windowed probe first, with <c>collection_time</c> between <paramref name="asOf"/> minus two days and <paramref name="asOf"/>, so the planner
-    /// excludes every chunk outside that span. It falls back to an unbounded "at or before" probe only when the window is empty (collection stopped
-    /// more than two days before <paramref name="asOf"/>). The windowed MAX, when it finds a row, is the true unbounded MAX, so the fallback is never
-    /// an approximation. Returns null when no row exists at or before <paramref name="asOf"/>.</summary>
-    public static async Task<DateTime?> GetDatabaseSizeSnapshotAtOrBeforeAsync(
-        NpgsqlDataSource dataSource, int serverId, DateTime asOf, int commandTimeoutSeconds, CancellationToken cancellationToken)
-    {
-        var asOfBound = DateTime.SpecifyKind(asOf, DateTimeKind.Unspecified);
-        var windowStart = DateTime.SpecifyKind(asOf.AddDays(-2), DateTimeKind.Unspecified);
-
-        await using (var probe = dataSource.CreateCommand(DatabaseSizeSnapshotWindowedProbeSql))
-        {
-            probe.CommandTimeout = commandTimeoutSeconds;
-            probe.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-            probe.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = windowStart });
-            probe.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = asOfBound });
-            var windowed = await probe.ExecuteScalarAsync(cancellationToken);
-            if (windowed is DateTime windowedStamp)
-            {
-                return windowedStamp;
-            }
-        }
-
-        await using var fallback = dataSource.CreateCommand(DatabaseSizeSnapshotFallbackProbeSql);
-        fallback.CommandTimeout = commandTimeoutSeconds;
-        fallback.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-        fallback.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = asOfBound });
-        var unbounded = await fallback.ExecuteScalarAsync(cancellationToken);
-        return unbounded is DateTime unboundedStamp ? unboundedStamp : null;
-    }
-
     /// <summary>The words for a blank baseline cell (shown as n/a): no snapshot within a day of <paramref name="days"/> days before the newest one. Null when there is a baseline.</summary>
     public static string? NoBaselineNote(int days, decimal? baselineSizeMb) =>
         baselineSizeMb == null ? $"No sample from {days} days before the newest" : null;
@@ -136,27 +104,10 @@ FROM (
 ORDER BY abs(EXTRACT(EPOCH FROM (t - $2::timestamp))), t DESC
 LIMIT 1";
 
-    /// <summary>The windowed half of <see cref="GetDatabaseSizeSnapshotAtOrBeforeAsync"/>. $1 server_id,
-    /// $2 window start, $3 asOf.</summary>
-    public const string DatabaseSizeSnapshotWindowedProbeSql = @"
-SELECT MAX(collection_time)
-FROM v_database_size_stats
-WHERE server_id = $1
-AND   collection_time > $2
-AND   collection_time <= $3";
-
-    /// <summary>The unbounded fallback half of <see cref="GetDatabaseSizeSnapshotAtOrBeforeAsync"/>, reached
-    /// only when the windowed probe finds nothing. $1 server_id, $2 asOf.</summary>
-    public const string DatabaseSizeSnapshotFallbackProbeSql = @"
-SELECT MAX(collection_time)
-FROM v_database_size_stats
-WHERE server_id = $1
-AND   collection_time <= $2";
-
 
     /// <summary>The newest <c>database_size_stats</c> snapshot for one server with no upper bound (#4245).
     /// A windowed probe first (<c>collection_time &gt;= now minus two days</c>) so the planner excludes chunks outside it, falling back to an unbounded probe
-    /// only when the window is empty. Unlike <see cref="GetDatabaseSizeSnapshotAtOrBeforeAsync"/>, no probe here bounds above by <c>DateTime.UtcNow</c>:
+    /// only when the window is empty. No probe here bounds above by <c>DateTime.UtcNow</c>:
     /// the reader's clock and the collector host's differ, and a snapshot stamped a few minutes ahead of "now" is still the latest.
     /// The windowed MAX, when it finds a row, is the true MAX. Null when the server has no database-size history.</summary>
     public static async Task<DateTime?> GetLatestDatabaseSizeSnapshotAsync(

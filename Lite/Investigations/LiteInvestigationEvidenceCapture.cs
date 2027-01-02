@@ -74,7 +74,6 @@ public sealed class LiteInvestigationEvidenceCapture
     public static readonly TimeSpan RegressionLookback = TimeSpan.FromDays(1);
     public const int RegressionFactor = PlanInputComparison.PerRowFactor;
     public static readonly TimeSpan StatementLookback = TimeSpan.FromDays(1);
-    public static readonly TimeSpan RequestStartTolerance = TimeSpan.FromSeconds(30);
 
     public static readonly IReadOnlyList<string> Sections = new[] { "top_statements", "active_requests", "query_store", "jobs", "waits" };
 

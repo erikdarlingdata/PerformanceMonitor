@@ -916,9 +916,6 @@ public sealed class ServerEpochTests
     /// <summary>Implements only the two original members — the interface defaults supply the rest.</summary>
     private sealed class StatelessCalculator : ICollectorDeltaCalculator
     {
-        public long CalculateDelta(int serverId, string collectorName, string key, long currentValue,
-            DateTime? collectionTime = null, int maxGapSeconds = 0) => 0;
-
         public long CalculateDeltaWithInterval(int serverId, string collectorName, string key, long currentValue,
             out int intervalSeconds, DateTime? collectionTime = null, int maxGapSeconds = 0)
         {

@@ -35,11 +35,6 @@ internal sealed class DarlingMetricsRefresher
     private readonly TimeProvider _time;
     private readonly ILogger _logger;
 
-    /* Ticks, -1 for "not measured yet": a TimeSpan? cannot be written atomically, and LastFleetDuration and
-       LastServerSetDuration are read on another thread than the refresh that writes them. */
-    private long _fleetTicks = -1;
-    private long _serverSetTicks = -1;
-
     /* #9013: the collision sets last logged, so the Information line comes once per change, not once a minute. Only the
        refresh that holds the cache's single-flight slot runs RefreshAsync, so one writer at a time. */
     private string _loggedCollisions = string.Empty;
@@ -59,12 +54,6 @@ internal sealed class DarlingMetricsRefresher
         _time = time ?? throw new ArgumentNullException(nameof(time));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
-
-    /// <summary>How long the last fleet read took; null before the first one finished.</summary>
-    internal TimeSpan? LastFleetDuration => ToSpan(Interlocked.Read(ref _fleetTicks));
-
-    /// <summary>How long the last server-set read took; null before the first one finished.</summary>
-    internal TimeSpan? LastServerSetDuration => ToSpan(Interlocked.Read(ref _serverSetTicks));
 
     /* #9013: until the worker collects, the store may still be migrating: a scrape then answers meta only. */
     internal bool CanRefresh() => _collector.Read()?.Phase == CollectorRuntimeState.CollectorPhase.Collecting;
@@ -101,7 +90,6 @@ internal sealed class DarlingMetricsRefresher
             allowedTagIds: null,
             cancellationToken: ct).ConfigureAwait(false);
         var fleetDuration = _time.GetElapsedTime(fleetStarted);
-        Interlocked.Exchange(ref _fleetTicks, fleetDuration.Ticks);
 
         var labels = DarlingMetricsFleetMapper.AssignServerLabels(
             fleet.Cards.Select(card => (card.ServerId, card.DisplayName)), out var collisions);
@@ -127,7 +115,6 @@ internal sealed class DarlingMetricsRefresher
         }
 
         var serverSetDuration = _time.GetElapsedTime(serverSetStarted);
-        Interlocked.Exchange(ref _serverSetTicks, serverSetDuration.Ticks);
 
         var samples = new List<MetricSample>(fleetSamples.Count + values.Count);
         samples.AddRange(fleetSamples);
@@ -156,6 +143,4 @@ internal sealed class DarlingMetricsRefresher
 
         return new MetricsSnapshot(now, samples, stamps);
     }
-
-    private static TimeSpan? ToSpan(long ticks) => ticks < 0 ? null : TimeSpan.FromTicks(ticks);
 }

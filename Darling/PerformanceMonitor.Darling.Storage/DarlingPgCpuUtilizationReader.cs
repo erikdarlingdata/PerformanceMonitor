@@ -46,12 +46,6 @@ public static class DarlingPgCpuUtilizationReader
     /// </summary>
     public static readonly TimeSpan CapacityHistoryLookback = TimeSpan.FromDays(7);
 
-    /// <summary>
-    /// How much stored history a target needs before "no capacity figure in it" means anything (#7082). A serverless target added
-    /// an hour ago has no ACU point yet and would page on percent of allocated CPU (#3281).
-    /// </summary>
-    public static readonly TimeSpan MinimumHistoryForProvisioned = TimeSpan.FromMinutes(60);
-
     /// <summary>The fleet card's own columns at the target's newest reading, so the alert and the card judge the hour at the same instant (#13481).</summary>
     internal const string CapacityHistorySql = "SELECT " + CapacityHistoryColumns + """
 
@@ -66,7 +60,7 @@ public static class DarlingPgCpuUtilizationReader
     /// <summary>
     /// True when samples in <see cref="CapacityHistoryLookback"/> carry no capacity figure at all (#7082), how provisioned
     /// RDS or Aurora PostgreSQL looks. One serverless minute missing a point is not this, and history shorter than
-    /// <see cref="MinimumHistoryForProvisioned"/> is unknown, so false.
+    /// an hour is unknown, so false: a serverless target added an hour ago has no ACU point yet (#3281).
     /// </summary>
     /// <param name="waiveHistoryFloor">For a target already believed plain RDS (#12274): skips the history floor. Stored
     /// samples stay the authority, since the Aurora probe treats any error as "not Aurora".</param>
@@ -95,7 +89,7 @@ public static class DarlingPgCpuUtilizationReader
     /// The two SELECT-list columns for a card read over <c>pg_cpu_utilization c</c> (#12274, #13481), the inputs of
     /// <see cref="FleetCpuProvenance.IsKnownProvisioned"/> before the card's own row: whether a row of this server in the
     /// <see cref="CapacityHistoryLookback"/> carries a capacity figure, and whether one is at least
-    /// <see cref="MinimumHistoryForProvisioned"/> old. The outer table must be aliased <c>c</c>.
+    /// an hour old. The outer table must be aliased <c>c</c>.
     /// </summary>
     public const string CapacityHistoryColumns = """
         EXISTS (SELECT 1

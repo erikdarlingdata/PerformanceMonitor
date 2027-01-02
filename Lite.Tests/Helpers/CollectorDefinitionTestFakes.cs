@@ -143,19 +143,13 @@ internal sealed class RecordingCollectorDeltaCalculator : ICollectorDeltaCalcula
     /// proving that rule needs one group to report 0 while its siblings report the real interval.</summary>
     public Dictionary<string, int> IntervalByGroup { get; } = new(StringComparer.Ordinal);
 
-    public long CalculateDelta(int serverId, string collectorName, string key, long currentValue,
-        DateTime? collectionTime = null, int maxGapSeconds = 0)
-    {
-        LastServerId = serverId;
-        Calls.Add((collectorName, key, currentValue, collectionTime, maxGapSeconds));
-        return currentValue * 10;
-    }
-
     public long CalculateDeltaWithInterval(int serverId, string collectorName, string key, long currentValue,
         out int intervalSeconds, DateTime? collectionTime = null, int maxGapSeconds = 0)
     {
         intervalSeconds = IntervalByGroup.TryGetValue(collectorName, out var perGroup) ? perGroup : ReportedInterval;
-        return CalculateDelta(serverId, collectorName, key, currentValue, collectionTime, maxGapSeconds);
+        LastServerId = serverId;
+        Calls.Add((collectorName, key, currentValue, collectionTime, maxGapSeconds));
+        return currentValue * 10;
     }
 
     /// <summary>

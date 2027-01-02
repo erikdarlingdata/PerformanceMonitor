@@ -99,7 +99,4 @@ public sealed class AzureSubscriptionAllowlist
         var subscription = AzureResourceSettings.SubscriptionOf(AzureResourceSettings.Normalize(resourceId));
         return subscription is not null && _subscriptions.Contains(subscription);
     }
-
-    /// <summary><see cref="IsAllowed(string?)"/> against <see cref="Current"/>.</summary>
-    public static bool IsAllowedNow(string? resourceId) => Current.IsAllowed(resourceId);
 }

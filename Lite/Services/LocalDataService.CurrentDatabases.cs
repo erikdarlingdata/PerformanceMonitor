@@ -131,10 +131,6 @@ AND   database_name <> ''";
         return new IndexAnalysisDatabaseList(ordered, ordered.Count == 0 ? null : snapshot.CollectionTime);
     }
 
-    /// <summary>The names of <see cref="GetIndexAnalysisDatabaseListAsync"/>.</summary>
-    public async Task<IReadOnlyList<string>> GetIndexAnalysisDatabasesAsync(int serverId) =>
-        (await GetIndexAnalysisDatabaseListAsync(serverId)).Names;
-
     /// <summary>
     /// #6651 (#5633 item 4): the databases a desktop grid's all-databases ranking over [<paramref name="startUtc"/>, <paramref name="endUtc"/>]
     /// leaves out, as get_top_procedures_by_cpu does: the ones the server DROPPED. Null when a database is chosen, the server dropped none, or the

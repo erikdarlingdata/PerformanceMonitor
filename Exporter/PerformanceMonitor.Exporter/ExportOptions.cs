@@ -483,13 +483,6 @@ public sealed class ExportOptions
     }
 
     /// <summary>
-    /// Parses an ISO-8601 timestamp and requires it to land on a whole UTC hour (minutes,
-    /// seconds and sub-seconds all zero).
-    /// </summary>
-    public static bool TryParseUtcHour(string text, out DateTime resultUtc) =>
-        TryParseUtcMinute(text, out resultUtc) && resultUtc.Minute == 0;
-
-    /// <summary>
     /// Parses an ISO-8601 timestamp and requires a whole UTC minute (seconds and sub-seconds zero). Whether a window off the hour
     /// is acceptable depends on the table set (<see cref="SubHourTables"/>), because date_trunc('hour', ...) rollups and midnight
     /// baselines would produce a partial, non-reproducible export.

@@ -103,13 +103,4 @@ public sealed class QueryStoreCapturingSecondaryTracker
             _lastSeen.Remove(database);
         }
     }
-
-    /// <summary>The server was removed.</summary>
-    public void Clear()
-    {
-        lock (_gate)
-        {
-            _lastSeen.Clear();
-        }
-    }
 }

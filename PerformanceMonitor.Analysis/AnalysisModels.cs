@@ -314,17 +314,3 @@ public class AnalysisFinding
     /// </summary>
     public List<RankedObject> RootFactRanked { get; set; } = [];
 }
-
-/// <summary>
-/// A muted finding pattern. Maps to the analysis_muted table.
-/// </summary>
-public class AnalysisMuted
-{
-    public long MuteId { get; set; }
-    public int? ServerId { get; set; }
-    public string? DatabaseName { get; set; }
-    public string StoryPathHash { get; set; } = string.Empty;
-    public string StoryPath { get; set; } = string.Empty;
-    public DateTime MutedDate { get; set; }
-    public string? Reason { get; set; }
-}

@@ -92,28 +92,17 @@ public static class DarlingQueryStoreReadableSecondary
     /// (<see cref="RoleAnswers"/>), as under PRIMARY it is a failover. A null, Standalone or other role answers nothing (Standalone covers
     /// a readable standby and a promoted primary), so the newest successful <c>query_store</c> run after the capture decides: it skips
     /// secondaries, so databases found drop the capture and none found corroborates it. With no later run the role decides.
-    /// This form ignores the <c>query_store_hints</c> run.
+    /// <para>#8541: the <c>query_store_hints</c> collector's newest run counts too. That collector skips secondaries, so a successful run after the capture with no row
+    /// (<paramref name="ownRunCapturedNothing"/>) keeps a frozen capture counting whatever the role: a distributed AG
+    /// forwarder (such as a cross-region read replica) reports PRIMARY while every database's Query Store is a
+    /// secondary's. A newer <c>query_store</c> run that found databases overrules it, and a run that stored a marker
+    /// row leaves it to the role and that run.</para>
     /// </summary>
     /// <param name="healthDatabases">Databases in the newest capture, without tempdb and any with Query Store OFF.</param>
     /// <param name="healthSecondaryDatabases">Of those, how many carry the readable-secondary bit.</param>
     /// <param name="newerRunFanout">Databases the newest successful <c>query_store</c> run after the capture found
     /// (<c>fanout_item_count</c>), null when none or no run.</param>
     /// <param name="newerRunExists">Whether a successful <c>query_store</c> run after the capture is logged at all.</param>
-    public static string? Message(
-        string serverName, string? agReplicaRole, int healthDatabases, int healthSecondaryDatabases, bool replicaConfigured, bool healthCaptureRefreshes,
-        long? newerRunFanout, bool newerRunExists) =>
-        Message(
-            serverName, agReplicaRole, healthDatabases, healthSecondaryDatabases, replicaConfigured, healthCaptureRefreshes,
-            newerRunFanout, newerRunExists, ownRunCapturedNothing: false);
-
-    /// <summary>
-    /// #8541: <see cref="Message(string, string?, int, int, bool, bool, long?, bool)"/> plus the <c>query_store_hints</c> collector's
-    /// newest run. That collector skips secondaries, so a successful run after the capture with no row
-    /// (<paramref name="ownRunCapturedNothing"/>) keeps a frozen capture counting whatever the role: a distributed AG
-    /// forwarder (such as a cross-region read replica) reports PRIMARY while every database's Query Store is a
-    /// secondary's. A newer <c>query_store</c> run that found databases overrules it, and a run that stored a marker
-    /// row leaves it to the role and that run.
-    /// </summary>
     public static string? Message(
         string serverName, string? agReplicaRole, int healthDatabases, int healthSecondaryDatabases, bool replicaConfigured, bool healthCaptureRefreshes,
         long? newerRunFanout, bool newerRunExists, bool ownRunCapturedNothing, bool ownRunSaysSecondary = false)

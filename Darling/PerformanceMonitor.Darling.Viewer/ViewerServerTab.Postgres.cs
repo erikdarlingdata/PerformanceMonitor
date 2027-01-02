@@ -240,7 +240,7 @@ public partial class ViewerServerTab
         return offline && healthyEmptyText.Length > 0 ? OfflineEmptyText : healthyEmptyText;
     }
 
-    /// <summary>True when the Overview card's rule (<see cref="ServerSummaryItem.ClassifyFreshness(DateTime?, DateTime?, DateTime)"/>)
+    /// <summary>True when the Overview card's rule (<see cref="ServerHealthClassifier.ClassifyFreshness"/>)
     /// calls this server Offline; read before each PostgreSQL tab loads, and false when the read fails.</summary>
     private bool _pgOffline;
 

@@ -1779,7 +1779,6 @@ public class DeadlockProcessDetail : DeadlockProcessInfo
     public string DeadlockTimeLocal => ServerTimeHelper.FormatServerTime(DeadlockTime);
     public string VictimDisplay => IsVictim ? "Victim" : "";
     public string WaitTimeFormatted => WaitTime > 0 ? $"{WaitTime:N0} ms" : "";
-    public string LastTranStartedLocal => ServerTimeHelper.FormatServerClock(LastTranStarted);
 
     /* The database the collector stored for the whole deadlock, not this process's own. */
     private string? _storedDatabaseName;

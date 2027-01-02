@@ -299,14 +299,11 @@ public sealed class ServerConfigChangeRow(ConfigChangeDiff.ServerConfigChange ch
     public long? NewValueConfigured => change.NewValueConfigured;
     public long? OldValueInUse => change.OldValueInUse;
     public long? NewValueInUse => change.NewValueInUse;
-    public bool? IsDynamic => change.IsDynamic;
-    public bool? IsAdvanced => change.IsAdvanced;
 
     /// <summary>#7662: the first capture that held the new value, with the capture before it when there is one (the change happened between the two).</summary>
     public string ChangeTimeDisplay => ConfigChangeRowText.FirstSeen(change.ChangeTime, change.PreviousCaptureTime);
     public string DynamicDisplay => change.DynamicDisplay;
     public string AdvancedDisplay => change.AdvancedDisplay;
-    public bool RequiresRestart => change.RequiresRestart;
     public string RequiresRestartDisplay => change.RequiresRestartDisplay;
     public string ChangeDescription => change.ChangeDescription;
 }
@@ -345,10 +342,6 @@ public sealed class TraceFlagChangeRow(ConfigChangeDiff.TraceFlagChange change)
 {
     public DateTime ChangeTime => change.ChangeTime;
     public int TraceFlag => change.TraceFlag;
-    public bool? PreviousStatus => change.PreviousStatus;
-    public bool? NewStatus => change.NewStatus;
-    public bool? IsGlobal => change.IsGlobal;
-    public bool? IsSession => change.IsSession;
 
     /// <summary>enabled / disabled / modified (the set-diff outcome).</summary>
     public string ChangeType => change.ChangeType;

@@ -117,12 +117,6 @@ public sealed class ServerHostBindings
         }
     }
 
-    /// <summary>Whether this user has a record (one existed when Lite started, or one was written since).</summary>
-    public bool HasRecord
-    {
-        get { lock (_lock) return _hasRecord; }
-    }
-
     /// <summary>The sentence for the last failed write of the record; null once a write succeeds.</summary>
     public string? SaveProblem
     {

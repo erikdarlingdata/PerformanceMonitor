@@ -1347,9 +1347,6 @@ LIMIT 1";
     internal PatroniIngestor PublishedPatroniIngestor()
         => LazyInitializer.EnsureInitialized(ref _patroni, () => new PatroniIngestor(_postgres, logger: _logger));
 
-    /// <summary>#12875: hands this runner a Patroni ingestor over a fake HTTP handler.</summary>
-    internal void UsePatroniIngestorForTests(PatroniIngestor ingestor) => Volatile.Write(ref _patroni, ingestor);
-
     public Task<CollectorRunResult> IngestPgPatroniClusterAsync(ServerRuntime server, CancellationToken cancellationToken) =>
         RunPatroniAsync(server, PublishedPatroniIngestor().IngestClusterAsync, cancellationToken);
 

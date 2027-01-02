@@ -25,7 +25,6 @@ public interface IDataGridFilterManager
 {
     Dictionary<string, ColumnFilterState> Filters { get; }
     void SetFilter(ColumnFilterState filterState);
-    void UpdateFilterButtonStyles();
     void ClearFilters();
 
     /// <summary>

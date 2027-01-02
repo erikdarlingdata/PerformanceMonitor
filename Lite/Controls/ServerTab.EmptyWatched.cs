@@ -140,14 +140,6 @@ public partial class ServerTab : UserControl
         message.Visibility = Visibility.Visible;
     }
 
-    /// <summary>Words a grid that shows its text through <see cref="EmptyState"/>. Call it right after the rows are bound.</summary>
-    internal static Task ShowEmptyGridWatchedAsync(DataGrid grid, TextBlock banner, int rows, string ownText, Func<Task<WatchVerdict?>> judge, Func<Task<string?>>? loss = null) =>
-        WordWhenJudgedAsync(grid, banner, rows == 0, judge, sentence =>
-        {
-            EmptyState.SetText(grid, sentence ?? ownText);
-            EmptyState.Show(grid, isEmpty: true);
-        }, loss);
-
     /// <summary>
     /// <paramref name="ownText"/> with the loss clause when the collector's runs over the range logged lost events or could not be read
     /// (#14235), else null (#13066).

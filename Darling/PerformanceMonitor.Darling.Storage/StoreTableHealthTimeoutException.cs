@@ -21,13 +21,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 public sealed class StoreTableHealthTimeoutException : Exception
 {
-    /// <summary>The limit that tripped, in seconds.</summary>
-    public int TimeoutSeconds { get; }
-
     public StoreTableHealthTimeoutException(Exception inner)
         : base(Sentence(), inner)
     {
-        TimeoutSeconds = StorageCommandDeadlines.McpReadSeconds;
     }
 
     /// <summary>True when <paramref name="exception"/> is the store's statement timeout or the client's command timeout and the caller did
