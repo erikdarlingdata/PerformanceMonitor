@@ -99,10 +99,10 @@ public static class InvestigationEvents
 
     /// <summary>
     /// D6: a join is an event only when it brings a metric the request has not seen, or a severity above the request's
-    /// <c>max_severity</c>. Every other join is noise.
+    /// <c>max_severity</c>, or when the request counted as resolved (#14635). Every other join is noise.
     /// </summary>
-    public static bool JoinIsEvent(bool newMetric, string? maxSeverity, string? joiningSeverity) =>
-        newMetric || SeverityRank(joiningSeverity) > SeverityRank(maxSeverity);
+    public static bool JoinIsEvent(bool newMetric, string? maxSeverity, string? joiningSeverity, bool resolved) =>
+        newMetric || resolved || SeverityRank(joiningSeverity) > SeverityRank(maxSeverity);
 
     /// <summary>The once key of an event's delivery mark: a replayed event id is never delivered twice.</summary>
     public static string DeliveredOnceKey(Guid eventId) => "delivered:" + eventId.ToString("D");

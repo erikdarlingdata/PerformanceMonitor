@@ -245,7 +245,8 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
                 outcome.ServerKey, outcome.ServerName, outcome.MetricName, outcome.Muted, alertTimeUtc, context,
                 facts: InvestigationDispatcher.Facts(
                     currentValue, numericCurrentValue, outcome.ThresholdValue, numericThresholdValue, outcome.Muted, detailText,
-                    context is not null ? AlertContextSerializer.Serialize(context) : null),
+                    AlertResolutionRecords.FireContextJson(
+                        context is not null ? AlertContextSerializer.Serialize(context) : null, outcome.Subject)),
                 cancellationToken: cancellationToken);
 
         /* Muted alerts skip both channels but still record below (Lite's EmailAlertService). outcome.DisplayName (a custom rule's
@@ -281,11 +282,8 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
         }
 
         /* Always log the alert, regardless of channel status (EmailAlertService.cs:82-94). */
-        string? contextJson = context is not null ? AlertContextSerializer.Serialize(context) : null;
-        if (outcome.Subject is { } subject)
-        {
-            contextJson = AlertResolutionRecords.FireContextJson(contextJson, subject);
-        }
+        var contextJson = AlertResolutionRecords.FireContextJson(
+            context is not null ? AlertContextSerializer.Serialize(context) : null, outcome.Subject);
 
         var record = new AlertHistoryRecord(
             outcome.ServerKey, outcome.ServerName, outcome.MetricName,
