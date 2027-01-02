@@ -43,15 +43,15 @@ internal static partial class DarlingOfflineAnswerFilter
     /// <summary>What a rollup's name starts with, to the collector of the data it is built from: a collector's table or name, or a name of its own.</summary>
     private static readonly ILookup<string, string> s_collectorsByRollupPrefix =
         CollectorCatalog.All.SelectMany(c => new[] { (Prefix: c.TargetTable, Collector: c.Name), (Prefix: c.Name, Collector: c.Name) })
-            .Concat(
-            [
+            .Concat(new (string Prefix, string Collector)[]
+            {
                 ("object_executions", "query_store"),
                 ("object_references", "query_store"),
                 ("plan_regression", "query_store"),
                 ("query_heatmap", "query_stats"),
                 ("job_outcome", "job_history"),
                 ("pg_statement_fingerprint", "pg_statement_stats"),
-            ])
+            })
             .Distinct()
             .ToLookup(p => p.Prefix, p => p.Collector, StringComparer.Ordinal);
 
