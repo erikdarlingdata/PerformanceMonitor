@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls.Primitives;
+using Darling.Tests;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
 using PerformanceMonitorLite.Helpers;
@@ -197,7 +198,7 @@ public sealed class ServerManagerFailedSaveTests : IDisposable
 
     /// <summary>An edit window closed while the mute rules move still says that they kept the old id, without the closed window as its owner.</summary>
     [Fact]
-    public void TheEditWindow_ClosedWhileTheMuteRulesMove_StillSaysThatTheyDidNotMove()
+    public async Task TheEditWindow_ClosedWhileTheMuteRulesMove_StillSaysThatTheyDidNotMove()
     {
         var manager = new ServerManager(_dir);
         var live = new ServerConnection { ServerName = "sql01", DisplayName = "sql01", IsEnabled = false };
@@ -205,7 +206,7 @@ public sealed class ServerManagerFailedSaveTests : IDisposable
         var store = new HeldMuteRuleStore();
         store.Rules.Add(new MuteRule { Id = "r1", Enabled = true, ServerId = RemoteCollectorService.GetServerId(live) });
         var service = new MuteRuleService(store, new AppLoggerAdapter<MuteRuleService>());
-        service.LoadAsync().GetAwaiter().GetResult();
+        await service.LoadAsync();
         manager.MuteRules = service;
 
         var shown = new List<(bool NoOwner, string Text)>();
