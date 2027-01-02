@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -141,6 +142,8 @@ VALUES (1, 'last', NULL, 2, NULL), (2, 'Zulu', NULL, 1, '#112233'), (3, 'alpha',
         await Threads(1, end.AddMinutes(-1), 12, 3);
         await Threads(1, end.AddMinutes(-2), 500, 90);
         await Threads(2, end.AddMinutes(-1), 7, 1);
+        await AddServerAsync(connection, 3, "s3", ct, engine: MonitoredEngineKind.Postgres);
+        await Threads(3, end.AddMinutes(-1), 9, 9);        /* the read skips a PostgreSQL target, which has no such rows */
 
         Task Deadlock(int server, DateTime at, DateTime collected) =>
             StoreRowSeed.InsertAsync(connection, "deadlocks", server, "s" + server, collected, ct, ("deadlock_time", Naive(at)));
@@ -159,6 +162,16 @@ VALUES (1, 'last', NULL, 2, NULL), (2, 'Zulu', NULL, 1, '#112233'), (3, 'alpha',
         var second = result.Cards.Single(c => c.ServerId == 2);
         Assert.Equal((512, 7, 1), (second.TotalThreads, second.CurrentWorkers, second.ThreadsWaitingForCpu));
         Assert.Equal(1, second.DeadlockCount);
+
+        var read = new List<int>();
+        await using var threads = postgres.CreateCommand(DarlingFleetReader.FleetThreadsSql);
+        await using var reader = await threads.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            read.Add(reader.GetInt32(0));
+        }
+
+        Assert.Equal(new[] { 1, 2 }, read.Order());
     }
 
     /// <summary>The fleet card and the viewer's own card read the same sample of the same server.</summary>
