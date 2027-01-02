@@ -441,3 +441,4 @@
 {"kind":"classes","run_id":53349632460,"attempt":1,"created_at":"2027-01-02T19:54:23Z","classes_ran":null,"skipped_artifacts":0}
 {"run_id":53349886760,"attempt":1,"workflow":"PR CI","event":"push","branch":"dev","head_sha":"5573dfc51d72dcb354e3a756c58167317905e2c8","pr":null,"fork":false,"conclusion":"success","created_at":"2027-01-02T19:56:35Z","finished_at":"2027-01-02T20:10:02Z","failed_jobs":[],"failed":[],"logs":"none"}
 {"kind":"classes","run_id":53349886760,"attempt":1,"created_at":"2027-01-02T19:56:35Z","classes_ran":null,"skipped_artifacts":0}
+{"run_id":53350323870,"attempt":1,"workflow":"PR CI","event":"pull_request","branch":"fix/14673-lite-pg-1a","head_sha":"ac23025bf18cbbd5b1731b203656f01dcae7cd8a","pr":14695,"fork":false,"conclusion":"success","created_at":"2027-01-02T20:00:21Z","finished_at":"2027-01-02T20:11:42Z","failed_jobs":[],"failed":[],"logs":"none"}
