@@ -16,6 +16,7 @@ using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.PlanAnalysis;
 using Xunit;
 
 namespace Darling.Tests;
@@ -117,6 +118,44 @@ public sealed class MissingIndexQueryCostLiveTests
         Assert.Equal(JsonValueKind.Null, rows[1].GetProperty("runs").ValueKind);
         Assert.Equal(JsonValueKind.Null, rows[1].GetProperty("cpu_share_percent").ValueKind);
         Assert.Equal(1_000, fact.Metadata["query_cpu_ms"], 6);
+    }
+
+    /// <summary>The family's deadline that fires in the cost read leaves the family finished, without a failure. A stop of the whole pass still unwinds.</summary>
+    [Fact]
+    public async Task DeadlineInTheCostRead_KeepsTheFamily_AndAStopOfThePassDoesNot()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live missing index cost test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var collector = new PgFactCollector(store);
+        var details = PlanAdvisoryAggregator.ExtractCancellable([s_costlyPlan], ct);
+        using var passStop = new CancellationTokenSource();
+        var end = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var pass = new AnalysisContext
+        {
+            ServerId = ServerId,
+            ServerName = "MissingIndexCostSrv",
+            TimeRangeStart = end.AddHours(-4),
+            TimeRangeEnd = end,
+            CancellationToken = passStop.Token,
+        };
+        var fact = new Fact { Source = "queries", Key = "MISSING_INDEX", Value = 1, ServerId = ServerId };
+
+        using var deadline = new CancellationTokenSource();
+        var finished = await StageDeadline.RunAsync(pass, async () =>
+        {
+            await deadline.CancelAsync();
+            await collector.AddMissingIndexQueryCostAsync(pass, fact, details);
+        }, deadline.Token);
+
+        Assert.True(finished);
+        Assert.Empty(pass.CollectionFailures);
+
+        await passStop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => collector.AddMissingIndexQueryCostAsync(pass, fact, details));
     }
 
     /// <summary>Seeds the rows, runs the fact pass and the MISSING_INDEX drill-down, and returns the fact and the detail rows.</summary>

@@ -268,10 +268,8 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// The statement of a suggestion whose query used the most CPU, with that cost. Without any cost it is the statement with the
-    /// highest impact. The cost is the one of the index's own database: the same query text has one hash in every database. A query
-    /// that only ran from other databases gets the cost of the one where it used the most CPU. A query that ran in the index's database
-    /// with unknown CPU gets no cost.
+    /// The suggestion's statement with the most CPU, or the one with the highest impact when no cost is known. The same query text has one
+    /// hash in every database, so the cost is the one of the index's database, and of the costliest other one only when it never ran there.
     /// </summary>
     internal static (PlanAdvisoryAggregator.RequestingStatement Statement, MissingIndexQueryCost? Cost) CostliestQuery(
         PlanAdvisoryAggregator.MissingIndexRequest request, IReadOnlyList<MissingIndexQueryCost>? costs)

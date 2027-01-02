@@ -2632,9 +2632,9 @@ ORDER BY c.cpu_time_us DESC NULLS LAST, c.database_name";
     /// <summary>
     /// #14567: reads what the queries that want the suggested indexes cost, for the drill-down
     /// (<see cref="AnalysisContext.MissingIndexQueryCosts"/>) and, for the costliest one, onto the fact. A failed read leaves the
-    /// fact as it is and does not mark the family unread.
+    /// fact as it is and does not mark the family unread. So does a stop at the family's deadline: the facts are complete without a cost.
     /// </summary>
-    private async Task AddMissingIndexQueryCostAsync(AnalysisContext context, Fact missingIndex, PlanAdvisoryAggregator.Details details)
+    internal async Task AddMissingIndexQueryCostAsync(AnalysisContext context, Fact missingIndex, PlanAdvisoryAggregator.Details details)
     {
         var hashes = details.MissingIndexes.SelectMany(i => i.Statements).Select(s => s.QueryHash).OfType<string>().Distinct().ToArray();
         if (hashes.Length == 0)
@@ -2657,9 +2657,10 @@ ORDER BY c.cpu_time_us DESC NULLS LAST, c.database_name";
             if (costliest.AvgReads is { } avgReads)
                 missingIndex.Metadata["query_avg_reads"] = avgReads;
         }
-        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.PassToken))
         {
-            ReportCollectionFailure(ex, context, record: false);
+            if (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+                ReportCollectionFailure(ex, context, record: false);
         }
     }
 
