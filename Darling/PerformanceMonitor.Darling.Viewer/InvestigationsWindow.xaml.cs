@@ -51,6 +51,9 @@ public partial class InvestigationsWindow : Window
     /// <summary>The write that closes a request. Tests replace it to see which request it closes.</summary>
     internal Func<Guid, string, Task<bool>> CloseRequest { get; set; }
 
+    /// <summary>The write that records feedback (request, verdict, corrected verdict, missed step, comment). Tests replace it.</summary>
+    internal Func<Guid, string, string?, string?, string?, Task<InvestigationFeedbackResult>> RecordFeedback { get; set; }
+
     /// <summary>False on a read-only seat; set once at construction.</summary>
     public bool IsEditable { get; }
 
@@ -71,6 +74,8 @@ public partial class InvestigationsWindow : Window
         ReadDetail = id => _dataService.GetInvestigationRequestDetailAsync(id);
         _login = login;
         CloseRequest = (id, reason) => _dataService.CloseInvestigationRequestAsync(id, _login, reason);
+        RecordFeedback = (id, verdict, corrected, missed, comment) =>
+            _dataService.RecordInvestigationFeedbackAsync(id, verdict, corrected, missed, comment, _login);
         IsEditable = !readOnly;
         RequestsGrid.ItemsSource = _requests;
         NotesGrid.ItemsSource = _notes;
@@ -138,7 +143,7 @@ public partial class InvestigationsWindow : Window
     }
 
     /// <summary>Why Approve or Reject cannot run, or null when it can.</summary>
-    internal static string? DecideError(InvestigationNoteViewRow? selected) =>
+    internal static string? DecideError(InvestigationNoteViewRow? selected, bool approve) =>
         selected is null ? "Select a note to approve or reject."
         : !selected.IsPending ? "This note is " + selected.State + " already; only a pending note can be approved or rejected."
         : null;
@@ -941,8 +946,8 @@ public partial class InvestigationsWindow : Window
         try
         {
             var sent = ReadFeedbackInput();
-            var result = await _dataService.RecordInvestigationFeedbackAsync(
-                selected!.Row.RequestId, verdict!, CorrectedVerdictOf(corrected), FeedbackMissedBox.Text, FeedbackCommentBox.Text, _login);
+            var result = await RecordFeedback(
+                selected!.Row.RequestId, verdict!, CorrectedVerdictOf(corrected), FeedbackMissedBox.Text, FeedbackCommentBox.Text);
             ShowStatus(result.Outcome switch
             {
                 InvestigationFeedbackOutcome.Recorded => "Feedback recorded.",
@@ -969,7 +974,7 @@ public partial class InvestigationsWindow : Window
     internal async Task DecideNoteCommandAsync(bool approve)
     {
         var selected = NotesGrid.SelectedItem as InvestigationNoteViewRow;
-        if (DecideError(selected) is { } error)
+        if (DecideError(selected, approve) is { } error)
         {
             ShowStatus(error);
             return;

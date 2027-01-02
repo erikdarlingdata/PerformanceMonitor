@@ -446,6 +446,31 @@ WHERE event = 'note_rejected' AND actor = 'person:tester' AND request_id = '{rej
             $"SELECT decided_by FROM config.investigation_notes WHERE note_id = {pending.NoteId}", ct));
     }
 
+    /// <summary>#14654: an approval of an expired note changes nothing, whatever the caller's clock says, and a rejection of it works.</summary>
+    [Fact]
+    public async Task AnExpiredNote_CannotBeApproved_AndCanBeRejected()
+    {
+        var baseConnectionString = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the investigation note decision live tests.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var owner = await MigratedAsync(scratch, ct);
+        var store = new InvestigationRequestStore(owner, 30, () => DateTime.UtcNow.AddDays(-400));
+        await ProposeAsync(new InvestigationRequestStore(owner, 30, () => DateTime.UtcNow), DateTime.UtcNow.AddHours(-3), "stale", ct);
+        var noteId = long.Parse((await ScalarAsync(owner,
+            "UPDATE config.investigation_notes SET expires_at = now() - interval '1 minute' RETURNING note_id", ct))!, CultureInfo.InvariantCulture);
+        Task<string?> StoredAsync() => ScalarAsync(owner, $@"
+SELECT state || '|' || coalesce(decided_by, '') || '|' ||
+       (SELECT count(*) FROM config.investigation_journal WHERE event IN ('note_approved', 'note_rejected'))
+FROM config.investigation_notes WHERE note_id = {noteId}", ct);
+
+        Assert.False(await store.ApproveNoteAsync(noteId, "person:tester", ct));
+        Assert.Equal("pending||0", await StoredAsync());
+        Assert.True(await store.RejectNoteAsync(noteId, "person:tester", ct));
+        Assert.Equal("rejected|person:tester|1", await StoredAsync());
+    }
+
     /* #6265: a decision carries the store's clock, not the caller's. A desktop whose clock is 400 days slow still stamps decided_at
        and the journal row with the store's time, and the two agree. */
     [Fact]
