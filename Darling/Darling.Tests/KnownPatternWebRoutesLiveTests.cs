@@ -54,7 +54,7 @@ public sealed class KnownPatternWebRoutesLiveTests
     private const string RolePassword = "known-pattern-live-pw";
     private static readonly CapturingTestLogger Log = new();
 
-    private static async Task WithRoutesAsync(DarlingWebSeat seat, Func<HttpClient, PgKnownPatternStore, CancellationToken, Task> body)
+    private static async Task WithRoutesAsync(DarlingWebSeat seat, Func<HttpClient, PgKnownPatternStore, CancellationToken, Task> body, string? storeChange = null)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the known-pattern web route live tests.");
@@ -87,12 +87,18 @@ public sealed class KnownPatternWebRoutesLiveTests
                 await ExecAsync(owner, statement, ct);
             }
 
-            /* The replay leaves out every EXECUTE grant (the batch creates its functions itself), so the three this feature's batch grants the viewer are replayed by name. */
+            /* The replay leaves out every EXECUTE grant (the batch creates its functions itself), so the ones this feature's batch grants the web role are replayed by name. */
             await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION config.insert_known_pattern({DarlingManagedRoles.InsertKnownPatternSignature}) TO {roleName}", ct);
             await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION config.update_known_pattern({DarlingManagedRoles.UpdateKnownPatternSignature}) TO {roleName}", ct);
+            await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION config.update_known_pattern_if_unchanged({DarlingManagedRoles.UpdateKnownPatternIfUnchangedSignature}) TO {roleName}", ct);
             await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION config.delete_known_pattern(bigint) TO {roleName}", ct);
 
-            var asViewer =new NpgsqlConnectionStringBuilder(scratch.ConnectionString)
+            if (storeChange is not null)
+            {
+                await ExecAsync(owner, storeChange, ct);
+            }
+
+            var asViewer = new NpgsqlConnectionStringBuilder(scratch.ConnectionString)
             {
                 Username = roleName,
                 Password = RolePassword,
@@ -229,6 +235,24 @@ public sealed class KnownPatternWebRoutesLiveTests
             Assert.True(await store.DeleteAsync(id, ct));
             Assert.Equal(HttpStatusCode.NotFound, await SaveAsync("mine", last));
         });
+    }
+
+    [Fact]
+    public async Task AStoreWithoutTheVersionCheckedUpdate_NamesTheRolesScript_AndAnEditWithNoVersionSaves()
+    {
+        await WithRoutesAsync(new DarlingWebSeat("alice@example.com", true), async (client, store, ct) =>
+        {
+            var id = await store.InsertAsync(new KnownPatternInput(null, null, null, null, null, "as added", null), "alice", ct);
+            var url = $"/api/known-patterns/{id}";
+            var version = PgKnownPatternStore.VersionText(Assert.Single(await store.LoadAllAsync(ct)));
+
+            var refused = await SendAsync(client, HttpMethod.Put, url, $"{{\"note\":\"mine\",\"expected_version\":\"{version}\"}}");
+            Assert.Equal(HttpStatusCode.BadRequest, refused.Status);
+            Assert.Contains("provision-roles.sql", refused.Body.GetProperty("error").GetString(), StringComparison.Ordinal);
+            Assert.Equal("as added", Assert.Single(await store.LoadAllAsync(ct)).Note);
+
+            Assert.Equal(HttpStatusCode.OK, (await SendAsync(client, HttpMethod.Put, url, "{\"note\":\"no version\"}")).Status);
+        }, storeChange: "DROP FUNCTION IF EXISTS config.update_known_pattern_if_unchanged");
     }
 
     [Theory]

@@ -33,6 +33,11 @@ internal static class DarlingKnownPatternRoutes
     /// <summary>The most request-body bytes a write reads: a note is at most 500 characters, so a few KB is plenty.</summary>
     internal const int MaxBodyBytes = 16 * 1024;
 
+    /// <summary>The answer when the store lacks a known-pattern function. A 400, because the page shows a 403 as a read-only session.</summary>
+    internal const string StoreNeedsRolesText =
+        "This store's roles predate this known pattern change, so nothing was saved. On your own PostgreSQL, run " + DarlingManagedRoles.ProvisionRolesScriptPath
+        + " again on the store, then try again. On a managed or Compose store, restart the Darling service so it provisions the roles again.";
+
     private static readonly string[] BodyFields =
         ["server_id", "metric_name", "time_of_day", "time_zone", "window_minutes", "note", "expires_at_utc"];
 
@@ -69,6 +74,10 @@ internal static class DarlingKnownPatternRoutes
             catch (ArgumentException ex)
             {
                 return ErrorResult("invalid", StatusCodes.Status400BadRequest, ex.Message);
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedFunction)
+            {
+                return ErrorResult("store_refused", StatusCodes.Status400BadRequest, StoreNeedsRolesText);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -110,6 +119,10 @@ internal static class DarlingKnownPatternRoutes
             {
                 return ErrorResult("invalid", StatusCodes.Status400BadRequest, ex.Message);
             }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedFunction)
+            {
+                return ErrorResult("store_refused", StatusCodes.Status400BadRequest, StoreNeedsRolesText);
+            }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 DarlingWebFailureLog.Report(logger, "/api/known-patterns/{id}", stopwatch.ElapsedMilliseconds, ex, context.RequestAborted);
@@ -134,6 +147,10 @@ internal static class DarlingKnownPatternRoutes
 
                 logger.LogInformation("Known pattern delete by {Principal}: id {Id}", DarlingWebSeat.FromContext(context).EditorPrincipal, id);
                 return IdReceiptResult("deleted", id);
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedFunction)
+            {
+                return ErrorResult("store_refused", StatusCodes.Status400BadRequest, StoreNeedsRolesText);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

@@ -30,7 +30,7 @@ public sealed class WebStoreLoginLiveTests
     private static readonly string[] MovedFunctions =
     [
         "edit_monitored_server", "request_snapshot_now", "request_active_queries_live", "request_analyze_now",
-        "record_custom_alert_resolution", "insert_known_pattern", "update_known_pattern", "delete_known_pattern",
+        "record_custom_alert_resolution", "insert_known_pattern", "update_known_pattern", "update_known_pattern_if_unchanged", "delete_known_pattern",
     ];
 
     private const string MuteInsert =

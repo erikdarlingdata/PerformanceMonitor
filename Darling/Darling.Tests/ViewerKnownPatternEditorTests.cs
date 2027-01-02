@@ -182,6 +182,74 @@ public sealed class ViewerKnownPatternEditorLivePostgresTests
     }
 
     [Fact]
+    public async Task OneStore_TakesTheEditsOfThisBuildAndOf3170_InEveryProvisioningOrder()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the known pattern editor live test.");
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await MigratedStoreAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        static KnownPatternInput Note(string note) => new(null, null, null, null, null, note, null);
+        var id = await viewer.InsertKnownPatternAsync(Note("as added"), ct);
+
+        async Task<KnownPattern> EntryAsync() => Assert.Single(await viewer.GetKnownPatternsAsync(ct));
+        async Task BothSaveAsync(string state)
+        {
+            await using var nineArguments = new NpgsqlCommand(
+                $"SELECT config.update_known_pattern({id}, NULL, NULL, NULL, NULL, 30, '{state}, 3.17.0', NULL, 'older client')", connection);
+            Assert.True((bool)(await nineArguments.ExecuteScalarAsync(ct))!);
+            Assert.Equal($"{state}, 3.17.0", (await EntryAsync()).Note);
+            Assert.Equal(KnownPatternEditResult.Saved, await viewer.UpdateKnownPatternAsync(await EntryAsync(), Note(state), ct));
+            Assert.Equal(state, (await EntryAsync()).Note);
+        }
+
+        await BothSaveAsync("provisioned by this build");
+
+        /* What the provisioning of 3.17.0 runs over this build's store. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, ProvisioningOf3170);
+        await BothSaveAsync("rolled back");
+
+        /* A store of a 3.18 nightly holds the ten-argument form, whose default makes a nine-argument call ambiguous. */
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "CREATE FUNCTION config.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp, text, timestamp DEFAULT NULL) " +
+            "RETURNS boolean LANGUAGE sql AS 'SELECT false'");
+        await DarlingMcpTestData.ExecAsync(connection, ct, DarlingManagedRoles.BuildKnownPatternFunctionsSql("config"));
+        await BothSaveAsync("after a nightly");
+
+        /* A bring-your-own store where only the script of 3.17.0 ran. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DROP FUNCTION config.update_known_pattern_if_unchanged");
+        var refused = await Assert.ThrowsAsync<ViewerStoreRefusedException>(async () => await viewer.UpdateKnownPatternAsync(await EntryAsync(), Note("mine"), ct));
+        Assert.Contains("tools/provision-roles.sql", refused.Message, StringComparison.Ordinal);
+        Assert.Equal("after a nightly", (await EntryAsync()).Note);
+    }
+
+    private const string ProvisioningOf3170 = """
+        DROP FUNCTION IF EXISTS config.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp);
+        CREATE OR REPLACE FUNCTION config.update_known_pattern(
+           p_id bigint, p_server_id integer, p_metric_name text, p_time_of_day time, p_time_zone text,
+           p_window_minutes integer, p_note text, p_expires_at_utc timestamp, p_updated_by text)
+        RETURNS boolean
+        LANGUAGE plpgsql
+        SECURITY DEFINER
+        SET search_path = pg_catalog, pg_temp
+        AS $fn$
+        DECLARE
+           v_rows bigint;
+        BEGIN
+           UPDATE config.config_known_patterns
+              SET server_id = p_server_id, metric_name = p_metric_name, time_of_day = p_time_of_day, time_zone = p_time_zone,
+                  window_minutes = p_window_minutes, note = p_note, expires_at_utc = p_expires_at_utc,
+                  updated_by = p_updated_by, updated_at_utc = pg_catalog.now() AT TIME ZONE 'UTC'
+            WHERE id = p_id;
+           GET DIAGNOSTICS v_rows = ROW_COUNT;
+           RETURN v_rows > 0;
+        END;
+        $fn$;
+        REVOKE ALL ON FUNCTION config.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp, text) FROM PUBLIC;
+        """;
+
+    [Fact]
     public async Task TheViewer_AddsListsEditsAndDeletesEntries_AndARefusedInputWritesNothing()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the known pattern editor live test.");
