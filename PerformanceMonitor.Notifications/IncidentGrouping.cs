@@ -286,7 +286,7 @@ public static class BlockingIncidentGrouper
             var rows = buckets[identity];
             /* The identity reads the first row, so the objects it lists keep their spelling whichever row the card shows. */
             var first = rows[0];
-            var heads = HeadSamples(rows).ToList();
+            var heads = HeadSamples(rows);
             var representative = heads
                 .Where(r => !string.IsNullOrWhiteSpace(r.BlockingQuery))
                 .DefaultIfEmpty(first)
