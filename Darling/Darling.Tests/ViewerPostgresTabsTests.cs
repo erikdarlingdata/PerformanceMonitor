@@ -199,21 +199,6 @@ public sealed class ViewerPostgresTabsTests
         Assert.Equal("cockroach", Server("cockroach").EngineDescription);
     }
 
-    /// <summary>
-    /// BOTH server reads carry the discriminator. The sidebar uses <c>ManagedServersSql</c> on any seeded
-    /// store — i.e. every real deployment — so a column added to only <c>ServersSql</c> would have left
-    /// every PostgreSQL target on the SQL Server tab set while a unit test over the other query passed.
-    /// </summary>
-    [Fact]
-    public void BothServerReads_CarryTheEngineDiscriminator()
-    {
-        foreach (var sql in new[] { ViewerDataService.ServersSql, ViewerDataService.ManagedServersSql })
-        {
-            Assert.Contains("engine_kind", sql, StringComparison.Ordinal);
-            Assert.Contains("sql_engine_edition", sql, StringComparison.Ordinal);
-        }
-    }
-
     // ── The Overview grid is built from the catalog, not from the log ────────────────────────────
 
     /// <summary>

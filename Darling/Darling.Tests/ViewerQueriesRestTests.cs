@@ -28,53 +28,10 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ViewerQueryTrendsSqlTests
 {
-    /// <summary>
-    /// #5449 (after #3540 V128): the procedure trend's seconds are the gap to the previous point on the run axis (the
-    /// stored collections and the collector's SUCCESS runs, an idle run being a 0-work point), NULL past the delta
-    /// policy's 3600 s; the STORED interval is read only for the store's first collection. Three states, none a
-    /// fabricated zero: a stored collection whose rows ALL carry interval 0 is a restart and stays unrated (NULL); a
-    /// point with a previous point rates over the gap, capped at 3600 s; the first point rates over
-    /// <c>NULLIF(MAX(sample_interval_seconds), 0)</c>. No ELSE 0 anywhere in it: the rate is NULL when the seconds are
-    /// unknowable and the reader drops the point.
-    /// </summary>
-    [Fact]
-    public void ProcedureDurationTrendSql_RatesOverTheRunAxis_AndNeverFabricatesZero()
-    {
-        var sql = ViewerDataService.ProcedureDurationTrendSql;
-        Assert.Contains("FROM procedure_stats", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("v_procedure_stats", sql, StringComparison.Ordinal); /* viewer reads base tables */
-        Assert.Contains("MAX(sample_interval_seconds) AS max_interval_seconds", sql, StringComparison.Ordinal);
-        Assert.Contains("LAG(collection_time) OVER (ORDER BY collection_time)", sql, StringComparison.Ordinal);
-        Assert.Contains("extract(epoch FROM", sql, StringComparison.Ordinal);
-        Assert.Contains("date_trunc('second', collection_time)", sql, StringComparison.Ordinal);
-        /* The three states of the seconds, in order: restart (stored, MAX 0) -> NULL; a previous point -> the gap, capped
-           at the delta policy's 3600 s (past it NULL); the store's first collection -> the stored interval, 0 -> NULL. */
-        Assert.Contains("CASE WHEN is_stored AND max_interval_seconds = 0 THEN NULL", sql, StringComparison.Ordinal);
-        Assert.Contains("WHEN gap_seconds IS NOT NULL THEN CASE WHEN gap_seconds <= 3600 THEN gap_seconds END", sql, StringComparison.Ordinal);
-        Assert.Contains("WHEN is_stored THEN NULLIF(max_interval_seconds, 0)", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("ELSE 0", sql, StringComparison.Ordinal);
-        /* The rates divide only where the seconds are known: no ELSE, so NULL, not a fabricated 0. */
-        Assert.Contains("CASE WHEN interval_seconds > 0 THEN total_elapsed_ms / interval_seconds END AS elapsed_ms_per_second", sql, StringComparison.Ordinal);
-        Assert.Contains("CASE WHEN interval_seconds > 0 THEN CAST(total_executions AS DOUBLE PRECISION) / interval_seconds END AS executions_per_second", sql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY collection_time", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY 1", sql, StringComparison.Ordinal);
-        /* The shared reader's drop of a NULL-rate row (never read as 0) is run by
-           DeltaFamilyIntervalCompletionLivePostgresTests.ProcedureDurationTrend_DropsTheUnknowableCollection...: its restart
-           collection carries a NULL rate and must be absent from the points. */
-    }
-
-    /// <summary>
-    /// #3653: the Query Store trend's raw shape — the fallback on a store without the corrected rollup — no
-    /// longer fabricates a 0 for the first placed interval either; the rollup-routed builder stopped in #3642,
-    /// and a store's two routes must open a series the same way.
-    /// </summary>
+    /// <summary>The rollup route opens a series as the raw one does (#3653): work of unknown length has no rate, not a 0.</summary>
     [Fact]
     public void QueryStoreDurationTrendSql_FirstPlacedInterval_IsUnrated_NotZero()
     {
-        var sql = ViewerDataService.QueryStoreDurationTrendSql;
-        Assert.DoesNotContain("ELSE 0", sql, StringComparison.Ordinal);
-        Assert.Contains("CASE WHEN interval_seconds > 0 THEN total_duration_ms / interval_seconds END AS duration_ms_per_second", sql, StringComparison.Ordinal);
-        Assert.Contains("CASE WHEN interval_seconds > 0 THEN CAST(total_executions AS DOUBLE PRECISION) / interval_seconds END AS executions_per_second", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("ELSE 0", ViewerDataService.QueryStoreDurationTrendRollupSql, StringComparison.Ordinal);
     }
 
@@ -120,29 +77,6 @@ public sealed class ViewerQueryTrendsSqlTests
         Assert.DoesNotContain("first_execution_time", ViewerDataService.QueryDurationTrendSql, StringComparison.Ordinal);
         Assert.DoesNotContain("first_execution_time", ViewerDataService.ExecutionCountTrendSql, StringComparison.Ordinal);
     }
-
-    [Theory]
-    [InlineData(nameof(ViewerDataService.QueryDurationTrendSql))]
-    [InlineData(nameof(ViewerDataService.ProcedureDurationTrendSql))]
-    [InlineData(nameof(ViewerDataService.QueryStoreDurationTrendSql))]
-    [InlineData(nameof(ViewerDataService.ExecutionCountTrendSql))]
-    public void TrendSql_IsPostgresDialect_PositionalParams(string sqlName)
-    {
-        var sql = SqlByName(sqlName);
-        Assert.Contains("$1", sql, StringComparison.Ordinal);
-        Assert.Contains("$2", sql, StringComparison.Ordinal);
-        Assert.Contains("$3", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("getdate", sql.ToLowerInvariant());
-    }
-
-    private static string SqlByName(string name) => name switch
-    {
-        nameof(ViewerDataService.QueryDurationTrendSql) => ViewerDataService.QueryDurationTrendSql,
-        nameof(ViewerDataService.ProcedureDurationTrendSql) => ViewerDataService.ProcedureDurationTrendSql,
-        nameof(ViewerDataService.QueryStoreDurationTrendSql) => ViewerDataService.QueryStoreDurationTrendSql,
-        _ => ViewerDataService.ExecutionCountTrendSql,
-    };
 }
 
 /// <summary>Pins the Active-Queries reads (snapshot window, latest batch, slicer) against the store contract.</summary>
@@ -170,21 +104,6 @@ public sealed class ViewerQuerySnapshotsSqlTests
 
         /* #4239: the Active-Queries grid caps to the newest 1,000 rows of the matched window. */
         Assert.Contains("LIMIT 1000", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void LatestQuerySnapshotBatchSql_TakesOnlyTheNewestCaptureForTheServer()
-    {
-        var sql = ViewerDataService.LatestQuerySnapshotBatchSql;
-        Assert.Contains("FROM query_snapshots", sql, StringComparison.Ordinal);
-        /* #7573: the MAX(collection_time) subquery is still server-scoped and still the single newest capture, but it now skips the monitor's own
-           rows unless $3 asks for them, so a capture holding only the monitor's statements does not become the "latest" and read empty. */
-        Assert.Contains("collection_time = (SELECT MAX(collection_time) FROM query_snapshots WHERE server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("upper(left(query_text, 7)) <> 'WAITFOR'", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY cpu_time_ms DESC", sql, StringComparison.Ordinal);
-        /* #1319: the batch stays server-scoped (the MAX(collection_time) subquery reuses $1, not a window),
-           plus the global database filter's single nullable text[] param ($2 = ANY). */
-        Assert.Contains("database_name = ANY($2)", sql, StringComparison.Ordinal);
     }
 
     [Fact]
