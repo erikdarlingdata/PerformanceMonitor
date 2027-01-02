@@ -344,7 +344,7 @@ public sealed class DagAlertEvaluator
     /// <summary>Ends a link's lag alert, with its recoveries when one is open.</summary>
     /// <param name="roleUtc">When the server's role as global primary was read, which must not be before the newest lag. Null when the
     /// lag itself was measured under the threshold.</param>
-    private IEnumerable<AgAlert> EndLag(
+    private List<AgAlert> EndLag(
         string key, int serverId, string serverName, string dagName, string memberAgName, DateTime? roleUtc)
     {
         TakeOver(DagAlertPolicy.LagMetric, key, serverId, serverName, dagName, memberAgName, stands: false);
@@ -550,7 +550,7 @@ public sealed class DagAlertEvaluator
             AgAlertContexts.ForLink(dagName, memberAgName, extras), serverId, metric, AgAlertContexts.LinkSubject(dagName, memberAgName));
 
     /// <summary>One recovery for every server the link's alert went out under (#14114).</summary>
-    private IEnumerable<AgAlert> Recoveries(
+    private List<AgAlert> Recoveries(
         string firedMetric, string key, int serverId, string serverName, string dagName, string memberAgName,
         string metric, string currentValue, string thresholdValue, string detail)
     {
