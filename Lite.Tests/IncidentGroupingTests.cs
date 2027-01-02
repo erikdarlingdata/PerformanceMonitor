@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Notifications;
 using Xunit;
 
@@ -82,6 +84,95 @@ public class IncidentGroupingTests
         Assert.Single(groups);
         Assert.Equal(2, groups[0].OccurrenceCount);
         Assert.Equal(new[] { "DB.dbo.Orders" }, groups[0].Incident.InvolvedObjects);
+    }
+
+    private const string Rebuild = "ALTER INDEX ALL ON dbo.Orders REBUILD";
+    private const string WaitingRead = "SELECT COUNT(*) FROM dbo.Orders";
+    private static readonly DateTime SampleTime = new(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+
+    /// <summary>87 blocks 101, and 101 blocks 102. The second sample is a few milliseconds newer, and its object and database differ in
+    /// letter case.</summary>
+    private static (BlockingIncidentGrouper.BlockedEvent Head, BlockingIncidentGrouper.BlockedEvent Middle) Chain(
+        string? headQuery = Rebuild, string headStatus = "running") =>
+        (Blocked("SalesDB", "SalesDB.dbo.Orders", WaitingRead, headQuery, 9000) with
+        {
+            LockMode = "Sch-S",
+            Blocker = new(SampleTime, 101, 87, headStatus, 1, null, headQuery),
+        },
+        Blocked("salesdb", "salesdb.dbo.orders", "SELECT 1 FROM dbo.Orders", WaitingRead, 4000) with
+        {
+            LockMode = "IS",
+            Blocker = new(SampleTime.AddMilliseconds(10), 102, 101, "suspended", 1, null, WaitingRead),
+        });
+
+    private static string? Field(BlockingIncidentGrouper.BlockingGroup group, string label) =>
+        group.Incident.DetailFields!.SingleOrDefault(f => f.Label == label)?.Value;
+
+    [Fact]
+    public void Blocking_ChainOfThree_MiddleSessionFirst_ShowsTheHeadsSample()
+    {
+        var (head, middle) = Chain();
+
+        var group = Assert.Single(BlockingIncidentGrouper.Group(Server, new[] { middle, head }));
+
+        Assert.Equal(Rebuild, group.BlockingQuery);
+        Assert.Equal(WaitingRead, group.BlockedQuery);
+        Assert.Equal("SalesDB", group.Database);
+        Assert.Equal(Rebuild, Field(group, "Blocking Query"));
+        Assert.Equal(WaitingRead, Field(group, "Blocked Query"));
+        Assert.Equal("SalesDB.dbo.Orders", Field(group, "Contentious Object"));
+        Assert.Equal("Sch-S", Field(group, "Lock Mode"));
+    }
+
+    [Fact]
+    public void Blocking_RowsWithoutBlockerFacts_ShowTheFirstSample()
+    {
+        var (head, middle) = Chain();
+
+        var group = Assert.Single(BlockingIncidentGrouper.Group(
+            Server, new[] { middle with { Blocker = null }, head with { Blocker = null } }));
+
+        Assert.Equal(WaitingRead, group.BlockingQuery);
+        Assert.Equal(WaitingRead, Field(group, "Blocking Query"));
+    }
+
+    /// <summary>The identity is the one the same rows get without blocker facts, in both orders.</summary>
+    [Fact]
+    public void Blocking_TheSampleShown_DoesNotChangeTheIdentity()
+    {
+        var (head, middle) = Chain();
+        var keys = new List<string>();
+
+        foreach (var rows in new[] { new[] { middle, head }, new[] { head, middle } })
+        {
+            var group = Assert.Single(BlockingIncidentGrouper.Group(Server, rows));
+            var bare = Assert.Single(BlockingIncidentGrouper.Group(Server, rows.Select(r => r with { Blocker = null })));
+
+            Assert.Equal(bare.Incident.DedupKey, group.Incident.DedupKey);
+            Assert.Equal(bare.Incident.InvolvedObjects, group.Incident.InvolvedObjects);
+            Assert.Equal(bare.Incident.WaitRange, group.Incident.WaitRange);
+            Assert.Equal(bare.OccurrenceCount, group.OccurrenceCount);
+            keys.Add(group.Incident.DedupKey);
+        }
+
+        Assert.Equal(keys[0], keys[1]);
+    }
+
+    /// <summary>A head with no text leaves the readable statement, which is then not called the asleep head's own. A withheld head
+    /// stays withheld.</summary>
+    [Fact]
+    public void Blocking_HeadWithoutText_KeepsTheReadableStatement_AndAWithheldHeadStaysWithheld()
+    {
+        var empty = Chain(headQuery: "", headStatus: "sleeping");
+        var withheld = Chain(headQuery: WithheldStatementMarker.Text);
+
+        var readable = Assert.Single(BlockingIncidentGrouper.Group(Server, new[] { empty.Middle, empty.Head }));
+        var marked = Assert.Single(BlockingIncidentGrouper.Group(Server, new[] { withheld.Middle, withheld.Head }));
+
+        Assert.Equal(WaitingRead, readable.BlockingQuery);
+        Assert.Contains("session 87", readable.BlockerState!, StringComparison.Ordinal);
+        Assert.DoesNotContain(BlockingIncidentGrouper.QueryIsFromItsLastBatch, readable.BlockerState!, StringComparison.Ordinal);
+        Assert.Equal(WithheldStatementMarker.Text, marked.BlockingQuery);
     }
 
     [Fact]
